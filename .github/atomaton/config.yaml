@@ -31,22 +31,19 @@ environment:
 # How a change is verified. Either let Atomaton run your checks, or name
 # `your_workflow` instead. Both is a configuration error.
 #
-# Atomaton's side has two halves, and which one a check belongs in is decided by
-# whose commands run -- not by preference.
 checks:
-  # The commands THIS PULL REQUEST declares, run in its own tree. No repository
-  # secret reaches them, and there is nowhere here to name one: a pull request may
-  # rewrite any command below, so a credential would be one the change being judged
-  # can read.
+  # The one list of checks. Each entry is its own job: it picks its own runner,
+  # they run in parallel, and a failure names itself. `commands` run in order,
+  # stopping at the first failure.
   #
-  # Each entry is its own job: it picks its own runner, they run in parallel, and a
-  # failure names itself. `commands` run in order, stopping at the first failure.
+  # The list is read from the DEFAULT BRANCH, so a pull request cannot choose what
+  # runs. An entry naming no secret runs in the pull request's own tree; one naming
+  # a secret runs on the default branch, with the pull request handed over as a
+  # path to read at $ATOMATON_PR_TREE -- data, never something to execute.
   #
-  # Written in the pre-v0.31.1 spelling on purpose: the machinery that validates
-  # this tree is still the deployed v0.29.0, which reads `from_pull_request` and
-  # does not know `checks.jobs`. Migration to the new spelling is a follow-up that
-  # lands after this update has merged.
-  from_pull_request:
+  # Each entry names its own secrets, so a token reaches the one check that asked
+  # for it rather than every check you have.
+  jobs:
     - name: secrets
       commands:
         - bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/scan_secrets.ts"
@@ -58,19 +55,6 @@ checks:
         - cargo fmt --check
         - cargo clippy -- -D warnings
         - cargo test --locked
-
-  # Checks that need a credential. The commands come from the DEFAULT BRANCH, so a
-  # pull request cannot choose what runs. The pull request arrives as a path to read
-  # at $ATOMATON_PR_TREE: data, never something to execute.
-  #
-  # Each entry names its own secrets, so a token reaches the one check that asked
-  # for it rather than every check you have.
-  from_default_branch: []
-  # from_default_branch:
-  #   - name: cloud-names
-  #     secrets: [AWS_ROLE_ARN]
-  #     commands:
-  #       - ./scripts/check-env-names.sh "$ATOMATON_PR_TREE"
 
   # your_workflow: ci.yml
 
