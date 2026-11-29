@@ -871,23 +871,36 @@
   {
     "path": "sessions/issue-57/atomaton.json",
     "agent": "atomaton",
-    "messages": 15,
-    "calls": 5,
-    "failed": 1,
-    "refused": 0,
+    "messages": 63,
+    "calls": 32,
+    "failed": 3,
+    "refused": 1,
     "skills": [
       "japanese"
     ],
     "reported": true,
     "tools": {
       "get_issue": 1,
-      "get_pr": 1,
+      "get_pr": 2,
       "get_check_runs": 1,
-      "bash": 1,
-      "load_skill": 1
+      "bash": 10,
+      "load_skill": 1,
+      "read": 5,
+      "grep": 3,
+      "fetch": 1,
+      "glob": 1,
+      "edit": 1,
+      "get_branch": 1,
+      "list_prs": 1,
+      "search_code": 1,
+      "commit_and_push": 1,
+      "create_pr": 2
     },
     "acts": {
-      "other": 1
+      "other": 4,
+      "search": 3,
+      "verify": 2,
+      "open": 1
     },
     "runs": [
       {
@@ -920,6 +933,40 @@
         "seconds": 72,
         "server_calls": {},
         "started": "2026-11-29T07:07:40Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-11-29T08:06:11Z",
+        "ended_because": "completed",
+        "iterations": 19,
+        "loop_recoveries": 0,
+        "messages": 63,
+        "seconds": 649,
+        "server_calls": {
+          "files": {
+            "edit": 1,
+            "glob": 1,
+            "grep": 3,
+            "read": 5
+          },
+          "github": {
+            "commit_and_push": 1,
+            "create_pr": 2,
+            "get_branch": 1,
+            "get_pr": 1,
+            "list_prs": 1
+          },
+          "search": {
+            "search_code": 1
+          },
+          "shell": {
+            "bash": 9
+          },
+          "web": {
+            "fetch": 1
+          }
+        },
+        "started": "2026-11-29T07:55:22Z"
       }
     ]
   },
