@@ -46,30 +46,14 @@ checks:
     - name: secrets
       commands:
         - bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/scan_secrets.ts"
-<<<<<<< config.yaml (ours)
-    # What .github/workflows/ci.yml runs on a pull request: one job, three commands
-    # in this order, stopping at the first failure -- which is why they are one entry
-    # and not three: one job, one target directory, so a later command reuses what an
-    # earlier one compiled.
+    # The project's own checks: one job, three commands in this order, stopping at
+    # the first failure -- which is why they are one entry and not three: one job,
+    # one target directory, so a later command reuses what an earlier one compiled.
     - name: test
       commands:
         - cargo fmt --check
         - cargo clippy -- -D warnings
         - cargo test --locked
-
-  # Checks that need a credential. The commands come from the DEFAULT BRANCH, so a
-  # pull request cannot choose what runs. The pull request arrives as a path to read
-  # at $ATOMATON_PR_TREE: data, never something to execute.
-  #
-  # Each entry names its own secrets, so a token reaches the one check that asked
-  # for it rather than every check you have.
-  from_default_branch: []
-  # from_default_branch:
-  #   - name: cloud-names
-  #     secrets: [AWS_ROLE_ARN]
-  #     commands:
-  #       - ./scripts/check-env-names.sh "$ATOMATON_PR_TREE"
-=======
     # - name: test-macos
     #   runs_on: macos-latest
     #   commands: ["bun test"]
@@ -81,7 +65,6 @@ checks:
     #   secrets: [AWS_ROLE_ARN]
     #   commands:
     #     - ./scripts/check-env-names.sh "$ATOMATON_PR_TREE"
->>>>>>> config.yaml (theirs)
 
   # your_workflow: ci.yml
 
