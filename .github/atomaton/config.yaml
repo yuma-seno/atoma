@@ -32,7 +32,7 @@ environment:
 # `your_workflow` instead. Both is a configuration error.
 #
 # Atomaton's side has two halves, and which one a check belongs in is decided by
-# whose commands run — not by preference.
+# whose commands run -- not by preference.
 checks:
   # The commands THIS PULL REQUEST declares, run in its own tree. No repository
   # secret reaches them, and there is nowhere here to name one: a pull request may
@@ -41,14 +41,18 @@ checks:
   #
   # Each entry is its own job: it picks its own runner, they run in parallel, and a
   # failure names itself. `commands` run in order, stopping at the first failure.
+  #
+  # Written in the pre-v0.31.1 spelling on purpose: the machinery that validates
+  # this tree is still the deployed v0.29.0, which reads `from_pull_request` and
+  # does not know `checks.jobs`. Migration to the new spelling is a follow-up that
+  # lands after this update has merged.
   from_pull_request:
     - name: secrets
       commands:
         - bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/scan_secrets.ts"
-    # What .github/workflows/ci.yml runs on a pull request: one job, three commands
-    # in this order, stopping at the first failure -- which is why they are one entry
-    # and not three: one job, one target directory, so a later command reuses what an
-    # earlier one compiled.
+    # The project's own checks: one job, three commands in this order, stopping at
+    # the first failure -- which is why they are one entry and not three: one job,
+    # one target directory, so a later command reuses what an earlier one compiled.
     - name: test
       commands:
         - cargo fmt --check
@@ -173,7 +177,7 @@ merge:
 # `pr` and `pr-agent` need the ATOMATON_UPDATE_TOKEN secret, which the update itself
 # needs anyway. Without it nothing is started and the machinery writes the notice
 # after all, headed by a warning that says why: neither that nor a refused dispatch
-# is a reason for the daily run to fail.
+# is a reason for the scheduled run to fail.
 #
 # `on_new_release` above decides what happens once a release is noticed; this decides
 # which ones are, and both keys sit under `update`.
