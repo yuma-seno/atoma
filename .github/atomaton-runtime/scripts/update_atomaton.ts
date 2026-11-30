@@ -54,6 +54,10 @@ function looksTransient(result) {
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -98,6 +102,18 @@ function dispatchWorkflow(context, workflow, args = [], log = (m) => console.err
   }
   log(`${context}: dispatched ${workflow}`);
   return true;
+}
+
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
+}
+function commentOnWithId(repo, number, body) {
+  const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  if (code !== 0)
+    return null;
+  return stdout.trim() || null;
 }
 
 // src/adapters/github/pull-request.ts
@@ -313,6 +329,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -439,6 +459,136 @@ function openPrForHead(repo, branch, token = "") {
   }
 }
 
+// src/adapters/runner/config.ts
+import { readFileSync } from "fs";
+
+// src/domain/delivery/merge-readiness.ts
+var CI_WOULD_BE_WASTED = new Set([
+  "not-open",
+  "draft",
+  "conflicting",
+  "behind",
+  "mergeability-unknown",
+  "checks-pending",
+  "checks-failing"
+]);
+var PASSING = new Set(["success", "neutral", "skipped"]);
+
+// src/domain/delivery/declared-secrets.ts
+var RUN_CREDENTIALS = [
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ORCAROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ATOMA_COPILOT_TOKEN",
+  "GH_TOKEN"
+];
+var AGENT_ENV_NAMES = [
+  "HOME",
+  "PATH",
+  "AGENT",
+  "ATOMATON_UNTRUSTED_USER",
+  MACHINERY_ROOT_VAR,
+  "GITHUB_REPOSITORY",
+  "BRANCH",
+  "NUMBER",
+  "NOTIFY",
+  "TYPE",
+  "ATOMATON_RELOAD_COUNT",
+  "ATOMATON_OPS_LOG",
+  "ATOMATON_RUN_DIR",
+  "ATOMATON_RUN_URL",
+  "ATOMATON_DISPATCHED_BY",
+  "ATOMATON_ASK_ID",
+  "GITHUB_RUN_ID",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME",
+  "OPENAI_BASE_URL",
+  "ATOMA_PROVIDER"
+];
+var RUN_STEP_NAMES = [
+  "OPENROUTER_BASE_URL",
+  "ORCAROUTER_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "COPILOT_BASE_URL",
+  "ATOMA_PROVIDER_IN",
+  "OPENAI_BASE_URL_IN"
+];
+var TOOL_SECRETS = {
+  field: "tools.secrets",
+  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
+};
+var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
+var PR_TREE_VAR = "ATOMATON_PR_TREE";
+var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
+var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
+
+// src/domain/delivery/check-jobs.ts
+var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
+
+// src/domain/delivery/declared-config.ts
+var NEW_RELEASE_MODES = ["issue", "pr", "pr-agent"];
+function isNewReleaseMode(value) {
+  return typeof value === "string" && NEW_RELEASE_MODES.includes(value);
+}
+
+// src/adapters/runner/config.ts
+function configPath() {
+  return machineryPath(CONFIG_FILE);
+}
+var cached;
+function loadConfig() {
+  if (!cached) {
+    cached = Bun.YAML.parse(readFileSync(configPath(), "utf8"));
+  }
+  return cached;
+}
+function getNewReleaseMode(fallback = "issue") {
+  const mode = loadConfig().update?.on_new_release;
+  return isNewReleaseMode(mode) ? mode : fallback;
+}
+function getUpdateConflictAgent() {
+  return (loadConfig().agents?.on_update_conflict ?? "").trim();
+}
+function tryGetUpdateConflictPolicy() {
+  try {
+    return {
+      agent: getNewReleaseMode() === "pr-agent" ? getUpdateConflictAgent() : "",
+      readable: true
+    };
+  } catch {
+    return { agent: "", readable: false };
+  }
+}
+
+// src/adapters/runner/ops-log.ts
+import { appendFileSync } from "fs";
+var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+function logOp(op, payload = {}) {
+  const entry = { ts: new Date().toISOString(), op, ...payload };
+  try {
+    appendFileSync(OPS_LOG_PATH, JSON.stringify(entry) + `
+`);
+  } catch (e) {
+    console.error(`[ops-log] WARN: failed to write op log: ${e}`);
+  }
+}
+function logDispatch(target, agent, extra = {}) {
+  const { elsewhere, ...rest } = extra;
+  logOp(elsewhere === true ? "dispatch-elsewhere" : "dispatch", { target, agent, ...rest });
+}
+
+// src/adapters/runner/run-node.ts
+function nodeNumber() {
+  const parsed = Number((process.env.NUMBER ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
   const said = (reason ?? "").toLowerCase();
@@ -446,6 +596,36 @@ function issueOutcome(reason) {
 }
 function pullRequestOutcome(merged) {
   return merged ? "done" : "abandoned";
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pull-request" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
 
 // src/domain/work/control-commands.ts
@@ -647,8 +827,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -682,174 +861,6 @@ function isAskSuperseded(repo, number, args) {
     superseded: askSuperseded(read.comments, readers, args.askId, args.agent, args.verdictPassed),
     probeVisible: read.probeVisible
   };
-}
-
-// src/adapters/github/work-tree.ts
-function commentOnWithId(repo, number, body) {
-  const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  if (code !== 0)
-    return null;
-  return stdout.trim() || null;
-}
-
-// src/adapters/runner/config.ts
-import { readFileSync } from "fs";
-
-// src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown",
-  "checks-pending",
-  "checks-failing"
-]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
-
-// src/domain/delivery/declared-secrets.ts
-var RUN_CREDENTIALS = [
-  "OPENAI_API_KEY",
-  "OPENROUTER_API_KEY",
-  "ORCAROUTER_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "ATOMA_COPILOT_TOKEN",
-  "GH_TOKEN"
-];
-var AGENT_ENV_NAMES = [
-  "HOME",
-  "PATH",
-  "AGENT",
-  "ATOMATON_UNTRUSTED_USER",
-  MACHINERY_ROOT_VAR,
-  "GITHUB_REPOSITORY",
-  "BRANCH",
-  "NUMBER",
-  "NOTIFY",
-  "TYPE",
-  "ATOMATON_RELOAD_COUNT",
-  "ATOMATON_OPS_LOG",
-  "ATOMATON_RUN_DIR",
-  "ATOMATON_RUN_URL",
-  "ATOMATON_DISPATCHED_BY",
-  "ATOMATON_ASK_ID",
-  "GITHUB_RUN_ID",
-  "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "BUN_INSTALL_CACHE_DIR",
-  "npm_config_cache",
-  "PIP_CACHE_DIR",
-  "CARGO_HOME",
-  "OPENAI_BASE_URL",
-  "ATOMA_PROVIDER"
-];
-var RUN_STEP_NAMES = [
-  "OPENROUTER_BASE_URL",
-  "ORCAROUTER_BASE_URL",
-  "ANTHROPIC_BASE_URL",
-  "COPILOT_BASE_URL",
-  "ATOMA_PROVIDER_IN",
-  "OPENAI_BASE_URL_IN"
-];
-var TOOL_SECRETS = {
-  field: "tools.secrets",
-  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
-};
-var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
-var PR_TREE_VAR = "ATOMATON_PR_TREE";
-var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
-var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
-
-// src/domain/delivery/check-jobs.ts
-var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
-
-// src/domain/delivery/declared-config.ts
-var NEW_RELEASE_MODES = ["issue", "pr", "pr-agent"];
-function isNewReleaseMode(value) {
-  return typeof value === "string" && NEW_RELEASE_MODES.includes(value);
-}
-
-// src/adapters/runner/config.ts
-function configPath() {
-  return machineryPath(CONFIG_FILE);
-}
-var cached;
-function loadConfig() {
-  if (!cached) {
-    cached = Bun.YAML.parse(readFileSync(configPath(), "utf8"));
-  }
-  return cached;
-}
-function getNewReleaseMode(fallback = "issue") {
-  const mode = loadConfig().update?.on_new_release;
-  return isNewReleaseMode(mode) ? mode : fallback;
-}
-function getUpdateConflictAgent() {
-  return (loadConfig().agents?.on_update_conflict ?? "").trim();
-}
-function tryGetUpdateConflictPolicy() {
-  try {
-    return {
-      agent: getNewReleaseMode() === "pr-agent" ? getUpdateConflictAgent() : "",
-      readable: true
-    };
-  } catch {
-    return { agent: "", readable: false };
-  }
-}
-
-// src/adapters/runner/ops-log.ts
-import { appendFileSync } from "fs";
-var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
-function logOp(op, payload = {}) {
-  const entry = { ts: new Date().toISOString(), op, ...payload };
-  try {
-    appendFileSync(OPS_LOG_PATH, JSON.stringify(entry) + `
-`);
-  } catch (e) {
-    console.error(`[ops-log] WARN: failed to write op log: ${e}`);
-  }
-}
-function logDispatch(target, agent, extra = {}) {
-  const { elsewhere, ...rest } = extra;
-  logOp(elsewhere === true ? "dispatch-elsewhere" : "dispatch", { target, agent, ...rest });
-}
-
-// src/adapters/runner/run-node.ts
-function nodeNumber() {
-  const parsed = Number((process.env.NUMBER ?? "").trim());
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pull-request" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
 
 // src/domain/work/closed-target.ts
@@ -945,9 +956,8 @@ function refuseClosedTarget(d, state) {
 }
 function postDispatchMarker(d) {
   const log = d.log ?? ((message) => console.error(message));
-  const body = `${LLM_CONTEXT_TAG.write("exclude")}
-${DISPATCH_TAG.write(d.agent)}
-` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`;
+  const body = withLLMContext("exclude", `${DISPATCH_TAG.write(d.agent)}
+` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`);
   const { code, stdout, stderr } = gh("api", `repos/${d.repo ?? "{owner}/{repo}"}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
   if (code !== 0) {
     log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
@@ -1219,10 +1229,9 @@ function dispatchUpdateConflictAgent(repo, prNumber, agent) {
   }) === "dispatched";
 }
 function dispatchDirective(repo, number, agent, request) {
-  const body = `${LLM_CONTEXT_TAG.write("include")}
-${DISPATCH_TAG.write(agent)}
+  const body = withLLMContext("include", `${DISPATCH_TAG.write(agent)}
 
-${request.directive}`;
+${request.directive}`);
   const markerCommentId = commentOnWithId(repo, number, body);
   if (markerCommentId === null) {
     log(`${request.context}: could not post the directive on #${number}, so ${agent} was not started`);
@@ -1643,34 +1652,31 @@ function updateBody(report, conflictAgent = "") {
 }
 function stopComment(report, prNumber, resolution = null) {
   const next = resolution === null ? "Comment on that pull request and ask an agent to resolve them \u2014 nothing merges until someone does." : resolution.started ? `\`${resolution.agent}\` has been started on that pull request to resolve them. A conflicted ` + "path under `.github/workflows/` is left for a person, because an agent's token cannot write " + "a workflow file; a pull request carrying those alongside ordinary conflicts is handled the " + "same way. The checks run on " + "the resolved tree; the merge itself is a person's." : `\`${resolution.agent}\` was to be started on that pull request and could not be \u2014 the run's log says ` + "why. Comment there and ask an agent, or resolve them yourself; nothing merges until someone does.";
-  return [
-    LLM_CONTEXT_TAG.write("exclude"),
+  return withLLMContext("exclude", [
     `Taking ${report.plan.target} stopped at a pull request: ${report.conflicts.length} file(s) changed on both sides.`,
     "",
     ...report.conflicts.map((path) => `- \`${path}\``),
     "",
     `The plan is applied on #${prNumber}, where the conflicts carry markers naming both sides. ${next}`
   ].join(`
-`);
+`));
 }
 function keptComment(report, prNumber) {
-  return [
-    LLM_CONTEXT_TAG.write("exclude"),
+  return withLLMContext("exclude", [
     `Taking ${report.plan.target} stopped for a look: ${report.plan.kept.length} path(s) the plan will not touch without a person.`,
     "",
     ...report.plan.kept.map((entry) => `- \`${entry.path}\` (${entry.upstream})`),
     "",
     `The plan is applied on #${prNumber}, which does not merge itself. Read the kept paths there \u2014 ` + "each is this repository's words or files against a release that moved elsewhere \u2014 and merge by hand when they read right, " + "or comment on that pull request and ask an agent to help."
   ].join(`
-`);
+`));
 }
 function doneComment(plan, prNumber, merging) {
-  return [
-    LLM_CONTEXT_TAG.write("exclude"),
+  return withLLMContext("exclude", [
     `Taking ${plan.target} onto ${plan.base} is applied on #${prNumber}.`,
     merging ? "The repository's checks passed there, and the merge is made; the merge's push starts the deploy." : "The repository's checks run on it; once they pass, it can merge."
   ].join(`
-`);
+`));
 }
 function log4(message) {
   console.error(`[update] ${message}`);
@@ -1754,9 +1760,8 @@ function main() {
   if (targetTag === local.manifest.version) {
     log4(`${local.manifest.version} is the release this tree is on; nothing to take`);
     if (source > 0) {
-      const said = gh("issue", "comment", String(source), "--repo", repo, "--body", `${LLM_CONTEXT_TAG.write("exclude")}
-This tree is already on ${targetTag}, which is the release asked for. Nothing to do.`);
-      if (said.code !== 0)
+      const said = commentOnDetailed(repo, source, withLLMContext("exclude", `This tree is already on ${targetTag}, which is the release asked for. Nothing to do.`));
+      if (!said.ok)
         log4(`WARN could not answer in #${source}: ${said.stderr.trim()}`);
     }
     return;
@@ -1786,9 +1791,8 @@ This tree is already on ${targetTag}, which is the release asked for. Nothing to
   if (plan.take.length + plan.add.length + plan.delete.length + plan.merge.length === 0) {
     log4(`${targetTag} changes nothing here; nothing to apply`);
     if (source > 0) {
-      const said = gh("issue", "comment", String(source), "--repo", repo, "--body", `${LLM_CONTEXT_TAG.write("exclude")}
-${targetTag} differs from ${local.manifest.version} by name only: applying it would change nothing on this tree.`);
-      if (said.code !== 0)
+      const said = commentOnDetailed(repo, source, withLLMContext("exclude", `${targetTag} differs from ${local.manifest.version} by name only: applying it would change nothing on this tree.`));
+      if (!said.ok)
         log4(`WARN could not answer in #${source}: ${said.stderr.trim()}`);
     }
     return;
@@ -1894,13 +1898,13 @@ ${targetTag} differs from ${local.manifest.version} by name only: applying it wo
   if (!selfMerging && plan.kept.length > 0) {
     const said = keptComment(report, prNumber);
     if (notice !== null && notice !== 0) {
-      const told = gh("issue", "comment", String(notice), "--repo", repo, "--body", said);
-      if (told.code !== 0)
+      const told = commentOnDetailed(repo, notice, said);
+      if (!told.ok)
         log4(`WARN could not report to the notice #${notice}: ${told.stderr.trim()}`);
     }
     if (source > 0 && source !== notice) {
-      const told = gh("issue", "comment", String(source), "--repo", repo, "--body", said);
-      if (told.code !== 0)
+      const told = commentOnDetailed(repo, source, said);
+      if (!told.ok)
         log4(`WARN could not answer in #${source}: ${told.stderr.trim()}`);
     }
     log4(`update to ${targetTag} is applied on #${prNumber}, held for a person: ${plan.kept.length} kept path(s)`);
@@ -1916,13 +1920,13 @@ ${targetTag} differs from ${local.manifest.version} by name only: applying it wo
     }
     const said = stopComment(report, prNumber, resolution);
     if (notice !== null && notice !== 0) {
-      const told = gh("issue", "comment", String(notice), "--repo", repo, "--body", said);
-      if (told.code !== 0)
+      const told = commentOnDetailed(repo, notice, said);
+      if (!told.ok)
         log4(`WARN could not report to the notice #${notice}: ${told.stderr.trim()}`);
     }
     if (source > 0 && source !== notice) {
-      const told = gh("issue", "comment", String(source), "--repo", repo, "--body", said);
-      if (told.code !== 0)
+      const told = commentOnDetailed(repo, source, said);
+      if (!told.ok)
         log4(`WARN could not answer in #${source}: ${told.stderr.trim()}`);
     }
     log4(`stopped at pull request #${prNumber}: ${conflicts.length} conflicted file(s)`);
@@ -1936,8 +1940,8 @@ ${doneComment(plan, prNumber, merging)}`);
       log4(`WARN could not close the notice #${notice}: ${closed.stderr.trim()}`);
   }
   if (source > 0 && source !== notice) {
-    const said = gh("issue", "comment", String(source), "--repo", repo, "--body", doneComment(plan, prNumber, merging));
-    if (said.code !== 0)
+    const said = commentOnDetailed(repo, source, doneComment(plan, prNumber, merging));
+    if (!said.ok)
       log4(`WARN could not answer in #${source}: ${said.stderr.trim()}`);
   }
   log4(`update to ${targetTag} is on #${prNumber}${merging ? ", merged after the repository's checks passed" : ""}`);

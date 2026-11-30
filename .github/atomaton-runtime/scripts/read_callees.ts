@@ -42,6 +42,10 @@ function looksTransient(result) {
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -363,8 +367,7 @@ var endingWalkReaders = {
 };
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {

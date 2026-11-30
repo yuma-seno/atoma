@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/restore_workspace.ts
-import { appendFileSync, mkdirSync as mkdirSync2 } from "fs";
+import { mkdirSync as mkdirSync2 } from "fs";
 import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
@@ -451,6 +451,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/restore_workspace.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -472,12 +499,7 @@ function main() {
   const prefix = workspaceTargetPrefix(scope.rootIssue);
   mkdirSync2(values.dest, { recursive: true });
   const restored = restoreWorkspace(prefix, values.dest);
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput) {
-    appendFileSync(githubOutput, `root_issue=${scope.rootIssue}
-restored=${restored}
-`);
-  }
+  writeStepOutput({ root_issue: scope.rootIssue, restored });
   console.error(restored ? `[atomaton-workspace] restored ${prefix} into ${values.dest}` : `[atomaton-workspace] nothing stored at ${prefix} yet; ${values.dest} starts empty`);
 }
 if (import.meta.main)

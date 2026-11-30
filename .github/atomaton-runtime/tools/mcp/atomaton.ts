@@ -6657,6 +6657,10 @@ function graphqlResult({ code, stdout, stderr }) {
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -7098,6 +7102,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
 }
@@ -7428,8 +7436,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -7569,9 +7576,8 @@ function refuseClosedTarget(d, state) {
 }
 function postDispatchMarker(d) {
   const log = d.log ?? ((message) => console.error(message));
-  const body = `${LLM_CONTEXT_TAG.write("exclude")}
-${DISPATCH_TAG.write(d.agent)}
-` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`;
+  const body = withLLMContext("exclude", `${DISPATCH_TAG.write(d.agent)}
+` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`);
   const { code, stdout, stderr } = gh("api", `repos/${d.repo ?? "{owner}/{repo}"}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
   if (code !== 0) {
     log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
@@ -7900,6 +7906,18 @@ function postTurnComment(args) {
   return commentId;
 }
 
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
+}
+function commentOnWithId(repo, number, body) {
+  const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  if (code !== 0)
+    return null;
+  return stdout.trim() || null;
+}
+
 // src/adapters/github/notify.ts
 function log2(message) {
   console.error(`[atomaton-notify] ${message}`);
@@ -7979,14 +7997,6 @@ function mostRecentAgentOn(repo, number) {
   } catch {
     return "";
   }
-}
-
-// src/adapters/github/work-tree.ts
-function commentOnWithId(repo, number, body) {
-  const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  if (code !== 0)
-    return null;
-  return stdout.trim() || null;
 }
 
 // src/adapters/github/sub-issue-report.ts
@@ -8140,9 +8150,8 @@ async function dispatchOrchestratorIfReady(opts) {
     if (opts.progress) {
       const line = subIssueProgressLine(opts.closedNum, remaining);
       if (!mergeProgressIntoReport(opts.repo, opts.parent, opts.closedNum, line)) {
-        gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", `${LLM_CONTEXT_TAG.write("exclude")}
-${SUB_RESULT_TAG.write(opts.closedNum)}
-${line}`);
+        gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", withLLMContext("exclude", `${SUB_RESULT_TAG.write(opts.closedNum)}
+${line}`));
       }
     }
     return { kind: "waiting", remaining };
@@ -8211,10 +8220,9 @@ ${line}`);
 function withNotice(opts, result) {
   if (result.kind !== "undetermined")
     return result;
-  const body = `${LLM_CONTEXT_TAG.write("exclude")}
-` + `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
+  const body = withLLMContext("exclude", `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
 
-` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`;
+` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`);
   try {
     gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", body);
   } catch {}
@@ -8246,11 +8254,6 @@ ${body}` : head;
 }
 
 // src/entrypoints/tools/lib/conclude_issue.ts
-function mustSucceed(result, what) {
-  if (result.code === 0)
-    return;
-  throw new Error(`Could not ${what}: ${result.stderr.trim() || result.stdout.trim() || `gh exited ${result.code}`}`);
-}
 async function concludeIssue(issue, summary) {
   const repo = process.env.GITHUB_REPOSITORY ?? "";
   const { code, stdout } = gh("issue", "view", String(issue), "--repo", repo, "--json", "author");
@@ -8264,12 +8267,12 @@ async function concludeIssue(issue, summary) {
 ${summary}`;
   if (!isBot) {
     const request = closeRequestComment({ notify: resolveNotify(repo, issue), body });
-    const posted = gh("issue", "comment", String(issue), "--repo", repo, "--body", turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
+    const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
     mustSucceed(posted, `comment on issue #${issue}`);
     console.error(`close requested: issue=#${issue} (opened by a person, left open for them)`);
     return { outcome: "close-requested", commentId: commentIdFromUrl(posted.stdout) };
   }
-  const posted = gh("issue", "comment", String(issue), "--repo", repo, "--body", turnCommentBody({ ended: "done", audience: "model", body, ...endingIdentity() }));
+  const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "model", body, ...endingIdentity() }));
   mustSucceed(posted, `comment on issue #${issue}`);
   mustSucceed(gh("issue", "close", String(issue), "--repo", repo), `close issue #${issue}`);
   console.error(`closed: issue=#${issue} (bot-authored)`);

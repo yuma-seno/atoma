@@ -409,6 +409,9 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
+// src/adapters/runner/ops-log.ts
+var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
 function isControlCommand(name) {
@@ -496,9 +499,6 @@ var endingWalkReaders = {
   claim: (body) => TOOK_TAG.readProse(body),
   ended: (body) => ENDED_TAG.readProse(body)
 };
-
-// src/adapters/runner/ops-log.ts
-var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 

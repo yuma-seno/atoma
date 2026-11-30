@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/guard_command_on_closed.ts
-import { appendFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
@@ -41,6 +40,12 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
 }
 
 // src/domain/work/agent-name.ts
@@ -231,6 +236,10 @@ var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var QUOTES_TAG = numericTag("quotes");
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -329,6 +338,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/guard_command_on_closed.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -347,23 +383,16 @@ function main() {
   const repo = process.env.GITHUB_REPOSITORY ?? "";
   const number = Number(values.number);
   const command = (values.command ?? "").trim() || "the command";
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  const say = (blocked) => {
-    if (githubOutput)
-      appendFileSync(githubOutput, `blocked=${blocked}
-`);
-  };
   const state = readTargetState(number, repo);
   if (mayStartWorkOn(state)) {
-    say(false);
+    writeStepOutput({ blocked: false });
     return;
   }
-  const posted = gh("issue", "comment", String(number), "--repo", repo, "--body", [LLM_CONTEXT_TAG.write("exclude"), commandOnClosedNotice(values.commenter ?? "", command, state, number)].join(`
-`));
-  if (posted.code !== 0) {
+  const posted = commentOnDetailed(repo, number, withLLMContext("exclude", commandOnClosedNotice(values.commenter ?? "", command, state, number)));
+  if (!posted.ok) {
     console.error(`Warning: could not post the refusal on #${number}: ${posted.stderr || posted.stdout}`);
   }
-  say(true);
+  writeStepOutput({ blocked: true });
   console.error(`Refused '${command}' on #${number}: ${!state.known ? `state unreadable (${state.why})` : "not open"}.`);
 }
 if (import.meta.main)

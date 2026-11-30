@@ -59,6 +59,12 @@ function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
 
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
+}
+
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -251,6 +257,10 @@ var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var QUOTES_TAG = numericTag("quotes");
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -446,10 +456,9 @@ function main() {
       return;
     case "notify-person": {
       const notify = closer !== "" ? closer : resolveNotify(repo, handoff.parentIssue);
-      const notice = `${LLM_CONTEXT_TAG.write("include")}
-` + `${mentionPrefix(notify)}Atomaton: pull request #${prNumber} for this issue was closed without merging, ` + "and nobody has decided whether that settles what this issue asked for. The machine closes nothing " + "and starts nothing here. " + `The branch the pull request came from still exists and \`${handoff.agent}\` can resume from it: ` + `comment /${handoff.agent} on this issue to carry on, or close this issue if the close settled it.`;
-      const posted = gh("issue", "comment", String(handoff.parentIssue), "--repo", repo, "--body", notice);
-      if (posted.code !== 0) {
+      const notice = withLLMContext("include", `${mentionPrefix(notify)}Atomaton: pull request #${prNumber} for this issue was closed without merging, ` + "and nobody has decided whether that settles what this issue asked for. The machine closes nothing " + "and starts nothing here. " + `The branch the pull request came from still exists and \`${handoff.agent}\` can resume from it: ` + `comment /${handoff.agent} on this issue to carry on, or close this issue if the close settled it.`);
+      const posted = commentOnDetailed(repo, handoff.parentIssue, notice);
+      if (!posted.ok) {
         say(`Could not post the close notice on #${handoff.parentIssue}: ${posted.stderr}`);
         process.exit(1);
       }

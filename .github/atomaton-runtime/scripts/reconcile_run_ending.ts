@@ -44,6 +44,10 @@ function looksTransient(result) {
 function gitRun(...args) {
   return run(["git", ...args]);
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -88,6 +92,12 @@ function dispatchWorkflow(context, workflow, args = [], log = (m) => console.err
   }
   log(`${context}: dispatched ${workflow}`);
   return true;
+}
+
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
 }
 
 // src/domain/work/agent-name.ts
@@ -465,8 +475,7 @@ function readRunWatchThread(repo, number) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -1109,8 +1118,8 @@ function main() {
   }
   const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");
   const body = missingEndingNotice(agent, values["run-url"] ?? "", { ask: claimedAsk, watchRunId });
-  const posted = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
-  if (posted.code !== 0) {
+  const posted = commentOnDetailed(repo, number, body);
+  if (!posted.ok) {
     console.error(`::error::reconcile_run_ending: could not post the notice on #${number}: ${posted.stderr || posted.stdout}`);
     process.exitCode = 1;
     return;

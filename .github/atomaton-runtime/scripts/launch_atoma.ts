@@ -128,6 +128,17 @@ function launchAtoma(opts) {
   return status ?? 1;
 }
 
+// src/entrypoints/machinery/lib/flags.ts
+function requireFlags(script, names, values, options = {}) {
+  for (const name of names) {
+    const value = values[name];
+    if (options.emptyCountsAsMissing ? value : value !== undefined)
+      continue;
+    console.error(`${script}: --${name} is required`);
+    process.exit(2);
+  }
+}
+
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
 import { fileURLToPath } from "url";
@@ -152,12 +163,7 @@ function main() {
       logs: { type: "string" }
     }
   });
-  for (const required of ["run-dir", "tool-cache", "tools-file", "credentials-file", "stop-file", "deadline-at", "min-budget-secs", "out", "logs"]) {
-    if (!values[required]) {
-      console.error(`launch_atoma: --${required} is required`);
-      process.exit(2);
-    }
-  }
+  requireFlags("launch_atoma", ["run-dir", "tool-cache", "tools-file", "credentials-file", "stop-file", "deadline-at", "min-budget-secs", "out", "logs"], values, { emptyCountsAsMissing: true });
   const agent = process.env.AGENT ?? "";
   if (!agent) {
     console.error("launch_atoma: AGENT is not set; no definition to run");

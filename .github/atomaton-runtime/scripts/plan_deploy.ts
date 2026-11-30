@@ -1,9 +1,6 @@
 #!/usr/bin/env bun
 // @bun
 
-// src/entrypoints/machinery/plan_deploy.ts
-import { appendFileSync as appendFileSync2 } from "fs";
-
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
@@ -537,8 +534,34 @@ function splitFlag(token) {
   return at === -1 ? [token, undefined] : [token.slice(0, at), token.slice(at + 1)];
 }
 
-// src/entrypoints/machinery/lib/publish-matrix.ts
+// src/entrypoints/machinery/lib/step-output.ts
 import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
+// src/entrypoints/machinery/lib/publish-matrix.ts
 function partsOf(entry) {
   return "job" in entry ? entry : { job: entry, ref: "" };
 }
@@ -550,13 +573,7 @@ function publishMatrix(jobs, options) {
     secrets: job.secrets,
     ref
   }));
-  const output = process.env.GITHUB_OUTPUT;
-  const line = `jobs=${JSON.stringify(include)}
-`;
-  if (output)
-    appendFileSync(output, line);
-  else
-    process.stdout.write(line);
+  writeStepOutput({ jobs: JSON.stringify(include) }, { stdout: true });
   if (include.length === 0) {
     console.error(options.warnWhenEmpty ? `::warning::${options.warnWhenEmpty}` : `No ${options.what}s to run.`);
     return;
@@ -611,13 +628,7 @@ function publishTagsBefore(jobs, selected, request, tagsNow) {
   if (!watching)
     return;
   const names = tagsNow().map((tag) => tag.name);
-  const output = process.env.GITHUB_OUTPUT;
-  const line = `tags_before=${JSON.stringify(names)}
-`;
-  if (output)
-    appendFileSync2(output, line);
-  else
-    process.stdout.write(line);
+  writeStepOutput({ tags_before: JSON.stringify(names) }, { stdout: true });
   console.error(`Watching for tags these deployments add; ${names.length} exist now.`);
 }
 function shaLookup(tags) {

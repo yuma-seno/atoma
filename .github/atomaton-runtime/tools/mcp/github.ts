@@ -6684,6 +6684,10 @@ function gitRunWith(options, ...args) {
     stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
   };
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -6728,6 +6732,29 @@ function dispatchWorkflow(context, workflow, args = [], log = (m) => console.err
   }
   log(`${context}: dispatched ${workflow}`);
   return true;
+}
+
+// src/adapters/github/repo-slug.ts
+var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
+function repoSlugFromRemoteUrl(url) {
+  const trimmed = url.trim();
+  const prefix = GITHUB_REMOTE_PREFIXES.find((candidate) => trimmed.startsWith(candidate));
+  if (prefix === undefined)
+    return;
+  const path = trimmed.slice(prefix.length);
+  const slug = path.endsWith(".git") ? path.slice(0, -4) : path;
+  return slug || undefined;
+}
+function resolveRepoSlug() {
+  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
+  if (fromEnv)
+    return fromEnv;
+  try {
+    const { code, stdout } = gitRun("remote", "get-url", "origin");
+    if (code === 0 && stdout)
+      return repoSlugFromRemoteUrl(stdout);
+  } catch {}
+  return;
 }
 
 // src/adapters/runner/config.ts
@@ -7708,6 +7735,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
 }
@@ -8165,8 +8196,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -8382,9 +8412,8 @@ function refuseClosedTarget(d, state) {
 }
 function postDispatchMarker(d) {
   const log = d.log ?? ((message) => console.error(message));
-  const body = `${LLM_CONTEXT_TAG.write("exclude")}
-${DISPATCH_TAG.write(d.agent)}
-` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`;
+  const body = withLLMContext("exclude", `${DISPATCH_TAG.write(d.agent)}
+` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`);
   const { code, stdout, stderr } = gh("api", `repos/${d.repo ?? "{owner}/{repo}"}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
   if (code !== 0) {
     log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
@@ -8597,7 +8626,11 @@ function mostRecentAgentOn(repo, number) {
   }
 }
 
-// src/adapters/github/work-tree.ts
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
+}
 function commentOnWithId(repo, number, body) {
   const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
   if (code !== 0)
@@ -8756,9 +8789,8 @@ async function dispatchOrchestratorIfReady(opts) {
     if (opts.progress) {
       const line = subIssueProgressLine(opts.closedNum, remaining);
       if (!mergeProgressIntoReport(opts.repo, opts.parent, opts.closedNum, line)) {
-        gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", `${LLM_CONTEXT_TAG.write("exclude")}
-${SUB_RESULT_TAG.write(opts.closedNum)}
-${line}`);
+        gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", withLLMContext("exclude", `${SUB_RESULT_TAG.write(opts.closedNum)}
+${line}`));
       }
     }
     return { kind: "waiting", remaining };
@@ -8827,10 +8859,9 @@ ${line}`);
 function withNotice(opts, result) {
   if (result.kind !== "undetermined")
     return result;
-  const body = `${LLM_CONTEXT_TAG.write("exclude")}
-` + `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
+  const body = withLLMContext("exclude", `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
 
-` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`;
+` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`);
   try {
     gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", body);
   } catch {}
@@ -20237,28 +20268,21 @@ function stackedBaseFor(repo, issue) {
 }
 function createStackedBranch(name, from) {
   const worktree = gitRun("status", "--porcelain");
-  if (worktree.code) {
-    throw new Error(`Could not read the worktree before creating branch '${name}': ${worktree.stderr || worktree.stdout}`);
-  }
+  mustSucceed(worktree, `read the worktree before creating branch '${name}'`);
   if (!worktree.stdout.trim()) {
     const created = gitRun("checkout", "-b", name, `origin/${from}`);
-    if (created.code)
-      throw new Error(`Could not create branch '${name}': ${created.stderr || created.stdout}`);
+    mustSucceed(created, `create branch '${name}'`);
     return;
   }
   const staged = gitRun("add", "-A");
-  if (staged.code) {
-    throw new Error(`Could not stage this run's work before creating branch '${name}': ${staged.stderr || staged.stdout}`);
-  }
+  mustSucceed(staged, `stage this run's work before creating branch '${name}'`);
   const stashed = gitRun("stash", "push", "--message", `atomaton: this run's work, carried onto ${from}`);
-  if (stashed.code) {
-    throw new Error(`Could not set this run's work aside to create branch '${name}' from '${from}': ${stashed.stderr || stashed.stdout}`);
-  }
+  mustSucceed(stashed, `set this run's work aside to create branch '${name}' from '${from}'`);
   const created = gitRun("checkout", "-b", name, `origin/${from}`);
   if (created.code) {
     gitRun("stash", "pop");
-    throw new Error(`Could not create branch '${name}': ${created.stderr || created.stdout}`);
   }
+  mustSucceed(created, `create branch '${name}'`);
   const applied = gitRun("stash", "pop");
   if (!applied.code) {
     log5(`commitAndPush: carried this run's work from the base branch onto ${from}`);
@@ -20294,8 +20318,7 @@ function branchForCommit(repo) {
     createStackedBranch(name, from);
   } else {
     const created = gitRun("checkout", "-b", name);
-    if (created.code)
-      throw new Error(`Could not create branch '${name}': ${created.stderr || created.stdout}`);
+    mustSucceed(created, `create branch '${name}'`);
   }
   log5(`commitAndPush: created branch ${name}${from ? ` from ${from}` : ""}`);
   return name;
@@ -20547,10 +20570,9 @@ function filedIssueStartNote(outcome, agent) {
   }
 }
 function dispatchDirective(repo, number, agent, request) {
-  const body = `${LLM_CONTEXT_TAG.write("include")}
-${DISPATCH_TAG.write(agent)}
+  const body = withLLMContext("include", `${DISPATCH_TAG.write(agent)}
 
-${request.directive}`;
+${request.directive}`);
   const markerCommentId = commentOnWithId(repo, number, body);
   if (markerCommentId === null) {
     log6(`${request.context}: could not post the directive on #${number}, so ${agent} was not started`);
@@ -20947,9 +20969,7 @@ function gitRaw(...args) {
 }
 function readBaseFile(baseSha, path) {
   const listing = gitRun("ls-tree", baseSha, "--", path);
-  if (listing.code !== 0) {
-    throw new Error(`could not read the tree of ${baseSha.slice(0, 12)}: ${listing.stderr || listing.stdout}`);
-  }
+  mustSucceed(listing, `read the tree of ${baseSha.slice(0, 12)}`);
   const line = listing.stdout.split(`
 `).find((entry) => entry.trim() !== "");
   if (line === undefined)
@@ -20959,8 +20979,7 @@ function readBaseFile(baseSha, path) {
     throw new Error(`\`${path}\` is not a file on this branch (\`${line.trim()}\`), so it cannot be amended.`);
   }
   const blob = gitRaw("cat-file", "blob", `${baseSha}:${path}`);
-  if (blob.code !== 0)
-    throw new Error(`could not read \`${path}\` from this branch: ${blob.stderr || blob.stdout}`);
+  mustSucceed(blob, `read \`${path}\` from this branch`);
   return { present: true, text: blob.stdout, mode };
 }
 function fetchBaseTip() {
@@ -20975,8 +20994,7 @@ function fetchBaseTip() {
     throw new Error(`origin has no \`${base}\` branch, so there is nothing to amend.`);
   const remoteRef = `refs/remotes/origin/${base}`;
   const fetched = gitRun("fetch", "--no-tags", "--no-write-fetch-head", "origin", `+refs/heads/${base}:${remoteRef}`);
-  if (fetched.code !== 0)
-    throw new Error(`could not fetch \`${base}\` from origin: ${fetched.stderr || fetched.stdout}`);
+  mustSucceed(fetched, `fetch \`${base}\` from origin`);
   const commit = gitRun("rev-parse", `${remoteRef}^{commit}`);
   if (commit.code !== 0) {
     throw new Error(`\`${base}\` was fetched but its commit could not be resolved: ${commit.stderr || commit.stdout}`);
@@ -20991,30 +21009,23 @@ function buildCommitOnBase(baseSha, files, message) {
   const env = { env: { GIT_INDEX_FILE: join(dir, "index") } };
   try {
     const seeded = gitRunWith(env, "read-tree", baseSha);
-    if (seeded.code !== 0) {
-      throw new Error(`could not start from the base branch's tree: ${seeded.stderr || seeded.stdout}`);
-    }
+    mustSucceed(seeded, "start from the base branch's tree");
     const staged = [];
     for (const file of files) {
       const hashed = gitRunWith({ ...env, stdin: file.text }, "hash-object", "-w", "--stdin", "--no-filters");
-      if (hashed.code !== 0) {
-        throw new Error(`could not write \`${file.path}\` into the object store: ${hashed.stderr || hashed.stdout}`);
-      }
+      mustSucceed(hashed, `write \`${file.path}\` into the object store`);
       staged.push({ blob: hashed.stdout, mode: file.mode, target: file.path });
     }
     const indexed = gitRunWith({ ...env, stdin: indexInfoFor(staged) }, "update-index", "-z", "--index-info");
-    if (indexed.code !== 0)
-      throw new Error(`could not stage the change: ${indexed.stderr || indexed.stdout}`);
+    mustSucceed(indexed, "stage the change");
     const tree = gitRunWith(env, "write-tree");
-    if (tree.code !== 0)
-      throw new Error(`could not write the tree: ${tree.stderr || tree.stdout}`);
+    mustSucceed(tree, "write the tree");
     const missing = files.filter((file) => gitRun("cat-file", "-e", `${tree.stdout}:${file.path}`).code !== 0);
     if (missing.length > 0) {
       throw new Error(`git did not accept ${missing.map((file) => `\`${file.path}\``).join(", ")} into the tree, so nothing was ` + "pushed. A path must be repository-relative and may not contain `..`.");
     }
     const commit = gitRun(...commitIdentity(), "commit-tree", tree.stdout, "-p", baseSha, "-m", message);
-    if (commit.code !== 0)
-      throw new Error(`could not create the commit: ${commit.stderr || commit.stdout}`);
+    mustSucceed(commit, "create the commit");
     return commit.stdout.trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -21059,22 +21070,7 @@ function log8(msg) {
   console.error(`[atomaton-github] ${msg}`);
 }
 hardenCredentialHolder(log8);
-var REPO = process.env.GITHUB_REPOSITORY ?? "";
-if (!REPO) {
-  try {
-    const { code, stdout } = gitRun("remote", "get-url", "origin");
-    if (code === 0 && stdout) {
-      const url = stdout.trim();
-      for (const prefix of ["https://github.com/", "git@github.com:"]) {
-        if (url.startsWith(prefix)) {
-          const suffix = url.slice(prefix.length);
-          REPO = suffix.endsWith(".git") ? suffix.slice(0, -4) : suffix;
-          break;
-        }
-      }
-    }
-  } catch {}
-}
+var REPO = resolveRepoSlug() ?? "";
 function mcpFail(message) {
   throw new Error(message);
 }
@@ -21421,9 +21417,9 @@ function closeIssue(a) {
       notify: resolveNotify(REPO, num),
       body: "Atomaton: an agent finished the work on this issue and asked for it to be closed."
     });
-    const { code, stdout, stderr } = gh("issue", "comment", String(num), "--repo", REPO, "--body", turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
-    if (code)
-      mcpFail(`Could not ask for issue #${num} to be closed: ${stderr || stdout}`);
+    const posted = commentOnDetailed(REPO, num, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
+    if (!posted.ok)
+      mcpFail(`Could not ask for issue #${num} to be closed: ${posted.stderr || posted.stdout}`);
     logOp("close_issue", { number: num, closed: false });
     return false;
   }
@@ -21581,8 +21577,7 @@ function createPr(a) {
       postTurnComment({
         number: String(node),
         repo: REPO,
-        body: `${LLM_CONTEXT_TAG.write("exclude")}
-${text}`,
+        body: withLLMContext("exclude", text),
         sessionEnds: false
       });
     }
@@ -21659,8 +21654,7 @@ ${openedByLine()}` : body;
     log8(`openBaseEditPr: PR #${number} names no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
     gh("pr", "comment", String(number), "--repo", REPO, "--body", unattendedNotice(notify, openedBy));
   }
-  const ask = commentOnWithId(REPO, number, `${LLM_CONTEXT_TAG.write("exclude")}
-Atomaton: opened this pull request from \`${branch}\`. Running CI; the result routes what happens next.`);
+  const ask = commentOnWithId(REPO, number, withLLMContext("exclude", `Atomaton: opened this pull request from \`${branch}\`. Running CI; the result routes what happens next.`));
   let validationDispatched = false;
   if (ask === null) {
     report("warning", "could not post the opening comment, so the dispatched run would have no ask to claim; CI validation was NOT dispatched");
@@ -21735,8 +21729,7 @@ function pushBranch(branch) {
       if (pr) {
         const sha = gitRun("rev-parse", "--short", "HEAD");
         const head = sha.code === 0 ? sha.stdout.trim() : "";
-        const posted = gh("api", `repos/${REPO}/issues/${pr.number}/comments`, "--method", "POST", "-f", `body=${LLM_CONTEXT_TAG.write("exclude")}
-Atomaton: pushed ${head} to this pull request. Running CI; the result routes what happens next.`, "--jq", ".id");
+        const posted = gh("api", `repos/${REPO}/issues/${pr.number}/comments`, "--method", "POST", "-f", `body=${withLLMContext("exclude", `Atomaton: pushed ${head} to this pull request. Running CI; the result routes what happens next.`)}`, "--jq", ".id");
         if (posted.code === 0)
           pushAsk = posted.stdout.trim() || undefined;
         else

@@ -3,7 +3,7 @@
 
 // src/entrypoints/machinery/summarize_run.ts
 import { spawnSync } from "child_process";
-import { appendFileSync, existsSync, readFileSync as readFileSync2 } from "fs";
+import { existsSync, readFileSync as readFileSync2 } from "fs";
 import { join } from "path";
 import { parseArgs } from "util";
 
@@ -55,6 +55,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/summarize_run.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -70,23 +97,16 @@ function main() {
     console.error("summarize_run: --run-dir is required");
     process.exit(2);
   }
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (!githubOutput) {
+  if (!stepOutputPath()) {
     console.error("summarize_run: GITHUB_OUTPUT is not set; there is nowhere to write the run's outputs");
     process.exit(2);
   }
   const endingInvalid = values["ending-invalid"] === "true";
-  const resultDelimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
   const outputFile = join(runDir, "atomaton_output.txt");
   const result = existsSync(outputFile) ? readFileSync2(outputFile, "utf8") : "";
-  appendFileSync(githubOutput, `result<<${resultDelimiter}
-${result}${result.endsWith(`
-`) || result === "" ? "" : `
-`}${resultDelimiter}
-`);
+  writeStepOutput({ result: { multiline: result } });
   if (endingInvalid) {
-    appendFileSync(githubOutput, `directive=
-`);
+    writeStepOutput({ directive: "" });
   } else {
     const directive = spawnSync("bun", [
       "run",
@@ -101,18 +121,14 @@ ${result}${result.endsWith(`
       process.exit(1);
     }
   }
-  appendFileSync(githubOutput, `ending_invalid=${endingInvalid}
-`);
+  writeStepOutput({ ending_invalid: endingInvalid });
   const opsLog = join(runDir, "atomaton_ops.log");
   const opsContent = existsSync(opsLog) ? readFileSync2(opsLog, "utf8") : "";
   const chainContinues = opsContent.includes('"op":"dispatch"');
-  appendFileSync(githubOutput, `chain_continues=${chainContinues}
-`);
+  writeStepOutput({ chain_continues: chainContinues });
   const parked = opsContent.includes('"op":"dispatch-elsewhere"');
-  appendFileSync(githubOutput, `parked=${parked}
-`);
-  appendFileSync(githubOutput, `changed=${changedSoFar(opsLog)}
-`);
+  writeStepOutput({ parked });
+  writeStepOutput({ changed: changedSoFar(opsLog) });
 }
 if (import.meta.main)
   main();

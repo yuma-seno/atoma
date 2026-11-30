@@ -72,6 +72,17 @@ function changedSoFar(opsLogPath) {
 `).some((line) => /"op":"(commit_and_push|create_pr|merge_pr)"/.test(line) || /"op":"merge_base_into_branch".*"status":"merged"/.test(line));
 }
 
+// src/entrypoints/machinery/lib/flags.ts
+function requireFlags(script, names, values, options = {}) {
+  for (const name of names) {
+    const value = values[name];
+    if (options.emptyCountsAsMissing ? value : value !== undefined)
+      continue;
+    console.error(`${script}: --${name} is required`);
+    process.exit(2);
+  }
+}
+
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
 import { fileURLToPath } from "url";
@@ -112,12 +123,7 @@ function main() {
       "exit-code": { type: "string" }
     }
   });
-  for (const required of ["run-dir", "stop-file", "deadline-at", "min-budget-secs", "exit-code"]) {
-    if (values[required] === undefined) {
-      console.error(`decide_reask: --${required} is required`);
-      process.exit(2);
-    }
-  }
+  requireFlags("decide_reask", ["run-dir", "stop-file", "deadline-at", "min-budget-secs", "exit-code"], values);
   const runDir = values["run-dir"];
   const session = join(runDir, "session.json");
   const sessionBefore = join(runDir, "session_before_reask.json");

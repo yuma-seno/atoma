@@ -195,6 +195,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -236,6 +240,10 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
 }
 function splitConcatenatedJson(text) {
   const results = [];
@@ -424,8 +432,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -451,10 +458,10 @@ function openClaimStopState(repo, number) {
   return { claimed: true, requested: stopAt > claimAt };
 }
 
-// src/adapters/github/work-tree.ts
+// src/adapters/github/comments.ts
 function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
-  return { ok: result.code === 0, stderr: result.stderr, stdout: result.stdout };
+  return { ...result, ok: result.code === 0 };
 }
 
 // src/domain/work/closed-target.ts
@@ -512,12 +519,8 @@ function defineScript(importMetaUrl) {
 // src/entrypoints/machinery/stop_on_pr_close.ts
 var ref = defineScript(import.meta.url);
 function stopOnPrCloseBody(args) {
-  return [
-    LLM_CONTEXT_TAG.write("exclude"),
-    STOP_TAG.write("requested"),
-    stopOnPullRequestCloseNotice(args.number, args.merged)
-  ].join(`
-`);
+  return withLLMContext("exclude", [STOP_TAG.write("requested"), stopOnPullRequestCloseNotice(args.number, args.merged)].join(`
+`));
 }
 function main() {
   const { values } = parseArgs({

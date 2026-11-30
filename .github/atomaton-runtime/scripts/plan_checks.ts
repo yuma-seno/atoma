@@ -303,8 +303,34 @@ function getChecks() {
   return resolution;
 }
 
-// src/entrypoints/machinery/lib/publish-matrix.ts
+// src/entrypoints/machinery/lib/step-output.ts
 import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
+// src/entrypoints/machinery/lib/publish-matrix.ts
 function partsOf(entry) {
   return "job" in entry ? entry : { job: entry, ref: "" };
 }
@@ -316,13 +342,7 @@ function publishMatrix(jobs, options) {
     secrets: job.secrets,
     ref
   }));
-  const output = process.env.GITHUB_OUTPUT;
-  const line = `jobs=${JSON.stringify(include)}
-`;
-  if (output)
-    appendFileSync(output, line);
-  else
-    process.stdout.write(line);
+  writeStepOutput({ jobs: JSON.stringify(include) }, { stdout: true });
   if (include.length === 0) {
     console.error(options.warnWhenEmpty ? `::warning::${options.warnWhenEmpty}` : `No ${options.what}s to run.`);
     return;

@@ -1,6 +1,5 @@
 #!/usr/bin/env bun
 // @bun
-var __require = import.meta.require;
 
 // src/entrypoints/machinery/claim_turn.ts
 import { parseArgs } from "util";
@@ -41,6 +40,10 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
 }
 function splitConcatenatedJson(text) {
   const results = [];
@@ -275,6 +278,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -382,8 +389,7 @@ var endingWalkReaders = {
 };
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -418,6 +424,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/claim_turn.ts
 var ref = defineScript(import.meta.url);
 var READ_DELAYS_MS = [1000, 2000, 4000];
@@ -434,8 +467,8 @@ function readComments(repo, number) {
 }
 var CLAIM_NOTICE = "Atomaton: claimed this turn.";
 function claimCommentBody(args) {
-  return [LLM_CONTEXT_TAG.write("exclude"), TOOK_TAG.write(args), CLAIM_NOTICE].join(`
-`);
+  return withLLMContext("exclude", [TOOK_TAG.write(args), CLAIM_NOTICE].join(`
+`));
 }
 function claimOnMarkerBody(original, args) {
   return `${original.replace(/\s+$/, "")}
@@ -446,17 +479,15 @@ function patchCommentBody(repo, commentId, body) {
 }
 function markerBody(agent, type) {
   const noun = type === "pr" ? "pull request" : "issue";
-  return `${LLM_CONTEXT_TAG.write("exclude")}
-${DISPATCH_TAG.write(agent)}
-` + `Atomaton: \`${agent}\` starting on this ${noun}.`;
+  return withLLMContext("exclude", `${DISPATCH_TAG.write(agent)}
+Atomaton: \`${agent}\` starting on this ${noun}.`);
 }
 async function mintMarker(repo, number, agent, type) {
   if (!agent) {
     throw new Error("--agent is required when --ask is absent: an ask-less run mints its ask from a marker that names the agent");
   }
   const posted = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${markerBody(agent, type)}`, "--jq", ".id");
-  if (posted.code !== 0)
-    throw new Error(`could not mint the dispatch marker on #${number}: ${posted.stderr || posted.stdout}`);
+  mustSucceed(posted, `mint the dispatch marker on #${number}`);
   const markerId = Number(posted.stdout.trim());
   if (!Number.isInteger(markerId) || markerId <= 0)
     throw new Error(`the minted marker's id came back unreadable: ${posted.stdout.trim()}`);
@@ -492,14 +523,7 @@ async function main() {
   const runId = Number(values["run-id"] ?? process.env.GITHUB_RUN_ID ?? 0);
   let ask = Number(values.ask ?? 0) || 0;
   const record = (claimed, askId) => {
-    const out = process.env.GITHUB_OUTPUT;
-    if (out) {
-      const { appendFileSync } = __require("fs");
-      appendFileSync(out, `claimed=${claimed ? "true" : "false"}
-`);
-      appendFileSync(out, `ask=${askId}
-`);
-    }
+    writeStepOutput({ claimed, ask: askId });
     console.error(`claim_turn: claimed=${claimed ? "true" : "false"} (ask=${askId}, run=${runId})`);
   };
   if (!Number.isInteger(number) || number <= 0)
@@ -537,9 +561,7 @@ async function main() {
 `).filter((line) => !TOOK_TAG.hasProse(line)).join(`
 `);
       const takenOver = patchCommentBody(repo, ask, claimOnMarkerBody(stripped, { ask, run: runId }));
-      if (takenOver.code !== 0) {
-        throw new Error(`could not claim the dispatch marker on #${number}: ${takenOver.stderr || takenOver.stdout}`);
-      }
+      mustSucceed(takenOver, `claim the dispatch marker on #${number}`);
       const readBack = readComments(repo, number).find((comment) => comment.id === ask);
       const nowOurs = readBack === undefined ? undefined : TOOK_TAG.readProse(readBack.body);
       if (nowOurs === undefined || nowOurs.run !== runId) {
@@ -551,16 +573,12 @@ async function main() {
         return;
       }
       const restored = patchCommentBody(repo, ask, original);
-      if (restored.code !== 0) {
-        throw new Error(`could not take back the claim on #${number}: ${restored.stderr || restored.stdout}`);
-      }
+      mustSucceed(restored, `take back the claim on #${number}`);
       record(false, ask);
       return;
     }
     const edited = patchCommentBody(repo, ask, claimOnMarkerBody(original, { ask, run: runId }));
-    if (edited.code !== 0) {
-      throw new Error(`could not claim the dispatch marker on #${number}: ${edited.stderr || edited.stdout}`);
-    }
+    mustSucceed(edited, `claim the dispatch marker on #${number}`);
     let held;
     for (let attempt = 0;attempt <= READ_DELAYS_MS.length; attempt += 1) {
       const current = readComments(repo, number).find((comment) => comment.id === ask);
@@ -586,15 +604,12 @@ async function main() {
       return;
     }
     const restored = patchCommentBody(repo, ask, original);
-    if (restored.code !== 0) {
-      throw new Error(`could not take back the claim on #${number}: ${restored.stderr || restored.stdout}`);
-    }
+    mustSucceed(restored, `take back the claim on #${number}`);
     record(false, ask);
     return;
   }
   const posted = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${claimCommentBody({ ask, run: runId })}`, "--jq", ".id");
-  if (posted.code !== 0)
-    throw new Error(`could not post the claim on #${number}: ${posted.stderr || posted.stdout}`);
+  mustSucceed(posted, `post the claim on #${number}`);
   const claimId = Number(posted.stdout.trim());
   if (!Number.isInteger(claimId) || claimId <= 0)
     throw new Error(`the claim's id came back unreadable: ${posted.stdout.trim()}`);
@@ -617,9 +632,7 @@ async function main() {
     return;
   }
   const removed = gh("api", `repos/${repo}/issues/comments/${claimId}`, "--method", "DELETE");
-  if (removed.code !== 0) {
-    throw new Error(`could not take back the claim on #${number}: ${removed.stderr || removed.stdout}`);
-  }
+  mustSucceed(removed, `take back the claim on #${number}`);
   record(false, ask);
 }
 if (import.meta.main)

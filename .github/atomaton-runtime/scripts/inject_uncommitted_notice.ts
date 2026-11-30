@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/inject_uncommitted_notice.ts
-import { existsSync, readFileSync, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -30,6 +29,22 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/session-append.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+function appendSessionMessage(script, path, decide) {
+  if (!existsSync(path)) {
+    console.error(`${script}: ${path} does not exist; nothing to do`);
+    return;
+  }
+  const session = JSON.parse(readFileSync(path, "utf8"));
+  const append = decide(session);
+  if (append === undefined)
+    return;
+  session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
+  writeFileSync(path, JSON.stringify(session, null, 2));
+  console.error(`${script}: ${append.done}`);
+}
+
 // src/entrypoints/machinery/inject_uncommitted_notice.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -39,19 +54,10 @@ function main() {
     console.error("usage: inject_uncommitted_notice.ts --session <path>");
     process.exit(2);
   }
-  if (!existsSync(path)) {
-    console.error(`inject_uncommitted_notice: ${path} does not exist; nothing to do`);
-    return;
-  }
-  const session = JSON.parse(readFileSync(path, "utf8"));
-  const messages = session.messages ?? [];
-  messages.push({
-    role: "user",
-    content: "Uncommitted changes exist. Use commit_and_push."
-  });
-  session.messages = messages;
-  writeFileSync(path, JSON.stringify(session, null, 2));
-  console.error(`inject_uncommitted_notice: appended notice to ${path}`);
+  appendSessionMessage("inject_uncommitted_notice", path, () => ({
+    content: "Uncommitted changes exist. Use commit_and_push.",
+    done: `appended notice to ${path}`
+  }));
 }
 if (import.meta.main)
   main();

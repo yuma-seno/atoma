@@ -1,9 +1,6 @@
 #!/usr/bin/env bun
 // @bun
 
-// src/entrypoints/machinery/parse_pr_metadata.ts
-import { appendFileSync } from "fs";
-
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -222,21 +219,45 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/parse_pr_metadata.ts
 var ref = defineScript(import.meta.url);
 function main() {
   const body = process.env.PR_BODY ?? "";
   const prNumber = process.env.PR_NUMBER ?? "";
-  const githubOutput = process.env.GITHUB_OUTPUT;
   const parentIssue = PARENT_ISSUE_TAG.readProse(body);
   const parent = parentIssue === undefined ? "" : String(parentIssue);
   if (parent)
     console.error(`PR #${prNumber} belongs to issue #${parent}`);
   else
     console.error(`PR #${prNumber} has no parent-issue metadata`);
-  if (githubOutput)
-    appendFileSync(githubOutput, `parent_number=${parent}
-`);
+  writeStepOutput({ parent_number: parent });
 }
 if (import.meta.main)
   main();

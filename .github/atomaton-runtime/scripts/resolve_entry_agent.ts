@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/resolve_entry_agent.ts
-import { readFileSync, appendFileSync } from "fs";
+import { readFileSync } from "fs";
 
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
@@ -225,6 +225,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/resolve_entry_agent.ts
 var ref = defineScript(import.meta.url);
 function proseLines(body) {
@@ -249,7 +276,6 @@ function main() {
   const eventPath = process.env.GITHUB_EVENT_PATH;
   const number = process.env.NUMBER ?? "";
   const sender = process.env.SENDER ?? "";
-  const githubOutput = process.env.GITHUB_OUTPUT;
   if (!eventPath) {
     console.error("resolve_entry_agent: GITHUB_EVENT_PATH is not set");
     return;
@@ -258,11 +284,7 @@ function main() {
   const body = proseOnly(event.issue?.body ?? "");
   const lines = proseLines(body);
   const emit = (agent) => {
-    if (githubOutput) {
-      appendFileSync(githubOutput, [`agent=${agent}`, `number=${number}`, "type=issue", `notify=${sender}`].join(`
-`) + `
-`);
-    }
+    writeStepOutput({ agent, number, type: "issue", notify: sender });
   };
   const first = lines[0] ?? "";
   if (first.startsWith("/")) {

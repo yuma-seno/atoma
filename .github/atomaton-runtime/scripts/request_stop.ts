@@ -64,6 +64,10 @@ function ghGraphqlRead(query, variables = {}) {
 function gitRun(...args) {
   return run(["git", ...args]);
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -300,6 +304,10 @@ var SUB_RESULT_TAG = numericTag("sub-result");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
+}
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
 }
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -624,8 +632,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -655,6 +662,11 @@ function runInFlight(repo, number, options = {}) {
   if (options.merged === true)
     return shaped.holder === "agent";
   return shaped.holder === "agent" || whoseTurn(shaped.events) === "agent";
+}
+
+// src/adapters/github/comments.ts
+function commentOn(repo, number, body) {
+  return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
 }
 
 // src/adapters/github/work-tree.ts
@@ -790,9 +802,6 @@ function readWorkTree(repo, root) {
   }
   return { nodes, problems };
 }
-function commentOn(repo, number, body) {
-  return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
-}
 function requestStopAcross(repo, root, rootBody) {
   const { nodes, problems } = readWorkTree(repo, root);
   const all = subtree(nodes, root);
@@ -803,8 +812,8 @@ function requestStopAcross(repo, root, rootBody) {
   else if (all.find((node) => node.number === root)?.running)
     stopped.push(root);
   for (const node of nodesToStop(descendants(all, root))) {
-    const body = [LLM_CONTEXT_TAG.write("exclude"), STOP_TAG.write("requested"), stopReachedNotice(root)].join(`
-`);
+    const body = withLLMContext("exclude", [STOP_TAG.write("requested"), stopReachedNotice(root)].join(`
+`));
     if (commentOn(repo, node.number, body))
       stopped.push(node.number);
     else
