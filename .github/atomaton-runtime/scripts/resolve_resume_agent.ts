@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/resolve_resume_agent.ts
-import { appendFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
@@ -42,6 +41,10 @@ function looksTransient(result) {
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -76,6 +79,11 @@ function splitConcatenatedJson(text) {
     }
   }
   return results;
+}
+
+// src/adapters/github/comments.ts
+function commentOn(repo, number, body) {
+  return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
 }
 
 // src/domain/work/agent-name.ts
@@ -269,6 +277,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -363,8 +375,7 @@ var endingWalkReaders = {
 };
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -425,6 +436,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/resolve_resume_agent.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -441,16 +479,9 @@ function main() {
     console.error(`Could not read comments on #${values.number}: ${error instanceof Error ? error.message : error}`);
   }
   if (!agent) {
-    gh("issue", "comment", String(values.number), "--repo", repo, "--body", [
-      LLM_CONTEXT_TAG.write("exclude"),
-      "Atomaton: `/resume` found no previous run on this issue to continue. Use `/<agent>` to start one."
-    ].join(`
-`));
+    commentOn(repo, values.number, withLLMContext("exclude", "Atomaton: `/resume` found no previous run on this issue to continue. Use `/<agent>` to start one."));
   }
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput)
-    appendFileSync(githubOutput, `agent=${agent}
-`);
+  writeStepOutput({ agent });
   console.error(agent ? `Resuming ${agent}` : "Nothing to resume");
 }
 if (import.meta.main)

@@ -1,5 +1,5 @@
 {
-  "version": "v0.31.1",
+  "version": "v0.31.2",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/scripts/aggregate_sub_issues.ts",

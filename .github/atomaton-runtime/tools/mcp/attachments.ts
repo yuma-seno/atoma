@@ -17936,6 +17936,33 @@ function gitRunWith(options, ...args) {
     stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
   };
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+
+// src/adapters/github/repo-slug.ts
+var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
+function repoSlugFromRemoteUrl(url) {
+  const trimmed = url.trim();
+  const prefix = GITHUB_REMOTE_PREFIXES.find((candidate) => trimmed.startsWith(candidate));
+  if (prefix === undefined)
+    return;
+  const path = trimmed.slice(prefix.length);
+  const slug = path.endsWith(".git") ? path.slice(0, -4) : path;
+  return slug || undefined;
+}
+function resolveRepoSlug() {
+  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
+  if (fromEnv)
+    return fromEnv;
+  try {
+    const { code, stdout } = gitRun("remote", "get-url", "origin");
+    if (code === 0 && stdout)
+      return repoSlugFromRemoteUrl(stdout);
+  } catch {}
+  return;
+}
 
 // src/adapters/github/branch-reads.ts
 function log(message) {
@@ -18198,15 +18225,9 @@ function gitInIndexStdin(indexPath, args, input) {
   return gitRunWith({ ...indexEnv(indexPath), stdin: input }, ...args);
 }
 function resolveRepo() {
-  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
-  if (fromEnv)
-    return fromEnv;
-  const { code, stdout } = gitRun("remote", "get-url", "origin");
-  if (code === 0 && stdout) {
-    const match = /github\.com[/:](.+\/.+?)(?:\.git)?$/.exec(stdout.trim());
-    if (match)
-      return match[1];
-  }
+  const slug = resolveRepoSlug();
+  if (slug)
+    return slug;
   throw new Error("GITHUB_REPOSITORY is unset and no GitHub remote could be read, so there is no repository to report a published draft against.");
 }
 function attachmentUrlAllowed(url) {
@@ -18635,10 +18656,9 @@ function remoteTip(branch) {
   return read.present ? read.sha : undefined;
 }
 function commitAt(treeish) {
-  const { code, stdout, stderr } = gitRun("rev-parse", `${treeish}^{commit}`);
-  if (code !== 0)
-    throw new Error(`could not resolve '${treeish}': ${stderr || stdout}`);
-  return stdout.trim();
+  const resolved = gitRun("rev-parse", `${treeish}^{commit}`);
+  mustSucceed(resolved, `resolve '${treeish}'`);
+  return resolved.stdout.trim();
 }
 async function publishDraft(a) {
   const repo = resolveRepo();
@@ -18665,34 +18685,25 @@ async function publishDraft(a) {
     const blobs = [];
     for (const draft of drafts) {
       const hashed = gitRun("hash-object", "-w", "--no-filters", "--", draft.source);
-      if (hashed.code !== 0) {
-        throw new Error(`could not write ${draft.source} into the object store: ${hashed.stderr || hashed.stdout}`);
-      }
+      mustSucceed(hashed, `write ${draft.source} into the object store`);
       blobs.push({ blob: hashed.stdout.trim(), target: draft.target });
     }
     const parent = remoteTip(branch);
     let base;
     if (parent) {
       const fetched = gitRun("fetch", "--no-tags", "--no-write-fetch-head", "origin", `refs/heads/${branch}`);
-      if (fetched.code !== 0) {
-        throw new Error(`could not fetch '${branch}' from origin: ${fetched.stderr || fetched.stdout}`);
-      }
+      mustSucceed(fetched, `fetch '${branch}' from origin`);
       base = commitAt(parent);
       const read = gitInIndex(index, ["read-tree", base]);
-      if (read.code !== 0)
-        throw new Error(`could not read the tip of '${branch}': ${read.stderr || read.stdout}`);
+      mustSucceed(read, `read the tip of '${branch}'`);
     } else {
       const read = gitInIndex(index, ["read-tree", "--empty"]);
-      if (read.code !== 0)
-        throw new Error(`could not start an empty tree: ${read.stderr || read.stdout}`);
+      mustSucceed(read, "start an empty tree");
     }
     const staged = gitInIndexStdin(index, ["update-index", "-z", "--index-info"], indexInfoFor(blobs));
-    if (staged.code !== 0) {
-      throw new Error(`could not stage the drafts: ${staged.stderr || staged.stdout}`);
-    }
+    mustSucceed(staged, "stage the drafts");
     const tree = gitInIndex(index, ["write-tree"]);
-    if (tree.code !== 0)
-      throw new Error(`could not write the tree: ${tree.stderr || tree.stdout}`);
+    mustSucceed(tree, "write the tree");
     const missing = drafts.filter((draft) => gitRun("cat-file", "-e", `${tree.stdout}:${draft.target}`).code !== 0);
     if (missing.length > 0) {
       throw new Error(`git did not accept ${missing.map((draft) => `'${draft.target}'`).join(", ")} into the tree, so nothing ` + `was pushed. A target must be a relative path with no '..' and nothing under .git.`);
@@ -18706,8 +18717,7 @@ async function publishDraft(a) {
       a.message
     ];
     const commit = gitRun(...commitArgs);
-    if (commit.code !== 0)
-      throw new Error(`could not create the commit: ${commit.stderr || commit.stdout}`);
+    mustSucceed(commit, "create the commit");
     const commitSha = commit.stdout.trim();
     const pushed = gitRun("push", "origin", `${commitSha}:refs/heads/${branch}`);
     if (pushed.code !== 0) {

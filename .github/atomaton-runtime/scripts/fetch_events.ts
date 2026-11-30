@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/fetch_events.ts
-import { appendFileSync, writeFileSync } from "fs";
+import { writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
@@ -68,6 +68,10 @@ function graphqlResult({ code, stdout, stderr }) {
 }
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
 }
 function splitConcatenatedJson(text) {
   const results = [];
@@ -524,8 +528,7 @@ function keptCommentIds(comments) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -563,6 +566,33 @@ var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
 // src/entrypoints/machinery/lib/script-ref.ts
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
 }
 
 // src/entrypoints/machinery/fetch_events.ts
@@ -785,11 +815,7 @@ function main() {
     };
   });
   writeFileSync(values.out, JSON.stringify(withoutBookkeeping, null, 2));
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput)
-    appendFileSync(githubOutput, `session_type=${sessionType}
-session_number=${sessionNumber}
-`);
+  writeStepOutput({ session_type: sessionType, session_number: sessionNumber });
   console.error(`Fetched ${events.length} events \u2192 ${values.out}`);
 }
 if (import.meta.main)

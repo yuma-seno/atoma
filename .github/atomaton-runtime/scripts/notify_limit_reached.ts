@@ -213,6 +213,10 @@ var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var QUOTES_TAG = numericTag("quotes");
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -266,8 +270,7 @@ function main() {
   }
   const stopped = howItStopped(values["ended-because"]);
   const notice = values.notify ? `@${values.notify} Atomaton: \`${values.agent}\` ${stopped}. Review the issue and comment \`/${values.agent}\` to retry.` : `Atomaton: \`${values.agent}\` ${stopped}. Comment \`/${values.agent}\` to retry.`;
-  gh("issue", "comment", values.number, "--body", `${LLM_CONTEXT_TAG.write("exclude")}
-${notice}`);
+  gh("issue", "comment", values.number, "--body", withLLMContext("exclude", notice));
 }
 if (import.meta.main)
   main();

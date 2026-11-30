@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/inject_ending_rejection.ts
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/agent-name.ts
@@ -56,6 +56,22 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/session-append.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+function appendSessionMessage(script, path, decide) {
+  if (!existsSync(path)) {
+    console.error(`${script}: ${path} does not exist; nothing to do`);
+    return;
+  }
+  const session = JSON.parse(readFileSync(path, "utf8"));
+  const append = decide(session);
+  if (append === undefined)
+    return;
+  session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
+  writeFileSync(path, JSON.stringify(session, null, 2));
+  console.error(`${script}: ${append.done}`);
+}
+
 // src/entrypoints/machinery/inject_ending_rejection.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -69,21 +85,15 @@ function main() {
     console.error("usage: inject_ending_rejection.ts --session PATH --problem-file FILE");
     process.exit(2);
   }
-  const problem = existsSync(problemFile) ? readFileSync(problemFile, "utf8").trim() : "";
+  const problem = existsSync2(problemFile) ? readFileSync2(problemFile, "utf8").trim() : "";
   if (!problem) {
     console.error("inject_ending_rejection: no problem to report; nothing to do");
     return;
   }
-  if (!existsSync(path)) {
-    console.error(`inject_ending_rejection: ${path} does not exist; nothing to do`);
-    return;
-  }
-  const session = JSON.parse(readFileSync(path, "utf8"));
-  const messages = session.messages ?? [];
-  messages.push({ role: "user", content: rejectionMessage(problem) });
-  session.messages = messages;
-  writeFileSync(path, JSON.stringify(session, null, 2));
-  console.error(`inject_ending_rejection: appended the rejection to ${path}`);
+  appendSessionMessage("inject_ending_rejection", path, () => ({
+    content: rejectionMessage(problem),
+    done: `appended the rejection to ${path}`
+  }));
 }
 if (import.meta.main)
   main();

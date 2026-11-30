@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/read_run_ending.ts
-import { appendFileSync, existsSync, readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/record/closing-report.ts
@@ -52,6 +52,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/read_run_ending.ts
 var ref = defineScript(import.meta.url);
 var SOFT_STOP = "2";
@@ -92,11 +119,7 @@ function main() {
     ending = exitCode === "0" ? "completed" : "failed";
     console.error(`read_run_ending: no record in the session; taking "${ending}" from exit ${exitCode || "(none)"}`);
   }
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput)
-    appendFileSync(githubOutput, `ended_because=${ending}
-reported=${reported}
-`);
+  writeStepOutput({ ended_because: ending, reported });
   console.error(`read_run_ending: ended_because=${ending} reported=${reported}`);
 }
 if (import.meta.main)

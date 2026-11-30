@@ -1,9 +1,6 @@
 #!/usr/bin/env bun
 // @bun
 
-// src/entrypoints/machinery/check_sub_issue_closure.ts
-import { appendFileSync } from "fs";
-
 // src/adapters/github/gh.ts
 function run(cmd) {
   const proc = Bun.spawnSync({
@@ -108,13 +105,39 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/check_sub_issue_closure.ts
 var ref = defineScript(import.meta.url);
 function main() {
   const closedNum = process.env.CLOSED_NUM ?? "";
   const owner = process.env.OWNER ?? "";
   const repo = process.env.REPO ?? "";
-  const githubOutput = process.env.GITHUB_OUTPUT;
   const found = parentIssueOf(`${owner}/${repo}`, Number(closedNum));
   if (!found.known) {
     console.error(`::error::Could not tell whether #${closedNum} is a sub-issue (${found.why}), so nothing was aggregated. ` + "Its parent will not be re-invoked until someone does it by hand.");
@@ -122,17 +145,11 @@ function main() {
   }
   const parent = found.parent || undefined;
   if (parent === undefined) {
-    if (githubOutput)
-      appendFileSync(githubOutput, `is_sub_issue=false
-`);
+    writeStepOutput({ is_sub_issue: false });
     return;
   }
   console.error(`Sub-issue #${closedNum} closed \u2014 parent #${parent}`);
-  if (githubOutput) {
-    appendFileSync(githubOutput, ["is_sub_issue=true", `parent_number=${parent}`].join(`
-`) + `
-`);
-  }
+  writeStepOutput({ is_sub_issue: true, parent_number: parent });
 }
 if (import.meta.main)
   main();

@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/extract_directive.ts
-import { existsSync, readFileSync, appendFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import { parseArgs } from "util";
 
@@ -53,6 +53,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/extract_directive.ts
 var ref = defineScript(import.meta.url);
 var COMMAND_RE2 = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
@@ -87,10 +114,7 @@ function main() {
   }
   const output = existsSync(values["output-file"]) ? readFileSync(values["output-file"], "utf8") : "";
   const directive = extractDirective(output, values["def-dir"]);
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput)
-    appendFileSync(githubOutput, `directive=${directive}
-`);
+  writeStepOutput({ directive });
 }
 if (import.meta.main)
   main();

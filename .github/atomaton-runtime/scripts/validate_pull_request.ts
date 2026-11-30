@@ -2,8 +2,121 @@
 // @bun
 
 // src/entrypoints/machinery/validate_pull_request.ts
-import { appendFileSync as appendFileSync2, existsSync as existsSync2, readFileSync as readFileSync3 } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync3 } from "fs";
 import { parseArgs } from "util";
+
+// src/adapters/github/gh.ts
+function run(cmd) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function ghCommand() {
+  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
+  return fake ? [process.execPath, fake] : ["gh"];
+}
+function gh(...args) {
+  return run([...ghCommand(), ...args]);
+}
+function ghRead(...args) {
+  let result = gh(...args);
+  for (const delay of [2000, 6000]) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = gh(...args);
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function graphqlArgs(query, variables) {
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [key, value] of Object.entries(variables)) {
+    args.push("-F", `${key}=${value}`);
+  }
+  return args;
+}
+function graphqlResult({ code, stdout, stderr }) {
+  if (code !== 0) {
+    throw new Error(`GraphQL query failed: ${stderr || stdout.slice(0, 200)}`);
+  }
+  const result = JSON.parse(stdout);
+  if (result.errors) {
+    throw new Error(`GraphQL errors: ${JSON.stringify(result.errors)}`);
+  }
+  return result.data;
+}
+function ghGraphqlRead(query, variables = {}) {
+  return graphqlResult(ghRead(...graphqlArgs(query, variables)));
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+function splitConcatenatedJson(text) {
+  const results = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0;i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped)
+        escaped = false;
+      else if (c === "\\")
+        escaped = true;
+      else if (c === '"')
+        inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 0)
+        start = i;
+      depth++;
+    } else if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        results.push(JSON.parse(text.slice(start, i + 1)));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+  const argv = ["workflow", "run", workflow, ...args];
+  const { code, stdout, stderr } = gh(...argv);
+  if (code) {
+    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
+    return false;
+  }
+  log(`${context}: dispatched ${workflow}`);
+  return true;
+}
+
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
+}
 
 // src/domain/work/pr-validation.ts
 var PASSING = new Set(["success", "skipped", "neutral"]);
@@ -64,109 +177,6 @@ function decideValidationOutcome(input) {
     ...next,
     summary: handedOn ? `CI concluded ${normalised}.` : `CI concluded ${normalised}. Nobody was dispatched to fix it.${askFor(engineerAgent)}`
   };
-}
-
-// src/adapters/github/gh.ts
-function run(cmd) {
-  const proc = Bun.spawnSync({
-    cmd,
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
-}
-function ghCommand() {
-  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
-}
-function gh(...args) {
-  return run([...ghCommand(), ...args]);
-}
-function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
-    if (result.code === 0 || !looksTransient(result))
-      return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
-    Bun.sleepSync(delay);
-    result = gh(...args);
-  }
-  return result;
-}
-function looksTransient(result) {
-  const text = `${result.stderr} ${result.stdout}`;
-  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
-    return true;
-  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
-}
-function graphqlArgs(query, variables) {
-  const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [key, value] of Object.entries(variables)) {
-    args.push("-F", `${key}=${value}`);
-  }
-  return args;
-}
-function graphqlResult({ code, stdout, stderr }) {
-  if (code !== 0) {
-    throw new Error(`GraphQL query failed: ${stderr || stdout.slice(0, 200)}`);
-  }
-  const result = JSON.parse(stdout);
-  if (result.errors) {
-    throw new Error(`GraphQL errors: ${JSON.stringify(result.errors)}`);
-  }
-  return result.data;
-}
-function ghGraphqlRead(query, variables = {}) {
-  return graphqlResult(ghRead(...graphqlArgs(query, variables)));
-}
-function splitConcatenatedJson(text) {
-  const results = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0;i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (escaped)
-        escaped = false;
-      else if (c === "\\")
-        escaped = true;
-      else if (c === '"')
-        inString = false;
-      continue;
-    }
-    if (c === '"') {
-      inString = true;
-      continue;
-    }
-    if (c === "{" || c === "[") {
-      if (depth === 0)
-        start = i;
-      depth++;
-    } else if (c === "}" || c === "]") {
-      depth--;
-      if (depth === 0 && start !== -1) {
-        results.push(JSON.parse(text.slice(start, i + 1)));
-        start = -1;
-      }
-    }
-  }
-  return results;
-}
-function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
-  const argv = ["workflow", "run", workflow, ...args];
-  const { code, stdout, stderr } = gh(...argv);
-  if (code) {
-    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
-    return false;
-  }
-  log(`${context}: dispatched ${workflow}`);
-  return true;
 }
 
 // src/adapters/github/branch-rules.ts
@@ -412,6 +422,10 @@ var SUB_RESULT_TAG = numericTag("sub-result");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
+}
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
 }
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -756,8 +770,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -773,8 +786,7 @@ function readComments(repo, number, excludeCommentId) {
 }
 function readThread(repo, number, excludeCommentId) {
   const issue = ghRead("api", `repos/${repo}/issues/${number}`, "--jq", ".body");
-  if (issue.code !== 0)
-    throw new Error(`could not read #${number}: ${issue.stderr || issue.stdout}`);
+  mustSucceed(issue, `read #${number}`);
   return { body: issue.stdout ?? "", shaped: readComments(repo, number, excludeCommentId) };
 }
 function lockOf(entries, shaped) {
@@ -885,7 +897,7 @@ function findConflictMarkers(root) {
 }
 
 // src/entrypoints/machinery/extract_directive.ts
-import { existsSync, readFileSync as readFileSync2, appendFileSync } from "fs";
+import { existsSync, readFileSync as readFileSync2 } from "fs";
 import { join as join2 } from "path";
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -911,6 +923,33 @@ var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
 // src/entrypoints/machinery/lib/script-ref.ts
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
 }
 
 // src/entrypoints/machinery/extract_directive.ts
@@ -954,24 +993,22 @@ function findExistingCiRun(runs, workflow, headSha) {
   return run ? { id: run.id, status: run.status, conclusion: run.conclusion } : undefined;
 }
 function reportFailure(repo, number, runUrl, summary, details = []) {
-  const body = [
-    LLM_CONTEXT_TAG.write("include"),
+  const body = withLLMContext("include", [
     `Atomaton: ${summary}`,
     ...details.length > 0 ? ["", ...details.map((detail) => `- ${detail}`)] : [],
     "",
     runUrl ? `Failing run: ${runUrl}` : ""
   ].filter(Boolean).join(`
-`);
-  const posted = gh("issue", "comment", number, "--repo", repo, "--body", body);
-  if (posted.code)
+`));
+  const posted = commentOnDetailed(repo, number, body);
+  if (!posted.ok)
     log(`WARN could not post the failure comment: ${posted.stderr}`);
 }
 var LISTED_MARKERS = 20;
 function reportConflictMarkers(repo, number, markers, failingRunUrl) {
   const shown = markers.slice(0, LISTED_MARKERS);
   const rest = markers.length - shown.length;
-  const body = [
-    LLM_CONTEXT_TAG.write("include"),
+  const body = withLLMContext("include", [
     "Atomaton: this pull request is waiting for its conflict markers to be resolved, so the checks on this tree are not a verdict on the work. Resolve them and push \u2014 the checks run their real judgement on the resolved tree.",
     "",
     "Files still carrying markers:",
@@ -979,9 +1016,9 @@ function reportConflictMarkers(repo, number, markers, failingRunUrl) {
     ...rest > 0 ? [`- ...and ${rest} more`] : [],
     ...failingRunUrl ? ["", `Failing run: ${failingRunUrl}`] : []
   ].join(`
-`);
-  const posted = gh("issue", "comment", number, "--repo", repo, "--body", body);
-  if (posted.code)
+`));
+  const posted = commentOnDetailed(repo, number, body);
+  if (!posted.ok)
     log(`WARN could not post the conflict-marker comment: ${posted.stderr}`);
 }
 function writeCheckRun(repo, headSha, name, conclusion) {
@@ -1000,13 +1037,9 @@ function writeCheckRun(repo, headSha, name, conclusion) {
 function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   if (!askedByPerson)
     return;
-  const body = [
-    LLM_CONTEXT_TAG.write("exclude"),
-    `Atomaton: CI is running on this pull request (${runUrl}). Its result decides who works next.`
-  ].join(`
-`);
-  const posted = gh("issue", "comment", number, "--repo", repo, "--body", body);
-  if (posted.code)
+  const body = withLLMContext("exclude", `Atomaton: CI is running on this pull request (${runUrl}). Its result decides who works next.`);
+  const posted = commentOnDetailed(repo, number, body);
+  if (!posted.ok)
     log(`WARN could not post the CI-waiting comment: ${posted.stderr}`);
 }
 function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, askedByPerson) {
@@ -1096,12 +1129,6 @@ function main() {
   if (conflictMarkers.length > 0) {
     log(`the pull request's tree carries conflict markers in ${conflictMarkers.length} file(s): ` + "the checks are reporting on a half-merged tree, not on the work");
   }
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  const write = (line) => {
-    if (githubOutput)
-      appendFileSync2(githubOutput, `${line}
-`);
-  };
   const prRead = readPullRequest(repo, Number(values.number), ["headRefOid", "baseRefName"]);
   if (!prRead.known)
     log(prRead.why);
@@ -1151,10 +1178,12 @@ function main() {
   } else if (outcome.verdict !== "passed") {
     reportFailure(repo, values.number ?? "", runUrl, outcome.summary, deliverableProblems);
   }
-  write(`next_agent=${outcome.next?.agent ?? ""}`);
-  write(`conclusion=${conclusion}`);
-  write(`verdict_passed=${contextsPassed(outcome.verdict)}`);
-  write(`summary=${outcome.summary}`);
+  writeStepOutput({
+    next_agent: outcome.next?.agent ?? "",
+    conclusion,
+    verdict_passed: contextsPassed(outcome.verdict),
+    summary: outcome.summary
+  });
 }
 if (import.meta.main)
   main();

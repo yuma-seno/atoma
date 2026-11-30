@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/decide_turn_ending.ts
-import { appendFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/turn.ts
@@ -70,6 +69,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/decide_turn_ending.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -103,12 +129,7 @@ function main() {
     dispatch_to: nextToDispatch(ending)?.agent ?? "",
     chain_over_to: refusedByChainLimit(ending)?.agent ?? ""
   };
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput) {
-    for (const [key, value] of Object.entries(published))
-      appendFileSync(githubOutput, `${key}=${value}
-`);
-  }
+  writeStepOutput(published);
   console.error(`decide_turn_ending: outcome=${values.outcome ?? "(missing)"} -> ` + Object.entries(published).map(([key, value]) => `${key}=${value || "(none)"}`).join(" "));
 }
 if (import.meta.main)

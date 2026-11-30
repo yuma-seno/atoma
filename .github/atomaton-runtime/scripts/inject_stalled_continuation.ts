@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/inject_stalled_continuation.ts
-import { existsSync, readFileSync, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/stalled-continuation.ts
@@ -39,6 +38,22 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/session-append.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+function appendSessionMessage(script, path, decide) {
+  if (!existsSync(path)) {
+    console.error(`${script}: ${path} does not exist; nothing to do`);
+    return;
+  }
+  const session = JSON.parse(readFileSync(path, "utf8"));
+  const append = decide(session);
+  if (append === undefined)
+    return;
+  session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
+  writeFileSync(path, JSON.stringify(session, null, 2));
+  console.error(`${script}: ${append.done}`);
+}
+
 // src/entrypoints/machinery/inject_stalled_continuation.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -51,16 +66,10 @@ function main() {
     console.error("usage: inject_stalled_continuation.ts --session PATH");
     process.exit(2);
   }
-  if (!existsSync(path)) {
-    console.error(`inject_stalled_continuation: ${path} does not exist; nothing to do`);
-    return;
-  }
-  const session = JSON.parse(readFileSync(path, "utf8"));
-  const messages = session.messages ?? [];
-  messages.push({ role: "user", content: stalledContinuationMessage() });
-  session.messages = messages;
-  writeFileSync(path, JSON.stringify(session, null, 2));
-  console.error(`inject_stalled_continuation: appended the continuation to ${path}`);
+  appendSessionMessage("inject_stalled_continuation", path, () => ({
+    content: stalledContinuationMessage(),
+    done: `appended the continuation to ${path}`
+  }));
 }
 if (import.meta.main)
   main();

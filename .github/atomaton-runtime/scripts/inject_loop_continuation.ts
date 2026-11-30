@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/inject_loop_continuation.ts
-import { existsSync, readFileSync, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/loop-continuation.ts
@@ -105,6 +104,22 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/session-append.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+function appendSessionMessage(script, path, decide) {
+  if (!existsSync(path)) {
+    console.error(`${script}: ${path} does not exist; nothing to do`);
+    return;
+  }
+  const session = JSON.parse(readFileSync(path, "utf8"));
+  const append = decide(session);
+  if (append === undefined)
+    return;
+  session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
+  writeFileSync(path, JSON.stringify(session, null, 2));
+  console.error(`${script}: ${append.done}`);
+}
+
 // src/entrypoints/machinery/inject_loop_continuation.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -117,21 +132,17 @@ function main() {
     console.error("usage: inject_loop_continuation.ts --session PATH");
     process.exit(2);
   }
-  if (!existsSync(path)) {
-    console.error(`inject_loop_continuation: ${path} does not exist; nothing to do`);
-    return;
-  }
-  const session = JSON.parse(readFileSync(path, "utf8"));
-  const abort = loopAbortFromSession(session);
-  if (abort === undefined) {
-    console.error(`inject_loop_continuation: ${path} records no loop verdict; nothing to say`);
-    return;
-  }
-  const messages = session.messages ?? [];
-  messages.push({ role: "user", content: loopContinuationMessage(abort) });
-  session.messages = messages;
-  writeFileSync(path, JSON.stringify(session, null, 2));
-  console.error(`inject_loop_continuation: appended the continuation for the ${abort.rule} verdict to ${path}`);
+  appendSessionMessage("inject_loop_continuation", path, (session) => {
+    const abort = loopAbortFromSession(session);
+    if (abort === undefined) {
+      console.error(`inject_loop_continuation: ${path} records no loop verdict; nothing to say`);
+      return;
+    }
+    return {
+      content: loopContinuationMessage(abort),
+      done: `appended the continuation for the ${abort.rule} verdict to ${path}`
+    };
+  });
 }
 if (import.meta.main)
   main();

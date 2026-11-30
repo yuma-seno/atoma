@@ -260,7 +260,7 @@ function shouldAskToContinue(facts) {
 }
 
 // src/entrypoints/machinery/extract_directive.ts
-import { existsSync, readFileSync, appendFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 
 // src/entrypoints/machinery/lib/script-ref.ts

@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/guard_comment_during_run.ts
-import { appendFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
@@ -62,6 +61,10 @@ function graphqlResult({ code, stdout, stderr }) {
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
 function splitConcatenatedJson(text) {
   const results = [];
   let depth = 0;
@@ -96,6 +99,11 @@ function splitConcatenatedJson(text) {
     }
   }
   return results;
+}
+
+// src/adapters/github/comments.ts
+function commentOn(repo, number, body) {
+  return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
 }
 
 // src/domain/work/agent-name.ts
@@ -626,8 +634,7 @@ function entryOf(comment) {
 }
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -740,6 +747,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/guard_comment_during_run.ts
 var ref = defineScript(import.meta.url);
 function noticeBody(opts) {
@@ -778,7 +812,6 @@ function main() {
     process.exit(2);
   }
   const repo = process.env.GITHUB_REPOSITORY ?? "";
-  const githubOutput = process.env.GITHUB_OUTPUT;
   const readBack = ghRead("api", `repos/${repo}/issues/comments/${values["comment-id"]}`, "--jq", ".body");
   const couldNotRead = readBack.code !== 0;
   const original = couldNotRead ? "" : readBack.stdout ?? "";
@@ -810,9 +843,7 @@ function main() {
   }
   const parked = hold.parked;
   if (!removed && !several) {
-    if (githubOutput)
-      appendFileSync(githubOutput, `blocked=false
-`);
+    writeStepOutput({ blocked: false });
     return;
   }
   const { code: delCode, stdout: delOut, stderr: delErr } = gh("api", "--method", "DELETE", `repos/${repo}/issues/comments/${values["comment-id"]}`);
@@ -821,7 +852,7 @@ function main() {
     console.error(`Warning: failed to delete comment #${values["comment-id"]} on #${values.number}: ${delErr || delOut}`);
   }
   const mention = mentionPrefix(values.commenter);
-  gh("issue", "comment", String(values.number), "--repo", repo, "--body", noticeBody({
+  commentOn(repo, values.number, noticeBody({
     mention,
     several,
     commands,
@@ -832,9 +863,7 @@ function main() {
     original,
     commentId: values["comment-id"]
   }));
-  if (githubOutput)
-    appendFileSync(githubOutput, `blocked=true
-`);
+  writeStepOutput({ blocked: true });
   console.error(`Deleted comment #${values["comment-id"]} on #${values.number} ` + `(${several ? "more than one command" : "in-progress guard"}) and notified ${values.commenter || "(unknown)"}.`);
 }
 if (import.meta.main)

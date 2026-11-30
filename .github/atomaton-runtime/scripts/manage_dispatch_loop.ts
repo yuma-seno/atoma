@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/manage_dispatch_loop.ts
-import { appendFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/actor.ts
@@ -229,6 +228,10 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
 }
 function splitConcatenatedJson(text) {
   const results = [];
@@ -554,8 +557,7 @@ var endingWalkReaders = {
 };
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  if (listed.code !== 0)
-    throw new Error(`could not read comments on #${number}: ${listed.stderr || listed.stdout}`);
+  mustSucceed(listed, `read comments on #${number}`);
   const pages = splitConcatenatedJson(listed.stdout);
   const flat = [];
   for (const page of pages) {
@@ -570,6 +572,33 @@ import { basename } from "path";
 import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
 }
 
 // src/entrypoints/machinery/manage_dispatch_loop.ts
@@ -611,15 +640,13 @@ function main() {
     runsWithoutChange: stalled,
     noProgressLimit
   });
-  const githubOutput = process.env.GITHUB_OUTPUT;
-  if (githubOutput) {
-    appendFileSync(githubOutput, `auto_dispatch_count=${handoffs}
-` + `loop_limit_reached=${decision.stop}
-` + `handoff_limit=${limit}
-` + `runs_without_change=${stalled}
-` + `stop_reason=${decision.reason ?? ""}
-`);
-  }
+  writeStepOutput({
+    auto_dispatch_count: handoffs,
+    loop_limit_reached: decision.stop,
+    handoff_limit: limit,
+    runs_without_change: stalled,
+    stop_reason: decision.reason ?? ""
+  });
   console.error(`Agent handoffs since a person last commented: ${handoffs}/${limit}; ` + `consecutive runs that changed nothing: ${stalled}/${noProgressLimit} (stop=${decision.stop})`);
 }
 if (import.meta.main)

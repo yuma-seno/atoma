@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/inject_dispatcher_notice.ts
-import { existsSync, readFileSync, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -30,6 +29,22 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/session-append.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+function appendSessionMessage(script, path, decide) {
+  if (!existsSync(path)) {
+    console.error(`${script}: ${path} does not exist; nothing to do`);
+    return;
+  }
+  const session = JSON.parse(readFileSync(path, "utf8"));
+  const append = decide(session);
+  if (append === undefined)
+    return;
+  session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
+  writeFileSync(path, JSON.stringify(session, null, 2));
+  console.error(`${script}: ${append.done}`);
+}
+
 // src/entrypoints/machinery/inject_dispatcher_notice.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -47,19 +62,10 @@ function main() {
     console.error("inject_dispatcher_notice: no dispatcher; nothing to do");
     return;
   }
-  if (!existsSync(path)) {
-    console.error(`inject_dispatcher_notice: ${path} does not exist; nothing to do`);
-    return;
-  }
-  const session = JSON.parse(readFileSync(path, "utf8"));
-  const messages = session.messages ?? [];
-  messages.push({
-    role: "user",
-    content: `This run was started by the \`${dispatchedBy}\` agent, which is waiting on your result. ` + `When you finish, report back to it: end your response with a line holding nothing but ` + `\`/${dispatchedBy}\`, followed by what you concluded and what it should do next. ` + `Do not end with a plain comment and no such line -- the agent that started you would ` + `never be told the work is done.`
-  });
-  session.messages = messages;
-  writeFileSync(path, JSON.stringify(session, null, 2));
-  console.error(`inject_dispatcher_notice: appended notice to ${path} (dispatched by ${dispatchedBy})`);
+  appendSessionMessage("inject_dispatcher_notice", path, () => ({
+    content: `This run was started by the \`${dispatchedBy}\` agent, which is waiting on your result. ` + `When you finish, report back to it: end your response with a line holding nothing but ` + `\`/${dispatchedBy}\`, followed by what you concluded and what it should do next. ` + `Do not end with a plain comment and no such line -- the agent that started you would ` + `never be told the work is done.`,
+    done: `appended notice to ${path} (dispatched by ${dispatchedBy})`
+  }));
 }
 if (import.meta.main)
   main();

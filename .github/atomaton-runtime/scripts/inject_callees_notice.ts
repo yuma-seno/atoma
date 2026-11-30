@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/inject_callees_notice.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/callees.ts
@@ -49,6 +48,22 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/session-append.ts
+import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync } from "fs";
+function appendSessionMessage(script, path, decide) {
+  if (!existsSync2(path)) {
+    console.error(`${script}: ${path} does not exist; nothing to do`);
+    return;
+  }
+  const session = JSON.parse(readFileSync2(path, "utf8"));
+  const append = decide(session);
+  if (append === undefined)
+    return;
+  session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
+  writeFileSync(path, JSON.stringify(session, null, 2));
+  console.error(`${script}: ${append.done}`);
+}
+
 // src/entrypoints/machinery/inject_callees_notice.ts
 var ref = defineScript(import.meta.url);
 function calleesNotice({ humans, notify }) {
@@ -72,17 +87,11 @@ function main() {
     console.error("usage: inject_callees_notice.ts --session PATH --people-file FILE");
     process.exit(2);
   }
-  if (!existsSync2(path)) {
-    console.error(`inject_callees_notice: ${path} does not exist; nothing to do`);
-    return;
-  }
   const callees = readCalleesFile(peopleFile);
-  const session = JSON.parse(readFileSync2(path, "utf8"));
-  const messages = session.messages ?? [];
-  messages.push({ role: "user", content: calleesNotice(callees) });
-  session.messages = messages;
-  writeFileSync(path, JSON.stringify(session, null, 2));
-  console.error(`inject_callees_notice: named ${callees.humans.length} callable people in ${path}`);
+  appendSessionMessage("inject_callees_notice", path, () => ({
+    content: calleesNotice(callees),
+    done: `named ${callees.humans.length} callable people in ${path}`
+  }));
 }
 if (import.meta.main)
   main();

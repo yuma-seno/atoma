@@ -2,7 +2,6 @@
 // @bun
 
 // src/entrypoints/machinery/resolve_pr_branch.ts
-import { appendFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/mention.ts
@@ -244,6 +243,33 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
 // src/entrypoints/machinery/resolve_pr_branch.ts
 var ref = defineScript(import.meta.url);
 function log2(message) {
@@ -256,7 +282,6 @@ function main() {
   });
   const repo = (values.repo ?? "").trim();
   const number = Number((values.number ?? "").trim());
-  const githubOutput = process.env.GITHUB_OUTPUT;
   let branch = "";
   if (!repo || !Number.isInteger(number) || number <= 0) {
     log2("missing --repo or --number; this run has no branch to check out");
@@ -267,9 +292,7 @@ function main() {
     branch = resolved.branch;
   }
   log2(branch ? `the pull request's head branch is ${branch}` : "no head branch to check out; staying on the detached checkout");
-  if (githubOutput)
-    appendFileSync(githubOutput, `branch=${branch}
-`);
+  writeStepOutput({ branch });
 }
 if (import.meta.main)
   main();
