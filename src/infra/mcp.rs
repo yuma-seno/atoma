@@ -1432,7 +1432,15 @@ fn report_on(found: &[Finding], fail_on_findings: bool) -> FindingReport {
 
 /// Manages multiple MCP connections and routes tool calls by tool prefix.
 pub struct McpRegistry {
-    connections: HashMap<String, McpConnection>,
+    /// One connection per server, each behind its own lock.
+    ///
+    /// Behind a lock because the calls one turn asked for are dispatched together
+    /// (see `domain::ports::ToolPort`): a server's request and response are one
+    /// conversation on one stream, so two calls to the SAME server must queue, while
+    /// two calls to different servers have no reason to. A lock per connection is
+    /// what tells those two cases apart -- one lock over the map would serialize the
+    /// whole turn and buy nothing.
+    connections: HashMap<String, tokio::sync::Mutex<McpConnection>>,
     /// Tool name to where it goes. Replaces splitting the name on `__`.
     routes: HashMap<String, Route>,
     tools: Vec<RegisteredTool>,
@@ -1466,7 +1474,7 @@ impl McpRegistry {
         for config in configs {
             let mut conn = McpConnection::connect(config).await?;
             let tools = conn.list_tools().await?;
-            connections.insert(config.name.clone(), conn);
+            connections.insert(config.name.clone(), tokio::sync::Mutex::new(conn));
             offered.push((config.name.clone(), tools));
         }
 
@@ -1545,7 +1553,7 @@ impl McpRegistry {
     /// appended to the result -- see `domain::tool::Hooks::after_tool` for why that is
     /// where it goes.
     pub async fn call_tool_with_hooks(
-        &mut self,
+        &self,
         agent_name: &str,
         prefixed_name: &str,
         arguments: &Value,
@@ -1613,7 +1621,7 @@ impl McpRegistry {
     }
 
     pub(crate) async fn call_tool(
-        &mut self,
+        &self,
         prefixed_name: &str,
         arguments: &Value,
     ) -> Result<(String, Vec<Value>, bool)> {
@@ -1632,9 +1640,13 @@ impl McpRegistry {
 
         let conn = self
             .connections
-            .get_mut(&route.server)
+            .get(&route.server)
             .with_context(|| format!("Unknown MCP server: {}", route.server))?;
 
+        // Held across the call, which is the point: a connection is one stream and
+        // answers one request at a time. Another call to this server waits here, and
+        // a call to any other server does not.
+        let mut conn = conn.lock().await;
         conn.call_tool(tool_name, arguments).await
     }
 }
@@ -1654,7 +1666,7 @@ impl crate::domain::ports::ToolPort for McpRegistry {
     }
 
     async fn call_tool(
-        &mut self,
+        &self,
         agent_name: &str,
         prefixed_name: &str,
         arguments: &serde_json::Value,
@@ -1692,7 +1704,7 @@ impl crate::domain::ports::McpFactory for McpRegistryFactory {
     async fn build(
         &self,
         tool_defs: &[crate::domain::tool::ToolDef],
-    ) -> anyhow::Result<Box<dyn crate::domain::ports::ToolPort + Send>> {
+    ) -> anyhow::Result<Box<dyn crate::domain::ports::ToolPort>> {
         let registry = McpRegistry::from_configs(tool_defs, self.fail_on_findings).await?;
         Ok(Box::new(registry))
     }

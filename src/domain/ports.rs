@@ -239,8 +239,16 @@ pub struct ToolCallResult {
 /// Unified port for tools visible to the LLM.
 ///
 /// Implementations may be external MCP servers or Atoma built-in tools.
+///
+/// `&self`, not `&mut self`, because the calls one turn asked for run beside each
+/// other: the runner holds one port and polls every call's future at once, which it
+/// cannot do through an exclusive borrow. A stateful implementation synchronizes
+/// internally, and one that reaches a single stream -- an MCP connection, whose
+/// request and response are one conversation -- serializes its own calls behind that
+/// synchronization. Calls to different servers therefore overlap, and calls to one
+/// server queue, which is the truth about the connection rather than a shortcut here.
 #[async_trait]
-pub trait ToolPort: Send {
+pub trait ToolPort: Send + Sync {
     fn tool_definitions(&self) -> Vec<Value>;
 
     /// The server that would answer `name`, without calling it.
@@ -254,7 +262,7 @@ pub trait ToolPort: Send {
     fn server_for(&self, name: &str) -> Option<String>;
 
     async fn call_tool(
-        &mut self,
+        &self,
         agent_name: &str,
         name: &str,
         arguments: &Value,
@@ -315,7 +323,7 @@ pub struct PromptContext<'a> {
 /// Port for constructing an MCP registry from a list of tool definitions.
 #[async_trait]
 pub trait McpFactory: Send + Sync {
-    async fn build(&self, tool_defs: &[ToolDef]) -> Result<Box<dyn ToolPort + Send>>;
+    async fn build(&self, tool_defs: &[ToolDef]) -> Result<Box<dyn ToolPort>>;
 }
 
 #[cfg(test)]

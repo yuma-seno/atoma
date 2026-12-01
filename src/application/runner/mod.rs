@@ -362,7 +362,7 @@ async fn run_inner(
     // after it ran hookless -- the archive silently never happened, and the first
     // real compaction (atomaton #149's chain, run 40166780902) is what showed it.
     let mut compaction_hooks: Vec<String> = Vec::new();
-    let external_tools: Option<Box<dyn ToolPort + Send>> = if agent.mcp_servers.is_empty() {
+    let external_tools: Option<Box<dyn ToolPort>> = if agent.mcp_servers.is_empty() {
         None
     } else {
         let tools_path = tools_file
@@ -412,7 +412,7 @@ async fn run_inner(
         None => SkillCatalog::default(),
     };
     let skill_metadata = skill_catalog.metadata();
-    let mut runtime_tools: Box<dyn ToolPort + Send> =
+    let runtime_tools: Box<dyn ToolPort> =
         Box::new(RuntimeTools::new(skill_catalog, external_tools)?);
 
     let tool_definitions = runtime_tools.tool_definitions();
@@ -512,7 +512,7 @@ async fn run_inner(
         &mut session,
         tools.as_deref(),
         &agent.extra_body,
-        &mut runtime_tools,
+        runtime_tools.as_ref(),
         max_iterations,
         max_runtime,
         stop_file.as_deref(),

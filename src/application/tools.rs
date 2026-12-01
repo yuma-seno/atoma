@@ -42,11 +42,11 @@ const SKILL_TOOL_DESCRIPTION: &str = concat!(
 /// Combines Atoma's unconfigurable built-in tools with configured MCP tools.
 pub struct RuntimeTools {
     skills: SkillCatalog,
-    external: Option<Box<dyn ToolPort + Send>>,
+    external: Option<Box<dyn ToolPort>>,
 }
 
 impl RuntimeTools {
-    pub fn new(skills: SkillCatalog, external: Option<Box<dyn ToolPort + Send>>) -> Result<Self> {
+    pub fn new(skills: SkillCatalog, external: Option<Box<dyn ToolPort>>) -> Result<Self> {
         if let Some(ref tools) = external {
             for name in tools.tool_definitions().iter().filter_map(tool_name) {
                 // Two guards reading one list. The reserved namespace keeps an
@@ -213,7 +213,7 @@ impl ToolPort for RuntimeTools {
     }
 
     async fn call_tool(
-        &mut self,
+        &self,
         agent_name: &str,
         name: &str,
         arguments: &Value,
@@ -247,7 +247,7 @@ impl ToolPort for RuntimeTools {
         }
 
         self.external
-            .as_mut()
+            .as_ref()
             .context("Unknown tool and no external MCP servers are configured")?
             .call_tool(agent_name, name, arguments)
             .await
@@ -272,7 +272,7 @@ mod tests {
 
     #[tokio::test]
     async fn built_in_skill_tool_is_always_visible_and_loads_instructions() {
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let definitions = tools.tool_definitions();
         assert_eq!(tool_name(&definitions[0]), Some(LOAD_SKILL_TOOL));
         assert_eq!(
@@ -303,7 +303,7 @@ mod tests {
     #[tokio::test]
     async fn only_the_schemas_key_loads_a_skill() {
         for key in ["name", "skill", "skill_id", "unexpected"] {
-            let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+            let tools = RuntimeTools::new(catalog(), None).unwrap();
             let mut arguments = serde_json::Map::new();
             arguments.insert(
                 key.to_string(),
@@ -327,7 +327,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_schemas_key_loads_a_skill() {
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let result = tools
             .call_tool(
                 "engineer",
@@ -341,7 +341,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_skill_is_rejected() {
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let error = tools
             .call_tool(
                 "engineer",
@@ -368,7 +368,7 @@ mod tests {
     /// skill -- still gets the message that names the call which works.
     #[tokio::test]
     async fn a_skill_name_called_as_a_tool_is_told_which_tool_loads_it() {
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let error = tools
             .call_tool("engineer", "tdd", &serde_json::json!({}))
             .await
@@ -379,7 +379,7 @@ mod tests {
         assert!(error.contains("\"skill_name\": \"tdd\""), "{error}");
 
         // A name the catalog does not hold keeps the honest answer: the tool is unknown.
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let error = tools
             .call_tool("engineer", "github__create_issue", &serde_json::json!({}))
             .await
@@ -396,7 +396,7 @@ mod tests {
     /// already read past.
     #[tokio::test]
     async fn an_unreadable_argument_is_told_what_to_call_instead() {
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let error = tools
             .call_tool(
                 "engineer",
@@ -414,7 +414,7 @@ mod tests {
     /// With nothing to guess from, it says what the argument is and stops.
     #[tokio::test]
     async fn no_arguments_at_all_is_said_plainly() {
-        let mut tools = RuntimeTools::new(catalog(), None).unwrap();
+        let tools = RuntimeTools::new(catalog(), None).unwrap();
         let error = tools
             .call_tool("engineer", LOAD_SKILL_TOOL, &serde_json::json!({}))
             .await
@@ -475,7 +475,7 @@ mod tests {
         }
 
         async fn call_tool(
-            &mut self,
+            &self,
             _agent_name: &str,
             _name: &str,
             _arguments: &Value,

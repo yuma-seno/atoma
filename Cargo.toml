@@ -22,6 +22,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "0.8"
 
+# `join_all`, and nothing else: the tool calls of one turn are polled together, and
+# tokio has no combinator for a list of futures whose length is only known at run time.
+# `default-features = false` keeps the rest of the crate out of the build -- `join_all`
+# needs `alloc`, which `std` implies.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+
 # Linux only, and only for `prctl(PR_SET_DUMPABLE)` -- see
 # infra/process_protection.rs. Target-scoped so a macOS or Windows build does not
 # carry it; already in the tree transitively via tokio, so the dependency graph

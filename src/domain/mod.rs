@@ -8,3 +8,4 @@ pub mod tool;
 pub mod tool_health;
 pub mod tool_loop;
 pub mod tool_output;
+pub mod tool_ref;

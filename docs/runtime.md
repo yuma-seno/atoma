@@ -8,7 +8,8 @@ Per iteration, Atoma:
 
 1. sends current session messages to the selected provider
 2. reads the first choice
-3. if `tool_calls` are present, executes them sequentially
+3. if `tool_calls` are present, executes them together -- see
+   [A turn's calls run together](#a-turns-calls-run-together)
 4. appends assistant/tool messages to session
 5. repeats until a final completion condition is reached
 
@@ -109,6 +110,45 @@ In this path:
 - with `--output json`, the envelope is printed like any other ending, with `response`
   and `finish_reason` as `null` and `ended_because` as `completed` — this is how a run
   that finished by opening a pull request ends, and it is a success
+
+## Passing one tool result to the next (`$ref`)
+
+A call can be given an earlier call's result without the model writing that result out.
+Anywhere in a call's arguments, an object whose only key is `$ref` names the call:
+
+```json
+{"path": "summary.md", "content": {"$ref": "call_abc"}}
+```
+
+Before the request reaches the server, the runtime replaces that object with the text
+the session stores for `call_abc`. The model writes a reference instead of the payload,
+so the payload is never completion tokens and never comes back as prompt tokens on
+every later turn.
+
+- **Only a call from an earlier turn.** The calls of one turn are dispatched together
+  (see below), so a call cannot name one running beside it.
+- **An unresolvable reference is never sent.** An id this session holds no result for,
+  or a `$ref` that is not the shape above, stops the call there: no server is asked, and
+  the model receives an error naming the id as that call's result. A literal
+  `{"$ref": ...}` reaching a server would come back as a schema error nobody can act on.
+- **The capped text, not the original.** What a reference resolves to is the string in
+  the session, which is exactly what the output cap left of it (`max_output_chars`,
+  8,000 characters by default, head and tail with a marker saying what went). Nothing
+  reaches past the cap. A tool that has to hand over more than that writes it into the
+  workspace and passes the path.
+- **Text only.** Pictures a result carries are not put into an argument.
+
+## A turn's calls run together
+
+The calls one model turn asks for are dispatched before any of them is awaited, so calls
+to different servers overlap. Calls to the **same** server queue on that server's
+connection, which answers one request at a time — that is a property of the connection,
+not a policy.
+
+One consequence: the loop guard judges a turn's calls in order once their results are in,
+so a verdict on the third of four calls does not stop the fourth from running — it was
+dispatched at the same moment. The verdict still stops the run, or buys it its one
+recovery note, before the model is asked anything else.
 
 ## Session semantics
 
