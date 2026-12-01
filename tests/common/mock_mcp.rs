@@ -2,21 +2,16 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use atoma::domain::ports::{ToolCallResult, ToolPort};
 
 /// A mock MCP registry that returns predefined tool results.
-///
-/// It also records what each call was given, because the questions a test asks of a
-/// tool call are usually about the arguments rather than the answer: what a `$ref`
-/// resolved to, and whether a call a server must never see reached one at all.
 pub struct MockMcpRegistry {
     tools: Vec<Value>,
     responses: HashMap<String, String>,
     session_ends_tools: std::collections::HashSet<String>,
-    calls: Arc<Mutex<Vec<(String, Value)>>>,
     /// When set, a call waits here until this many calls are inside at the same time.
     ///
     /// The one way to tell concurrent dispatch from serial dispatch without measuring
@@ -31,7 +26,6 @@ impl MockMcpRegistry {
             tools: Vec::new(),
             responses: HashMap::new(),
             session_ends_tools: std::collections::HashSet::new(),
-            calls: Arc::new(Mutex::new(Vec::new())),
             barrier: None,
         }
     }
@@ -65,14 +59,6 @@ impl MockMcpRegistry {
         self.barrier = Some(Arc::new(tokio::sync::Barrier::new(parties)));
         self
     }
-
-    /// The calls this registry was given, in the order they arrived, as (tool, arguments).
-    ///
-    /// A handle rather than a read of the registry, because the registry itself is moved
-    /// into the factory a run builds its tools from.
-    pub fn calls(&self) -> Arc<Mutex<Vec<(String, Value)>>> {
-        self.calls.clone()
-    }
 }
 
 #[async_trait]
@@ -95,13 +81,8 @@ impl ToolPort for MockMcpRegistry {
         &self,
         _agent_name: &str,
         prefixed_name: &str,
-        arguments: &Value,
+        _arguments: &Value,
     ) -> Result<ToolCallResult> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((prefixed_name.to_string(), arguments.clone()));
-
         if let Some(barrier) = &self.barrier {
             // Long enough for a slow machine to get the other call in, short enough
             // that a serial implementation fails the test rather than hanging it.

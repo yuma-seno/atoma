@@ -225,22 +225,16 @@ async fn run_loop_guard(
     (outcome, saved)
 }
 
-/// The shape the reference and concurrency tests share: one scripted agent, one
-/// server, and both records of what happened -- the session the run saved, and the
-/// registry's own record of what each call was given.
-async fn run_with_a_recording_server(
+/// The shape the concurrency test shares with the rest: one scripted agent, one server,
+/// and the session the run saved.
+async fn run_and_save_session(
     llm: &MockLlmClient,
     registry: MockMcpRegistry,
     dir: &Path,
-) -> (
-    Result<RunOutcome>,
-    Option<Session>,
-    Arc<Mutex<Vec<(String, serde_json::Value)>>>,
-) {
-    let calls = registry.calls();
+) -> (Result<RunOutcome>, Option<Session>) {
     let (result, saved) = run_loop_guard(llm, registry, dir, false, &mut RunFacts::default()).await;
     let session = saved.lock().unwrap().clone();
-    (result, session, calls)
+    (result, session)
 }
 
 /// The answer a tool call was given, from the session.
@@ -252,19 +246,6 @@ fn tool_answer(session: &Session, call_id: &str) -> String {
         .and_then(|message| message.content.as_ref().and_then(|c| c.as_str()))
         .unwrap_or_else(|| panic!("no tool message answers {call_id}"))
         .to_string()
-}
-
-/// What a call reached a server with, or `None` if it never did.
-fn arguments_sent(
-    calls: &Arc<Mutex<Vec<(String, serde_json::Value)>>>,
-    tool: &str,
-) -> Option<serde_json::Value> {
-    calls
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(name, _)| name == tool)
-        .map(|(_, arguments)| arguments.clone())
 }
 
 // ── Integration tests ─────────────────────────────────────────────────────────
@@ -1213,121 +1194,6 @@ async fn test_a_batch_the_guard_stopped_is_still_answered_in_full() {
     );
 }
 
-/// The whole point of #1: a call receives an earlier call's result without the model
-/// writing that result out. What the server is given is the result itself, and the
-/// reference the model wrote never travels as an argument.
-#[tokio::test]
-async fn a_tool_result_can_be_passed_to_the_next_call_by_reference() {
-    use common::mock_llm::make_tool_call;
-
-    let llm = MockLlmClient::new()
-        .enqueue_tool_calls(vec![make_tool_call("c1", "read", r#"{"path":"notes.md"}"#)])
-        .enqueue_tool_calls(vec![make_tool_call(
-            "c2",
-            "write",
-            r#"{"path":"summary.md","content":{"$ref":"c1"}}"#,
-        )])
-        .enqueue_text("Wrote the summary.");
-    let registry = MockMcpRegistry::new()
-        .with_tool("read", "Read a file")
-        .with_tool("write", "Write a file")
-        .with_response("read", "the file's whole body")
-        .with_response("write", "written");
-    let dir = tempdir().unwrap();
-
-    let (result, session, calls) = run_with_a_recording_server(&llm, registry, dir.path()).await;
-    result.expect("the run finished");
-
-    assert_eq!(
-        arguments_sent(&calls, "write"),
-        Some(serde_json::json!({
-            "path": "summary.md",
-            "content": "the file's whole body",
-        })),
-        "the server must be given the result, not a reference to it"
-    );
-
-    // Nothing on the way back is a reference either: a tool message is a result, and
-    // the arguments the model wrote stay in its own turn.
-    let session = session.expect("a finished run saves its session");
-    for message in session.messages.iter().filter(|m| m.role == "tool") {
-        let text = message
-            .content
-            .as_ref()
-            .and_then(|c| c.as_str())
-            .unwrap_or_default();
-        assert!(!text.contains("$ref"), "a result carried one: {text}");
-    }
-}
-
-/// The failure #1 named: a reference that cannot be resolved must never reach a server
-/// as a literal `$ref`, and the model must be told what was wrong with it.
-#[tokio::test]
-async fn a_reference_no_result_answers_is_refused_and_never_sent() {
-    use common::mock_llm::make_tool_call;
-
-    let llm = MockLlmClient::new()
-        .enqueue_tool_calls(vec![make_tool_call(
-            "c1",
-            "write",
-            r#"{"content":{"$ref":"c9"}}"#,
-        )])
-        .enqueue_text("Could not write it.");
-    let registry = MockMcpRegistry::new()
-        .with_tool("write", "Write a file")
-        .with_response("write", "written");
-    let dir = tempdir().unwrap();
-
-    let (result, session, calls) = run_with_a_recording_server(&llm, registry, dir.path()).await;
-    result.expect("the run continued after the refusal");
-
-    assert_eq!(
-        arguments_sent(&calls, "write"),
-        None,
-        "a call holding an unresolvable reference must not be sent"
-    );
-    let answer = tool_answer(&session.expect("a finished run saves"), "c1");
-    assert!(answer.contains("c9"), "{answer}");
-    assert!(answer.contains("not executed"), "{answer}");
-}
-
-/// The rule the design states: a reference names an earlier turn's result, never one
-/// of the calls it is running beside -- those are in flight together, so their results
-/// do not exist yet when its arguments are resolved.
-#[tokio::test]
-async fn a_reference_cannot_name_a_call_running_beside_it() {
-    use common::mock_llm::make_tool_call;
-
-    let llm = MockLlmClient::new()
-        .enqueue_tool_calls(vec![
-            make_tool_call("c1", "read", r#"{"path":"notes.md"}"#),
-            make_tool_call("c2", "write", r#"{"content":{"$ref":"c1"}}"#),
-        ])
-        .enqueue_text("Done.");
-    let registry = MockMcpRegistry::new()
-        .with_tool("read", "Read a file")
-        .with_tool("write", "Write a file")
-        .with_response("read", "the file's body")
-        .with_response("write", "written");
-    let dir = tempdir().unwrap();
-
-    let (result, session, calls) = run_with_a_recording_server(&llm, registry, dir.path()).await;
-    result.expect("the run finished");
-
-    assert_eq!(
-        arguments_sent(&calls, "read"),
-        Some(serde_json::json!({"path": "notes.md"})),
-        "the call the reference named still ran"
-    );
-    assert_eq!(
-        arguments_sent(&calls, "write"),
-        None,
-        "a same-turn reference is not resolvable, so the call is not sent"
-    );
-    let answer = tool_answer(&session.expect("a finished run saves"), "c2");
-    assert!(answer.contains("same turn"), "{answer}");
-}
-
 /// A turn's independent calls are dispatched together. A serial implementation cannot
 /// pass this: the barrier needs both calls inside at the same time, and the call that
 /// waited alone gives up with an error the assertions below would see.
@@ -1347,7 +1213,7 @@ async fn independent_calls_in_one_turn_run_at_the_same_time() {
         .with_barrier(2);
     let dir = tempdir().unwrap();
 
-    let (result, session, _calls) = run_with_a_recording_server(&llm, registry, dir.path()).await;
+    let (result, session) = run_and_save_session(&llm, registry, dir.path()).await;
     result.expect("the run finished");
 
     let session = session.expect("a finished run saves its session");

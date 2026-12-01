@@ -12,7 +12,6 @@ use crate::domain::ports::{FinishReason, LlmPort, ToolCallResult, ToolPort};
 use crate::domain::repetition::{Repetition, RepetitionDetector};
 use crate::domain::session::{Message, Session, ToolCall};
 use crate::domain::tool_loop::{CallOutcome, LoopTracker, LoopVerdict};
-use crate::domain::tool_ref;
 use crate::infra::llm::shared::{StreamInterrupted, MAX_STREAM_RETRIES};
 
 use super::RunFacts;
@@ -255,19 +254,15 @@ pub enum InferenceResult {
 
 /// One call from a turn, with everything about it that a server is not needed for.
 ///
-/// Prepared before anything is sent, because two decisions belong to the turn rather
-/// than to the call: whether its `$ref`s resolve, and whether a server is asked at all.
-/// Both are settled against the session as it stands when the turn begins, which is
-/// what makes "an earlier turn, never this one" a property of the code rather than a
-/// promise to the model.
+/// Prepared before anything is sent, because refusing a call whose arguments are not
+/// JSON is the turn's decision rather than the call's: nothing reaches a server, and the
+/// model is told in the same place a tool failure arrives so it can write the call again.
 struct PreparedCall {
     id: String,
     name: String,
     /// What would be sent. Meaningless on the refusal path, where nothing is.
     arguments: Value,
-    /// What the loop guard sees. Taken from the RESOLVED arguments: two calls that
-    /// differ only in whether they wrote a result out or referenced it are the same
-    /// call, and a guard that treated them as different would miss the repeat.
+    /// What the loop guard sees: the tool and the arguments it was given.
     signature: String,
     /// The whole answer to give instead of calling a server, prefix included.
     refusal: Option<String>,
@@ -286,7 +281,7 @@ fn signature_of(name: &str, arguments: &Value, tool_call: &ToolCall) -> String {
 }
 
 /// Decide everything about a turn's calls that does not need a server.
-fn prepare_calls(tool_calls: &[ToolCall], session: &Session) -> Vec<PreparedCall> {
+fn prepare_calls(tool_calls: &[ToolCall]) -> Vec<PreparedCall> {
     tool_calls
         .iter()
         .map(|tool_call| {
@@ -303,13 +298,7 @@ fn prepare_calls(tool_calls: &[ToolCall], session: &Session) -> Vec<PreparedCall
                     ),
                     Ok(parsed) => {
                         let signature = signature_of(&name, &parsed, tool_call);
-                        match tool_ref::resolve(&parsed, |id| session.completed_tool_result(id)) {
-                            Ok(resolved) => {
-                                let signature = signature_of(&name, &resolved, tool_call);
-                                (resolved, signature, None)
-                            }
-                            Err(e) => (parsed, signature, Some(format!("Error: {}", e))),
-                        }
+                        (parsed, signature, None)
                     }
                 };
             PreparedCall {
@@ -335,10 +324,6 @@ fn prepare_calls(tool_calls: &[ToolCall], session: &Session) -> Vec<PreparedCall
 /// different servers overlap. Calls to ONE server still queue on that server's own
 /// connection, which answers one request at a time (`domain::ports::ToolPort`).
 ///
-/// This is also what fixes the meaning of a `$ref`: all of the turn's arguments are
-/// resolved against the session before the first of its results exists, so a call can
-/// name an earlier turn's result and never a call beside it (`domain::tool_ref`).
-///
 /// The consequence worth knowing: the loop guard (#35) judges a turn's calls in order
 /// once its results are in, so a verdict reached on the third of four calls no longer
 /// prevents the fourth from running -- it was dispatched at the same moment as the
@@ -354,7 +339,7 @@ async fn execute_tool_calls(
     loop_tracker: &mut LoopTracker,
     facts: &mut RunFacts,
 ) -> Result<bool> {
-    let prepared = prepare_calls(tool_calls, session);
+    let prepared = prepare_calls(tool_calls);
 
     let dispatched: Vec<&PreparedCall> = prepared
         .iter()
@@ -1328,71 +1313,11 @@ mod tests {
         }
     }
 
-    /// A session holding one finished call, which is what a `$ref` may name.
-    fn session_with_a_result(id: &str, text: &str) -> Session {
-        Session {
-            messages: vec![Message::tool(id, text)],
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn a_reference_becomes_the_result_before_the_call_is_dispatched() {
-        let session = session_with_a_result("c1", "the stored result");
-        let prepared = prepare_calls(
-            &[tool_call(
-                "c2",
-                "write",
-                r#"{"path":"a.md","content":{"$ref":"c1"}}"#,
-            )],
-            &session,
-        );
-
-        assert_eq!(
-            prepared[0].arguments,
-            serde_json::json!({"path": "a.md", "content": "the stored result"})
-        );
-        assert_eq!(prepared[0].refusal, None);
-    }
-
-    /// The verdict has to survive the model writing the payload out one turn and
-    /// referencing it the next: both are the same call, and a guard that saw two would
-    /// miss the repeat the feature is most likely to produce.
-    #[test]
-    fn a_call_by_reference_and_the_same_call_written_out_have_one_signature() {
-        let session = session_with_a_result("c1", "the stored result");
-        let prepared = prepare_calls(
-            &[
-                tool_call("c2", "write", r#"{"content":"the stored result"}"#),
-                tool_call("c3", "write", r#"{"content":{"$ref":"c1"}}"#),
-            ],
-            &session,
-        );
-
-        assert_eq!(prepared[0].signature, prepared[1].signature);
-    }
-
-    #[test]
-    fn a_reference_nothing_answers_refuses_the_call_with_the_id_in_it() {
-        let session = Session::default();
-        let prepared = prepare_calls(
-            &[tool_call("c2", "write", r#"{"content":{"$ref":"c1"}}"#)],
-            &session,
-        );
-
-        let refusal = prepared[0].refusal.as_deref().expect("refused");
-        assert!(refusal.contains("c1"), "{refusal}");
-        assert!(refusal.contains("not executed"), "{refusal}");
-    }
-
-    /// Unparseable arguments were refused before this feature and are refused the same
-    /// way: the message is the model's, and it must not change shape underneath it.
+    /// Unparseable arguments are refused without a server being asked: the message is
+    /// the model's, and it must not change shape underneath it.
     #[test]
     fn arguments_that_are_not_json_are_refused_as_before() {
-        let prepared = prepare_calls(
-            &[tool_call("c1", "write", "{not json")],
-            &Session::default(),
-        );
+        let prepared = prepare_calls(&[tool_call("c1", "write", "{not json")]);
 
         let refusal = prepared[0].refusal.as_deref().expect("refused");
         assert!(
