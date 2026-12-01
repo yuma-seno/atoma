@@ -291,44 +291,6 @@ pub struct Session {
     pub extra: std::collections::HashMap<String, Value>,
 }
 
-impl Session {
-    /// The stored text of a tool call's result, if this session holds one.
-    ///
-    /// What a `$ref` in a later call's arguments resolves to (`domain::tool_ref`).
-    /// The text rather than the message, because an argument is JSON and a result may
-    /// carry pictures beside its text with nowhere in an argument to put them.
-    ///
-    /// What comes back is what the session stores, which is the capped text: see
-    /// `domain::tool_output` for the cap and `domain::tool_ref` for why that is the
-    /// specification rather than an accident.
-    ///
-    /// The newest match wins. A tool call id is unique within a turn, and a session is
-    /// resumed by appending to it, so two results under one id are not something this
-    /// program writes -- and if one appears, the one the model read last is the one it
-    /// is naming.
-    pub fn completed_tool_result(&self, tool_call_id: &str) -> Option<String> {
-        self.messages
-            .iter()
-            .rev()
-            .find(|message| {
-                message.role == "tool" && message.tool_call_id.as_deref() == Some(tool_call_id)
-            })
-            .and_then(|message| message.content.as_ref())
-            .map(|content| match content {
-                Value::String(text) => text.clone(),
-                // MCP's block shape, which is how a result with pictures is stored.
-                // The text blocks are what the model reads as the answer.
-                Value::Array(blocks) => blocks
-                    .iter()
-                    .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-                    .filter_map(|block| block.get("text").and_then(Value::as_str))
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-                other => other.to_string(),
-            })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,64 +391,6 @@ mod tests {
         };
         assert_eq!(answer_unanswered_tool_calls(&mut session, "gone"), 0);
         assert_eq!(session.messages.len(), 2);
-    }
-
-    /// What a `$ref` resolves to: the text the session stores for that call.
-    #[test]
-    fn a_completed_result_is_found_by_the_id_it_answers() {
-        let session = Session {
-            messages: vec![
-                Message::assistant(None, Some(vec![call("a")])),
-                Message::tool("a", "the answer"),
-            ],
-            ..Default::default()
-        };
-        assert_eq!(
-            session.completed_tool_result("a").as_deref(),
-            Some("the answer")
-        );
-    }
-
-    /// An id this session holds nothing for is the case the model gets an error about,
-    /// so it has to be distinguishable from an empty result.
-    #[test]
-    fn an_unknown_id_has_no_result() {
-        let session = Session {
-            messages: vec![Message::tool("a", "")],
-            ..Default::default()
-        };
-        assert_eq!(session.completed_tool_result("a").as_deref(), Some(""));
-        assert_eq!(session.completed_tool_result("b"), None);
-    }
-
-    /// A result stored with pictures beside its text resolves to the text: an argument
-    /// has nowhere to put an image block.
-    #[test]
-    fn a_result_with_pictures_resolves_to_its_text() {
-        let session = Session {
-            messages: vec![Message::tool_blocks(
-                "a",
-                "the text",
-                &[serde_json::json!({"type": "image", "data": "AAAA", "mimeType": "image/png"})],
-            )],
-            ..Default::default()
-        };
-        assert_eq!(
-            session.completed_tool_result("a").as_deref(),
-            Some("the text")
-        );
-    }
-
-    /// A user message is not a result, even if something gave it an id.
-    #[test]
-    fn a_message_that_is_not_a_tool_result_is_not_one() {
-        let mut message = Message::user("not a result");
-        message.tool_call_id = Some("a".to_string());
-        let session = Session {
-            messages: vec![message],
-            ..Default::default()
-        };
-        assert_eq!(session.completed_tool_result("a"), None);
     }
 
     #[test]
