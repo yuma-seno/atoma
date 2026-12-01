@@ -48,10 +48,7 @@ jobs:
             echo "jobs=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if bun run "$PLANNER"; then
-            exit 0
-          fi
-          bun run "$PLANNER" --arm pull-request
+          bun run "$PLANNER"
       - name: Split the list by whether an entry names a secret
         id: split
         shell: bash

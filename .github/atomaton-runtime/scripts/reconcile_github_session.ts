@@ -59,9 +59,13 @@ ${body}${delimiter}
 }
 
 // src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/adapters/github/gh.ts
@@ -211,7 +215,7 @@ function buildOwnCommentIds(session, agentName) {
   return ownIds;
 }
 function extractResultCommentAgent(event) {
-  if (isHumanActor(event.author_type))
+  if (actorOfUserType(event.author_type) === "person")
     return;
   return event.agent;
 }
@@ -224,7 +228,7 @@ function isSelfEvent(event, agentName, ownCommentIds) {
 function filterEventsForAgent(events, agentName, ownCommentIds) {
   const filtered = [];
   for (const event of events) {
-    if (!isHumanActor(event.author_type) && event.llm_context === "exclude") {
+    if (actorOfUserType(event.author_type) === "machinery" && event.llm_context === "exclude") {
       console.error(`  Skipping operational notification from LLM context: id=${event.id}`);
       continue;
     }

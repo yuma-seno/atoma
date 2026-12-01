@@ -6600,2433 +6600,6 @@ var require_dist = __commonJS(function(exports, module) {
   exports.default = formatsPlugin;
 });
 
-// src/entrypoints/tools/mcp/github.ts
-import { readFileSync as readFileSync3 } from "fs";
-import { join as join2 } from "path";
-
-// src/adapters/github/gh.ts
-function run(cmd) {
-  const proc = Bun.spawnSync({
-    cmd,
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
-}
-function ghCommand() {
-  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
-}
-function gh(...args) {
-  return run([...ghCommand(), ...args]);
-}
-function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
-    if (result.code === 0 || !looksTransient(result))
-      return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
-    Bun.sleepSync(delay);
-    result = gh(...args);
-  }
-  return result;
-}
-function looksTransient(result) {
-  const text = `${result.stderr} ${result.stdout}`;
-  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
-    return true;
-  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
-}
-function graphqlArgs(query, variables) {
-  const args = ["api", "graphql", "-f", `query=${query}`];
-  for (const [key, value] of Object.entries(variables)) {
-    args.push("-F", `${key}=${value}`);
-  }
-  return args;
-}
-function graphqlResult({ code, stdout, stderr }) {
-  if (code !== 0) {
-    throw new Error(`GraphQL query failed: ${stderr || stdout.slice(0, 200)}`);
-  }
-  const result = JSON.parse(stdout);
-  if (result.errors) {
-    throw new Error(`GraphQL errors: ${JSON.stringify(result.errors)}`);
-  }
-  return result.data;
-}
-function ghGraphql(query, variables = {}) {
-  return graphqlResult(gh(...graphqlArgs(query, variables)));
-}
-function ghGraphqlRead(query, variables = {}) {
-  return graphqlResult(ghRead(...graphqlArgs(query, variables)));
-}
-function nothingToCommit(result) {
-  return /nothing to commit|no changes added to commit/i.test(`${result.stdout} ${result.stderr}`);
-}
-function gitRun(...args) {
-  return run(["git", ...args]);
-}
-function gitRunWith(options, ...args) {
-  const proc = Bun.spawnSync({
-    cmd: ["git", ...args],
-    stdout: "pipe",
-    stderr: "pipe",
-    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
-    env: { ...process.env, ...options.env }
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
-}
-function mustSucceed(result, what) {
-  if (result.code !== 0)
-    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
-}
-function splitConcatenatedJson(text) {
-  const results = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0;i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (escaped)
-        escaped = false;
-      else if (c === "\\")
-        escaped = true;
-      else if (c === '"')
-        inString = false;
-      continue;
-    }
-    if (c === '"') {
-      inString = true;
-      continue;
-    }
-    if (c === "{" || c === "[") {
-      if (depth === 0)
-        start = i;
-      depth++;
-    } else if (c === "}" || c === "]") {
-      depth--;
-      if (depth === 0 && start !== -1) {
-        results.push(JSON.parse(text.slice(start, i + 1)));
-        start = -1;
-      }
-    }
-  }
-  return results;
-}
-function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
-  const argv = ["workflow", "run", workflow, ...args];
-  const { code, stdout, stderr } = gh(...argv);
-  if (code) {
-    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
-    return false;
-  }
-  log(`${context}: dispatched ${workflow}`);
-  return true;
-}
-
-// src/adapters/github/repo-slug.ts
-var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
-function repoSlugFromRemoteUrl(url) {
-  const trimmed = url.trim();
-  const prefix = GITHUB_REMOTE_PREFIXES.find((candidate) => trimmed.startsWith(candidate));
-  if (prefix === undefined)
-    return;
-  const path = trimmed.slice(prefix.length);
-  const slug = path.endsWith(".git") ? path.slice(0, -4) : path;
-  return slug || undefined;
-}
-function resolveRepoSlug() {
-  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
-  if (fromEnv)
-    return fromEnv;
-  try {
-    const { code, stdout } = gitRun("remote", "get-url", "origin");
-    if (code === 0 && stdout)
-      return repoSlugFromRemoteUrl(stdout);
-  } catch {}
-  return;
-}
-
-// src/adapters/runner/config.ts
-import { readFileSync } from "fs";
-
-// src/domain/delivery/path-patterns.ts
-function pathMatches(file, pattern) {
-  return pattern.endsWith("/**") ? file.startsWith(pattern.slice(0, -2)) : file === pattern;
-}
-var NEGATION = "!";
-function pathPatternNegates(pattern) {
-  return pattern.startsWith(NEGATION);
-}
-function pathPatternTarget(pattern) {
-  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
-}
-function pathClaimedBy(file, patterns) {
-  let claimed = false;
-  for (const pattern of patterns) {
-    if (pathMatches(file, pathPatternTarget(pattern)))
-      claimed = !pathPatternNegates(pattern);
-  }
-  return claimed;
-}
-function pathPatternListProblem(patterns) {
-  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
-    return "";
-  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
-}
-var GLOB_CHARACTERS = /[*?[\]{}]/;
-function pathPatternProblem(pattern) {
-  if (typeof pattern !== "string" || pattern.trim() === "") {
-    return "a path pattern must be a non-empty string";
-  }
-  if (pattern !== pattern.trim()) {
-    return `"${pattern}" has surrounding whitespace`;
-  }
-  if (pattern === NEGATION) {
-    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
-  }
-  if (pattern.startsWith(NEGATION + NEGATION)) {
-    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
-  }
-  const target = pathPatternTarget(pattern);
-  if (target !== target.trim()) {
-    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
-  }
-  if (target.endsWith("/")) {
-    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
-  }
-  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
-  if (body === "") {
-    return `"${pattern}" names no directory. Write the directory before the "/**".`;
-  }
-  const glob = GLOB_CHARACTERS.exec(body);
-  if (glob) {
-    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
-  }
-  return "";
-}
-
-// src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown",
-  "checks-pending",
-  "checks-failing"
-]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
-var DEFAULT_GOVERNED_PATHS = [".github/**"];
-function isGeneratedWorkflow(path) {
-  return path.startsWith(".github/workflows/");
-}
-function governedPathsIn(files, patterns) {
-  return files.filter((file) => pathClaimedBy(file, patterns));
-}
-var RUNS_NAMED = 2;
-function describeActiveRuns(activeRuns) {
-  const named = activeRuns.slice(0, RUNS_NAMED).map((run) => `"${run.name}" (${run.status})`);
-  const rest = activeRuns.length - named.length;
-  const more = rest > 0 ? `, +${rest} more` : "";
-  return `${named.length === 1 ? "workflow run" : "workflow runs"} ${named.join(", ")}${more}`;
-}
-function explainRequiredChecks(signals) {
-  const blockers = [];
-  const byName = new Map(signals.checks.map((c) => [c.name, c]));
-  for (const context of signals.requiredChecks) {
-    const run = byName.get(context);
-    if (!run) {
-      if (signals.activeRuns.length > 0) {
-        blockers.push({
-          kind: "checks-pending",
-          detail: `required check "${context}" has not registered yet; ${describeActiveRuns(signals.activeRuns)} ` + "unfinished on this commit, and dispatching CI would duplicate it"
-        });
-      } else {
-        blockers.push({
-          kind: "checks-missing",
-          detail: `required check "${context}" has not run on the head commit`
-        });
-      }
-    } else if (run.status !== "completed") {
-      blockers.push({
-        kind: "checks-pending",
-        detail: `required check "${context}" is ${run.status}`
-      });
-    } else if (!PASSING.has((run.conclusion ?? "").toLowerCase())) {
-      const where = run.detailsUrl ? ` (${run.detailsUrl})` : "";
-      blockers.push({
-        kind: "checks-failing",
-        detail: `required check "${context}" concluded ${run.conclusion}${where}`
-      });
-    }
-  }
-  return blockers;
-}
-function decideMergeReadiness(signals) {
-  const blockers = [];
-  if (signals.state?.toUpperCase() !== "OPEN") {
-    blockers.push({ kind: "not-open", detail: `pull request state is ${signals.state}, not OPEN` });
-  }
-  if (signals.isDraft) {
-    blockers.push({ kind: "draft", detail: "pull request is a draft; mark it ready for review first" });
-  }
-  switch (signals.mergeStateStatus?.toUpperCase()) {
-    case "CLEAN":
-      break;
-    case "UNSTABLE":
-      if (!signals.requiredChecksEnforceable) {
-        for (const run of signals.checks) {
-          if (run.status !== "completed")
-            continue;
-          if (PASSING.has((run.conclusion ?? "").toLowerCase()))
-            continue;
-          const where = run.detailsUrl ? ` (${run.detailsUrl})` : "";
-          blockers.push({
-            kind: "checks-failing",
-            detail: `check "${run.name}" concluded ${run.conclusion}${where}. ` + "Branch rules are unavailable on this repository, so GitHub does not " + "block this merge and Atomaton does."
-          });
-        }
-      }
-      break;
-    case "DRAFT":
-      if (!signals.isDraft) {
-        blockers.push({ kind: "draft", detail: "pull request is a draft; mark it ready for review first" });
-      }
-      break;
-    case "DIRTY":
-      blockers.push({
-        kind: "conflicting",
-        detail: "branch conflicts with the base; call merge_base_into_branch, resolve the conflicts it leaves, " + "then commit_and_push before merging"
-      });
-      break;
-    case "BEHIND":
-      blockers.push({
-        kind: "behind",
-        detail: "branch is behind the base and the ruleset requires it current; call merge_base_into_branch " + "(sync_branch only fast-forwards this branch from its own remote branch)"
-      });
-      break;
-    case "BLOCKED": {
-      const explained = explainRequiredChecks(signals);
-      if (explained.length > 0)
-        blockers.push(...explained);
-      else
-        blockers.push({
-          kind: "blocked",
-          detail: "branch protection blocks this merge for a reason outside the required checks " + "(for example a required review or an unresolved conversation); inspect the pull request"
-        });
-      break;
-    }
-    default:
-      blockers.push({
-        kind: "mergeability-unknown",
-        detail: `GitHub reports mergeStateStatus=${signals.mergeStateStatus ?? "null"}; retry shortly`
-      });
-  }
-  if (!signals.authoredByAgent) {
-    blockers.push({
-      kind: "human-authored",
-      detail: "a person opened this pull request; review it and report, but leave the merge to them"
-    });
-  }
-  if (!signals.stackedMerge) {
-    if (signals.mergePolicy !== "auto") {
-      blockers.push({
-        kind: "merge-policy",
-        detail: `merge.policy is '${signals.mergePolicy}', not 'auto'; a human performs the merge`
-      });
-    }
-    if (signals.governanceUnknown) {
-      blockers.push({
-        kind: "governance-unknown",
-        detail: "whether this pull request changes how agents themselves run could not be determined " + `(${signals.governanceUnknown}), so the merge falls to a person`
-      });
-    }
-    if (signals.governancePaths.length > 0) {
-      const shown = signals.governancePaths.slice(0, 5).join(", ");
-      const rest = signals.governancePaths.length - 5;
-      blockers.push({
-        kind: "governance-change",
-        detail: `this pull request changes how agents themselves run (${shown}${rest > 0 ? `, +${rest} more` : ""}); ` + "review it and report, but leave the merge to a person" + (signals.governancePaths.some(isGeneratedWorkflow) ? ". If the intent was to change what CI or deployment does, that belongs in " + "`.github/atomaton/config.yaml` (`checks.jobs`, `deploy.on_merge`) rather than in a " + "workflow file \u2014 an agent can write config and cannot write a workflow. If this is an " + "upgrade of the generated deliverable, it is exactly what a person should be merging" : "")
-      });
-    }
-    for (const match of signals.gateMatches) {
-      const shown = match.evidence.slice(0, 5).join(", ");
-      const rest = match.evidence.length - 5;
-      const because = shown ? ` (matched ${shown}${rest > 0 ? `, +${rest} more` : ""})` : "";
-      blockers.push({
-        kind: "merge-gate",
-        detail: `a merge gate declared by this project applies${because}: ${match.reason}` + " \u2014 review it and report, but leave the merge to a person"
-      });
-    }
-    for (const problem of signals.gateProblems) {
-      blockers.push({
-        kind: "gate-config-invalid",
-        detail: `a declared merge gate could not be evaluated, so this merge falls to a person: ${problem}`
-      });
-    }
-  }
-  const needsCiDispatch = blockers.some((b) => b.kind === "checks-missing") && !blockers.some((b) => CI_WOULD_BE_WASTED.has(b.kind));
-  return { ready: blockers.length === 0, blockers, needsCiDispatch };
-}
-function formatBlockers(blockers) {
-  return blockers.map((b, i) => `${i + 1}. [${b.kind}] ${b.detail}`).join(`
-`);
-}
-
-// src/domain/machinery/machinery-layout.ts
-var USER_ROOT = ".github/atomaton";
-var RUNTIME_ROOT = ".github/atomaton-runtime";
-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
-var SKILLS_DIR = `${USER_ROOT}/skills`;
-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
-var TOOL_DEFAULTS_FILE = `${TOOLS_DIR}/defaults.yaml`;
-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
-var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
-
-// src/domain/delivery/declared-secrets.ts
-var SECRET_SLOTS = 10;
-var SECRET_SLOT_PREFIX = "ATOMATON_SECRET_";
-var NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
-var RUN_CREDENTIALS = [
-  "OPENAI_API_KEY",
-  "OPENROUTER_API_KEY",
-  "ORCAROUTER_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "ATOMA_COPILOT_TOKEN",
-  "GH_TOKEN"
-];
-var AGENT_ENV_NAMES = [
-  "HOME",
-  "PATH",
-  "AGENT",
-  "ATOMATON_UNTRUSTED_USER",
-  MACHINERY_ROOT_VAR,
-  "GITHUB_REPOSITORY",
-  "BRANCH",
-  "NUMBER",
-  "NOTIFY",
-  "TYPE",
-  "ATOMATON_RELOAD_COUNT",
-  "ATOMATON_OPS_LOG",
-  "ATOMATON_RUN_DIR",
-  "ATOMATON_RUN_URL",
-  "ATOMATON_DISPATCHED_BY",
-  "ATOMATON_ASK_ID",
-  "GITHUB_RUN_ID",
-  "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "BUN_INSTALL_CACHE_DIR",
-  "npm_config_cache",
-  "PIP_CACHE_DIR",
-  "CARGO_HOME",
-  "OPENAI_BASE_URL",
-  "ATOMA_PROVIDER"
-];
-var RUN_STEP_NAMES = [
-  "OPENROUTER_BASE_URL",
-  "ORCAROUTER_BASE_URL",
-  "ANTHROPIC_BASE_URL",
-  "COPILOT_BASE_URL",
-  "ATOMA_PROVIDER_IN",
-  "OPENAI_BASE_URL_IN"
-];
-var TOOL_SECRETS = {
-  field: "tools.secrets",
-  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
-};
-var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
-var PR_TREE_VAR = "ATOMATON_PR_TREE";
-var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
-var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
-function resolveDeclaredSecrets(raw, destination) {
-  const { field, reserved } = destination;
-  if (raw === undefined || raw === null)
-    return { names: [], problems: [] };
-  if (!Array.isArray(raw)) {
-    return { names: [], problems: [`\`${field}\` must be an array of secret names.`] };
-  }
-  const problems = [];
-  const names = [];
-  const seen = new Set;
-  for (const entry of raw) {
-    if (typeof entry !== "string") {
-      problems.push(`\`${field}\` entries must be strings; found ${JSON.stringify(entry)}.`);
-      continue;
-    }
-    const name = entry.trim();
-    if (!NAME_PATTERN.test(name)) {
-      problems.push(`\`${field}\`: '${name}' is not a usable secret name. Expected uppercase letters, digits and underscores, starting with a letter \u2014 e.g. 'SLACK_TOKEN'.`);
-      continue;
-    }
-    if (reserved.has(name)) {
-      problems.push(`\`${field}\`: '${name}' is already part of the environment this workflow provides, so declaring it would replace that value rather than add a credential. Give the secret another name.`);
-      continue;
-    }
-    if (name.startsWith(SECRET_SLOT_PREFIX)) {
-      problems.push(`\`${field}\`: '${name}' collides with the slots this mechanism uses internally. Give the secret another name.`);
-      continue;
-    }
-    if (seen.has(name)) {
-      problems.push(`\`${field}\`: '${name}' is declared more than once.`);
-      continue;
-    }
-    seen.add(name);
-    names.push(name);
-  }
-  if (names.length > SECRET_SLOTS) {
-    problems.push(`\`${field}\` declares ${names.length} secrets but a run carries at most ${SECRET_SLOTS}. Raising the cap needs a new release, since each slot is a line of generated workflow YAML.`);
-  }
-  return problems.length > 0 ? { names: [], problems } : { names, problems };
-}
-
-// src/domain/delivery/runner-label.ts
-var DEFAULT_RUNNER = "ubuntu-latest";
-function resolveRunsOn(configured) {
-  if (configured === undefined || configured === null)
-    return { labels: [DEFAULT_RUNNER], problems: [] };
-  if (typeof configured === "string") {
-    const label = configured.trim();
-    if (!label)
-      return { labels: [DEFAULT_RUNNER], problems: ["runs_on is empty; using " + DEFAULT_RUNNER] };
-    return { labels: [label], problems: [] };
-  }
-  if (Array.isArray(configured)) {
-    const labels = configured.filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean);
-    const problems = [];
-    if (labels.length !== configured.length) {
-      problems.push("runs_on has entries that are not non-empty strings; those are ignored");
-    }
-    if (labels.length === 0) {
-      return { labels: [DEFAULT_RUNNER], problems: [...problems, `runs_on names no usable label; using ${DEFAULT_RUNNER}`] };
-    }
-    return { labels, problems };
-  }
-  return { labels: [DEFAULT_RUNNER], problems: [`runs_on must be a string or a list of strings; using ${DEFAULT_RUNNER}`] };
-}
-
-// src/domain/delivery/declared-jobs.ts
-var NAME_PATTERN2 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-var SHARED_KEYS = ["name", "runs_on", "commands", "secrets"];
-function isRecord(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function resolveDeclaredJobs(raw, rules) {
-  if (raw === undefined || raw === null)
-    return { jobs: [], problems: [] };
-  if (!Array.isArray(raw))
-    return { jobs: [], problems: [`\`${rules.where}\` must be an array.`] };
-  const problems = [];
-  const jobs = [];
-  const seen = new Set;
-  const allowed = new Set([...SHARED_KEYS, ...rules.extra?.keys ?? []]);
-  raw.forEach((entry, index) => {
-    const where = `\`${rules.where}[${index}]\``;
-    if (!isRecord(entry)) {
-      problems.push(`${where} must be an object.`);
-      return;
-    }
-    const unknown = Object.keys(entry).filter((key) => !allowed.has(key));
-    if (unknown.length > 0) {
-      problems.push(`${where}: unknown key(s) ${unknown.map((k) => `\`${k}\``).join(", ")}.`);
-      return;
-    }
-    const name = typeof entry.name === "string" ? entry.name.trim() : "";
-    if (!NAME_PATTERN2.test(name)) {
-      problems.push(`${where}: \`name\` must be lowercase letters, digits and hyphens \u2014 e.g. 'cloud-names'.`);
-      return;
-    }
-    if (seen.has(name)) {
-      problems.push(`${where}: '${name}' is declared more than once.`);
-      return;
-    }
-    const commandsRaw = entry.commands ?? [];
-    if (!Array.isArray(commandsRaw) || commandsRaw.some((c) => typeof c !== "string" || c.trim() === "")) {
-      problems.push(`${where}: \`commands\` must be an array of non-empty shell commands.`);
-      return;
-    }
-    const commands = commandsRaw.map((c) => c.trim());
-    if (commands.length === 0) {
-      problems.push(`${where}: \`commands\` is empty, so this job would do nothing and report success.`);
-      return;
-    }
-    const secrets = readSecrets(entry.secrets, rules.secrets, `${rules.where}[${index}]`, where, problems);
-    if (secrets === null)
-      return;
-    const extra = rules.extra ? rules.extra.read(entry, where, problems) : {};
-    if (extra === null)
-      return;
-    const runner = resolveRunsOn(entry.runs_on);
-    for (const problem of runner.problems)
-      problems.push(`${where}: ${problem}`);
-    seen.add(name);
-    jobs.push({ name, runsOn: runner.labels, commands, secrets, ...extra });
-  });
-  return { jobs, problems };
-}
-function readSecrets(raw, reserved, path, where, problems) {
-  if (raw === undefined || raw === null)
-    return [];
-  const { names, problems: found } = resolveDeclaredSecrets(raw, {
-    field: `${path}.secrets`,
-    reserved
-  });
-  problems.push(...found);
-  return found.length > 0 ? null : names;
-}
-
-// src/domain/delivery/check-jobs.ts
-var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
-
-// src/domain/delivery/merge-gates.ts
-var CONDITION_KEYS = [
-  "files_added",
-  "files_removed",
-  "files_modified",
-  "files_changed",
-  "labels",
-  "title_matches"
-];
-var GATE_KEYS = ["reason", "when"];
-function isRecord2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function readPatterns(raw, where, problems) {
-  if (raw === undefined)
-    return [];
-  if (!Array.isArray(raw)) {
-    problems.push(`${where} must be an array of path patterns.`);
-    return [];
-  }
-  if (raw.length === 0) {
-    problems.push(`${where} is empty, so it constrains nothing; remove the key instead.`);
-    return [];
-  }
-  const patterns = [];
-  for (const entry of raw) {
-    if (typeof entry !== "string") {
-      problems.push(`${where}: every pattern must be a string; found ${JSON.stringify(entry)}.`);
-      continue;
-    }
-    const problem = pathPatternProblem(entry);
-    if (problem) {
-      problems.push(`${where}: ${problem}`);
-      continue;
-    }
-    patterns.push(entry.trim());
-  }
-  const listProblem = pathPatternListProblem(patterns);
-  if (listProblem) {
-    problems.push(`${where}: ${listProblem}`);
-    return [];
-  }
-  return patterns;
-}
-function readLabels(raw, where, problems) {
-  if (raw === undefined)
-    return [];
-  if (!Array.isArray(raw) || raw.some((label) => typeof label !== "string" || label.trim() === "")) {
-    problems.push(`${where} must be an array of non-empty label names.`);
-    return [];
-  }
-  if (raw.length === 0) {
-    problems.push(`${where} is empty, so it constrains nothing; remove the key instead.`);
-    return [];
-  }
-  return raw.map((label) => label.trim());
-}
-function readTitleMatches(raw, where, problems) {
-  if (raw === undefined)
-    return "";
-  if (typeof raw !== "string" || raw.trim() === "") {
-    problems.push(`${where} must be a non-empty regular expression.`);
-    return "";
-  }
-  try {
-    new RegExp(raw, "i");
-  } catch (error) {
-    problems.push(`${where} is not a valid regular expression: ${error.message}`);
-    return "";
-  }
-  return raw;
-}
-function constrainsAnything(when) {
-  return when.filesAdded.length > 0 || when.filesRemoved.length > 0 || when.filesModified.length > 0 || when.filesChanged.length > 0 || when.labels.length > 0 || when.titleMatches !== "";
-}
-function resolveMergeGates(raw) {
-  if (raw === undefined || raw === null)
-    return { gates: [], problems: [] };
-  if (!Array.isArray(raw)) {
-    return { gates: [], problems: ["`merge.gates` must be an array of gate objects."] };
-  }
-  const problems = [];
-  const gates = [];
-  raw.forEach((entry, index) => {
-    const where = `\`merge.gates[${index}]\``;
-    if (!isRecord2(entry)) {
-      problems.push(`${where} must be an object with \`reason\` and \`when\`.`);
-      return;
-    }
-    for (const key of Object.keys(entry)) {
-      if (!GATE_KEYS.includes(key)) {
-        problems.push(`${where}: unknown key \`${key}\`; a gate has \`reason\` and \`when\`.`);
-      }
-    }
-    const reason = typeof entry.reason === "string" ? entry.reason.trim() : "";
-    if (reason === "") {
-      problems.push(`${where}: \`reason\` must say why a person should merge this, in their words.`);
-    }
-    if (!isRecord2(entry.when)) {
-      problems.push(`${where}: \`when\` must be an object naming at least one condition ` + `(${CONDITION_KEYS.join(", ")}).`);
-      return;
-    }
-    const declared = entry.when;
-    for (const key of Object.keys(declared)) {
-      if (!CONDITION_KEYS.includes(key)) {
-        problems.push(`${where}: unknown condition \`${key}\`. A misspelled condition matches nothing, which ` + `looks exactly like a gate nobody needed -- so it is an error rather than a no-op. ` + `Known conditions: ${CONDITION_KEYS.join(", ")}.`);
-      }
-    }
-    const when = {
-      filesAdded: readPatterns(declared.files_added, `${where}.when.files_added`, problems),
-      filesRemoved: readPatterns(declared.files_removed, `${where}.when.files_removed`, problems),
-      filesModified: readPatterns(declared.files_modified, `${where}.when.files_modified`, problems),
-      filesChanged: readPatterns(declared.files_changed, `${where}.when.files_changed`, problems),
-      labels: readLabels(declared.labels, `${where}.when.labels`, problems),
-      titleMatches: readTitleMatches(declared.title_matches, `${where}.when.title_matches`, problems)
-    };
-    if (!constrainsAnything(when)) {
-      problems.push(`${where}: \`when\` names no usable condition, so this gate would stop every merge. ` + `Set \`merge.policy\` to "manual" if that is the intent.`);
-      return;
-    }
-    gates.push({ reason, when });
-  });
-  return problems.length > 0 ? { gates: [], problems } : { gates, problems };
-}
-var ALL_STATUSES = ["added", "removed", "modified"];
-function filesMatching(files, statuses, patterns) {
-  if (patterns.length === 0)
-    return [];
-  return files.filter((file) => statuses.includes(file.status)).filter((file) => pathClaimedBy(file.path, patterns)).map((file) => file.path);
-}
-function matchMergeGates(gates, facts) {
-  const matches = [];
-  for (const gate of gates) {
-    const { when } = gate;
-    const evidence = [];
-    const fileConditions = [
-      { patterns: when.filesAdded, statuses: ["added"] },
-      { patterns: when.filesRemoved, statuses: ["removed"] },
-      { patterns: when.filesModified, statuses: ["modified"] },
-      { patterns: when.filesChanged, statuses: ALL_STATUSES }
-    ];
-    let applies = true;
-    for (const condition of fileConditions) {
-      if (condition.patterns.length === 0)
-        continue;
-      const hits = filesMatching(facts.changedFiles, condition.statuses, condition.patterns);
-      if (hits.length === 0) {
-        applies = false;
-        break;
-      }
-      evidence.push(...hits);
-    }
-    if (!applies)
-      continue;
-    if (when.labels.length > 0) {
-      const hits = facts.labels.filter((label) => when.labels.includes(label));
-      if (hits.length === 0)
-        continue;
-      evidence.push(...hits.map((label) => `label:${label}`));
-    }
-    if (when.titleMatches !== "") {
-      if (!new RegExp(when.titleMatches, "i").test(facts.title))
-        continue;
-      evidence.push(`title:${facts.title}`);
-    }
-    matches.push({ reason: gate.reason, evidence });
-  }
-  return matches;
-}
-
-// src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
-function isAgentName(value) {
-  return AGENT_NAME_RE.test(value);
-}
-
-// src/domain/work/filed-issue.ts
-var AGENT_ISSUE_OFF = "off";
-function resolveAgentIssueLauncher(value) {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (raw === "" || raw === AGENT_ISSUE_OFF)
-    return { agent: "" };
-  if (isAgentName(raw))
-    return { agent: raw };
-  return {
-    agent: "",
-    problem: `\`agents.on_agent_issue\` is '${raw}', which is neither an agent name nor \`${AGENT_ISSUE_OFF}\``
-  };
-}
-function normaliseIssueTitle(title) {
-  return title.trim().replace(/\s+/g, " ").toLowerCase();
-}
-function duplicateIssueOf(title, open) {
-  const wanted = normaliseIssueTitle(title);
-  if (wanted === "")
-    return 0;
-  return open.find((issue) => normaliseIssueTitle(issue.title) === wanted)?.number ?? 0;
-}
-function reportedFromLine(report) {
-  const where = report.node === undefined ? "" : `#${report.node}`;
-  const by = (report.agent ?? "").trim();
-  const url = (report.runUrl ?? "").trim();
-  const origin = [where, by === "" ? "" : `by \`${by}\``].filter((part) => part !== "").join(" ");
-  if (origin === "" && url === "")
-    return "";
-  const link = url === "" ? "" : ` (${url})`;
-  return `Reported from ${origin === "" ? "a run" : origin}${link}.`;
-}
-
-// src/adapters/runner/machinery.ts
-function machineryRoot() {
-  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
-}
-function machineryPath(relative) {
-  const root = machineryRoot();
-  return root ? `${root}/${relative}` : relative;
-}
-
-// src/adapters/runner/config.ts
-function configPath() {
-  return machineryPath(CONFIG_FILE);
-}
-var cached;
-function loadConfig() {
-  if (!cached) {
-    cached = Bun.YAML.parse(readFileSync(configPath(), "utf8"));
-  }
-  return cached;
-}
-var DEFAULT_LABELS = {
-  sub_issue: "atomaton/sub-issue",
-  launched: "atomaton/launched",
-  in_progress: "atomaton/in-progress",
-  waiting_for_person: "atomaton/waiting-for-person"
-};
-function getLabel(key) {
-  return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
-}
-function getMergePolicy(fallback = "auto") {
-  return loadConfig().merge?.policy ?? fallback;
-}
-function getAgentIssueLauncher() {
-  return resolveAgentIssueLauncher(loadConfig().agents?.on_agent_issue);
-}
-function getBaseBranch(fallback = "") {
-  try {
-    return loadConfig().base_branch?.trim() || fallback;
-  } catch (error) {
-    if (error.code === "ENOENT")
-      return fallback;
-    throw error;
-  }
-}
-function getGovernedPaths() {
-  return loadConfig().merge?.governed_paths ?? DEFAULT_GOVERNED_PATHS;
-}
-function getMergeGates() {
-  return resolveMergeGates(loadConfig().merge?.gates);
-}
-function getDeploySection() {
-  return loadConfig().deploy;
-}
-function getWorkflowName(kind, fallback = "") {
-  const section = kind === "ci" ? loadConfig().checks : loadConfig().deploy;
-  return (section?.your_workflow ?? "").trim() || fallback;
-}
-
-// src/shared/fence.ts
-function fenceSegments(text) {
-  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const segments = [];
-  let open = null;
-  let current = { text: "", code: false };
-  let startsBlock = true;
-  let previousDepth = 0;
-  const flush = () => {
-    if (current.text)
-      segments.push(current);
-    current = { text: "", code: false };
-  };
-  for (let index = 0;index < lines.length; index += 1) {
-    const line = lines[index];
-    const bare = line.replace(/\r?\n$/, "");
-    const { depth, rest } = stripQuotes(bare, Number.POSITIVE_INFINITY);
-    if (depth > previousDepth)
-      startsBlock = true;
-    previousDepth = depth;
-    if (open !== null && depth < open.depth) {
-      flush();
-      open = null;
-      startsBlock = true;
-    }
-    if (open === null) {
-      const fence = FENCE.exec(rest);
-      if (fence !== null && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
-        flush();
-        open = { char: fence[1][0], length: fence[1].length, depth, indent: null };
-        current = { text: line, code: true };
-        startsBlock = false;
-        continue;
-      }
-      const indented = INDENTED_FENCE.exec(rest);
-      const opensIndented = indented !== null && startsBlock && (indented[2][0] !== "`" || !indented[3].includes("`")) && hasIndentedCloser(lines, index, depth, indented[1].length, indented[2]);
-      if (opensIndented) {
-        flush();
-        open = {
-          char: indented[2][0],
-          length: indented[2].length,
-          depth,
-          indent: indented[1].length
-        };
-        current = { text: line, code: true };
-        startsBlock = false;
-        continue;
-      }
-      current.text += line;
-      startsBlock = indented !== null && !startsBlock ? false : endsBlock(rest);
-      continue;
-    }
-    current.text += line;
-    if (closesFence(stripQuotes(bare, open.depth).rest, open)) {
-      flush();
-      open = null;
-      startsBlock = true;
-    }
-  }
-  flush();
-  return segments;
-}
-var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
-var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
-function endsBlock(rest) {
-  if (rest.trim() === "")
-    return true;
-  return ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || LIST_ITEM.test(rest) || FENCE.test(rest) || INDENTED_FENCE.test(rest);
-}
-function closesFence(rest, open) {
-  if (open.indent === null) {
-    const normal = FENCE.exec(rest);
-    return normal !== null && normal[1][0] === open.char && normal[1].length >= open.length && normal[2].trim() === "";
-  }
-  const indented = INDENTED_FENCE.exec(rest);
-  if (indented === null)
-    return false;
-  const indent = indented[1].length;
-  return indent >= 4 && indent <= open.indent + 3 && indented[2][0] === open.char && indented[2].length >= open.length && indented[3].trim() === "";
-}
-function hasIndentedCloser(lines, opener, depth, indent, marker) {
-  for (let index = opener + 1;index < lines.length; index += 1) {
-    const bare = lines[index].replace(/\r?\n$/, "");
-    const { depth: lineDepth, rest } = stripQuotes(bare, depth);
-    if (lineDepth < depth)
-      return false;
-    if (rest.trim() !== "" && rest.length - rest.trimStart().length < indent)
-      return false;
-    if (closesFence(rest, { char: marker[0], length: marker.length, depth, indent }))
-      return true;
-  }
-  return false;
-}
-function stripQuotes(line, limit) {
-  let rest = line;
-  let depth = 0;
-  while (depth < limit) {
-    const marker = /^ {0,3}> ?/.exec(rest);
-    if (marker === null)
-      break;
-    rest = rest.slice(marker[0].length);
-    depth += 1;
-  }
-  return { depth, rest };
-}
-function codeSegments(text) {
-  return fenceSegments(text).flatMap((segment) => segment.code ? [segment] : spans(segment.text));
-}
-function spans(text) {
-  const segments = [];
-  let prose = "";
-  let at = 0;
-  while (at < text.length) {
-    if (text[at] !== "`") {
-      prose += text[at];
-      at += 1;
-      continue;
-    }
-    const opening = runLength(text, at);
-    const lineEnd = text.indexOf(`
-`, at);
-    const closing = closingRun(text, at + opening, opening, lineEnd === -1 ? text.length : lineEnd);
-    if (closing === -1) {
-      prose += text.slice(at, at + opening);
-      at += opening;
-      continue;
-    }
-    if (prose)
-      segments.push({ text: prose, code: false });
-    prose = "";
-    segments.push({ text: text.slice(at, closing + opening), code: true });
-    at = closing + opening;
-  }
-  if (prose)
-    segments.push({ text: prose, code: false });
-  return segments;
-}
-function runLength(text, at) {
-  let length = 0;
-  while (text[at + length] === "`")
-    length += 1;
-  return length;
-}
-function closingRun(text, from, length, end) {
-  let at = from;
-  for (;; ) {
-    const found = text.indexOf("`", at);
-    if (found === -1 || found + length > end)
-      return -1;
-    const run = runLength(text, found);
-    if (run === length)
-      return found;
-    at = found + run;
-  }
-}
-
-// src/domain/work/mention.ts
-var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
-var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
-function mentionsSomeone(text) {
-  return new RegExp(`(^|[^\\w@/-])@${LOGIN_PATTERN}\\b(?!\\/)`).test(text);
-}
-function mentionPrefix(login) {
-  const name = (login ?? "").trim();
-  return name ? `@${name} ` : "";
-}
-function escapeUnknownMentions(text, known) {
-  const allowed = new Set([...known].map((login) => login.trim().toLowerCase()).filter(Boolean));
-  const escaped = [];
-  const transform = (segment) => segment.replace(MENTION, (whole, before, login) => {
-    if (allowed.has(login.toLowerCase()))
-      return whole;
-    if (!escaped.includes(login))
-      escaped.push(login);
-    return `${before}\`@${login}\``;
-  });
-  return {
-    text: codeSegments(text).map((segment) => segment.code ? segment.text : transform(segment.text)).join(""),
-    escaped
-  };
-}
-function escapedMentionNotice(escaped, reason = "unknown") {
-  if (escaped.length === 0)
-    return;
-  const names = escaped.map((login) => `\`@${login}\``).join(", ");
-  const one = escaped.length === 1;
-  if (reason === "not-a-call") {
-    return `> [!NOTE]
-` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run's text was not a call, so nothing in it ` + `was made. Nobody was notified. If ${one ? "the mention was" : "a mention was"} meant, mention them yourself.`;
-  }
-  return `> [!NOTE]
-` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run could not confirm ${one ? "that account" : "those accounts"} ` + `as a participant in this repository or this thread. Nobody was notified. If the mention was meant, mention them yourself.`;
-}
-
-// src/adapters/github/tags.ts
-var TAG_PREFIX = `atomaton:`;
-var EVERY_TAG_PATTERN = [];
-function makeTag(key, valuePattern, parse, render) {
-  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
-  EVERY_TAG_PATTERN.push(pattern);
-  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(${valuePattern})\\s*-->`);
-  const read = (text) => {
-    const m = re.exec(text);
-    return m ? parse(m[1]) : undefined;
-  };
-  return {
-    marker: `${TAG_PREFIX}${key}`,
-    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
-    read,
-    readProse: (text) => read(proseOnly(text)),
-    has: (text) => re.test(text),
-    hasProse: (text) => re.test(proseOnly(text)),
-    search: (value) => `${TAG_PREFIX}${key}=${render(value)}`
-  };
-}
-function numericTag(key) {
-  return makeTag(key, "\\d+", Number, String);
-}
-function stringTag(key, valuePattern) {
-  return makeTag(key, valuePattern, (raw) => raw, (value) => value);
-}
-function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
-  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
-  EVERY_TAG_PATTERN.push(pattern);
-  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`);
-  const read = (text) => {
-    const m = re.exec(text);
-    return m ? parse(m) : undefined;
-  };
-  return {
-    marker: `${TAG_PREFIX}${key}`,
-    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
-    read,
-    readProse: (text) => read(proseOnly(text)),
-    has: (text) => re.test(text),
-    hasProse: (text) => re.test(proseOnly(text)),
-    search: searchValue
-  };
-}
-var STOP_TAG = stringTag("stop", "requested");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
-  const verb = match[1];
-  const answers = match[2];
-  const run = match[3];
-  if (verb === undefined || answers === undefined || run === undefined)
-    return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
-  const ask = match[1];
-  const run = match[2];
-  if (ask === undefined || run === undefined)
-    return;
-  return { ask: Number(ask), run: Number(run) };
-}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
-var PARENT_ISSUE_TAG = numericTag("parent-issue");
-var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
-var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
-var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
-var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
-var CHANGED_TAG = stringTag("changed", "yes|no");
-var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
-var AGGREGATED_TAG = numericTag("aggregated");
-var SUB_RESULT_TAG = numericTag("sub-result");
-var QUOTES_TAG = numericTag("quotes");
-function isQuotation(body) {
-  return QUOTES_TAG.has(body);
-}
-function withLLMContext(value, body) {
-  return `${LLM_CONTEXT_TAG.write(value)}
-${body}`;
-}
-function withoutTags(text) {
-  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
-}
-function stripTags(text) {
-  const tags = EVERY_TAG_PATTERN.join("|");
-  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
-  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
-}
-function proseOnly(text) {
-  return fenceSegments(text).map((segment) => segment.code ? `
-` : segment.text).join("");
-}
-
-// src/adapters/github/parent-issue.ts
-function log(message) {
-  console.error(`[atomaton-parent] ${message}`);
-}
-function parentIssueOf(repo, issue) {
-  const [owner, name] = repo.split("/", 2);
-  if (!owner || !name) {
-    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-  try {
-    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
-    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
-  } catch (error) {
-    const why = `could not read the parent of #${issue}: ${error.message}`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-}
-var MAX_PARENT_HOPS = 6;
-function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
-  const visited = new Set;
-  let current = start;
-  for (let hop = 0;hop < maxHops; hop++) {
-    if (visited.has(current))
-      return;
-    visited.add(current);
-    const { data, parent } = read(current);
-    yield { number: current, data, parent };
-    if (!parent.known || parent.parent === 0)
-      return;
-    current = parent.parent;
-  }
-}
-
-// src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
-}
-function isHumanAuthor(isBot) {
-  return !(isBot ?? false);
-}
-
-// src/adapters/github/notify.ts
-function log2(message) {
-  console.error(`[atomaton-notify] ${message}`);
-}
-function repositoryOwner(repo) {
-  const owner = repo.split("/")[0]?.trim() ?? "";
-  if (!owner)
-    log2(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
-  return owner;
-}
-function fetchIssueLookup(repo, number) {
-  const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
-  if (code !== 0 || !stdout.trim()) {
-    log2(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
-    return {};
-  }
-  try {
-    return JSON.parse(stdout);
-  } catch {
-    log2(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
-    return {};
-  }
-}
-function nativeParentOf(repo, issue) {
-  const found = parentIssueOf(repo, issue);
-  return found.known && found.parent ? found.parent : undefined;
-}
-function resolveNotify(repo, number) {
-  const read = (current) => {
-    const d = fetchIssueLookup(repo, current);
-    const body = d.body ?? "";
-    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
-    return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
-  };
-  for (const hop of parentChain(number, read)) {
-    const body = hop.data.body ?? "";
-    const tagged = NOTIFY_TAG.readProse(body);
-    if (tagged)
-      return tagged;
-    if (isHumanActor(hop.data.type) && hop.data.login)
-      return hop.data.login;
-  }
-  const owner = repositoryOwner(repo);
-  if (owner)
-    log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
-  return owner;
-}
-
-// src/adapters/github/outcome.ts
-function issueOutcome(reason) {
-  const said = (reason ?? "").toLowerCase();
-  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
-}
-function pullRequestOutcome(merged) {
-  return merged ? "done" : "abandoned";
-}
-function saysOpen(state) {
-  return (state ?? "").toLowerCase() === "open";
-}
-
-// src/domain/work/issue-links.ts
-var CLOSING_KEYWORDS = "close[sd]?|fix(?:e[sd])?|resolve[sd]?";
-function partOfLine(issue) {
-  return `Part of #${issue}`;
-}
-function closingReferences(text) {
-  const pattern = new RegExp(`\\b(?:${CLOSING_KEYWORDS})\\s*:?\\s+((?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\\d+)\\b`, "gi");
-  const found = [];
-  for (const segment of outsideCode(text)) {
-    for (const match of segment.matchAll(pattern)) {
-      const whole = match[0].trim();
-      if (!found.includes(whole))
-        found.push(whole);
-    }
-  }
-  return found;
-}
-function closingKeywordRefusal(found, what) {
-  if (found.length === 0)
-    return;
-  const quoted = found.map((f) => `"${f}"`).join(", ");
-  return `This ${what} contains ${quoted}, which GitHub acts on: merging would close ` + "whatever issue that names, without going through the path that cleans up labels and " + "tells a parent its child is done. Remove it and try again. To close an issue, call " + "request_close_issue; to link this work to the issue it belongs to, do nothing -- " + "that link is added for you.";
-}
-function outsideCode(text) {
-  return codeSegments(text).filter((segment) => !segment.code).map((segment) => segment.text);
-}
-function dedupeByNumber(...lists) {
-  const seen = new Map;
-  for (const list of lists)
-    for (const item of list)
-      if (!seen.has(item.number))
-        seen.set(item.number, item);
-  return [...seen.values()].sort((a, b) => a.number - b.number);
-}
-
-// src/adapters/github/issue-links.ts
-var LINK_LIMIT = 50;
-var LABEL_LIMIT = 20;
-var QUERY = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $labelLimit:Int!) {
-  repository(owner:$owner, name:$name) {
-    issueOrPullRequest(number:$number) {
-      __typename
-      ... on Issue {
-        parent { number title state stateReason }
-        subIssues(first:$limit) { nodes { number title state stateReason labels(first:$labelLimit) { nodes { name } } } }
-        closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
-          nodes { number title state merged body }
-        }
-        timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
-          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
-        }
-      }
-      ... on PullRequest {
-        closingIssuesReferences(first:$limit) { nodes { number title state stateReason } }
-      }
-    }
-  }
-}`;
-function normalise(node) {
-  return {
-    number: node.number,
-    title: node.title,
-    state: saysOpen(node.state) ? "open" : issueOutcome(node.stateReason)
-  };
-}
-function asChild(node) {
-  return { ...normalise(node), labels: (node.labels?.nodes ?? []).map((label) => label.name) };
-}
-function asPr(node) {
-  return {
-    number: node.number,
-    title: node.title,
-    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged))
-  };
-}
-function issueLinks(repo, number) {
-  const [owner, name] = repo.split("/");
-  if (!owner || !name) {
-    return { children: [], pullRequests: [], unavailable: `"${repo}" is not an owner/name repository` };
-  }
-  let issue = null;
-  try {
-    issue = ghGraphqlRead(QUERY, { owner, name, number, limit: LINK_LIMIT, labelLimit: LABEL_LIMIT }).repository?.issueOrPullRequest ?? null;
-  } catch (error) {
-    const why = error.message;
-    console.error(`[atomaton-github] WARN could not read links for #${number}: ${why}`);
-    return { children: [], pullRequests: [], unavailable: `GitHub could not be reached: ${why}` };
-  }
-  if (!issue)
-    return { children: [], pullRequests: [], unavailable: `#${number} was not found` };
-  if (issue.__typename === "PullRequest") {
-    const closes = issue.closingIssuesReferences?.nodes ?? [];
-    return {
-      kind: "pull_request",
-      parent: closes[0] ? normalise(closes[0]) : undefined,
-      children: [],
-      pullRequests: []
-    };
-  }
-  const declared = (issue.closedByPullRequestsReferences?.nodes ?? []).map(asPr);
-  const referenced = (issue.timelineItems?.nodes ?? []).map((node) => node.source).filter((source) => Boolean(source?.number) && PARENT_ISSUE_TAG.readProse(source?.body ?? "") === number).map(asPr);
-  return {
-    kind: "issue",
-    parent: issue.parent ? normalise(issue.parent) : undefined,
-    children: (issue.subIssues?.nodes ?? []).map(asChild),
-    pullRequests: dedupeByNumber(declared, referenced)
-  };
-}
-
-// src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
-function isControlCommand(name) {
-  return CONTROL_COMMAND_NAMES.includes(name);
-}
-function controlLabel(name) {
-  return name ? `!${name}` : "";
-}
-
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
-function parseCommentCommand(body) {
-  if (!body)
-    return NOTHING;
-  for (const rawLine of body.split(`
-`)) {
-    const parsed = parseCommandLine(rawLine);
-    if (parsed !== undefined)
-      return parsed;
-  }
-  return NOTHING;
-}
-function parseCommandLine(rawLine) {
-  const line = rawLine.trim();
-  const bangMatch = CONTROL_RE.exec(line);
-  if (bangMatch && isControlCommand(bangMatch[1])) {
-    return readControl(bangMatch[1], bangMatch[2]);
-  }
-  const commandMatch = COMMAND_RE.exec(line);
-  if (commandMatch) {
-    const name = commandMatch[1];
-    const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
-    if (!modifier)
-      return { ...NOTHING, agent: name };
-    if (modifier === "recover")
-      return { ...NOTHING, agent: name, sessionMode: "recover" };
-    return {
-      ...NOTHING,
-      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
-    };
-  }
-  const dispatchMatch = DISPATCH_RE.exec(line);
-  if (dispatchMatch)
-    return { ...NOTHING, agent: dispatchMatch[1] };
-  return;
-}
-function readControl(name, modifier) {
-  if (!modifier)
-    return { ...NOTHING, control: name };
-  return {
-    ...NOTHING,
-    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
-  };
-}
-function lineForms(rawLine) {
-  let line = rawLine.trim();
-  if (!line)
-    return [];
-  line = line.replace(/^(?:[-*+]\s+|>\s*)+/, "");
-  const variants = [line];
-  if (line.startsWith("`") && line.endsWith("`") && line.length > 2) {
-    variants.push(line.slice(1, -1).trim());
-  }
-  if (line.startsWith("/`") && line.endsWith("`") && line.length > 3) {
-    variants.push("/" + line.slice(2, -1).trim());
-  }
-  return variants;
-}
-function isCommand(form) {
-  const parsed = parseCommentCommand(form);
-  return parsed.agent !== "" || parsed.control !== "";
-}
-function commandLinesIn(text) {
-  const found = [];
-  for (const raw of text.split(/\r?\n/)) {
-    const line = raw.trim();
-    if (line && lineForms(line).some(isCommand))
-      found.push(line);
-  }
-  return found;
-}
-function commandInBodyRefusal(found, what, instead) {
-  if (found.length === 0)
-    return;
-  const quoted = found.map((line) => `"${line}"`).join(", ");
-  return `This ${what} has ${quoted} on a line of its own, which Atomaton reads as a command to start an ` + `agent. A command is a request from someone entitled to make it, and a body an agent wrote is ` + `not one. ${instead} To mention a command in prose, put it inside a sentence rather than alone ` + "on its line.";
-}
-
-// src/domain/work/thread.ts
-function eventOf(entry, readers) {
-  if (entry.quoted)
-    return;
-  const ending = readers.ending(entry.body);
-  if (ending !== "")
-    return ending;
-  if (readers.requestedAgent(entry.body) !== "")
-    return "asked";
-  return;
-}
-function requestOutstanding(events) {
-  return events[events.length - 1] === "asked";
-}
-function askSuperseded(comments, readers, askId, agent, verdictPassed) {
-  let answeredHere;
-  let answeredBy = "";
-  const answeredAsks = new Set;
-  const claimedAsks = new Set;
-  const asks = [];
-  for (const entry of comments) {
-    if (entry.quoted)
-      continue;
-    if (readers.requestedAgent(entry.body) !== "" || readers.isDispatchMarker(entry.body)) {
-      asks.push({ id: entry.id, marker: readers.isDispatchMarker(entry.body) });
-    }
-    const claim = readers.claim(entry.body);
-    if (claim !== undefined)
-      claimedAsks.add(claim.ask);
-    const answer = readers.answeredAsk(entry.body);
-    if (answer !== undefined && answer > 0) {
-      answeredAsks.add(answer);
-      if (answer === askId) {
-        answeredHere = readers.ending(entry.body) || undefined;
-        answeredBy = readers.endingAgent(entry.body);
-      }
-    }
-  }
-  const quoted = asks.find((ask) => ask.id === askId);
-  if (quoted?.marker === true && !claimedAsks.has(askId))
-    return "run-coming";
-  if (answeredHere === "handed-off")
-    return "handed-off";
-  if (answeredHere === "waiting")
-    return "waiting";
-  if (answeredHere === "returned") {
-    const own = answeredBy === "" || answeredBy === agent;
-    if (own && verdictPassed !== false)
-      return "own-verdict";
-  }
-  for (let index = asks.length - 1;index >= 0; index -= 1) {
-    const ask = asks[index];
-    if (ask.id <= askId)
-      break;
-    if (!answeredAsks.has(ask.id))
-      return "newer-open-ask";
-  }
-  return;
-}
-function shapedThread(comments, readers) {
-  const kept = [];
-  const events = [];
-  let openClaim;
-  let openClaimRun;
-  for (const entry of comments) {
-    if (entry.isHuman && openClaim !== undefined)
-      continue;
-    kept.push(entry);
-    if (!entry.quoted) {
-      const event = eventOf(entry, readers);
-      const claim = readers.claim(entry.body);
-      if (claim !== undefined) {
-        openClaim = claim.ask;
-        openClaimRun = claim.run;
-      } else if (openClaim !== undefined) {
-        const answered = readers.answeredAsk(entry.body);
-        if (answered !== undefined && answered === openClaim && event !== "waiting")
-          openClaim = undefined;
-      }
-      if (event !== undefined)
-        events.push(event);
-    }
-  }
-  return {
-    comments: kept,
-    events,
-    holder: openClaim !== undefined ? "agent" : "person",
-    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
-  };
-}
-function wasLaunched(comments, readers) {
-  return comments.some((entry) => readers.isDispatchMarker(entry.body));
-}
-
-// src/adapters/github/thread.ts
-var readers = {
-  ending: (body) => {
-    const ended = ENDED_TAG.readProse(body)?.verb;
-    if (ended === "handoff")
-      return "handed-off";
-    if (ended === "waiting")
-      return "waiting";
-    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
-      return "returned";
-    return "";
-  },
-  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
-  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: (body) => TOOK_TAG.readProse(body),
-  answeredAsk: (body) => {
-    const answers = ENDED_TAG.readProse(body)?.answers;
-    return answers !== undefined && answers > 0 ? answers : undefined;
-  },
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
-};
-var endingWalkReaders = {
-  ending: readers.ending,
-  quoted: isQuotation,
-  claim: (body) => TOOK_TAG.readProse(body),
-  ended: (body) => ENDED_TAG.readProse(body)
-};
-function isHumanComment(comment) {
-  return isHumanActor(comment.user?.type);
-}
-function entryOf(comment) {
-  const isHuman = isHumanComment(comment);
-  const body = comment.body ?? "";
-  return {
-    body,
-    isHuman,
-    quoted: !isHuman && QUOTES_TAG.has(body),
-    at: comment.created_at
-  };
-}
-function listComments(repo, number) {
-  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  mustSucceed(listed, `read comments on #${number}`);
-  const pages = splitConcatenatedJson(listed.stdout);
-  const flat = [];
-  for (const page of pages) {
-    if (Array.isArray(page))
-      flat.push(...page);
-  }
-  return flat;
-}
-function commentBodies(repo, number) {
-  return listComments(repo, number).map((comment) => comment.body ?? "");
-}
-function readComments(repo, number, excludeCommentId) {
-  const excluded = String(excludeCommentId ?? "").trim();
-  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
-  return shapedThread(comments, readers);
-}
-function wasLaunchedOn(repo, number) {
-  return wasLaunched(readComments(repo, number).comments, readers);
-}
-function checkDispatchMarker(repo, number, markerId) {
-  const comments = listComments(repo, number);
-  const marker = String(markerId);
-  const markerVisible = comments.some((comment) => String(comment.id) === marker);
-  const entries = comments.filter((comment) => String(comment.id) !== marker).map(entryOf);
-  return { markerVisible, outstanding: requestOutstanding(shapedThread(entries, readers).events) };
-}
-function readAskState(repo, number, probeId) {
-  const comments = listComments(repo, number);
-  const probe = probeId === undefined ? undefined : String(probeId);
-  const entries = comments.map((comment) => ({
-    id: comment.id,
-    ...entryOf(comment)
-  }));
-  return {
-    probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
-    comments: shapedThread(entries, readers).comments
-  };
-}
-function isAskSuperseded(repo, number, args) {
-  const read = readAskState(repo, number, args.probeId);
-  return {
-    superseded: askSuperseded(read.comments, readers, args.askId, args.agent, args.verdictPassed),
-    probeVisible: read.probeVisible
-  };
-}
-
-// src/adapters/github/sibling-check.ts
-function countOpenSiblings(opts) {
-  const label = opts.label || getLabel("sub_issue");
-  const links = issueLinks(opts.repo, opts.parent);
-  if (links.unavailable) {
-    throw new Error(`countOpenSiblings: could not read the sub-issues of #${opts.parent}: ${links.unavailable}`);
-  }
-  return links.children.filter((child) => child.state === "open" && child.labels.includes(label) && child.number !== opts.exclude && wasLaunchedOn(opts.repo, child.number)).length;
-}
-
-// src/adapters/runner/ops-log.ts
-import { appendFileSync } from "fs";
-var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
-function logOp(op, payload = {}) {
-  const entry = { ts: new Date().toISOString(), op, ...payload };
-  try {
-    appendFileSync(OPS_LOG_PATH, JSON.stringify(entry) + `
-`);
-  } catch (e) {
-    console.error(`[ops-log] WARN: failed to write op log: ${e}`);
-  }
-}
-function logDispatch(target, agent, extra = {}) {
-  const { elsewhere, ...rest } = extra;
-  logOp(elsewhere === true ? "dispatch-elsewhere" : "dispatch", { target, agent, ...rest });
-}
-
-// src/adapters/runner/run-node.ts
-function nodeType() {
-  const raw = (process.env.TYPE ?? "").trim().toLowerCase();
-  return raw === "issue" || raw === "pr" ? raw : undefined;
-}
-function isPrRun() {
-  return nodeType() === "pr";
-}
-function isIssueRun() {
-  return nodeType() === "issue";
-}
-function nodeNumber() {
-  const parsed = Number((process.env.NUMBER ?? "").trim());
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-function refusePrRun(tool, instead) {
-  throw new Error(`${tool} is for an issue run, and this run is on a pull request \u2014 a leaf of the work tree, ` + "which reviews or fixes one pull request and adds nothing below it. " + instead);
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pull-request" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
-// src/domain/work/closed-target.ts
-function mayStartWorkOn(target) {
-  return target.known && target.state === "open";
-}
-function isMerged(target) {
-  return target.known && target.kind === "pull-request" && target.state === "done";
-}
-function canBeReopened(target) {
-  return target.known && !isMerged(target);
-}
-function recoveryAdvice(state, number, command) {
-  if (state.known && !canBeReopened(state)) {
-    return `#${number} is merged, and GitHub cannot reopen a merged pull request. ` + `Open an issue for the follow-up instead.`;
-  }
-  return `Reopen #${number} and comment \`${command}\` to run it.`;
-}
-function mentionList(logins) {
-  return logins.length > 0 ? `${logins.map((l) => `@${l}`).join(" ")} ` : "";
-}
-function dispatchRefusedNotice(refused) {
-  const { agent, number, context, state, notify } = refused;
-  const why = !state.known ? `the state of #${number} could not be read (${state.why})` : `#${number} is closed`;
-  return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because ${why}.`,
-    "",
-    `What was about to happen: ${context}.`,
-    "",
-    "Nothing will retry this.",
-    "",
-    !state.known ? `Start it by hand once #${number} can be read: comment \`/${agent}\` on it.` : recoveryAdvice(state, number, `/${agent}`)
-  ].join(`
-`);
-}
-function dispatchFailedNotice(failed) {
-  const { agent, number, context, notify } = failed;
-  return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
-    "",
-    `What was about to happen: ${context}.`,
-    "",
-    "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
-  ].join(`
-`);
-}
-function dispatchUnconfirmedNotice(unconfirmed) {
-  const { agent, number, context, notify } = unconfirmed;
-  return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because the dispatch could not be confirmed.`,
-    "",
-    `What was about to happen: ${context}.`,
-    "",
-    "The comment that records a dispatch could not be posted or was not visible in the thread, so the machinery could not tell whether another run had already been asked for. Starting one anyway would leave a run nothing on this issue accounts for.",
-    "",
-    "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
-  ].join(`
-`);
-}
-
-// src/adapters/actions/dispatch.ts
-function runnerWorkflow() {
-  return process.env.ATOMATON_DISPATCH_WORKFLOW || "atomaton-runner.yml";
-}
-function refusalEndingLines(d) {
-  if (d.refusalEnding === undefined)
-    return [];
-  return [
-    LLM_CONTEXT_TAG.write("exclude"),
-    ENDED_TAG.write({ verb: "refused", answers: d.refusalEnding.answers, run: d.refusalEnding.run })
-  ];
-}
-function refuseClosedTarget(d, state) {
-  const log = d.log ?? ((message) => console.error(message));
-  const body = [
-    ...refusalEndingLines(d),
-    dispatchRefusedNotice({
-      agent: d.agent,
-      number: Number(d.number),
-      context: d.context,
-      state,
-      notify: d.notify ?? ""
-    })
-  ].join(`
-`);
-  const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
-  if (code !== 0) {
-    log(`${d.context}: refused to dispatch onto #${d.number} (not open), and could not post the notice: ${stderr || stdout}`);
-  } else {
-    log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
-  }
-  return "refused-closed";
-}
-function postDispatchMarker(d) {
-  const log = d.log ?? ((message) => console.error(message));
-  const body = withLLMContext("exclude", `${DISPATCH_TAG.write(d.agent)}
-` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`);
-  const { code, stdout, stderr } = gh("api", `repos/${d.repo ?? "{owner}/{repo}"}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  if (code !== 0) {
-    log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
-    return;
-  }
-  return stdout.trim();
-}
-function refuseOutstandingRequest(d, markerId, ownMarker) {
-  const log = d.log ?? ((message) => console.error(message));
-  const repoPath = d.repo ?? "{owner}/{repo}";
-  const removeMarker = () => {
-    if (markerId === undefined)
-      return;
-    gh("api", "--method", "DELETE", `repos/${repoPath}/issues/comments/${markerId}`);
-  };
-  if (markerId === undefined) {
-    const ownAsk = d.ask === undefined ? "" : String(d.ask).trim();
-    if (ownAsk === "") {
-      return refuseUnconfirmed(d, `the dispatch marker on #${d.number} could not be posted, so nothing on the thread would record this dispatch`);
-    }
-    return;
-  }
-  const delays = [1000, 2000, 4000];
-  let check;
-  for (let attempt = 0;attempt <= delays.length; attempt++) {
-    try {
-      check = checkDispatchMarker(repoPath, d.number, markerId);
-    } catch (e) {
-      removeMarker();
-      log(`${d.context}: could not read the thread on #${d.number}, so ${d.agent} was not started: ${e}`);
-      return "refused-outstanding";
-    }
-    if (check.markerVisible)
-      break;
-    const delay = delays[attempt];
-    if (delay === undefined)
-      break;
-    log(`${d.context}: the dispatch marker on #${d.number} is not visible yet; waiting ${delay}ms and reading again`);
-    Bun.sleepSync(delay);
-  }
-  if (check === undefined || !check.markerVisible) {
-    if (ownMarker) {
-      const reposted = postDispatchMarker(d);
-      if (reposted !== undefined) {
-        try {
-          if (checkDispatchMarker(repoPath, d.number, reposted).markerVisible) {
-            removeMarker();
-            return;
-          }
-        } catch (e) {
-          log(`${d.context}: could not read the thread on #${d.number} after reposting the marker: ${e}`);
-        }
-        gh("api", "--method", "DELETE", `repos/${repoPath}/issues/comments/${reposted}`);
-      }
-    }
-    removeMarker();
-    return refuseUnconfirmed(d, `the dispatch marker on #${d.number} never became visible, so the ordering check could not be trusted`);
-  }
-  if (!check.outstanding)
-    return;
-  removeMarker();
-  log(`${d.context}: #${d.number} already has an agent asked for on it, so ${d.agent} was not started; ` + "the dispatch marker was removed");
-  return "refused-outstanding";
-}
-function refuseUnconfirmed(d, why) {
-  const log = d.log ?? ((message) => console.error(message));
-  log(`${d.context}: ${why}; ${d.agent} was not started`);
-  const body = [
-    ...refusalEndingLines(d),
-    dispatchUnconfirmedNotice({
-      agent: d.agent,
-      number: Number(d.number),
-      context: d.context,
-      notify: d.notify ?? ""
-    })
-  ].join(`
-`);
-  const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
-  if (code !== 0) {
-    log(`${d.context}: could not post the unconfirmed notice on #${d.number}: ${stderr || stdout}`);
-  }
-  return "unconfirmed";
-}
-function refuseSupersededAsk(d) {
-  const log = d.log ?? ((message) => console.error(message));
-  const repoPath = d.repo ?? "{owner}/{repo}";
-  const askId = Number(d.ask);
-  if (!Number.isInteger(askId) || askId <= 0) {
-    log(`${d.context}: the dispatch answers a request on #${d.number} but names no ask comment, ` + `so ${d.agent} was not started`);
-    return "superseded";
-  }
-  const delays = [1000, 2000, 4000];
-  let read;
-  for (let attempt = 0;attempt <= delays.length; attempt++) {
-    try {
-      read = isAskSuperseded(repoPath, d.number, {
-        askId,
-        agent: d.agent,
-        verdictPassed: d.verdictPassed,
-        probeId: d.freshnessProbeId
-      });
-    } catch (e) {
-      log(`${d.context}: could not read the thread on #${d.number}, so ${d.agent} was not started: ${e}`);
-      return "superseded";
-    }
-    if (d.freshnessProbeId === undefined || read.probeVisible)
-      break;
-    const delay = delays[attempt];
-    if (delay === undefined)
-      break;
-    log(`${d.context}: the comment this dispatch answers on #${d.number} is not visible yet; ` + `waiting ${delay}ms and reading again`);
-    Bun.sleepSync(delay);
-  }
-  if (read === undefined || d.freshnessProbeId !== undefined && !read.probeVisible) {
-    log(`${d.context}: whether #${d.number} still waits for ${d.agent} could not be established ` + "(the thread would not confirm it had caught up), so nothing was started");
-    return "superseded";
-  }
-  const why = read.superseded;
-  if (why === undefined)
-    return;
-  log(`${d.context}: the ask this dispatch answers on #${d.number} is no longer waiting ` + `(${why}), so ${d.agent} was not started`);
-  return "superseded";
-}
-function dispatchRunner(d) {
-  if (!d.agent.trim()) {
-    const log = d.log ?? ((message) => console.error(message));
-    log(`${d.context}: no agent was named, so nothing was dispatched (an empty agent is not a run).`);
-    return "failed";
-  }
-  const state = readTargetState(d.number, d.repo);
-  if (!mayStartWorkOn(state))
-    return refuseClosedTarget(d, state);
-  let ask;
-  let markerId;
-  if (d.answersRequest) {
-    const refusal = refuseSupersededAsk(d);
-    if (refusal !== undefined)
-      return refusal;
-    ask = d.ask;
-  } else {
-    const provided = d.markerCommentId === undefined ? "" : String(d.markerCommentId).trim();
-    markerId = provided === "" ? postDispatchMarker(d) : provided;
-    const refusal = refuseOutstandingRequest(d, markerId, provided === "");
-    if (refusal !== undefined)
-      return refusal;
-    ask = d.ask ?? markerId;
-  }
-  const args = [
-    ...d.repo ? ["--repo", d.repo] : [],
-    "--field",
-    `agent=${d.agent}`,
-    "--field",
-    `number=${d.number}`,
-    "--field",
-    `type=${d.type}`,
-    "--field",
-    `notify=${d.notify ?? ""}`,
-    "--field",
-    `ask=${ask ?? ""}`,
-    "--field",
-    `reload_count=${d.reloadCount ?? 0}`,
-    "--field",
-    `dispatched_by=${d.dispatchedBy ?? ""}`
-  ];
-  if (!dispatchWorkflow(d.context, runnerWorkflow(), args, d.log)) {
-    if (d.refusalEnding !== undefined) {
-      if (markerId !== undefined) {
-        gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
-      }
-      const body = [
-        ...refusalEndingLines(d),
-        dispatchFailedNotice({
-          agent: d.agent,
-          number: Number(d.number),
-          context: d.context,
-          notify: d.notify ?? ""
-        })
-      ].join(`
-`);
-      gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
-    }
-    return "failed";
-  }
-  const here = nodeNumber();
-  const elsewhere = d.continuesChain !== true && here !== undefined && String(d.number) !== String(here);
-  logDispatch(d.type, d.agent, { number: Number(d.number), ...elsewhere ? { elsewhere: true } : {} });
-  return "dispatched";
-}
-
-// src/adapters/github/agent-on-issue.ts
-function mostRecentAgent(bodies) {
-  for (let i = bodies.length - 1;i >= 0; i--) {
-    const body = bodies[i] ?? "";
-    if (isQuotation(body))
-      continue;
-    const result = AGENT_TAG.readProse(body);
-    if (result)
-      return result;
-    const asked = parseCommentCommand(proseOnly(body)).agent;
-    if (asked)
-      return asked;
-  }
-  return "";
-}
-function mostRecentAgentOn(repo, number) {
-  try {
-    return mostRecentAgent(commentBodies(repo, number));
-  } catch {
-    return "";
-  }
-}
-
-// src/adapters/github/comments.ts
-function commentOnDetailed(repo, number, body) {
-  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
-  return { ...result, ok: result.code === 0 };
-}
-function commentOnWithId(repo, number, body) {
-  const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  if (code !== 0)
-    return null;
-  return stdout.trim() || null;
-}
-
-// src/adapters/github/sub-issue-report.ts
-function subIssueReportBody(report) {
-  const said = withoutCommands(withoutTags(report.report.trim()));
-  const lines = [
-    ...subIssueReportHeaderLines(report.child),
-    "",
-    ...said === "" ? ["Its closing run wrote no summary."] : [said],
-    ""
-  ];
-  if (report.pullRequests === undefined) {
-    lines.push("Its pull requests could not be read.");
-  } else if (report.pullRequests.length === 0) {
-    lines.push("No pull requests are linked to it.");
-  } else {
-    lines.push("Linked pull requests:", ...report.pullRequests.map((pr) => `- #${pr.number} ${pr.title} (${pr.state})`));
-  }
-  lines.push("", "</details>");
-  return lines.join(`
-`);
-}
-var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
-function subIssueReportHeaderLines(child) {
-  return [LLM_CONTEXT_TAG.write("include"), REPORT_FOLD_OPEN, "", `**Sub-issue #${child}**`];
-}
-function subIssueProgressLine(child, remaining) {
-  return `Atomaton: Sub-task #${child} completed. ${remaining} sub-task(s) still in progress.`;
-}
-var PROGRESS_OPENING = "Atomaton: Sub-task #";
-function withProgressLine(body, line) {
-  const kept = body.split(`
-`).filter((text) => !text.trimStart().startsWith(PROGRESS_OPENING));
-  return `${kept.join(`
-`).replace(/\s+$/, "")}
-
-${line}`;
-}
-function findSubIssueReport(repo, parent, child) {
-  const header = subIssueReportHeaderLines(child).join(`
-`);
-  for (const comment of listComments(repo, parent)) {
-    const body = comment.body ?? "";
-    if (isHumanActor(comment.user?.type))
-      continue;
-    if (!body.trimStart().startsWith(header))
-      continue;
-    return { id: String(comment.id), body };
-  }
-  return;
-}
-function mergeProgressIntoReport(repo, parent, child, line) {
-  let found;
-  try {
-    found = findSubIssueReport(repo, parent, child);
-  } catch (error) {
-    console.error(`[atomaton-report] could not look for #${child}'s report on #${parent}: ${error.message}`);
-    return false;
-  }
-  if (found === undefined)
-    return false;
-  const body = withProgressLine(found.body, line);
-  if (body === found.body)
-    return true;
-  const { code, stdout, stderr } = gh("api", `repos/${repo}/issues/comments/${found.id}`, "--method", "PATCH", "-f", `body=${body}`);
-  if (code !== 0) {
-    console.error(`[atomaton-report] WARN could not add the progress line to #${child}'s report on #${parent}: ${stderr || stdout}`);
-    return false;
-  }
-  return true;
-}
-function reportSubIssueToParent(repo, child, report) {
-  const links = issueLinks(repo, child);
-  if (links.unavailable) {
-    console.error(`[atomaton-report] WARN could not read #${child}'s parent, so nothing was posted there: ${links.unavailable}`);
-    return false;
-  }
-  const parent = links.parent?.number ?? 0;
-  if (parent === 0)
-    return false;
-  const body = subIssueReportBody({ child, report, pullRequests: links.pullRequests });
-  const { code, stdout, stderr } = gh("issue", "comment", String(parent), "--repo", repo, "--body", body);
-  if (code !== 0) {
-    console.error(`[atomaton-report] WARN could not post #${child}'s report on #${parent}: ${stderr || stdout}`);
-    return false;
-  }
-  return true;
-}
-function withoutCommands(text) {
-  const commandLines = new Set(commandLinesIn(text));
-  if (commandLines.size === 0)
-    return text;
-  return text.split(`
-`).map((line) => commandLines.has(line.trim()) ? defuseCommandStart(line) : line).join(`
-`);
-}
-function defuseCommandStart(line) {
-  const at = line.search(/[<\/]/);
-  return at < 0 ? line : `${line.slice(0, at)}\\${line.slice(at)}`;
-}
-
-// src/app/aggregation.ts
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-function parentAgent(repo, parent) {
-  return mostRecentAgentOn(repo, parent);
-}
-function needsAttention(result) {
-  return result.kind === "dispatch-failed" || result.kind === "undetermined" || result.kind === "parent-closed" || result.kind === "parent-busy";
-}
-function describeGateResult(result, closedNum, parent) {
-  const which = parent === undefined ? "the parent issue" : `#${parent}`;
-  switch (result.kind) {
-    case "not-tracked":
-      return `#${closedNum} is not a tracked sub-issue; nothing to aggregate.`;
-    case "waiting":
-      return `${result.remaining} sibling(s) of ${which} still open. No action needed.`;
-    case "already-aggregated":
-      return `Another caller already aggregated #${closedNum}. Nothing to do -- this is the normal race.`;
-    case "dispatched":
-      return `All sub-tasks of ${which} complete. The parent's agent was re-invoked.`;
-    case "dispatch-failed":
-      return `All sub-tasks of ${which} complete, but the dispatch FAILED. ` + `The aggregation marker was removed, so closing a sub-issue again retries it -- ` + `or re-run the parent's agent by hand.`;
-    case "parent-closed":
-      return `All sub-tasks of ${which} complete, but ${which} is closed, so no agent was started. ` + `The aggregation marker is already written, so no other caller will retry: ` + `reopen it and run the parent's agent by hand. Whoever asked for the run has been told on the issue.`;
-    case "parent-busy":
-      return `All sub-tasks of ${which} complete, but ${which} already had an agent asked for on it, ` + `so no second one was started. The aggregation marker was removed, so closing a sub-issue ` + `again retries it once that run is done: the run that was asked for first is the one to ` + `wait for.`;
-    case "undetermined":
-      return `Did not aggregate #${closedNum}: ${result.why}. Nothing was dispatched, and nothing will retry.`;
-  }
-}
-async function dispatchOrchestratorIfReady(opts) {
-  const excludeNum = opts.exclude ? opts.closedNum : undefined;
-  const count = () => countOpenSiblings({ repo: opts.repo, parent: opts.parent, exclude: excludeNum });
-  let remaining;
-  try {
-    remaining = count();
-    if (opts.retry) {
-      for (let attempt = 1;remaining > 0 && attempt < 4; attempt++) {
-        await sleep(2000 * attempt);
-        remaining = count();
-      }
-    }
-  } catch (error) {
-    const why = `could not count #${opts.parent}'s open sub-issues: ${error.message}`;
-    console.error(why);
-    return withNotice(opts, { kind: "undetermined", why });
-  }
-  if (remaining > 0) {
-    if (opts.progress) {
-      const line = subIssueProgressLine(opts.closedNum, remaining);
-      if (!mergeProgressIntoReport(opts.repo, opts.parent, opts.closedNum, line)) {
-        gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", withLLMContext("exclude", `${SUB_RESULT_TAG.write(opts.closedNum)}
-${line}`));
-      }
-    }
-    return { kind: "waiting", remaining };
-  }
-  let markerAlreadyWritten;
-  try {
-    markerAlreadyWritten = commentBodies(opts.repo, opts.parent).some((body) => AGGREGATED_TAG.readProse(body) === opts.closedNum);
-  } catch {
-    const why = `could not read #${opts.parent}'s comments, so this cannot tell whether the aggregation already ran`;
-    console.error(`${why}; not dispatching`);
-    return withNotice(opts, { kind: "undetermined", why });
-  }
-  if (markerAlreadyWritten) {
-    return { kind: "already-aggregated" };
-  }
-  const agent = parentAgent(opts.repo, opts.parent);
-  const markerLines = [
-    AGGREGATED_TAG.write(opts.closedNum),
-    `Atomaton: All sub-tasks completed (last: #${opts.closedNum}). Re-invoking the parent's agent for aggregation.`
-  ];
-  const markerId = commentOnWithId(opts.repo, opts.parent, [...agent === "" ? [] : [DISPATCH_TAG.write(agent)], ...markerLines].join(`
-`));
-  if (markerId === null) {
-    const why = `could not write the aggregation marker on #${opts.parent} (the comment POST failed)`;
-    console.error(`${why}; not dispatching, because without the marker a second caller would dispatch too`);
-    return withNotice(opts, { kind: "undetermined", why });
-  }
-  const outcome = dispatchRunner({
-    context: `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`,
-    agent,
-    type: "issue",
-    number: opts.parent,
-    notify: resolveNotify(opts.repo, opts.parent),
-    repo: opts.repo,
-    continuesChain: opts.continuesChain,
-    markerCommentId: markerId
-  });
-  const takeBackMarker = (why) => {
-    const removed = gh("api", "--method", "DELETE", `repos/${opts.repo}/issues/comments/${markerId}`);
-    if (removed.code === 0) {
-      console.error(`${why}; the aggregation marker was removed so this can be retried`);
-    } else {
-      console.error(`${why}; AND the aggregation marker could not be removed (${removed.stderr.trim() || removed.stdout.trim()}), ` + `so nothing will retry: aggregate #${opts.parent} by hand`);
-    }
-  };
-  const takeBackDispatchTag = () => {
-    const { code, stdout, stderr } = gh("api", `repos/${opts.repo}/issues/comments/${markerId}`, "--method", "PATCH", "-f", `body=${markerLines.join(`
-`)}`);
-    if (code !== 0) {
-      console.error(`#${opts.parent} is closed, and the dispatch tag could not be taken off its marker ` + `(${stderr.trim() || stdout.trim()}): the thread will read as though a run were coming.`);
-    }
-  };
-  if (outcome === "dispatched")
-    return { kind: "dispatched" };
-  if (outcome === "refused-closed") {
-    takeBackDispatchTag();
-    return { kind: "parent-closed" };
-  }
-  if (outcome === "refused-outstanding")
-    return { kind: "parent-busy" };
-  if (outcome === "unconfirmed")
-    return { kind: "dispatch-failed" };
-  takeBackMarker(`the dispatch of ${agent || "(no agent)"} onto #${opts.parent} failed`);
-  return { kind: "dispatch-failed" };
-}
-function withNotice(opts, result) {
-  if (result.kind !== "undetermined")
-    return result;
-  const body = withLLMContext("exclude", `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
-
-` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`);
-  try {
-    gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", body);
-  } catch {}
-  return result;
-}
-async function dispatchOrchestratorIfSubIssueReady(repo, subIssueNum, options = {}) {
-  const found = parentIssueOf(repo, subIssueNum);
-  if (!found.known) {
-    const why = `could not read the parent of #${subIssueNum}: ${found.why}`;
-    console.error(why);
-    return { kind: "undetermined", why };
-  }
-  if (!found.parent) {
-    console.error(`issue #${subIssueNum} is not a sub-issue of anything, nothing to do`);
-    return { kind: "not-tracked" };
-  }
-  return dispatchOrchestratorIfReady({ repo, parent: found.parent, closedNum: subIssueNum, retry: true, continuesChain: options.continuesChain });
-}
-
-// src/adapters/mcp/mcp-report.ts
-var MAX_HELD = 20;
-var sink;
-var held = [];
-function report(level, message) {
-  const text = message.trim();
-  if (!text)
-    return;
-  if (!sink) {
-    if (held.length < MAX_HELD)
-      held.push({ level, message: text });
-    return;
-  }
-  deliver(sink, level, text);
-}
-function deliver(to, level, message) {
-  try {
-    to(level, message);
-  } catch (error) {
-    process.stderr.write(`WARN ${message} (could not be reported: ${error.message})
-`);
-  }
-}
-function attachReportChannel(next) {
-  sink = next;
-  const waiting = held;
-  held = [];
-  for (const { level, message } of waiting)
-    deliver(next, level, message);
-}
-
-// src/adapters/github/participants.ts
-function participantAccounts(repo, number) {
-  if (!repo || !String(number).trim())
-    return [];
-  const found = new Map;
-  const record = (login, bot) => {
-    if (typeof login !== "string" || !login)
-      return;
-    const seen = found.get(login);
-    found.set(login, (seen ?? true) && bot);
-  };
-  const collect = (args, read) => {
-    const { code, stdout } = gh(...args);
-    if (code !== 0)
-      return;
-    try {
-      for (const person of read(JSON.parse(stdout))) {
-        const { login, bot } = person;
-        record(typeof login === "string" ? login : undefined, bot === true);
-      }
-    } catch {}
-  };
-  collect(["api", `repos/${repo}/issues/${number}`], (json) => {
-    const issue = json;
-    return issue.user ? [{ login: issue.user.login, bot: issue.user.type === "Bot" }] : [];
-  });
-  try {
-    for (const comment of listComments(repo, number)) {
-      record(comment.user?.login, comment.user?.type === "Bot");
-    }
-  } catch {}
-  collect(["api", `repos/${repo}/collaborators`, "--paginate"], (json) => json.map((person) => ({
-    login: person.login,
-    bot: person.type === "Bot"
-  })));
-  return [...found].map(([login, bot]) => ({ login, bot }));
-}
-function knownParticipants(repo, number) {
-  return participantAccounts(repo, number).map((person) => person.login);
-}
-
-// src/domain/work/close-request.ts
-var CLOSE_REQUEST_LINE = "**This issue was opened by a person, so please close it yourself if you agree that the work below is done.** " + "Atomaton leaves that to you; comment with further instructions instead if it is not done.";
-function closeRequestComment(request) {
-  const mention = mentionPrefix(request.notify);
-  const body = (request.body ?? "").trim();
-  const head = `${mention}${CLOSE_REQUEST_LINE}`;
-  return body ? `${head}
-
-${body}` : head;
-}
-
-// src/adapters/github/turn-comment.ts
-function turnHeader(h) {
-  const context = h.audience === "model" ? "include" : "exclude";
-  const agent = (h.agent ?? "").trim();
-  return [
-    LLM_CONTEXT_TAG.write(context),
-    ...agent === "" ? [] : [AGENT_TAG.write(agent)],
-    ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
-  ];
-}
-function turnCommentBody(h) {
-  return [...turnHeader(h), h.body].join(`
-`);
-}
-
-// src/entrypoints/tools/lib/turn-identity.ts
-function endingIdentity() {
-  const ask = Number(process.env.ATOMATON_ASK_ID ?? "");
-  const run = Number(process.env.GITHUB_RUN_ID ?? "");
-  return {
-    ...Number.isFinite(ask) && ask > 0 ? { answers: ask } : {},
-    ...Number.isFinite(run) && run > 0 ? { run } : {}
-  };
-}
-
-// src/adapters/github/ending-comment.ts
-import { existsSync, readFileSync as readFileSync2, writeFileSync } from "fs";
-function endingCommentPath() {
-  const dir = (process.env.ATOMATON_RUN_DIR ?? "").trim();
-  return dir ? `${dir}/ending-comment.json` : undefined;
-}
-function commentIdFromUrl(stdout) {
-  const match = /#issuecomment-(\d+)\s*$/.exec(stdout.trim());
-  return match?.[1];
-}
-function recordEndingComment(commentId, node) {
-  if (!commentId)
-    return;
-  const path = endingCommentPath();
-  if (!path)
-    return;
-  try {
-    writeFileSync(path, JSON.stringify({ commentId, node }));
-  } catch (e) {
-    console.error(`could not record the ending comment: ${e.message}`);
-  }
-}
-function postTurnComment(args) {
-  const cmd = ["issue", "comment", args.number];
-  if (args.repo)
-    cmd.push("--repo", args.repo);
-  cmd.push("--body", args.body);
-  const { code, stdout, stderr } = gh(...cmd);
-  if (code !== 0) {
-    console.error(`could not comment on issue ${args.number}: ${stderr || stdout}`);
-    return;
-  }
-  const commentId = commentIdFromUrl(stdout);
-  if (args.sessionEnds)
-    recordEndingComment(commentId, args.number);
-  return commentId;
-}
-
 // node_modules/zod/v3/helpers/util.js
 var util;
 (function(util) {
@@ -14157,7 +11730,7 @@ function jsonStringifyReplacer(_, value) {
     return value.toString();
   return value;
 }
-function cached2(getter) {
+function cached(getter) {
   const set = false;
   return {
     get value() {
@@ -14220,7 +11793,7 @@ var captureStackTrace = Error.captureStackTrace ? Error.captureStackTrace : (...
 function isObject(data) {
   return typeof data === "object" && data !== null && !Array.isArray(data);
 }
-var allowsEval = cached2(() => {
+var allowsEval = cached(() => {
   if (typeof navigator !== "undefined" && navigator?.userAgent?.includes("Cloudflare")) {
     return false;
   }
@@ -15600,7 +13173,7 @@ function handleOptionalObjectResult(result, final, key, input) {
 }
 var $ZodObject = /* @__PURE__ */ $constructor("$ZodObject", (inst, def) => {
   $ZodType.init(inst, def);
-  const _normalized = cached2(() => {
+  const _normalized = cached(() => {
     const keys = Object.keys(def.shape);
     for (const k of keys) {
       if (!(def.shape[k] instanceof $ZodType)) {
@@ -15835,7 +13408,7 @@ var $ZodDiscriminatedUnion = /* @__PURE__ */ $constructor("$ZodDiscriminatedUnio
     }
     return propValues;
   });
-  const disc = cached2(() => {
+  const disc = cached(() => {
     const opts = def.options;
     const map = new Map;
     for (const o of opts) {
@@ -19828,6 +17401,332 @@ class Server extends Protocol {
   }
 }
 
+// src/adapters/mcp/mcp-report.ts
+var MAX_HELD = 20;
+var sink;
+var held = [];
+function report(level, message) {
+  const text = message.trim();
+  if (!text)
+    return;
+  if (!sink) {
+    if (held.length < MAX_HELD)
+      held.push({ level, message: text });
+    return;
+  }
+  deliver(sink, level, text);
+}
+function deliver(to, level, message) {
+  try {
+    to(level, message);
+  } catch (error) {
+    process.stderr.write(`WARN ${message} (could not be reported: ${error.message})
+`);
+  }
+}
+function attachReportChannel(next) {
+  sink = next;
+  const waiting = held;
+  held = [];
+  for (const { level, message } of waiting)
+    deliver(next, level, message);
+}
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+function isAgentName(value) {
+  return AGENT_NAME_RE.test(value);
+}
+
+// src/shared/fence.ts
+function fenceSegments(text) {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const segments = [];
+  let open = null;
+  let current = { text: "", code: false };
+  let startsBlock = true;
+  let previousDepth = 0;
+  const flush = () => {
+    if (current.text)
+      segments.push(current);
+    current = { text: "", code: false };
+  };
+  for (let index = 0;index < lines.length; index += 1) {
+    const line = lines[index];
+    const bare = line.replace(/\r?\n$/, "");
+    const { depth, rest } = stripQuotes(bare, Number.POSITIVE_INFINITY);
+    if (depth > previousDepth)
+      startsBlock = true;
+    previousDepth = depth;
+    if (open !== null && depth < open.depth) {
+      flush();
+      open = null;
+      startsBlock = true;
+    }
+    if (open === null) {
+      const fence = FENCE.exec(rest);
+      if (fence !== null && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
+        flush();
+        open = { char: fence[1][0], length: fence[1].length, depth, indent: null };
+        current = { text: line, code: true };
+        startsBlock = false;
+        continue;
+      }
+      const indented = INDENTED_FENCE.exec(rest);
+      const opensIndented = indented !== null && startsBlock && (indented[2][0] !== "`" || !indented[3].includes("`")) && hasIndentedCloser(lines, index, depth, indented[1].length, indented[2]);
+      if (opensIndented) {
+        flush();
+        open = {
+          char: indented[2][0],
+          length: indented[2].length,
+          depth,
+          indent: indented[1].length
+        };
+        current = { text: line, code: true };
+        startsBlock = false;
+        continue;
+      }
+      current.text += line;
+      startsBlock = indented !== null && !startsBlock ? false : endsBlock(rest);
+      continue;
+    }
+    current.text += line;
+    if (closesFence(stripQuotes(bare, open.depth).rest, open)) {
+      flush();
+      open = null;
+      startsBlock = true;
+    }
+  }
+  flush();
+  return segments;
+}
+var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
+var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+function endsBlock(rest) {
+  if (rest.trim() === "")
+    return true;
+  return ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || LIST_ITEM.test(rest) || FENCE.test(rest) || INDENTED_FENCE.test(rest);
+}
+function closesFence(rest, open) {
+  if (open.indent === null) {
+    const normal = FENCE.exec(rest);
+    return normal !== null && normal[1][0] === open.char && normal[1].length >= open.length && normal[2].trim() === "";
+  }
+  const indented = INDENTED_FENCE.exec(rest);
+  if (indented === null)
+    return false;
+  const indent = indented[1].length;
+  return indent >= 4 && indent <= open.indent + 3 && indented[2][0] === open.char && indented[2].length >= open.length && indented[3].trim() === "";
+}
+function hasIndentedCloser(lines, opener, depth, indent, marker) {
+  for (let index = opener + 1;index < lines.length; index += 1) {
+    const bare = lines[index].replace(/\r?\n$/, "");
+    const { depth: lineDepth, rest } = stripQuotes(bare, depth);
+    if (lineDepth < depth)
+      return false;
+    if (rest.trim() !== "" && rest.length - rest.trimStart().length < indent)
+      return false;
+    if (closesFence(rest, { char: marker[0], length: marker.length, depth, indent }))
+      return true;
+  }
+  return false;
+}
+function stripQuotes(line, limit) {
+  let rest = line;
+  let depth = 0;
+  while (depth < limit) {
+    const marker = /^ {0,3}> ?/.exec(rest);
+    if (marker === null)
+      break;
+    rest = rest.slice(marker[0].length);
+    depth += 1;
+  }
+  return { depth, rest };
+}
+function codeSegments(text) {
+  return fenceSegments(text).flatMap((segment) => segment.code ? [segment] : spans(segment.text));
+}
+function spans(text) {
+  const segments = [];
+  let prose = "";
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] !== "`") {
+      prose += text[at];
+      at += 1;
+      continue;
+    }
+    const opening = runLength(text, at);
+    const lineEnd = text.indexOf(`
+`, at);
+    const closing = closingRun(text, at + opening, opening, lineEnd === -1 ? text.length : lineEnd);
+    if (closing === -1) {
+      prose += text.slice(at, at + opening);
+      at += opening;
+      continue;
+    }
+    if (prose)
+      segments.push({ text: prose, code: false });
+    prose = "";
+    segments.push({ text: text.slice(at, closing + opening), code: true });
+    at = closing + opening;
+  }
+  if (prose)
+    segments.push({ text: prose, code: false });
+  return segments;
+}
+function runLength(text, at) {
+  let length = 0;
+  while (text[at + length] === "`")
+    length += 1;
+  return length;
+}
+function closingRun(text, from, length, end) {
+  let at = from;
+  for (;; ) {
+    const found = text.indexOf("`", at);
+    if (found === -1 || found + length > end)
+      return -1;
+    const run = runLength(text, found);
+    if (run === length)
+      return found;
+    at = found + run;
+  }
+}
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+function mentionsSomeone(text) {
+  return new RegExp(`(^|[^\\w@/-])@${LOGIN_PATTERN}\\b(?!\\/)`).test(text);
+}
+function mentionPrefix(login) {
+  const name = (login ?? "").trim();
+  return name ? `@${name} ` : "";
+}
+function escapeUnknownMentions(text, known) {
+  const allowed = new Set([...known].map((login) => login.trim().toLowerCase()).filter(Boolean));
+  const escaped = [];
+  const transform = (segment) => segment.replace(MENTION, (whole, before, login) => {
+    if (allowed.has(login.toLowerCase()))
+      return whole;
+    if (!escaped.includes(login))
+      escaped.push(login);
+    return `${before}\`@${login}\``;
+  });
+  return {
+    text: codeSegments(text).map((segment) => segment.code ? segment.text : transform(segment.text)).join(""),
+    escaped
+  };
+}
+function escapedMentionNotice(escaped, reason = "unknown") {
+  if (escaped.length === 0)
+    return;
+  const names = escaped.map((login) => `\`@${login}\``).join(", ");
+  const one = escaped.length === 1;
+  if (reason === "not-a-call") {
+    return `> [!NOTE]
+` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run's text was not a call, so nothing in it ` + `was made. Nobody was notified. If ${one ? "the mention was" : "a mention was"} meant, mention them yourself.`;
+  }
+  return `> [!NOTE]
+` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run could not confirm ${one ? "that account" : "those accounts"} ` + `as a participant in this repository or this thread. Nobody was notified. If the mention was meant, mention them yourself.`;
+}
+
+// src/adapters/github/tags.ts
+var TAG_PREFIX = `atomaton:`;
+var EVERY_TAG_PATTERN = [];
+function makeTag(key, valuePattern, parse, render) {
+  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
+  EVERY_TAG_PATTERN.push(pattern);
+  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(${valuePattern})\\s*-->`);
+  const read = (text) => {
+    const m = re.exec(text);
+    return m ? parse(m[1]) : undefined;
+  };
+  return {
+    marker: `${TAG_PREFIX}${key}`,
+    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
+    read,
+    readProse: (text) => read(proseOnly(text)),
+    has: (text) => re.test(text),
+    hasProse: (text) => re.test(proseOnly(text)),
+    search: (value) => `${TAG_PREFIX}${key}=${render(value)}`
+  };
+}
+function numericTag(key) {
+  return makeTag(key, "\\d+", Number, String);
+}
+function stringTag(key, valuePattern) {
+  return makeTag(key, valuePattern, (raw) => raw, (value) => value);
+}
+function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
+  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
+  EVERY_TAG_PATTERN.push(pattern);
+  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`);
+  const read = (text) => {
+    const m = re.exec(text);
+    return m ? parse(m) : undefined;
+  };
+  return {
+    marker: `${TAG_PREFIX}${key}`,
+    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
+    read,
+    readProse: (text) => read(proseOnly(text)),
+    has: (text) => re.test(text),
+    hasProse: (text) => re.test(proseOnly(text)),
+    search: searchValue
+  };
+}
+var STOP_TAG = stringTag("stop", "requested");
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+  const verb = match[1];
+  const answers = match[2];
+  const run = match[3];
+  if (verb === undefined || answers === undefined || run === undefined)
+    return;
+  return { verb, answers: Number(answers), run: Number(run) };
+}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
+  const ask = match[1];
+  const run = match[2];
+  if (ask === undefined || run === undefined)
+    return;
+  return { ask: Number(ask), run: Number(run) };
+}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var PARENT_ISSUE_TAG = numericTag("parent-issue");
+var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
+var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
+var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var CHANGED_TAG = stringTag("changed", "yes|no");
+var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
+var AGGREGATED_TAG = numericTag("aggregated");
+var SUB_RESULT_TAG = numericTag("sub-result");
+var QUOTES_TAG = numericTag("quotes");
+function isQuotation(body) {
+  return QUOTES_TAG.has(body);
+}
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
+}
+function proseOnly(text) {
+  return fenceSegments(text).map((segment) => segment.code ? `
+` : segment.text).join("");
+}
+
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 import process2 from "process";
 
@@ -20007,6 +17906,159 @@ async function serveMcpServer(options) {
   await server.connect(new StdioServerTransport);
 }
 
+// src/adapters/github/gh.ts
+function run(cmd) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function ghCommand() {
+  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
+  return fake ? [process.execPath, fake] : ["gh"];
+}
+function gh(...args) {
+  return run([...ghCommand(), ...args]);
+}
+function ghRead(...args) {
+  let result = gh(...args);
+  for (const delay of [2000, 6000]) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = gh(...args);
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function graphqlArgs(query, variables) {
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [key, value] of Object.entries(variables)) {
+    args.push("-F", `${key}=${value}`);
+  }
+  return args;
+}
+function graphqlResult({ code, stdout, stderr }) {
+  if (code !== 0) {
+    throw new Error(`GraphQL query failed: ${stderr || stdout.slice(0, 200)}`);
+  }
+  const result = JSON.parse(stdout);
+  if (result.errors) {
+    throw new Error(`GraphQL errors: ${JSON.stringify(result.errors)}`);
+  }
+  return result.data;
+}
+function ghGraphql(query, variables = {}) {
+  return graphqlResult(gh(...graphqlArgs(query, variables)));
+}
+function ghGraphqlRead(query, variables = {}) {
+  return graphqlResult(ghRead(...graphqlArgs(query, variables)));
+}
+function nothingToCommit(result) {
+  return /nothing to commit|no changes added to commit/i.test(`${result.stdout} ${result.stderr}`);
+}
+function gitRun(...args) {
+  return run(["git", ...args]);
+}
+function gitRunWith(options, ...args) {
+  const proc = Bun.spawnSync({
+    cmd: ["git", ...args],
+    stdout: "pipe",
+    stderr: "pipe",
+    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
+    env: { ...process.env, ...options.env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+function splitConcatenatedJson(text) {
+  const results = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0;i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped)
+        escaped = false;
+      else if (c === "\\")
+        escaped = true;
+      else if (c === '"')
+        inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 0)
+        start = i;
+      depth++;
+    } else if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        results.push(JSON.parse(text.slice(start, i + 1)));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+  const argv = ["workflow", "run", workflow, ...args];
+  const { code, stdout, stderr } = gh(...argv);
+  if (code) {
+    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
+    return false;
+  }
+  log(`${context}: dispatched ${workflow}`);
+  return true;
+}
+
+// src/adapters/github/repo-slug.ts
+var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
+function repoSlugFromRemoteUrl(url) {
+  const trimmed = url.trim();
+  const prefix = GITHUB_REMOTE_PREFIXES.find((candidate) => trimmed.startsWith(candidate));
+  if (prefix === undefined)
+    return;
+  const path = trimmed.slice(prefix.length);
+  const slug = path.endsWith(".git") ? path.slice(0, -4) : path;
+  return slug || undefined;
+}
+function resolveRepoSlug() {
+  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
+  if (fromEnv)
+    return fromEnv;
+  try {
+    const { code, stdout } = gitRun("remote", "get-url", "origin");
+    if (code === 0 && stdout)
+      return repoSlugFromRemoteUrl(stdout);
+  } catch {}
+  return;
+}
+
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
@@ -20045,30 +18097,2143 @@ function fitItems(items, budget = TOOL_OUTPUT_BUDGET) {
   return { kept, omitted: items.length - kept.length };
 }
 
-// src/domain/work/handoff.ts
-function decidePostMergeHandoff(signals) {
-  if (signals.parentIssue === undefined)
-    return { kind: "no-parent" };
-  if (signals.parentAlreadyClosed)
-    return { kind: "already-closed", parentIssue: signals.parentIssue };
-  if (signals.originAgent) {
-    return { kind: "reinvoke-origin-agent", parentIssue: signals.parentIssue, agent: signals.originAgent };
-  }
-  return { kind: "close-directly", parentIssue: signals.parentIssue };
+// src/adapters/runner/run-node.ts
+function nodeType() {
+  const raw = (process.env.TYPE ?? "").trim().toLowerCase();
+  return raw === "issue" || raw === "pr" ? raw : undefined;
+}
+function isPrRun() {
+  return nodeType() === "pr";
+}
+function isIssueRun() {
+  return nodeType() === "issue";
+}
+function nodeNumber() {
+  const parsed = Number((process.env.NUMBER ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+function refusePrRun(tool, instead) {
+  throw new Error(`${tool} is for an issue run, and this run is on a pull request \u2014 a leaf of the work tree, ` + "which reviews or fixes one pull request and adds nothing below it. " + instead);
 }
 
-// src/domain/work/unattended-pull-request.ts
-function isAttended(attendance) {
-  if (attendance.next)
+// src/entrypoints/tools/lib/harden.ts
+import { statSync } from "fs";
+
+// src/domain/machinery/tool-hardening.ts
+function pathWithoutWorldWritable(path, isWorldWritable) {
+  return path.split(":").filter((entry) => entry !== "" && entry !== "." && !isWorldWritable(entry)).join(":");
+}
+function classifyPathEntries(path, inspect) {
+  const writable = [];
+  const unreadable = [];
+  for (const entry of path.split(":")) {
+    if (entry === "" || entry === ".") {
+      writable.push(entry === "" ? "(empty, meaning the current directory)" : entry);
+      continue;
+    }
+    const verdict = inspect(entry);
+    if (verdict === "writable")
+      writable.push(entry);
+    else if (verdict === "unreadable")
+      unreadable.push(entry);
+  }
+  return { writable, unreadable };
+}
+
+// src/entrypoints/tools/lib/harden.ts
+var PR_SET_DUMPABLE = 4;
+var PR_GET_DUMPABLE = 3;
+function inspect(directory) {
+  try {
+    return (statSync(directory).mode & 2) !== 0 ? "writable" : "safe";
+  } catch {
+    return "unreadable";
+  }
+}
+function hardenCredentialHolder(log) {
+  try {
+    const { dlopen, FFIType } = __require("bun:ffi");
+    const { symbols } = dlopen("libc.so.6", {
+      prctl: {
+        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
+        returns: FFIType.i32
+      }
+    });
+    symbols.prctl(PR_SET_DUMPABLE, 0n, 0n, 0n, 0n);
+    const dumpable = symbols.prctl(PR_GET_DUMPABLE, 0n, 0n, 0n, 0n);
+    if (dumpable === 0)
+      log("this process is now unreadable to its peers");
+    else
+      report("warning", `this process could not become unreadable: PR_GET_DUMPABLE reports ${dumpable}`);
+  } catch (error) {
+    report("warning", `this process could not become unreadable: ${error.message}`);
+  }
+  const before = process.env.PATH ?? "";
+  const { writable, unreadable } = classifyPathEntries(before, inspect);
+  if (writable.length === 0 && unreadable.length === 0)
+    return;
+  const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
+  if (after === "") {
+    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+    return;
+  }
+  process.env.PATH = after;
+  if (writable.length > 0)
+    log(`removed WRITABLE directories from PATH: ${writable.join(", ")}`);
+  if (unreadable.length > 0)
+    log(`also removed ${unreadable.length} PATH entries this process cannot inspect`);
+}
+
+// src/entrypoints/tools/mcp/lib/github/plumbing.ts
+function log(msg) {
+  console.error(`[atomaton-github] ${msg}`);
+}
+hardenCredentialHolder(log);
+var REPO = resolveRepoSlug() ?? "";
+function mcpFail(message) {
+  throw new Error(message);
+}
+function ghJsonOrThrow(...args) {
+  const { code, stdout, stderr } = gh(...args);
+  if (code)
+    mcpFail(stderr || stdout);
+  return stdout ? JSON.parse(stdout) : null;
+}
+function ghJsonPagesOrThrow(...args) {
+  const { code, stdout, stderr } = gh(...args, "--paginate");
+  if (code)
+    mcpFail(stderr || stdout);
+  const flat = [];
+  for (const page of splitConcatenatedJson(stdout)) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
+}
+async function resolveIssueId(number) {
+  const [owner, repo] = REPO.split("/", 2);
+  const d = ghGraphql("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){id}}}", { owner, repo, num: number });
+  return d.repository.issue.id;
+}
+var ISSUE_NUMBER_ARG = "issue_number";
+var PR_NUMBER_ARG = "pull_number";
+var ISSUE_NUMBER_ARG_SCHEMA = objectType({
+  [ISSUE_NUMBER_ARG]: positiveInt("Positive GitHub issue number, without a leading '#'.")
+});
+var ISSUE_CONTEXT_NUMBER_ARG_SCHEMA = objectType({
+  [ISSUE_NUMBER_ARG]: positiveInt("Positive GitHub issue number, without a leading '#'. " + "Omit to use the node this run is already on (an issue's number, or the pull request's on a pull request run).").optional()
+});
+var PR_CONTEXT_NUMBER_ARG_SCHEMA = objectType({
+  [PR_NUMBER_ARG]: positiveInt("Positive pull request number, without a leading '#'. " + "Omit only on a pull request run, to use the pull request this run is reviewing; " + "on an issue run, pass the number of the pull request that closes it.").optional()
+});
+var ISSUE_COMMENTS_SCHEMA = objectType({
+  [ISSUE_NUMBER_ARG]: positiveInt("Positive GitHub issue number, without a leading '#'. Omit to use the issue this run is already operating on.").optional(),
+  from: positiveInt("First comment to return, counting from 1 in the order they were posted. " + "This is the number `search_issues` reports as `comment`, so a match can be read directly.").optional(),
+  to: positiveInt("Last comment to return, inclusive. Defaults to `from`, so passing only `from` reads one comment.").optional(),
+  body_offset: coerce.number().int().min(0).describe("Character offset into ONE comment's body, 0-based. Set it to the offset a cut body's marker named to read the rest. " + "Only valid when the range selects exactly one comment: pass `from` naming that comment, and `to` equal to it or omitted.").optional()
+});
+function issueContextNumber(args) {
+  if (args[ISSUE_NUMBER_ARG] !== undefined)
+    return args[ISSUE_NUMBER_ARG];
+  const node = nodeNumber();
+  if (node === undefined) {
+    mcpFail(`\`${ISSUE_NUMBER_ARG}\` was omitted and this run has no node number in its environment. ` + `Pass \`${ISSUE_NUMBER_ARG}\` explicitly.`);
+  }
+  return node;
+}
+function prContextNumber(args) {
+  if (args[PR_NUMBER_ARG] !== undefined)
+    return args[PR_NUMBER_ARG];
+  if (!isPrRun()) {
+    mcpFail(`\`${PR_NUMBER_ARG}\` was omitted, and this run is on ` + (isIssueRun() ? `issue #${nodeNumber()}` : "neither an issue nor a pull request") + ". Pass the pull request's number explicitly \u2014 an issue's number is not a pull request's.");
+  }
+  const node = nodeNumber();
+  if (node === undefined) {
+    mcpFail(`\`${PR_NUMBER_ARG}\` was omitted and this run has no node number in its environment. ` + `Pass \`${PR_NUMBER_ARG}\` explicitly.`);
+  }
+  return node;
+}
+var ISSUE_ARGS_SCHEMA = objectType({
+  title: stringType().min(1).describe("Concise issue title."),
+  body: stringType().optional().describe("Issue body in GitHub-flavored Markdown. Defaults to an empty body."),
+  labels: stringArray("Existing repository label names to apply. Defaults to no extra labels.").optional()
+});
+var LIST_ISSUES_SCHEMA = objectType({
+  state: enumType(["open", "closed", "all"]).optional().describe("Issue state filter. Defaults to 'open'."),
+  labels: stringArray("Return only issues matching these repository labels.").optional(),
+  limit: positiveInt("Maximum issues to return. Defaults to 30; maximum 100.").max(100).optional()
+});
+var CREATE_PR_SCHEMA = objectType({
+  title: stringType().min(1).describe("Concise pull request title."),
+  body: stringType().optional().describe("Pull request body in GitHub-flavored Markdown. Atomaton adds issue traceability metadata automatically."),
+  reviewer: stringType().optional().describe("Which agent should review this once CI passes, for example 'reviewer'. Nothing reviews a pull request " + "unless you ask: opening one no longer starts anyone by itself. Omit it only when a review is genuinely " + "not wanted -- a person is then told the pull request is waiting, by name, so it does not sit unnoticed. " + "That a person will merge it is not a reason to omit it: the review is what tells them whether it may " + "be merged at all.")
+});
+var LIST_PRS_SCHEMA = objectType({
+  state: enumType(["open", "closed", "merged", "all"]).optional().describe("Pull request state filter. Defaults to 'open'."),
+  limit: positiveInt("Maximum pull requests to return. Defaults to 30; maximum 100.").max(100).optional()
+});
+var SEARCH_CODE_SCHEMA = objectType({
+  query: stringType().min(1).describe("GitHub code-search query scoped automatically to the current repository.")
+});
+var GET_BRANCH_SCHEMA = objectType({
+  branch: stringType().min(1).describe("Repository branch name, for example 'main' or 'atomaton/issue-42'.")
+});
+var GET_CHECK_RUNS_SCHEMA = objectType({
+  ref: stringType().min(1).describe("Commit SHA, branch name, or tag whose GitHub check runs should be returned.")
+});
+var SYNC_BRANCH_SCHEMA = objectType({
+  branch: stringType().optional().describe("Branch to synchronize. Defaults to the current Atomaton branch.")
+});
+var COMMIT_AND_PUSH_SCHEMA = objectType({
+  message: stringType().describe("Commit message."),
+  resolved_paths: stringArray("Paths whose conflict you have resolved, to be staged before the commit. Required for every path git " + "still holds unmerged; a path declared while it still holds git's conflict markers is refused. " + "One path or a list.").optional()
+});
+var BASE_FILE_EDIT_SCHEMA = objectType({
+  path: stringType().min(1).describe(`Repository path of a file on the base branch, under \`.github/atomaton/\`. \`config.yaml\` is refused: it ` + "decides which credentials a run may reach and is read from a ref of its own, not from a branch tip."),
+  old: stringType().optional().describe("Text to replace. It must appear exactly once in the file as the base branch holds it now."),
+  new: stringType().optional().describe("What `old` becomes."),
+  content: stringType().optional().describe("The whole new file, instead of `old`/`new`. Give one or the other, never both.")
+});
+var OPEN_BASE_EDIT_PR_SCHEMA = objectType({
+  title: stringType().min(1).describe("Pull request title."),
+  message: stringType().min(1).describe("Commit message for the single commit this tool builds on the base branch."),
+  files: arrayType(BASE_FILE_EDIT_SCHEMA).min(1).describe("The files to amend, each with `old`/`new` or `content`."),
+  body: stringType().optional().describe("Why the change is right, in your own words, appended to the pull request body below the list of files. " + "The tool writes the header, the reviewer line and the file list itself."),
+  reviewer: stringType().optional().describe("Which agent reviews this pull request once CI passes. Defaults to 'reviewer'; an empty name writes no " + "reviewer line, and a person is then told the pull request is waiting.")
+});
+var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
+var MIN_COMMENT_BUDGET = 400;
+function pick2(source, keys) {
+  if (typeof source !== "object" || source === null)
+    return {};
+  const record = source;
+  const out = {};
+  for (const key of keys)
+    if (record[key] !== undefined)
+      out[key] = record[key];
+  return out;
+}
+
+// src/adapters/runner/config.ts
+import { readFileSync } from "fs";
+
+// src/domain/delivery/path-patterns.ts
+function pathMatches(file, pattern) {
+  return pattern.endsWith("/**") ? file.startsWith(pattern.slice(0, -2)) : file === pattern;
+}
+var NEGATION = "!";
+function pathPatternNegates(pattern) {
+  return pattern.startsWith(NEGATION);
+}
+function pathPatternTarget(pattern) {
+  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
+}
+function pathClaimedBy(file, patterns) {
+  let claimed = false;
+  for (const pattern of patterns) {
+    if (pathMatches(file, pathPatternTarget(pattern)))
+      claimed = !pathPatternNegates(pattern);
+  }
+  return claimed;
+}
+function pathPatternListProblem(patterns) {
+  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
+    return "";
+  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
+}
+var GLOB_CHARACTERS = /[*?[\]{}]/;
+function pathPatternProblem(pattern) {
+  if (typeof pattern !== "string" || pattern.trim() === "") {
+    return "a path pattern must be a non-empty string";
+  }
+  if (pattern !== pattern.trim()) {
+    return `"${pattern}" has surrounding whitespace`;
+  }
+  if (pattern === NEGATION) {
+    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
+  }
+  if (pattern.startsWith(NEGATION + NEGATION)) {
+    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
+  }
+  const target = pathPatternTarget(pattern);
+  if (target !== target.trim()) {
+    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
+  }
+  if (target.endsWith("/")) {
+    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
+  }
+  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
+  if (body === "") {
+    return `"${pattern}" names no directory. Write the directory before the "/**".`;
+  }
+  const glob = GLOB_CHARACTERS.exec(body);
+  if (glob) {
+    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
+  }
+  return "";
+}
+
+// src/domain/delivery/merge-readiness.ts
+var CI_WOULD_BE_WASTED = new Set([
+  "not-open",
+  "draft",
+  "conflicting",
+  "behind",
+  "mergeability-unknown",
+  "checks-pending",
+  "checks-failing"
+]);
+var DEFAULT_GOVERNED_PATHS = [".github/**"];
+function isGeneratedWorkflow(path) {
+  return path.startsWith(".github/workflows/");
+}
+function governedPathsIn(files, patterns) {
+  return files.filter((file) => pathClaimedBy(file, patterns));
+}
+var RUNS_NAMED = 2;
+function describeActiveRuns(activeRuns) {
+  const named = activeRuns.slice(0, RUNS_NAMED).map((run) => `"${run.name}" (${run.evidence.status})`);
+  const rest = activeRuns.length - named.length;
+  const more = rest > 0 ? `, +${rest} more` : "";
+  return `${named.length === 1 ? "workflow run" : "workflow runs"} ${named.join(", ")}${more}`;
+}
+function explainRequiredChecks(signals) {
+  const blockers = [];
+  const byName = new Map(signals.checks.map((c) => [c.name, c]));
+  for (const context of signals.requiredChecks) {
+    const run = byName.get(context);
+    if (!run) {
+      if (signals.activeRuns.length > 0) {
+        blockers.push({
+          kind: "checks-pending",
+          detail: `required check "${context}" has not registered yet; ${describeActiveRuns(signals.activeRuns)} ` + "unfinished on this commit, and dispatching CI would duplicate it"
+        });
+      } else {
+        blockers.push({
+          kind: "checks-missing",
+          detail: `required check "${context}" has not run on the head commit`
+        });
+      }
+    } else if (run.outcome === "pending") {
+      blockers.push({
+        kind: "checks-pending",
+        detail: `required check "${context}" is ${run.evidence.status}`
+      });
+    } else if (run.outcome === "failing") {
+      const where = run.detailsUrl ? ` (${run.detailsUrl})` : "";
+      blockers.push({
+        kind: "checks-failing",
+        detail: `required check "${context}" concluded ${run.evidence.conclusion}${where}`
+      });
+    }
+  }
+  return blockers;
+}
+function decideMergeReadiness(signals) {
+  const blockers = [];
+  if (!signals.isOpen) {
+    blockers.push({
+      kind: "not-open",
+      detail: `pull request state is ${signals.evidence.state}, not OPEN`
+    });
+  }
+  if (signals.isDraft) {
+    blockers.push({ kind: "draft", detail: "pull request is a draft; mark it ready for review first" });
+  }
+  switch (signals.verdict) {
+    case "clear":
+      break;
+    case "unrequired-failure":
+      if (!signals.requiredChecksEnforceable) {
+        for (const run of signals.checks) {
+          if (run.outcome !== "failing")
+            continue;
+          const where = run.detailsUrl ? ` (${run.detailsUrl})` : "";
+          blockers.push({
+            kind: "checks-failing",
+            detail: `check "${run.name}" concluded ${run.evidence.conclusion}${where}. ` + "Branch rules are unavailable on this repository, so GitHub does not " + "block this merge and Atomaton does."
+          });
+        }
+      }
+      break;
+    case "draft":
+      if (!signals.isDraft) {
+        blockers.push({ kind: "draft", detail: "pull request is a draft; mark it ready for review first" });
+      }
+      break;
+    case "conflicting":
+      blockers.push({
+        kind: "conflicting",
+        detail: "branch conflicts with the base; call merge_base_into_branch, resolve the conflicts it leaves, " + "then commit_and_push before merging"
+      });
+      break;
+    case "behind":
+      blockers.push({
+        kind: "behind",
+        detail: "branch is behind the base and the ruleset requires it current; call merge_base_into_branch " + "(sync_branch only fast-forwards this branch from its own remote branch)"
+      });
+      break;
+    case "blocked": {
+      const explained = explainRequiredChecks(signals);
+      if (explained.length > 0)
+        blockers.push(...explained);
+      else
+        blockers.push({
+          kind: "blocked",
+          detail: "branch protection blocks this merge for a reason outside the required checks " + "(for example a required review or an unresolved conversation); inspect the pull request"
+        });
+      break;
+    }
+    default:
+      blockers.push({
+        kind: "mergeability-unknown",
+        detail: `GitHub reports mergeStateStatus=${signals.evidence.mergeStateStatus ?? "null"}; retry shortly`
+      });
+  }
+  if (!signals.authoredByAgent) {
+    blockers.push({
+      kind: "human-authored",
+      detail: "a person opened this pull request; review it and report, but leave the merge to them"
+    });
+  }
+  if (!signals.stackedMerge) {
+    if (signals.mergePolicy !== "auto") {
+      blockers.push({
+        kind: "merge-policy",
+        detail: `merge.policy is '${signals.mergePolicy}', not 'auto'; a human performs the merge`
+      });
+    }
+    if (signals.governanceUnknown) {
+      blockers.push({
+        kind: "governance-unknown",
+        detail: "whether this pull request changes how agents themselves run could not be determined " + `(${signals.governanceUnknown}), so the merge falls to a person`
+      });
+    }
+    if (signals.governancePaths.length > 0) {
+      const shown = signals.governancePaths.slice(0, 5).join(", ");
+      const rest = signals.governancePaths.length - 5;
+      blockers.push({
+        kind: "governance-change",
+        detail: `this pull request changes how agents themselves run (${shown}${rest > 0 ? `, +${rest} more` : ""}); ` + "review it and report, but leave the merge to a person" + (signals.governancePaths.some(isGeneratedWorkflow) ? ". If the intent was to change what CI or deployment does, that belongs in " + "`.github/atomaton/config.yaml` (`checks.jobs`, `deploy.on_merge`) rather than in a " + "workflow file \u2014 an agent can write config and cannot write a workflow. If this is an " + "upgrade of the generated deliverable, it is exactly what a person should be merging" : "")
+      });
+    }
+    for (const match of signals.gateMatches) {
+      const shown = match.evidence.slice(0, 5).join(", ");
+      const rest = match.evidence.length - 5;
+      const because = shown ? ` (matched ${shown}${rest > 0 ? `, +${rest} more` : ""})` : "";
+      blockers.push({
+        kind: "merge-gate",
+        detail: `a merge gate declared by this project applies${because}: ${match.reason}` + " \u2014 review it and report, but leave the merge to a person"
+      });
+    }
+    for (const problem of signals.gateProblems) {
+      blockers.push({
+        kind: "gate-config-invalid",
+        detail: `a declared merge gate could not be evaluated, so this merge falls to a person: ${problem}`
+      });
+    }
+  }
+  const needsCiDispatch = blockers.some((b) => b.kind === "checks-missing") && !blockers.some((b) => CI_WOULD_BE_WASTED.has(b.kind));
+  return { ready: blockers.length === 0, blockers, needsCiDispatch };
+}
+function formatBlockers(blockers) {
+  return blockers.map((b, i) => `${i + 1}. [${b.kind}] ${b.detail}`).join(`
+`);
+}
+
+// src/domain/machinery/machinery-layout.ts
+var USER_ROOT = ".github/atomaton";
+var RUNTIME_ROOT = ".github/atomaton-runtime";
+var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+var SKILLS_DIR = `${USER_ROOT}/skills`;
+var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+var TOOL_DEFAULTS_FILE = `${TOOLS_DIR}/defaults.yaml`;
+var DELEGATES_DIR = `${USER_ROOT}/delegates`;
+var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+var RULESETS_DIR = `${USER_ROOT}/rulesets`;
+var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/domain/delivery/declared-secrets.ts
+var SECRET_SLOTS = 10;
+var SECRET_SLOT_PREFIX = "ATOMATON_SECRET_";
+var NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+var RUN_CREDENTIALS = [
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ORCAROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ATOMA_COPILOT_TOKEN",
+  "GH_TOKEN"
+];
+var AGENT_ENV_NAMES = [
+  "HOME",
+  "PATH",
+  "AGENT",
+  "ATOMATON_UNTRUSTED_USER",
+  MACHINERY_ROOT_VAR,
+  "GITHUB_REPOSITORY",
+  "BRANCH",
+  "NUMBER",
+  "NOTIFY",
+  "TYPE",
+  "ATOMATON_RELOAD_COUNT",
+  "ATOMATON_OPS_LOG",
+  "ATOMATON_RUN_DIR",
+  "ATOMATON_RUN_URL",
+  "ATOMATON_DISPATCHED_BY",
+  "ATOMATON_ASK_ID",
+  "GITHUB_RUN_ID",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME",
+  "OPENAI_BASE_URL",
+  "ATOMA_PROVIDER"
+];
+var RUN_STEP_NAMES = [
+  "OPENROUTER_BASE_URL",
+  "ORCAROUTER_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "COPILOT_BASE_URL",
+  "ATOMA_PROVIDER_IN",
+  "OPENAI_BASE_URL_IN"
+];
+var TOOL_SECRETS = {
+  field: "tools.secrets",
+  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
+};
+var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
+var PR_TREE_VAR = "ATOMATON_PR_TREE";
+var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
+var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
+function resolveDeclaredSecrets(raw, destination) {
+  const { field, reserved } = destination;
+  if (raw === undefined || raw === null)
+    return { names: [], problems: [] };
+  if (!Array.isArray(raw)) {
+    return { names: [], problems: [`\`${field}\` must be an array of secret names.`] };
+  }
+  const problems = [];
+  const names = [];
+  const seen = new Set;
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      problems.push(`\`${field}\` entries must be strings; found ${JSON.stringify(entry)}.`);
+      continue;
+    }
+    const name = entry.trim();
+    if (!NAME_PATTERN.test(name)) {
+      problems.push(`\`${field}\`: '${name}' is not a usable secret name. Expected uppercase letters, digits and underscores, starting with a letter \u2014 e.g. 'SLACK_TOKEN'.`);
+      continue;
+    }
+    if (reserved.has(name)) {
+      problems.push(`\`${field}\`: '${name}' is already part of the environment this workflow provides, so declaring it would replace that value rather than add a credential. Give the secret another name.`);
+      continue;
+    }
+    if (name.startsWith(SECRET_SLOT_PREFIX)) {
+      problems.push(`\`${field}\`: '${name}' collides with the slots this mechanism uses internally. Give the secret another name.`);
+      continue;
+    }
+    if (seen.has(name)) {
+      problems.push(`\`${field}\`: '${name}' is declared more than once.`);
+      continue;
+    }
+    seen.add(name);
+    names.push(name);
+  }
+  if (names.length > SECRET_SLOTS) {
+    problems.push(`\`${field}\` declares ${names.length} secrets but a run carries at most ${SECRET_SLOTS}. Raising the cap needs a new release, since each slot is a line of generated workflow YAML.`);
+  }
+  return problems.length > 0 ? { names: [], problems } : { names, problems };
+}
+
+// src/domain/delivery/runner-label.ts
+var DEFAULT_RUNNER = "ubuntu-latest";
+function resolveRunsOn(configured) {
+  if (configured === undefined || configured === null)
+    return { labels: [DEFAULT_RUNNER], problems: [] };
+  if (typeof configured === "string") {
+    const label = configured.trim();
+    if (!label)
+      return { labels: [DEFAULT_RUNNER], problems: ["runs_on is empty; using " + DEFAULT_RUNNER] };
+    return { labels: [label], problems: [] };
+  }
+  if (Array.isArray(configured)) {
+    const labels = configured.filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean);
+    const problems = [];
+    if (labels.length !== configured.length) {
+      problems.push("runs_on has entries that are not non-empty strings; those are ignored");
+    }
+    if (labels.length === 0) {
+      return { labels: [DEFAULT_RUNNER], problems: [...problems, `runs_on names no usable label; using ${DEFAULT_RUNNER}`] };
+    }
+    return { labels, problems };
+  }
+  return { labels: [DEFAULT_RUNNER], problems: [`runs_on must be a string or a list of strings; using ${DEFAULT_RUNNER}`] };
+}
+
+// src/domain/delivery/declared-jobs.ts
+var NAME_PATTERN2 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+var SHARED_KEYS = ["name", "runs_on", "commands", "secrets"];
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function resolveDeclaredJobs(raw, rules) {
+  if (raw === undefined || raw === null)
+    return { jobs: [], problems: [] };
+  if (!Array.isArray(raw))
+    return { jobs: [], problems: [`\`${rules.where}\` must be an array.`] };
+  const problems = [];
+  const jobs = [];
+  const seen = new Set;
+  const allowed = new Set([...SHARED_KEYS, ...rules.extra?.keys ?? []]);
+  raw.forEach((entry, index) => {
+    const where = `\`${rules.where}[${index}]\``;
+    if (!isRecord(entry)) {
+      problems.push(`${where} must be an object.`);
+      return;
+    }
+    const unknown = Object.keys(entry).filter((key) => !allowed.has(key));
+    if (unknown.length > 0) {
+      problems.push(`${where}: unknown key(s) ${unknown.map((k) => `\`${k}\``).join(", ")}.`);
+      return;
+    }
+    const name = typeof entry.name === "string" ? entry.name.trim() : "";
+    if (!NAME_PATTERN2.test(name)) {
+      problems.push(`${where}: \`name\` must be lowercase letters, digits and hyphens \u2014 e.g. 'cloud-names'.`);
+      return;
+    }
+    if (seen.has(name)) {
+      problems.push(`${where}: '${name}' is declared more than once.`);
+      return;
+    }
+    const commandsRaw = entry.commands ?? [];
+    if (!Array.isArray(commandsRaw) || commandsRaw.some((c) => typeof c !== "string" || c.trim() === "")) {
+      problems.push(`${where}: \`commands\` must be an array of non-empty shell commands.`);
+      return;
+    }
+    const commands = commandsRaw.map((c) => c.trim());
+    if (commands.length === 0) {
+      problems.push(`${where}: \`commands\` is empty, so this job would do nothing and report success.`);
+      return;
+    }
+    const secrets = readSecrets(entry.secrets, rules.secrets, `${rules.where}[${index}]`, where, problems);
+    if (secrets === null)
+      return;
+    const extra = rules.extra ? rules.extra.read(entry, where, problems) : {};
+    if (extra === null)
+      return;
+    const runner = resolveRunsOn(entry.runs_on);
+    for (const problem of runner.problems)
+      problems.push(`${where}: ${problem}`);
+    seen.add(name);
+    jobs.push({ name, runsOn: runner.labels, commands, secrets, ...extra });
+  });
+  return { jobs, problems };
+}
+function readSecrets(raw, reserved, path, where, problems) {
+  if (raw === undefined || raw === null)
+    return [];
+  const { names, problems: found } = resolveDeclaredSecrets(raw, {
+    field: `${path}.secrets`,
+    reserved
+  });
+  problems.push(...found);
+  return found.length > 0 ? null : names;
+}
+
+// src/domain/delivery/check-jobs.ts
+var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
+
+// src/domain/delivery/merge-gates.ts
+var CONDITION_KEYS = [
+  "files_added",
+  "files_removed",
+  "files_modified",
+  "files_changed",
+  "labels",
+  "title_matches"
+];
+var GATE_KEYS = ["reason", "when"];
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readPatterns(raw, where, problems) {
+  if (raw === undefined)
+    return [];
+  if (!Array.isArray(raw)) {
+    problems.push(`${where} must be an array of path patterns.`);
+    return [];
+  }
+  if (raw.length === 0) {
+    problems.push(`${where} is empty, so it constrains nothing; remove the key instead.`);
+    return [];
+  }
+  const patterns = [];
+  for (const entry of raw) {
+    if (typeof entry !== "string") {
+      problems.push(`${where}: every pattern must be a string; found ${JSON.stringify(entry)}.`);
+      continue;
+    }
+    const problem = pathPatternProblem(entry);
+    if (problem) {
+      problems.push(`${where}: ${problem}`);
+      continue;
+    }
+    patterns.push(entry.trim());
+  }
+  const listProblem = pathPatternListProblem(patterns);
+  if (listProblem) {
+    problems.push(`${where}: ${listProblem}`);
+    return [];
+  }
+  return patterns;
+}
+function readLabels(raw, where, problems) {
+  if (raw === undefined)
+    return [];
+  if (!Array.isArray(raw) || raw.some((label) => typeof label !== "string" || label.trim() === "")) {
+    problems.push(`${where} must be an array of non-empty label names.`);
+    return [];
+  }
+  if (raw.length === 0) {
+    problems.push(`${where} is empty, so it constrains nothing; remove the key instead.`);
+    return [];
+  }
+  return raw.map((label) => label.trim());
+}
+function readTitleMatches(raw, where, problems) {
+  if (raw === undefined)
+    return "";
+  if (typeof raw !== "string" || raw.trim() === "") {
+    problems.push(`${where} must be a non-empty regular expression.`);
+    return "";
+  }
+  try {
+    new RegExp(raw, "i");
+  } catch (error) {
+    problems.push(`${where} is not a valid regular expression: ${error.message}`);
+    return "";
+  }
+  return raw;
+}
+function constrainsAnything(when) {
+  return when.filesAdded.length > 0 || when.filesRemoved.length > 0 || when.filesModified.length > 0 || when.filesChanged.length > 0 || when.labels.length > 0 || when.titleMatches !== "";
+}
+function resolveMergeGates(raw) {
+  if (raw === undefined || raw === null)
+    return { gates: [], problems: [] };
+  if (!Array.isArray(raw)) {
+    return { gates: [], problems: ["`merge.gates` must be an array of gate objects."] };
+  }
+  const problems = [];
+  const gates = [];
+  raw.forEach((entry, index) => {
+    const where = `\`merge.gates[${index}]\``;
+    if (!isRecord2(entry)) {
+      problems.push(`${where} must be an object with \`reason\` and \`when\`.`);
+      return;
+    }
+    for (const key of Object.keys(entry)) {
+      if (!GATE_KEYS.includes(key)) {
+        problems.push(`${where}: unknown key \`${key}\`; a gate has \`reason\` and \`when\`.`);
+      }
+    }
+    const reason = typeof entry.reason === "string" ? entry.reason.trim() : "";
+    if (reason === "") {
+      problems.push(`${where}: \`reason\` must say why a person should merge this, in their words.`);
+    }
+    if (!isRecord2(entry.when)) {
+      problems.push(`${where}: \`when\` must be an object naming at least one condition ` + `(${CONDITION_KEYS.join(", ")}).`);
+      return;
+    }
+    const declared = entry.when;
+    for (const key of Object.keys(declared)) {
+      if (!CONDITION_KEYS.includes(key)) {
+        problems.push(`${where}: unknown condition \`${key}\`. A misspelled condition matches nothing, which ` + `looks exactly like a gate nobody needed -- so it is an error rather than a no-op. ` + `Known conditions: ${CONDITION_KEYS.join(", ")}.`);
+      }
+    }
+    const when = {
+      filesAdded: readPatterns(declared.files_added, `${where}.when.files_added`, problems),
+      filesRemoved: readPatterns(declared.files_removed, `${where}.when.files_removed`, problems),
+      filesModified: readPatterns(declared.files_modified, `${where}.when.files_modified`, problems),
+      filesChanged: readPatterns(declared.files_changed, `${where}.when.files_changed`, problems),
+      labels: readLabels(declared.labels, `${where}.when.labels`, problems),
+      titleMatches: readTitleMatches(declared.title_matches, `${where}.when.title_matches`, problems)
+    };
+    if (!constrainsAnything(when)) {
+      problems.push(`${where}: \`when\` names no usable condition, so this gate would stop every merge. ` + `Set \`merge.policy\` to "manual" if that is the intent.`);
+      return;
+    }
+    gates.push({ reason, when });
+  });
+  return problems.length > 0 ? { gates: [], problems } : { gates, problems };
+}
+var ALL_STATUSES = ["added", "removed", "modified"];
+function filesMatching(files, statuses, patterns) {
+  if (patterns.length === 0)
+    return [];
+  return files.filter((file) => statuses.includes(file.status)).filter((file) => pathClaimedBy(file.path, patterns)).map((file) => file.path);
+}
+function matchMergeGates(gates, facts) {
+  const matches = [];
+  for (const gate of gates) {
+    const { when } = gate;
+    const evidence = [];
+    const fileConditions = [
+      { patterns: when.filesAdded, statuses: ["added"] },
+      { patterns: when.filesRemoved, statuses: ["removed"] },
+      { patterns: when.filesModified, statuses: ["modified"] },
+      { patterns: when.filesChanged, statuses: ALL_STATUSES }
+    ];
+    let applies = true;
+    for (const condition of fileConditions) {
+      if (condition.patterns.length === 0)
+        continue;
+      const hits = filesMatching(facts.changedFiles, condition.statuses, condition.patterns);
+      if (hits.length === 0) {
+        applies = false;
+        break;
+      }
+      evidence.push(...hits);
+    }
+    if (!applies)
+      continue;
+    if (when.labels.length > 0) {
+      const hits = facts.labels.filter((label) => when.labels.includes(label));
+      if (hits.length === 0)
+        continue;
+      evidence.push(...hits.map((label) => `label:${label}`));
+    }
+    if (when.titleMatches !== "") {
+      if (!new RegExp(when.titleMatches, "i").test(facts.title))
+        continue;
+      evidence.push(`title:${facts.title}`);
+    }
+    matches.push({ reason: gate.reason, evidence });
+  }
+  return matches;
+}
+
+// src/domain/work/filed-issue.ts
+var AGENT_ISSUE_OFF = "off";
+function resolveAgentIssueLauncher(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (raw === "" || raw === AGENT_ISSUE_OFF)
+    return { agent: "" };
+  if (isAgentName(raw))
+    return { agent: raw };
+  return {
+    agent: "",
+    problem: `\`agents.on_agent_issue\` is '${raw}', which is neither an agent name nor \`${AGENT_ISSUE_OFF}\``
+  };
+}
+function normaliseIssueTitle(title) {
+  return title.trim().replace(/\s+/g, " ").toLowerCase();
+}
+function duplicateIssueOf(title, open) {
+  const wanted = normaliseIssueTitle(title);
+  if (wanted === "")
+    return 0;
+  return open.find((issue) => normaliseIssueTitle(issue.title) === wanted)?.number ?? 0;
+}
+function reportedFromLine(report) {
+  const where = report.node === undefined ? "" : `#${report.node}`;
+  const by = (report.agent ?? "").trim();
+  const url = (report.runUrl ?? "").trim();
+  const origin = [where, by === "" ? "" : `by \`${by}\``].filter((part) => part !== "").join(" ");
+  if (origin === "" && url === "")
+    return "";
+  const link = url === "" ? "" : ` (${url})`;
+  return `Reported from ${origin === "" ? "a run" : origin}${link}.`;
+}
+
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
+
+// src/adapters/runner/config.ts
+function configPath() {
+  return machineryPath(CONFIG_FILE);
+}
+var cached2;
+function loadConfig() {
+  if (!cached2) {
+    cached2 = Bun.YAML.parse(readFileSync(configPath(), "utf8"));
+  }
+  return cached2;
+}
+var DEFAULT_LABELS = {
+  sub_issue: "atomaton/sub-issue",
+  launched: "atomaton/launched",
+  in_progress: "atomaton/in-progress",
+  waiting_for_person: "atomaton/waiting-for-person"
+};
+function getLabel(key) {
+  return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
+}
+function getMergePolicy(fallback = "auto") {
+  return loadConfig().merge?.policy ?? fallback;
+}
+function getAgentIssueLauncher() {
+  return resolveAgentIssueLauncher(loadConfig().agents?.on_agent_issue);
+}
+function getBaseBranch(fallback = "") {
+  try {
+    return loadConfig().base_branch?.trim() || fallback;
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return fallback;
+    throw error;
+  }
+}
+function getGovernedPaths() {
+  return loadConfig().merge?.governed_paths ?? DEFAULT_GOVERNED_PATHS;
+}
+function getMergeGates() {
+  return resolveMergeGates(loadConfig().merge?.gates);
+}
+function getDeploySection() {
+  return loadConfig().deploy;
+}
+function getWorkflowName(kind, fallback = "") {
+  const section = kind === "ci" ? loadConfig().checks : loadConfig().deploy;
+  return (section?.your_workflow ?? "").trim() || fallback;
+}
+
+// src/adapters/github/parent-issue.ts
+function log2(message) {
+  console.error(`[atomaton-parent] ${message}`);
+}
+function parentIssueOf(repo, issue) {
+  const [owner, name] = repo.split("/", 2);
+  if (!owner || !name) {
+    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
+    log2(`WARN ${why}`);
+    return { known: false, why };
+  }
+  try {
+    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
+    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log2(`WARN ${why}`);
+    return { known: false, why };
+  }
+}
+var MAX_PARENT_HOPS = 6;
+function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
+  const visited = new Set;
+  let current = start;
+  for (let hop = 0;hop < maxHops; hop++) {
+    if (visited.has(current))
+      return;
+    visited.add(current);
+    const { data, parent } = read(current);
+    yield { number: current, data, parent };
+    if (!parent.known || parent.parent === 0)
+      return;
+    current = parent.parent;
+  }
+}
+
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+function actorOfIsBot(isBot) {
+  return actorFrom(isBot);
+}
+
+// src/adapters/github/notify.ts
+function log3(message) {
+  console.error(`[atomaton-notify] ${message}`);
+}
+function repositoryOwner(repo) {
+  const owner = repo.split("/")[0]?.trim() ?? "";
+  if (!owner)
+    log3(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
+  return owner;
+}
+function fetchIssueLookup(repo, number) {
+  const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
+  if (code !== 0 || !stdout.trim()) {
+    log3(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
+    return {};
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    log3(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
+    return {};
+  }
+}
+function nativeParentOf(repo, issue) {
+  const found = parentIssueOf(repo, issue);
+  return found.known && found.parent ? found.parent : undefined;
+}
+function resolveNotify(repo, number) {
+  const read = (current) => {
+    const d = fetchIssueLookup(repo, current);
+    const body = d.body ?? "";
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
+  };
+  for (const hop of parentChain(number, read)) {
+    const body = hop.data.body ?? "";
+    const tagged = NOTIFY_TAG.readProse(body);
+    if (tagged)
+      return tagged;
+    if (actorOfUserType(hop.data.type) === "person" && hop.data.login)
+      return hop.data.login;
+  }
+  const owner = repositoryOwner(repo);
+  if (owner)
+    log3(`no requester found for #${number}; falling back to the repository owner @${owner}`);
+  return owner;
+}
+
+// src/adapters/github/outcome.ts
+function issueOutcome(reason) {
+  const said = (reason ?? "").toLowerCase();
+  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
+}
+function pullRequestOutcome(merged) {
+  return merged ? "done" : "abandoned";
+}
+function saysOpen(state) {
+  return (state ?? "").toLowerCase() === "open";
+}
+
+// src/domain/work/issue-links.ts
+var CLOSING_KEYWORDS = "close[sd]?|fix(?:e[sd])?|resolve[sd]?";
+function partOfLine(issue) {
+  return `Part of #${issue}`;
+}
+function closingReferences(text) {
+  const pattern = new RegExp(`\\b(?:${CLOSING_KEYWORDS})\\s*:?\\s+((?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#\\d+)\\b`, "gi");
+  const found = [];
+  for (const segment of outsideCode(text)) {
+    for (const match of segment.matchAll(pattern)) {
+      const whole = match[0].trim();
+      if (!found.includes(whole))
+        found.push(whole);
+    }
+  }
+  return found;
+}
+function closingKeywordRefusal(found, what) {
+  if (found.length === 0)
+    return;
+  const quoted = found.map((f) => `"${f}"`).join(", ");
+  return `This ${what} contains ${quoted}, which GitHub acts on: merging would close ` + "whatever issue that names, without going through the path that cleans up labels and " + "tells a parent its child is done. Remove it and try again. To close an issue, call " + "request_close_issue; to link this work to the issue it belongs to, do nothing -- " + "that link is added for you.";
+}
+function outsideCode(text) {
+  return codeSegments(text).filter((segment) => !segment.code).map((segment) => segment.text);
+}
+function dedupeByNumber(...lists) {
+  const seen = new Map;
+  for (const list of lists)
+    for (const item of list)
+      if (!seen.has(item.number))
+        seen.set(item.number, item);
+  return [...seen.values()].sort((a, b) => a.number - b.number);
+}
+
+// src/adapters/github/issue-links.ts
+var LINK_LIMIT = 50;
+var LABEL_LIMIT = 20;
+var QUERY = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $labelLimit:Int!) {
+  repository(owner:$owner, name:$name) {
+    issueOrPullRequest(number:$number) {
+      __typename
+      ... on Issue {
+        parent { number title state stateReason }
+        subIssues(first:$limit) { nodes { number title state stateReason labels(first:$labelLimit) { nodes { name } } } }
+        closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
+          nodes { number title state merged body }
+        }
+        timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
+          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
+        }
+      }
+      ... on PullRequest {
+        closingIssuesReferences(first:$limit) { nodes { number title state stateReason } }
+      }
+    }
+  }
+}`;
+function normalise(node) {
+  return {
+    number: node.number,
+    title: node.title,
+    state: saysOpen(node.state) ? "open" : issueOutcome(node.stateReason)
+  };
+}
+function asChild(node) {
+  return { ...normalise(node), labels: (node.labels?.nodes ?? []).map((label) => label.name) };
+}
+function asPr(node) {
+  return {
+    number: node.number,
+    title: node.title,
+    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged))
+  };
+}
+function issueLinks(repo, number) {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) {
+    return { children: [], pullRequests: [], unavailable: `"${repo}" is not an owner/name repository` };
+  }
+  let issue = null;
+  try {
+    issue = ghGraphqlRead(QUERY, { owner, name, number, limit: LINK_LIMIT, labelLimit: LABEL_LIMIT }).repository?.issueOrPullRequest ?? null;
+  } catch (error) {
+    const why = error.message;
+    console.error(`[atomaton-github] WARN could not read links for #${number}: ${why}`);
+    return { children: [], pullRequests: [], unavailable: `GitHub could not be reached: ${why}` };
+  }
+  if (!issue)
+    return { children: [], pullRequests: [], unavailable: `#${number} was not found` };
+  if (issue.__typename === "PullRequest") {
+    const closes = issue.closingIssuesReferences?.nodes ?? [];
+    return {
+      kind: "pull_request",
+      parent: closes[0] ? normalise(closes[0]) : undefined,
+      children: [],
+      pullRequests: []
+    };
+  }
+  const declared = (issue.closedByPullRequestsReferences?.nodes ?? []).map(asPr);
+  const referenced = (issue.timelineItems?.nodes ?? []).map((node) => node.source).filter((source) => Boolean(source?.number) && PARENT_ISSUE_TAG.readProse(source?.body ?? "") === number).map(asPr);
+  return {
+    kind: "issue",
+    parent: issue.parent ? normalise(issue.parent) : undefined,
+    children: (issue.subIssues?.nodes ?? []).map(asChild),
+    pullRequests: dedupeByNumber(declared, referenced)
+  };
+}
+
+// src/domain/work/control-commands.ts
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+function isControlCommand(name) {
+  return CONTROL_COMMAND_NAMES.includes(name);
+}
+function controlLabel(name) {
+  return name ? `!${name}` : "";
+}
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+function parseCommentCommand(body) {
+  if (!body)
+    return NOTHING;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      return parsed;
+  }
+  return NOTHING;
+}
+function parseCommandLine(rawLine) {
+  const line = rawLine.trim();
+  const bangMatch = CONTROL_RE.exec(line);
+  if (bangMatch && isControlCommand(bangMatch[1])) {
+    return readControl(bangMatch[1], bangMatch[2]);
+  }
+  const commandMatch = COMMAND_RE.exec(line);
+  if (commandMatch) {
+    const name = commandMatch[1];
+    const modifier = commandMatch[2]?.trim() ?? "";
+    if (!modifier)
+      return { ...NOTHING, agent: name };
+    if (modifier === "recover")
+      return { ...NOTHING, agent: name, sessionMode: "recover" };
+    return {
+      ...NOTHING,
+      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
+    };
+  }
+  const dispatchMatch = DISPATCH_RE.exec(line);
+  if (dispatchMatch)
+    return { ...NOTHING, agent: dispatchMatch[1] };
+  return;
+}
+function readControl(name, modifier) {
+  if (!modifier)
+    return { ...NOTHING, control: name };
+  return {
+    ...NOTHING,
+    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+  };
+}
+function lineForms(rawLine) {
+  let line = rawLine.trim();
+  if (!line)
+    return [];
+  line = line.replace(/^(?:[-*+]\s+|>\s*)+/, "");
+  const variants = [line];
+  if (line.startsWith("`") && line.endsWith("`") && line.length > 2) {
+    variants.push(line.slice(1, -1).trim());
+  }
+  if (line.startsWith("/`") && line.endsWith("`") && line.length > 3) {
+    variants.push("/" + line.slice(2, -1).trim());
+  }
+  return variants;
+}
+function isCommand(form) {
+  const parsed = parseCommentCommand(form);
+  return parsed.agent !== "" || parsed.control !== "";
+}
+function commandLinesIn(text) {
+  const found = [];
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line && lineForms(line).some(isCommand))
+      found.push(line);
+  }
+  return found;
+}
+function commandInBodyRefusal(found, what, instead) {
+  if (found.length === 0)
+    return;
+  const quoted = found.map((line) => `"${line}"`).join(", ");
+  return `This ${what} has ${quoted} on a line of its own, which Atomaton reads as a command to start an ` + `agent. A command is a request from someone entitled to make it, and a body an agent wrote is ` + `not one. ${instead} To mention a command in prose, put it inside a sentence rather than alone ` + "on its line.";
+}
+
+// src/domain/work/thread.ts
+function eventOf(entry, readers) {
+  if (entry.quoted)
+    return;
+  const ending = readers.ending(entry.body);
+  if (ending !== "")
+    return ending;
+  if (readers.requestedAgent(entry.body) !== "")
+    return "asked";
+  return;
+}
+function requestOutstanding(events) {
+  return events[events.length - 1] === "asked";
+}
+function askSuperseded(comments, readers, askId, agent, verdictPassed) {
+  let answeredHere;
+  let answeredBy = "";
+  const answeredAsks = new Set;
+  const claimedAsks = new Set;
+  const asks = [];
+  for (const entry of comments) {
+    if (entry.quoted)
+      continue;
+    if (readers.requestedAgent(entry.body) !== "" || readers.isDispatchMarker(entry.body)) {
+      asks.push({ id: entry.id, marker: readers.isDispatchMarker(entry.body) });
+    }
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0) {
+      answeredAsks.add(answer);
+      if (answer === askId) {
+        answeredHere = readers.ending(entry.body) || undefined;
+        answeredBy = readers.endingAgent(entry.body);
+      }
+    }
+  }
+  const quoted = asks.find((ask) => ask.id === askId);
+  if (quoted?.marker === true && !claimedAsks.has(askId))
+    return "run-coming";
+  if (answeredHere === "handed-off")
+    return "handed-off";
+  if (answeredHere === "waiting")
+    return "waiting";
+  if (answeredHere === "returned") {
+    const own = answeredBy === "" || answeredBy === agent;
+    if (own && verdictPassed !== false)
+      return "own-verdict";
+  }
+  for (let index = asks.length - 1;index >= 0; index -= 1) {
+    const ask = asks[index];
+    if (ask.id <= askId)
+      break;
+    if (!answeredAsks.has(ask.id))
+      return "newer-open-ask";
+  }
+  return;
+}
+function shapedThread(comments, readers) {
+  const kept = [];
+  const events = [];
+  let openClaim;
+  let openClaimRun;
+  for (const entry of comments) {
+    if (entry.isHuman && openClaim !== undefined)
+      continue;
+    kept.push(entry);
+    if (!entry.quoted) {
+      const event = eventOf(entry, readers);
+      const claim = readers.claim(entry.body);
+      if (claim !== undefined) {
+        openClaim = claim.ask;
+        openClaimRun = claim.run;
+      } else if (openClaim !== undefined) {
+        const answered = readers.answeredAsk(entry.body);
+        if (answered !== undefined && answered === openClaim && event !== "waiting")
+          openClaim = undefined;
+      }
+      if (event !== undefined)
+        events.push(event);
+    }
+  }
+  return {
+    comments: kept,
+    events,
+    holder: openClaim !== undefined ? "agent" : "person",
+    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
+  };
+}
+function wasLaunched(comments, readers) {
+  return comments.some((entry) => readers.isDispatchMarker(entry.body));
+}
+
+// src/adapters/github/thread.ts
+var readers = {
+  ending: (body) => {
+    const ended = ENDED_TAG.readProse(body)?.verb;
+    if (ended === "handoff")
+      return "handed-off";
+    if (ended === "waiting")
+      return "waiting";
+    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
+      return "returned";
+    return "";
+  },
+  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
+  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
+  claim: (body) => TOOK_TAG.readProse(body),
+  answeredAsk: (body) => {
+    const answers = ENDED_TAG.readProse(body)?.answers;
+    return answers !== undefined && answers > 0 ? answers : undefined;
+  },
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
+};
+var endingWalkReaders = {
+  ending: readers.ending,
+  quoted: isQuotation,
+  claim: (body) => TOOK_TAG.readProse(body),
+  ended: (body) => ENDED_TAG.readProse(body)
+};
+function isHumanComment(comment) {
+  return actorOfUserType(comment.user?.type) === "person";
+}
+function entryOf(comment) {
+  const isHuman = isHumanComment(comment);
+  const body = comment.body ?? "";
+  return {
+    body,
+    isHuman,
+    quoted: !isHuman && QUOTES_TAG.has(body),
+    at: comment.created_at
+  };
+}
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
+}
+function commentBodies(repo, number) {
+  return listComments(repo, number).map((comment) => comment.body ?? "");
+}
+function readComments(repo, number, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
+  return shapedThread(comments, readers);
+}
+function wasLaunchedOn(repo, number) {
+  return wasLaunched(readComments(repo, number).comments, readers);
+}
+function checkDispatchMarker(repo, number, markerId) {
+  const comments = listComments(repo, number);
+  const marker = String(markerId);
+  const markerVisible = comments.some((comment) => String(comment.id) === marker);
+  const entries = comments.filter((comment) => String(comment.id) !== marker).map(entryOf);
+  return { markerVisible, outstanding: requestOutstanding(shapedThread(entries, readers).events) };
+}
+function readAskState(repo, number, probeId) {
+  const comments = listComments(repo, number);
+  const probe = probeId === undefined ? undefined : String(probeId);
+  const entries = comments.map((comment) => ({
+    id: comment.id,
+    ...entryOf(comment)
+  }));
+  return {
+    probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
+    comments: shapedThread(entries, readers).comments
+  };
+}
+function isAskSuperseded(repo, number, args) {
+  const read = readAskState(repo, number, args.probeId);
+  return {
+    superseded: askSuperseded(read.comments, readers, args.askId, args.agent, args.verdictPassed),
+    probeVisible: read.probeVisible
+  };
+}
+
+// src/adapters/github/sibling-check.ts
+function countOpenSiblings(opts) {
+  const label = opts.label || getLabel("sub_issue");
+  const links = issueLinks(opts.repo, opts.parent);
+  if (links.unavailable) {
+    throw new Error(`countOpenSiblings: could not read the sub-issues of #${opts.parent}: ${links.unavailable}`);
+  }
+  return links.children.filter((child) => child.state === "open" && child.labels.includes(label) && child.number !== opts.exclude && wasLaunchedOn(opts.repo, child.number)).length;
+}
+
+// src/adapters/runner/ops-log.ts
+import { appendFileSync } from "fs";
+var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+function logOp(op, payload = {}) {
+  const entry = { ts: new Date().toISOString(), op, ...payload };
+  try {
+    appendFileSync(OPS_LOG_PATH, JSON.stringify(entry) + `
+`);
+  } catch (e) {
+    console.error(`[ops-log] WARN: failed to write op log: ${e}`);
+  }
+}
+function logDispatch(target, agent, extra = {}) {
+  const { elsewhere, ...rest } = extra;
+  logOp(elsewhere === true ? "dispatch-elsewhere" : "dispatch", { target, agent, ...rest });
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pull-request" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/domain/work/closed-target.ts
+function mayStartWorkOn(target) {
+  return target.known && target.state === "open";
+}
+function isMerged(target) {
+  return target.known && target.kind === "pull-request" && target.state === "done";
+}
+function canBeReopened(target) {
+  return target.known && !isMerged(target);
+}
+function recoveryAdvice(state, number, command) {
+  if (state.known && !canBeReopened(state)) {
+    return `#${number} is merged, and GitHub cannot reopen a merged pull request. ` + `Open an issue for the follow-up instead.`;
+  }
+  return `Reopen #${number} and comment \`${command}\` to run it.`;
+}
+function mentionList(logins) {
+  return logins.length > 0 ? `${logins.map((l) => `@${l}`).join(" ")} ` : "";
+}
+function dispatchRefusedNotice(refused) {
+  const { agent, number, context, state, notify } = refused;
+  const why = !state.known ? `the state of #${number} could not be read (${state.why})` : `#${number} is closed`;
+  return [
+    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because ${why}.`,
+    "",
+    `What was about to happen: ${context}.`,
+    "",
+    "Nothing will retry this.",
+    "",
+    !state.known ? `Start it by hand once #${number} can be read: comment \`/${agent}\` on it.` : recoveryAdvice(state, number, `/${agent}`)
+  ].join(`
+`);
+}
+function dispatchFailedNotice(failed) {
+  const { agent, number, context, notify } = failed;
+  return [
+    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
+    "",
+    `What was about to happen: ${context}.`,
+    "",
+    "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+  ].join(`
+`);
+}
+function dispatchUnconfirmedNotice(unconfirmed) {
+  const { agent, number, context, notify } = unconfirmed;
+  return [
+    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because the dispatch could not be confirmed.`,
+    "",
+    `What was about to happen: ${context}.`,
+    "",
+    "The comment that records a dispatch could not be posted or was not visible in the thread, so the machinery could not tell whether another run had already been asked for. Starting one anyway would leave a run nothing on this issue accounts for.",
+    "",
+    "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
+  ].join(`
+`);
+}
+
+// src/adapters/actions/dispatch.ts
+function runnerWorkflow() {
+  return process.env.ATOMATON_DISPATCH_WORKFLOW || "atomaton-runner.yml";
+}
+function refusalEndingLines(d) {
+  if (d.refusalEnding === undefined)
+    return [];
+  return [
+    LLM_CONTEXT_TAG.write("exclude"),
+    ENDED_TAG.write({ verb: "refused", answers: d.refusalEnding.answers, run: d.refusalEnding.run })
+  ];
+}
+function refuseClosedTarget(d, state) {
+  const log = d.log ?? ((message) => console.error(message));
+  const body = [
+    ...refusalEndingLines(d),
+    dispatchRefusedNotice({
+      agent: d.agent,
+      number: Number(d.number),
+      context: d.context,
+      state,
+      notify: d.notify ?? ""
+    })
+  ].join(`
+`);
+  const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
+  if (code !== 0) {
+    log(`${d.context}: refused to dispatch onto #${d.number} (not open), and could not post the notice: ${stderr || stdout}`);
+  } else {
+    log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
+  }
+  return "refused-closed";
+}
+function postDispatchMarker(d) {
+  const log = d.log ?? ((message) => console.error(message));
+  const body = withLLMContext("exclude", `${DISPATCH_TAG.write(d.agent)}
+` + `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.`);
+  const { code, stdout, stderr } = gh("api", `repos/${d.repo ?? "{owner}/{repo}"}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  if (code !== 0) {
+    log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
+    return;
+  }
+  return stdout.trim();
+}
+function refuseOutstandingRequest(d, markerId, ownMarker) {
+  const log = d.log ?? ((message) => console.error(message));
+  const repoPath = d.repo ?? "{owner}/{repo}";
+  const removeMarker = () => {
+    if (markerId === undefined)
+      return;
+    gh("api", "--method", "DELETE", `repos/${repoPath}/issues/comments/${markerId}`);
+  };
+  if (markerId === undefined) {
+    const ownAsk = d.ask === undefined ? "" : String(d.ask).trim();
+    if (ownAsk === "") {
+      return refuseUnconfirmed(d, `the dispatch marker on #${d.number} could not be posted, so nothing on the thread would record this dispatch`);
+    }
+    return;
+  }
+  const delays = [1000, 2000, 4000];
+  let check;
+  for (let attempt = 0;attempt <= delays.length; attempt++) {
+    try {
+      check = checkDispatchMarker(repoPath, d.number, markerId);
+    } catch (e) {
+      removeMarker();
+      log(`${d.context}: could not read the thread on #${d.number}, so ${d.agent} was not started: ${e}`);
+      return "refused-outstanding";
+    }
+    if (check.markerVisible)
+      break;
+    const delay = delays[attempt];
+    if (delay === undefined)
+      break;
+    log(`${d.context}: the dispatch marker on #${d.number} is not visible yet; waiting ${delay}ms and reading again`);
+    Bun.sleepSync(delay);
+  }
+  if (check === undefined || !check.markerVisible) {
+    if (ownMarker) {
+      const reposted = postDispatchMarker(d);
+      if (reposted !== undefined) {
+        try {
+          if (checkDispatchMarker(repoPath, d.number, reposted).markerVisible) {
+            removeMarker();
+            return;
+          }
+        } catch (e) {
+          log(`${d.context}: could not read the thread on #${d.number} after reposting the marker: ${e}`);
+        }
+        gh("api", "--method", "DELETE", `repos/${repoPath}/issues/comments/${reposted}`);
+      }
+    }
+    removeMarker();
+    return refuseUnconfirmed(d, `the dispatch marker on #${d.number} never became visible, so the ordering check could not be trusted`);
+  }
+  if (!check.outstanding)
+    return;
+  removeMarker();
+  log(`${d.context}: #${d.number} already has an agent asked for on it, so ${d.agent} was not started; ` + "the dispatch marker was removed");
+  return "refused-outstanding";
+}
+function refuseUnconfirmed(d, why) {
+  const log = d.log ?? ((message) => console.error(message));
+  log(`${d.context}: ${why}; ${d.agent} was not started`);
+  const body = [
+    ...refusalEndingLines(d),
+    dispatchUnconfirmedNotice({
+      agent: d.agent,
+      number: Number(d.number),
+      context: d.context,
+      notify: d.notify ?? ""
+    })
+  ].join(`
+`);
+  const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
+  if (code !== 0) {
+    log(`${d.context}: could not post the unconfirmed notice on #${d.number}: ${stderr || stdout}`);
+  }
+  return "unconfirmed";
+}
+function refuseSupersededAsk(d) {
+  const log = d.log ?? ((message) => console.error(message));
+  const repoPath = d.repo ?? "{owner}/{repo}";
+  const askId = Number(d.ask);
+  if (!Number.isInteger(askId) || askId <= 0) {
+    log(`${d.context}: the dispatch answers a request on #${d.number} but names no ask comment, ` + `so ${d.agent} was not started`);
+    return "superseded";
+  }
+  const delays = [1000, 2000, 4000];
+  let read;
+  for (let attempt = 0;attempt <= delays.length; attempt++) {
+    try {
+      read = isAskSuperseded(repoPath, d.number, {
+        askId,
+        agent: d.agent,
+        verdictPassed: d.verdictPassed,
+        probeId: d.freshnessProbeId
+      });
+    } catch (e) {
+      log(`${d.context}: could not read the thread on #${d.number}, so ${d.agent} was not started: ${e}`);
+      return "superseded";
+    }
+    if (d.freshnessProbeId === undefined || read.probeVisible)
+      break;
+    const delay = delays[attempt];
+    if (delay === undefined)
+      break;
+    log(`${d.context}: the comment this dispatch answers on #${d.number} is not visible yet; ` + `waiting ${delay}ms and reading again`);
+    Bun.sleepSync(delay);
+  }
+  if (read === undefined || d.freshnessProbeId !== undefined && !read.probeVisible) {
+    log(`${d.context}: whether #${d.number} still waits for ${d.agent} could not be established ` + "(the thread would not confirm it had caught up), so nothing was started");
+    return "superseded";
+  }
+  const why = read.superseded;
+  if (why === undefined)
+    return;
+  log(`${d.context}: the ask this dispatch answers on #${d.number} is no longer waiting ` + `(${why}), so ${d.agent} was not started`);
+  return "superseded";
+}
+function dispatchRunner(d) {
+  if (!d.agent.trim()) {
+    const log = d.log ?? ((message) => console.error(message));
+    log(`${d.context}: no agent was named, so nothing was dispatched (an empty agent is not a run).`);
+    return "failed";
+  }
+  const state = readTargetState(d.number, d.repo);
+  if (!mayStartWorkOn(state))
+    return refuseClosedTarget(d, state);
+  let ask;
+  let markerId;
+  if (d.answersRequest) {
+    const refusal = refuseSupersededAsk(d);
+    if (refusal !== undefined)
+      return refusal;
+    ask = d.ask;
+  } else {
+    const provided = d.markerCommentId === undefined ? "" : String(d.markerCommentId).trim();
+    markerId = provided === "" ? postDispatchMarker(d) : provided;
+    const refusal = refuseOutstandingRequest(d, markerId, provided === "");
+    if (refusal !== undefined)
+      return refusal;
+    ask = d.ask ?? markerId;
+  }
+  const args = [
+    ...d.repo ? ["--repo", d.repo] : [],
+    "--field",
+    `agent=${d.agent}`,
+    "--field",
+    `number=${d.number}`,
+    "--field",
+    `type=${d.type}`,
+    "--field",
+    `notify=${d.notify ?? ""}`,
+    "--field",
+    `ask=${ask ?? ""}`,
+    "--field",
+    `reload_count=${d.reloadCount ?? 0}`,
+    "--field",
+    `dispatched_by=${d.dispatchedBy ?? ""}`
+  ];
+  if (!dispatchWorkflow(d.context, runnerWorkflow(), args, d.log)) {
+    if (d.refusalEnding !== undefined) {
+      if (markerId !== undefined) {
+        gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
+      }
+      const body = [
+        ...refusalEndingLines(d),
+        dispatchFailedNotice({
+          agent: d.agent,
+          number: Number(d.number),
+          context: d.context,
+          notify: d.notify ?? ""
+        })
+      ].join(`
+`);
+      gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
+    }
+    return "failed";
+  }
+  const here = nodeNumber();
+  const elsewhere = d.continuesChain !== true && here !== undefined && String(d.number) !== String(here);
+  logDispatch(d.type, d.agent, { number: Number(d.number), ...elsewhere ? { elsewhere: true } : {} });
+  return "dispatched";
+}
+
+// src/adapters/github/agent-on-issue.ts
+function mostRecentAgent(bodies) {
+  for (let i = bodies.length - 1;i >= 0; i--) {
+    const body = bodies[i] ?? "";
+    if (isQuotation(body))
+      continue;
+    const result = AGENT_TAG.readProse(body);
+    if (result)
+      return result;
+    const asked = parseCommentCommand(proseOnly(body)).agent;
+    if (asked)
+      return asked;
+  }
+  return "";
+}
+function mostRecentAgentOn(repo, number) {
+  try {
+    return mostRecentAgent(commentBodies(repo, number));
+  } catch {
+    return "";
+  }
+}
+
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
+}
+function commentOnWithId(repo, number, body) {
+  const { code, stdout } = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  if (code !== 0)
+    return null;
+  return stdout.trim() || null;
+}
+
+// src/adapters/github/sub-issue-report.ts
+function subIssueReportBody(report) {
+  const said = withoutCommands(withoutTags(report.report.trim()));
+  const lines = [
+    ...subIssueReportHeaderLines(report.child),
+    "",
+    ...said === "" ? ["Its closing run wrote no summary."] : [said],
+    ""
+  ];
+  if (report.pullRequests === undefined) {
+    lines.push("Its pull requests could not be read.");
+  } else if (report.pullRequests.length === 0) {
+    lines.push("No pull requests are linked to it.");
+  } else {
+    lines.push("Linked pull requests:", ...report.pullRequests.map((pr) => `- #${pr.number} ${pr.title} (${pr.state})`));
+  }
+  lines.push("", "</details>");
+  return lines.join(`
+`);
+}
+var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
+function subIssueReportHeaderLines(child) {
+  return [LLM_CONTEXT_TAG.write("include"), REPORT_FOLD_OPEN, "", `**Sub-issue #${child}**`];
+}
+function subIssueProgressLine(child, remaining) {
+  return `Atomaton: Sub-task #${child} completed. ${remaining} sub-task(s) still in progress.`;
+}
+var PROGRESS_OPENING = "Atomaton: Sub-task #";
+function withProgressLine(body, line) {
+  const kept = body.split(`
+`).filter((text) => !text.trimStart().startsWith(PROGRESS_OPENING));
+  return `${kept.join(`
+`).replace(/\s+$/, "")}
+
+${line}`;
+}
+function findSubIssueReport(repo, parent, child) {
+  const header = subIssueReportHeaderLines(child).join(`
+`);
+  for (const comment of listComments(repo, parent)) {
+    const body = comment.body ?? "";
+    if (actorOfUserType(comment.user?.type) === "person")
+      continue;
+    if (!body.trimStart().startsWith(header))
+      continue;
+    return { id: String(comment.id), body };
+  }
+  return;
+}
+function mergeProgressIntoReport(repo, parent, child, line) {
+  let found;
+  try {
+    found = findSubIssueReport(repo, parent, child);
+  } catch (error) {
+    console.error(`[atomaton-report] could not look for #${child}'s report on #${parent}: ${error.message}`);
+    return false;
+  }
+  if (found === undefined)
+    return false;
+  const body = withProgressLine(found.body, line);
+  if (body === found.body)
     return true;
-  return mentionsSomeone2(attendance.body);
+  const { code, stdout, stderr } = gh("api", `repos/${repo}/issues/comments/${found.id}`, "--method", "PATCH", "-f", `body=${body}`);
+  if (code !== 0) {
+    console.error(`[atomaton-report] WARN could not add the progress line to #${child}'s report on #${parent}: ${stderr || stdout}`);
+    return false;
+  }
+  return true;
 }
-function mentionsSomeone2(text) {
-  return mentionsSomeone(text);
+function reportSubIssueToParent(repo, child, report) {
+  const links = issueLinks(repo, child);
+  if (links.unavailable) {
+    console.error(`[atomaton-report] WARN could not read #${child}'s parent, so nothing was posted there: ${links.unavailable}`);
+    return false;
+  }
+  const parent = links.parent?.number ?? 0;
+  if (parent === 0)
+    return false;
+  const body = subIssueReportBody({ child, report, pullRequests: links.pullRequests });
+  const { code, stdout, stderr } = gh("issue", "comment", String(parent), "--repo", repo, "--body", body);
+  if (code !== 0) {
+    console.error(`[atomaton-report] WARN could not post #${child}'s report on #${parent}: ${stderr || stdout}`);
+    return false;
+  }
+  return true;
 }
-function unattendedNotice(notify, agent) {
-  const mention = mentionPrefix(notify);
-  return `${mention}This pull request was opened by \`${agent}\` with no reviewer named and nobody mentioned, ` + `so nothing is scheduled to look at it. CI still runs and its result stands. ` + `Comment \`/reviewer\` to have it reviewed, or take it from here.`;
+function withoutCommands(text) {
+  const commandLines = new Set(commandLinesIn(text));
+  if (commandLines.size === 0)
+    return text;
+  return text.split(`
+`).map((line) => commandLines.has(line.trim()) ? defuseCommandStart(line) : line).join(`
+`);
+}
+function defuseCommandStart(line) {
+  const at = line.search(/[<\/]/);
+  return at < 0 ? line : `${line.slice(0, at)}\\${line.slice(at)}`;
+}
+
+// src/adapters/aggregation.ts
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+function parentAgent(repo, parent) {
+  return mostRecentAgentOn(repo, parent);
+}
+function needsAttention(result) {
+  return result.kind === "dispatch-failed" || result.kind === "undetermined" || result.kind === "parent-closed" || result.kind === "parent-busy";
+}
+function describeGateResult(result, closedNum, parent) {
+  const which = parent === undefined ? "the parent issue" : `#${parent}`;
+  switch (result.kind) {
+    case "not-tracked":
+      return `#${closedNum} is not a tracked sub-issue; nothing to aggregate.`;
+    case "waiting":
+      return `${result.remaining} sibling(s) of ${which} still open. No action needed.`;
+    case "already-aggregated":
+      return `Another caller already aggregated #${closedNum}. Nothing to do -- this is the normal race.`;
+    case "dispatched":
+      return `All sub-tasks of ${which} complete. The parent's agent was re-invoked.`;
+    case "dispatch-failed":
+      return `All sub-tasks of ${which} complete, but the dispatch FAILED. ` + `The aggregation marker was removed, so closing a sub-issue again retries it -- ` + `or re-run the parent's agent by hand.`;
+    case "parent-closed":
+      return `All sub-tasks of ${which} complete, but ${which} is closed, so no agent was started. ` + `The aggregation marker is already written, so no other caller will retry: ` + `reopen it and run the parent's agent by hand. Whoever asked for the run has been told on the issue.`;
+    case "parent-busy":
+      return `All sub-tasks of ${which} complete, but ${which} already had an agent asked for on it, ` + `so no second one was started. The aggregation marker was removed, so closing a sub-issue ` + `again retries it once that run is done: the run that was asked for first is the one to ` + `wait for.`;
+    case "undetermined":
+      return `Did not aggregate #${closedNum}: ${result.why}. Nothing was dispatched, and nothing will retry.`;
+  }
+}
+async function dispatchOrchestratorIfReady(opts) {
+  const excludeNum = opts.exclude ? opts.closedNum : undefined;
+  const count = () => countOpenSiblings({ repo: opts.repo, parent: opts.parent, exclude: excludeNum });
+  let remaining;
+  try {
+    remaining = count();
+    if (opts.retry) {
+      for (let attempt = 1;remaining > 0 && attempt < 4; attempt++) {
+        await sleep(2000 * attempt);
+        remaining = count();
+      }
+    }
+  } catch (error) {
+    const why = `could not count #${opts.parent}'s open sub-issues: ${error.message}`;
+    console.error(why);
+    return withNotice(opts, { kind: "undetermined", why });
+  }
+  if (remaining > 0) {
+    if (opts.progress) {
+      const line = subIssueProgressLine(opts.closedNum, remaining);
+      if (!mergeProgressIntoReport(opts.repo, opts.parent, opts.closedNum, line)) {
+        gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", withLLMContext("exclude", `${SUB_RESULT_TAG.write(opts.closedNum)}
+${line}`));
+      }
+    }
+    return { kind: "waiting", remaining };
+  }
+  let markerAlreadyWritten;
+  try {
+    markerAlreadyWritten = commentBodies(opts.repo, opts.parent).some((body) => AGGREGATED_TAG.readProse(body) === opts.closedNum);
+  } catch {
+    const why = `could not read #${opts.parent}'s comments, so this cannot tell whether the aggregation already ran`;
+    console.error(`${why}; not dispatching`);
+    return withNotice(opts, { kind: "undetermined", why });
+  }
+  if (markerAlreadyWritten) {
+    return { kind: "already-aggregated" };
+  }
+  const agent = parentAgent(opts.repo, opts.parent);
+  const markerLines = [
+    AGGREGATED_TAG.write(opts.closedNum),
+    `Atomaton: All sub-tasks completed (last: #${opts.closedNum}). Re-invoking the parent's agent for aggregation.`
+  ];
+  const markerId = commentOnWithId(opts.repo, opts.parent, [...agent === "" ? [] : [DISPATCH_TAG.write(agent)], ...markerLines].join(`
+`));
+  if (markerId === null) {
+    const why = `could not write the aggregation marker on #${opts.parent} (the comment POST failed)`;
+    console.error(`${why}; not dispatching, because without the marker a second caller would dispatch too`);
+    return withNotice(opts, { kind: "undetermined", why });
+  }
+  const outcome = dispatchRunner({
+    context: `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`,
+    agent,
+    type: "issue",
+    number: opts.parent,
+    notify: resolveNotify(opts.repo, opts.parent),
+    repo: opts.repo,
+    continuesChain: opts.continuesChain,
+    markerCommentId: markerId
+  });
+  const takeBackMarker = (why) => {
+    const removed = gh("api", "--method", "DELETE", `repos/${opts.repo}/issues/comments/${markerId}`);
+    if (removed.code === 0) {
+      console.error(`${why}; the aggregation marker was removed so this can be retried`);
+    } else {
+      console.error(`${why}; AND the aggregation marker could not be removed (${removed.stderr.trim() || removed.stdout.trim()}), ` + `so nothing will retry: aggregate #${opts.parent} by hand`);
+    }
+  };
+  const takeBackDispatchTag = () => {
+    const { code, stdout, stderr } = gh("api", `repos/${opts.repo}/issues/comments/${markerId}`, "--method", "PATCH", "-f", `body=${markerLines.join(`
+`)}`);
+    if (code !== 0) {
+      console.error(`#${opts.parent} is closed, and the dispatch tag could not be taken off its marker ` + `(${stderr.trim() || stdout.trim()}): the thread will read as though a run were coming.`);
+    }
+  };
+  if (outcome === "dispatched")
+    return { kind: "dispatched" };
+  if (outcome === "refused-closed") {
+    takeBackDispatchTag();
+    return { kind: "parent-closed" };
+  }
+  if (outcome === "refused-outstanding")
+    return { kind: "parent-busy" };
+  if (outcome === "unconfirmed")
+    return { kind: "dispatch-failed" };
+  takeBackMarker(`the dispatch of ${agent || "(no agent)"} onto #${opts.parent} failed`);
+  return { kind: "dispatch-failed" };
+}
+function withNotice(opts, result) {
+  if (result.kind !== "undetermined")
+    return result;
+  const body = withLLMContext("exclude", `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
+
+` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`);
+  try {
+    gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", body);
+  } catch {}
+  return result;
+}
+async function dispatchOrchestratorIfSubIssueReady(repo, subIssueNum, options = {}) {
+  const found = parentIssueOf(repo, subIssueNum);
+  if (!found.known) {
+    const why = `could not read the parent of #${subIssueNum}: ${found.why}`;
+    console.error(why);
+    return { kind: "undetermined", why };
+  }
+  if (!found.parent) {
+    console.error(`issue #${subIssueNum} is not a sub-issue of anything, nothing to do`);
+    return { kind: "not-tracked" };
+  }
+  return dispatchOrchestratorIfReady({ repo, parent: found.parent, closedNum: subIssueNum, retry: true, continuesChain: options.continuesChain });
+}
+
+// src/domain/work/close-request.ts
+var CLOSE_REQUEST_LINE = "**This issue was opened by a person, so please close it yourself if you agree that the work below is done.** " + "Atomaton leaves that to you; comment with further instructions instead if it is not done.";
+function closeRequestComment(request) {
+  const mention = mentionPrefix(request.notify);
+  const body = (request.body ?? "").trim();
+  const head = `${mention}${CLOSE_REQUEST_LINE}`;
+  return body ? `${head}
+
+${body}` : head;
+}
+
+// src/adapters/github/turn-comment.ts
+function turnHeader(h) {
+  const context = h.audience === "model" ? "include" : "exclude";
+  const agent = (h.agent ?? "").trim();
+  return [
+    LLM_CONTEXT_TAG.write(context),
+    ...agent === "" ? [] : [AGENT_TAG.write(agent)],
+    ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
+  ];
+}
+function turnCommentBody(h) {
+  return [...turnHeader(h), h.body].join(`
+`);
+}
+
+// src/entrypoints/tools/lib/turn-identity.ts
+function endingIdentity() {
+  const ask = Number(process.env.ATOMATON_ASK_ID ?? "");
+  const run = Number(process.env.GITHUB_RUN_ID ?? "");
+  return {
+    ...Number.isFinite(ask) && ask > 0 ? { answers: ask } : {},
+    ...Number.isFinite(run) && run > 0 ? { run } : {}
+  };
+}
+
+// src/domain/work/comment-range.ts
+var DEFAULT_COMMENT_WINDOW = 5;
+var EMPTY = (showing) => ({ from: 0, to: 0, count: 0, showing });
+function selectCommentRange(total, from, to) {
+  if (total <= 0)
+    return EMPTY("this issue has no comments");
+  if (from !== undefined && from > total) {
+    return EMPTY(`there is no comment ${from}; this issue has ${total}`);
+  }
+  if (to !== undefined && to < 1) {
+    return EMPTY(`\`to\` was ${to}; comments are numbered from 1, and this issue has ${total}`);
+  }
+  if (from !== undefined && to !== undefined && to < from) {
+    return EMPTY(`\`from\` (${from}) is after \`to\` (${to}), so the range covers nothing`);
+  }
+  const last = Math.min(to ?? from ?? total, total);
+  const first = Math.max(1, from ?? last - DEFAULT_COMMENT_WINDOW + 1);
+  const count = last - first + 1;
+  return {
+    from: first,
+    to: last,
+    count,
+    showing: count === total ? `all ${total} comment(s)` : `comment(s) ${first}-${last} of ${total}; pass from/to to read the rest`
+  };
+}
+
+// src/domain/work/comment-body.ts
+function readCommentBody(body, options) {
+  const { index, budget, offset = 0 } = options;
+  const start = offset;
+  const remaining = body.length - start;
+  const prefix = (last) => start === 0 ? "" : `
+[continuing comment ${index} at character ${start + 1} of ${body.length}` + `${last ? "; this is the last part" : ""}]
+`;
+  if (prefix(true).length + remaining <= budget) {
+    return { text: `${prefix(true)}${body.slice(start)}` };
+  }
+  const marker = (shown) => `
+
+[${start + shown} of ${body.length} characters shown; ${remaining - shown} dropped from the end. ` + `Read the rest with from: ${index}, body_offset: ${start + shown}]`;
+  const longest = `
+
+[${body.length} of ${body.length} characters shown; ${remaining} dropped from the end. ` + `Read the rest with from: ${index}, body_offset: ${body.length}]`;
+  const room = Math.max(1, budget - prefix(false).length - longest.length);
+  const shown = Math.min(remaining, room);
+  return { text: prefix(false) + body.slice(start, start + shown) + marker(shown), next: start + shown };
+}
+
+// src/adapters/github/duplicate-issue.ts
+function findOpenIssueWithTitle(repo, title) {
+  const phrase = title.replace(/"/g, " ").replace(/\s+/g, " ").trim();
+  if (phrase === "")
+    return 0;
+  const result = ghRead("issue", "list", "--repo", repo, "--state", "open", "--search", `"${phrase}" in:title`, "--json", "number,title", "--limit", "50");
+  if (result.code !== 0)
+    return null;
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout || "[]");
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(parsed))
+    return null;
+  const open = [];
+  for (const entry of parsed) {
+    const issue = entry;
+    if (typeof issue.number === "number" && typeof issue.title === "string") {
+      open.push({ number: issue.number, title: issue.title });
+    }
+  }
+  return duplicateIssueOf(title, open);
 }
 
 // src/domain/work/issue-branch.ts
@@ -20108,14 +20273,14 @@ function matchingRefsPath(repo, issue) {
 }
 
 // src/adapters/github/issue-branches.ts
-function log3(message) {
+function log4(message) {
   console.error(`[atomaton-issue-branch] ${message}`);
 }
 function collectIssueBranches(repo, issueNumber) {
   const refs = gh("api", matchingRefsPath(repo, issueNumber));
   if (refs.code) {
     const why = `could not list the branches of #${issueNumber}: ${(refs.stderr || refs.stdout).trim()}`;
-    log3(`WARN ${why}`);
+    log4(`WARN ${why}`);
     return { known: false, why };
   }
   let listed;
@@ -20127,7 +20292,7 @@ function collectIssueBranches(repo, issueNumber) {
     }));
   } catch {
     const why = `the branch list for #${issueNumber} was not valid JSON`;
-    log3(`WARN ${why}`);
+    log4(`WARN ${why}`);
     return { known: false, why };
   }
   const owner = repo.split("/", 1)[0] ?? "";
@@ -20143,20 +20308,20 @@ function headBranchMerged(repo, owner, branch, tip) {
     return false;
   const prs = gh("api", `repos/${repo}/pulls?state=all&per_page=100&head=${owner}:${branch}`);
   if (prs.code) {
-    log3(`WARN could not read pull requests for ${branch}; treating it as unmerged`);
+    log4(`WARN could not read pull requests for ${branch}; treating it as unmerged`);
     return false;
   }
   try {
     const parsed = JSON.parse(prs.stdout || "[]");
     return parsed.some((pr) => Boolean(pr.merged_at) && (pr.head?.sha === tip || pr.merge_commit_sha === tip));
   } catch {
-    log3(`WARN pull request list for ${branch} was not valid JSON`);
+    log4(`WARN pull request list for ${branch} was not valid JSON`);
     return false;
   }
 }
 
 // src/adapters/github/branch-reads.ts
-function log4(message) {
+function log5(message) {
   console.error(`[atomaton-branch-reads] ${message}`);
 }
 function isLocalBranch(name) {
@@ -20173,7 +20338,7 @@ function readOriginBranch(branch) {
   const { code, stdout, stderr } = gitRun("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
   if (code !== 0) {
     const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
-    log4(`WARN ${why}`);
+    log5(`WARN ${why}`);
     return { known: false, why };
   }
   const wanted = `refs/heads/${branch}`;
@@ -20192,13 +20357,13 @@ function readRemoteDefaultBranch() {
   const symref = gitRun("ls-remote", "--symref", "origin", "HEAD");
   if (symref.code !== 0) {
     const why = `could not read origin, so its default branch is unknown: ${symref.stderr || symref.stdout}`;
-    log4(`WARN ${why}`);
+    log5(`WARN ${why}`);
     return { known: false, why };
   }
   const branch = defaultBranchFrom(symref.stdout);
   if (!branch) {
     const why = "origin named no default branch (its HEAD is not a symbolic ref)";
-    log4(`WARN ${why}`);
+    log5(`WARN ${why}`);
     return { known: false, why };
   }
   return { known: true, branch };
@@ -20210,7 +20375,7 @@ function baseBranch() {
   return readRemoteDefaultBranch();
 }
 // src/adapters/github/branch-placement.ts
-function log5(message) {
+function log6(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
@@ -20241,13 +20406,13 @@ function stackedBaseFor(repo, issue) {
   const parentBranch = branchOfIssue(found.parent);
   const existing = readOriginBranch(parentBranch);
   if (!existing.known) {
-    log5(`WARN ${existing.why}; cutting from the base branch instead`);
+    log6(`WARN ${existing.why}; cutting from the base branch instead`);
     return "";
   }
   if (existing.present) {
     const fetched = gitRun("fetch", "origin", `refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
     if (fetched.code) {
-      log5(`WARN could not fetch ${parentBranch}; cutting from the base branch instead`);
+      log6(`WARN could not fetch ${parentBranch}; cutting from the base branch instead`);
       return "";
     }
     return parentBranch;
@@ -20257,13 +20422,13 @@ function stackedBaseFor(repo, issue) {
     return "";
   const { code, stderr, stdout } = gh("api", `repos/${repo}/git/refs`, "-X", "POST", "-f", `ref=refs/heads/${parentBranch}`, "-f", `sha=${head.stdout.trim()}`);
   if (code) {
-    log5(`WARN could not create ${parentBranch}: ${stderr || stdout}; cutting from the base branch instead`);
+    log6(`WARN could not create ${parentBranch}: ${stderr || stdout}; cutting from the base branch instead`);
     return "";
   }
   const fetched = gitRun("fetch", "origin", `refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
   if (fetched.code)
     return "";
-  log5(`commitAndPush: created parent branch ${parentBranch} for #${found.parent}`);
+  log6(`commitAndPush: created parent branch ${parentBranch} for #${found.parent}`);
   return parentBranch;
 }
 function createStackedBranch(name, from) {
@@ -20285,7 +20450,7 @@ function createStackedBranch(name, from) {
   mustSucceed(created, `create branch '${name}'`);
   const applied = gitRun("stash", "pop");
   if (!applied.code) {
-    log5(`commitAndPush: carried this run's work from the base branch onto ${from}`);
+    log6(`commitAndPush: carried this run's work from the base branch onto ${from}`);
     return;
   }
   const conflicts = unmergedPaths();
@@ -20320,7 +20485,7 @@ function branchForCommit(repo) {
     const created = gitRun("checkout", "-b", name);
     mustSucceed(created, `create branch '${name}'`);
   }
-  log5(`commitAndPush: created branch ${name}${from ? ` from ${from}` : ""}`);
+  log6(`commitAndPush: created branch ${name}${from ? ` from ${from}` : ""}`);
   return name;
 }
 function stackedPrBase(repo) {
@@ -20344,41 +20509,6 @@ function runIssueNumber() {
   if (!isIssueRun())
     return;
   return nodeNumber();
-}
-
-// src/adapters/github/pull-request.ts
-function viewArgs(repo, number, fields) {
-  const json = typeof fields === "string" ? fields : fields.join(",");
-  return ["pr", "view", String(number), "--repo", repo, "--json", json];
-}
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequest(repo, number, fields) {
-  const what = `gh pr view ${number} --repo ${repo}`;
-  const result = ghRead(...viewArgs(repo, number, fields));
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-function readPullRequestOrThrow(repo, number, fields) {
-  const read = readPullRequest(repo, number, fields);
-  if (!read.known)
-    throw new Error(read.why);
-  return read.value;
-}
-function readPullRequestDiff(repo, number) {
-  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
-  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  return { known: true, diff: result.stdout };
 }
 
 // src/domain/delivery/deploy-jobs.ts
@@ -20483,7 +20613,7 @@ var DEFAULT_CI_WORKFLOW = "atomaton-check.yml";
 var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
 
 // src/adapters/actions/dispatch-targets.ts
-function log6(message) {
+function log7(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchPrValidation(repo, prNumber, branch, options = {}) {
@@ -20498,7 +20628,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     `asked_by_person=${options.askedByPerson === true ? "true" : "false"}`,
     "-f",
     `ask=${options.ask ?? ""}`
-  ], log6);
+  ], log7);
 }
 function dispatchPostMergeAgent(repo, subIssueNum, agent) {
   return dispatchDirective(repo, subIssueNum, agent, {
@@ -20509,17 +20639,17 @@ function dispatchPostMergeAgent(repo, subIssueNum, agent) {
   }) === "dispatched";
 }
 function dispatchCi(branch) {
-  return dispatchWorkflow("dispatchCi", getWorkflowName("ci", DEFAULT_CI_WORKFLOW), ["--ref", branch], log6);
+  return dispatchWorkflow("dispatchCi", getWorkflowName("ci", DEFAULT_CI_WORKFLOW), ["--ref", branch], log7);
 }
 function dispatchCd(baseRef) {
   if (isIssueBranch(baseRef)) {
-    log6(`dispatchCd: merged into ${baseRef}, which is work in progress; not deploying`);
+    log7(`dispatchCd: merged into ${baseRef}, which is work in progress; not deploying`);
     return false;
   }
   if (!getWorkflowName("cd")) {
     const { jobs, problems } = resolveDeployJobs(getDeploySection());
     if (problems.length === 0 && !mergeMightDeploy(jobs, baseRef)) {
-      log6(`dispatchCd: nothing in deploy.on_merge covers ${baseRef || "this branch"}, and deploy.your_workflow is unset; nothing to dispatch`);
+      log7(`dispatchCd: nothing in deploy.on_merge covers ${baseRef || "this branch"}, and deploy.your_workflow is unset; nothing to dispatch`);
       return false;
     }
   }
@@ -20527,7 +20657,7 @@ function dispatchCd(baseRef) {
 }
 function dispatchDeploy(context, trigger, ref, repo) {
   const { workflow, args } = deployDispatch(trigger, ref, repo);
-  return dispatchWorkflow(context, workflow, args, log6);
+  return dispatchWorkflow(context, workflow, args, log7);
 }
 function deployDispatch(trigger, ref, repo) {
   const configured = getWorkflowName("cd");
@@ -20575,7 +20705,7 @@ function dispatchDirective(repo, number, agent, request) {
 ${request.directive}`);
   const markerCommentId = commentOnWithId(repo, number, body);
   if (markerCommentId === null) {
-    log6(`${request.context}: could not post the directive on #${number}, so ${agent} was not started`);
+    log7(`${request.context}: could not post the directive on #${number}, so ${agent} was not started`);
     return "failed";
   }
   return dispatchRunner({
@@ -20587,295 +20717,431 @@ ${request.directive}`);
     repo,
     markerCommentId,
     ...request.continuesChain === true ? { continuesChain: true } : {},
-    log: log6
+    log: log7
   });
 }
 
-// src/adapters/github/branch-rules.ts
-var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
-function readBranchRules(repo, baseRef) {
-  if (!baseRef)
-    return { known: false, why: "no base branch was given" };
-  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
-  if (code) {
-    if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
-      return {
-        known: true,
-        enforceable: false,
-        contexts: [],
-        pullRequestRequired: false,
-        why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
-      };
-    }
-    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
-  }
-  try {
-    const rules = JSON.parse(stdout || "[]");
-    return {
-      known: true,
-      enforceable: true,
-      contexts: rules.filter((rule) => rule.type === "required_status_checks").flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((check) => check.context),
-      pullRequestRequired: rules.some((rule) => rule.type === "pull_request")
-    };
-  } catch {
-    return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
-  }
-}
-
-// src/adapters/github/merge-signals.ts
-function log7(message) {
-  console.error(`[atomaton-merge-signals] ${message}`);
-}
-function governedPathProblems() {
-  const patterns = getGovernedPaths();
-  const listProblem = pathPatternListProblem(patterns);
-  return [
-    ...patterns.map((pattern) => pathPatternProblem(pattern)),
-    ...listProblem ? [listProblem] : []
-  ].filter((problem) => problem !== "").map((problem) => `\`merge.governed_paths\`: ${problem}`);
-}
-var STATUS_MAP = {
-  added: "added",
-  copied: "added",
-  renamed: "added",
-  removed: "removed",
-  modified: "modified",
-  changed: "modified"
-};
-var NOT_A_CHANGE = new Set(["unchanged"]);
-function readChangedFiles(repo, num) {
-  const { code, stdout } = ghRead("api", `repos/${repo}/pulls/${num}/files?per_page=100`, "--paginate", "--jq", '.[] | [.status, .filename, (.previous_filename // "")] | @json');
-  if (code) {
-    log7(`WARN could not read changed files for #${num}; treating the merge as a person's`);
-    return { files: [], problem: `the changed files of #${num} could not be read` };
-  }
-  const files = [];
-  for (const line of stdout.split(`
-`)) {
-    if (line.trim() === "")
-      continue;
-    let status = "";
-    let path = "";
-    let previous = "";
+// src/adapters/github/participants.ts
+function participantAccounts(repo, number) {
+  if (!repo || !String(number).trim())
+    return [];
+  const found = new Map;
+  const record = (login, bot) => {
+    if (typeof login !== "string" || !login)
+      return;
+    const seen = found.get(login);
+    found.set(login, (seen ?? true) && bot);
+  };
+  const collect = (args, read) => {
+    const { code, stdout } = gh(...args);
+    if (code !== 0)
+      return;
     try {
-      [status, path, previous] = JSON.parse(line);
-    } catch {
-      return { files: [], problem: `the changed-file list of #${num} could not be parsed` };
-    }
-    if (NOT_A_CHANGE.has((status ?? "").trim()))
-      continue;
-    const mapped = STATUS_MAP[(status ?? "").trim()];
-    if (!mapped || !path) {
-      return {
-        files: [],
-        problem: `GitHub reported file status '${status}' for #${num}, which Atomaton does not recognise`
-      };
-    }
-    files.push({ path, status: mapped });
-    if ((status ?? "").trim() === "renamed" && previous) {
-      files.push({ path: previous, status: "removed" });
-    }
-  }
-  return { files, problem: "" };
-}
-function readActiveRuns(repo, sha) {
-  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/runs?head_sha=${sha}`);
-  if (code) {
-    log7(`WARN could not list the workflow runs for ${sha}: ${stderr || stdout}`);
-    return [];
-  }
-  let answer;
-  try {
-    answer = stdout ? JSON.parse(stdout) : {};
-  } catch {
-    log7(`WARN could not parse the workflow runs for ${sha}`);
-    return [];
-  }
-  return (answer?.workflow_runs ?? []).filter((run) => (run.status ?? "completed") !== "completed").map((run) => ({ name: run.name ?? "(unnamed workflow)", status: run.status ?? "unknown" }));
-}
-function gatherMergeSignals(repo, num, throwOnFailure) {
-  const json = (...args) => {
-    const { code, stdout, stderr } = ghRead(...args);
-    if (code)
-      throwOnFailure(`gh ${args.slice(0, 3).join(" ")}: ${stderr || stdout}`);
-    return stdout ? JSON.parse(stdout) : null;
-  };
-  const pr = readPullRequest(repo, num, [
-    "isDraft",
-    "author",
-    "state",
-    "headRefOid",
-    "headRefName",
-    "baseRefName",
-    "title",
-    "labels"
-  ]);
-  if (!pr.known)
-    return throwOnFailure(pr.why);
-  const view = pr.value;
-  const mergeState = readPullRequest(repo, num, "mergeStateStatus");
-  if (!mergeState.known)
-    log7(`WARN ${mergeState.why}`);
-  const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
-  const sha = view.headRefOid ?? "";
-  const runs = sha ? json("api", `repos/${repo}/commits/${sha}/check-runs`) : null;
-  const activeRuns = sha ? readActiveRuns(repo, sha) : [];
-  const baseRefName = view.baseRefName ?? "";
-  const required = readBranchRules(repo, baseRefName);
-  if (!required.known)
-    log7(`WARN ${required.why}; blockers will be less specific`);
-  const changed = readChangedFiles(repo, num);
-  const gates = getMergeGates();
-  const gateProblems = [...gates.problems, ...governedPathProblems()];
-  if (changed.problem)
-    gateProblems.push(changed.problem);
-  const gateMatches = changed.problem ? [] : [
-    ...matchMergeGates(gates.gates, {
-      changedFiles: changed.files,
-      labels: (view.labels ?? []).map((label) => label.name ?? "").filter(Boolean),
-      title: view.title ?? ""
-    })
-  ];
-  return {
-    signals: {
-      mergeStateStatus,
-      isDraft: view.isDraft ?? false,
-      authoredByAgent: !isHumanAuthor(view.author?.is_bot),
-      state: view.state ?? "UNKNOWN",
-      requiredChecksEnforceable: required.known ? required.enforceable : true,
-      checks: (runs?.check_runs ?? []).map((run) => ({
-        name: run.name,
-        status: run.status,
-        conclusion: run.conclusion,
-        ...run.details_url ? { detailsUrl: run.details_url } : {}
-      })),
-      activeRuns,
-      requiredChecks: required.known ? required.contexts : [],
-      stackedMerge: isIssueBranch(baseRefName),
-      mergePolicy: getMergePolicy(),
-      governancePaths: changed.problem ? [] : governedPathsIn(changed.files.map((file) => file.path), getGovernedPaths()),
-      governanceUnknown: changed.problem || undefined,
-      gateMatches,
-      gateProblems
-    },
-    refs: { headRefName: view.headRefName ?? "", baseRefName }
-  };
-}
-
-// src/domain/work/comment-range.ts
-var DEFAULT_COMMENT_WINDOW = 5;
-var EMPTY = (showing) => ({ from: 0, to: 0, count: 0, showing });
-function selectCommentRange(total, from, to) {
-  if (total <= 0)
-    return EMPTY("this issue has no comments");
-  if (from !== undefined && from > total) {
-    return EMPTY(`there is no comment ${from}; this issue has ${total}`);
-  }
-  if (to !== undefined && to < 1) {
-    return EMPTY(`\`to\` was ${to}; comments are numbered from 1, and this issue has ${total}`);
-  }
-  if (from !== undefined && to !== undefined && to < from) {
-    return EMPTY(`\`from\` (${from}) is after \`to\` (${to}), so the range covers nothing`);
-  }
-  const last = Math.min(to ?? from ?? total, total);
-  const first = Math.max(1, from ?? last - DEFAULT_COMMENT_WINDOW + 1);
-  const count = last - first + 1;
-  return {
-    from: first,
-    to: last,
-    count,
-    showing: count === total ? `all ${total} comment(s)` : `comment(s) ${first}-${last} of ${total}; pass from/to to read the rest`
-  };
-}
-
-// src/domain/work/comment-body.ts
-function readCommentBody(body, options) {
-  const { index, budget, offset = 0 } = options;
-  const start = offset;
-  const remaining = body.length - start;
-  const prefix = (last) => start === 0 ? "" : `
-[continuing comment ${index} at character ${start + 1} of ${body.length}` + `${last ? "; this is the last part" : ""}]
-`;
-  if (prefix(true).length + remaining <= budget) {
-    return { text: `${prefix(true)}${body.slice(start)}` };
-  }
-  const marker = (shown) => `
-
-[${start + shown} of ${body.length} characters shown; ${remaining - shown} dropped from the end. ` + `Read the rest with from: ${index}, body_offset: ${start + shown}]`;
-  const longest = `
-
-[${body.length} of ${body.length} characters shown; ${remaining} dropped from the end. ` + `Read the rest with from: ${index}, body_offset: ${body.length}]`;
-  const room = Math.max(1, budget - prefix(false).length - longest.length);
-  const shown = Math.min(remaining, room);
-  return { text: prefix(false) + body.slice(start, start + shown) + marker(shown), next: start + shown };
-}
-
-// src/entrypoints/tools/lib/harden.ts
-import { statSync } from "fs";
-
-// src/domain/machinery/tool-hardening.ts
-function pathWithoutWorldWritable(path, isWorldWritable) {
-  return path.split(":").filter((entry) => entry !== "" && entry !== "." && !isWorldWritable(entry)).join(":");
-}
-function classifyPathEntries(path, inspect) {
-  const writable = [];
-  const unreadable = [];
-  for (const entry of path.split(":")) {
-    if (entry === "" || entry === ".") {
-      writable.push(entry === "" ? "(empty, meaning the current directory)" : entry);
-      continue;
-    }
-    const verdict = inspect(entry);
-    if (verdict === "writable")
-      writable.push(entry);
-    else if (verdict === "unreadable")
-      unreadable.push(entry);
-  }
-  return { writable, unreadable };
-}
-
-// src/entrypoints/tools/lib/harden.ts
-var PR_SET_DUMPABLE = 4;
-var PR_GET_DUMPABLE = 3;
-function inspect(directory) {
-  try {
-    return (statSync(directory).mode & 2) !== 0 ? "writable" : "safe";
-  } catch {
-    return "unreadable";
-  }
-}
-function hardenCredentialHolder(log) {
-  try {
-    const { dlopen, FFIType } = __require("bun:ffi");
-    const { symbols } = dlopen("libc.so.6", {
-      prctl: {
-        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
-        returns: FFIType.i32
+      for (const person of read(JSON.parse(stdout))) {
+        const { login, bot } = person;
+        record(typeof login === "string" ? login : undefined, bot === true);
       }
+    } catch {}
+  };
+  collect(["api", `repos/${repo}/issues/${number}`], (json) => {
+    const issue = json;
+    return issue.user ? [{ login: issue.user.login, bot: issue.user.type === "Bot" }] : [];
+  });
+  try {
+    for (const comment of listComments(repo, number)) {
+      record(comment.user?.login, comment.user?.type === "Bot");
+    }
+  } catch {}
+  collect(["api", `repos/${repo}/collaborators`, "--paginate"], (json) => json.map((person) => ({
+    login: person.login,
+    bot: person.type === "Bot"
+  })));
+  return [...found].map(([login, bot]) => ({ login, bot }));
+}
+function knownParticipants(repo, number) {
+  return participantAccounts(repo, number).map((person) => person.login);
+}
+
+// src/entrypoints/tools/mcp/lib/github/bodies.ts
+function notifyTagPrefix(body, what) {
+  if (NOTIFY_TAG.has(body))
+    mcpFail(`${what} body already contains a notify tag; refusing to add another`);
+  const login = (process.env.NOTIFY ?? "").trim();
+  return login ? `${NOTIFY_TAG.write(login)}
+` : "";
+}
+function refuseClosingKeywords(text, what) {
+  const refusal = closingKeywordRefusal(closingReferences(text), what);
+  if (refusal !== undefined)
+    mcpFail(refusal);
+}
+function refuseCommandLines(text, what, instead) {
+  const refusal = commandInBodyRefusal(commandLinesIn(text), what, instead);
+  if (refusal !== undefined)
+    mcpFail(refusal);
+}
+function withCheckedMentions(body) {
+  const checked = escapeUnknownMentions(body, knownParticipants(REPO, nodeNumber() === undefined ? "" : String(nodeNumber())));
+  if (checked.escaped.length === 0)
+    return body;
+  log(`escaped ${checked.escaped.length} unconfirmed mention(s): ${checked.escaped.join(", ")}`);
+  const notice = escapedMentionNotice(checked.escaped);
+  return notice === undefined ? checked.text : `${checked.text}
+
+${notice}`;
+}
+
+// src/entrypoints/tools/mcp/lib/github/issues.ts
+function checkedIssueBody(body, instead) {
+  refuseCommandLines(body, "issue body", instead);
+  return notifyTagPrefix(body, "Issue") + withCheckedMentions(body);
+}
+function refuseTurnLabels(labels, what) {
+  const turnLabels = [getLabel("in_progress"), getLabel("waiting_for_person")];
+  const offending = labels.find((label) => turnLabels.includes(label));
+  if (offending === undefined)
+    return;
+  mcpFail(`${what} may not be created carrying \`${offending}\`. \`${turnLabels[0]}\` and ` + `\`${turnLabels[1]}\` are turn labels: the machinery applies them as a pair when a run takes a node's ` + "turn and this node has not had one, so a new issue carries neither. Pass no turn label \u2014 the " + "hand-off to a person is the notify tag already written into the body \u2014 and use ordinary " + "project labels if this issue needs triaging.");
+}
+async function createSubIssue(a) {
+  const title = a.title;
+  if (isPrRun()) {
+    refusePrRun("create_sub_issue", "Use create_root_issue to report a defect that is nobody's child, " + "create_pr to hand this pull request to a reviewer, or merge_pr to merge it once its review passes.");
+  }
+  const parentNum = nodeNumber();
+  if (parentNum === undefined) {
+    mcpFail("create_sub_issue links its issue under the node this run sits on, and this run " + "has no node number in its environment. Use create_root_issue to file an issue that is " + "nobody's child.");
+  }
+  const body = checkedIssueBody(a.body ?? "", "Use `launch_sub_agent` to start an agent on a sub-issue.");
+  let labels = a.labels ?? [];
+  refuseTurnLabels(labels, "A sub-issue");
+  const subIssueLabel = getLabel("sub_issue");
+  const ensured = gh("label", "create", subIssueLabel, "--repo", REPO, "--force", "--color", "8250df", "--description", "Child delivery task managed by Atomaton");
+  if (ensured.code)
+    mcpFail(`Failed to ensure sub-issue label '${subIssueLabel}': ${ensured.stderr || ensured.stdout}`);
+  if (!labels.includes(subIssueLabel))
+    labels = [...labels, subIssueLabel];
+  const cmd = ["issue", "create", "--repo", REPO, "--title", title];
+  if (body)
+    cmd.push("--body", body);
+  for (const l of labels)
+    cmd.push("--label", l);
+  const { code, stdout, stderr } = gh(...cmd);
+  if (code)
+    mcpFail(stderr || stdout);
+  const num = Number(stdout.trim().split("/").pop());
+  if (!Number.isFinite(num))
+    mcpFail(`gh issue create: unexpected output: ${stdout.slice(0, 300)}`);
+  try {
+    const pid = await resolveIssueId(parentNum);
+    const sid = await resolveIssueId(num);
+    ghGraphql("mutation($parent:ID!,$sub:ID!){addSubIssue(input:{issueId:$parent,subIssueId:$sub,replaceParent:true}){issue{number}}}", { parent: pid, sub: sid });
+    log(`Linked sub-issue #${num} to parent #${parentNum} via official sub-issues API`);
+  } catch (e) {
+    mcpFail(`Issue #${num} was created, but could not be linked under #${parentNum} as a sub-issue: ${e}. ` + `Nothing records that edge except the link, so #${num} is currently a root issue and no aggregation ` + `will pick it up. Do not create it again \u2014 add it under #${parentNum} in the web UI, or retry the link.`);
+  }
+  logOp("create_sub_issue", { number: num, title, parent: parentNum });
+  return JSON.stringify({
+    number: num,
+    url: stdout.trim(),
+    parent: parentNum
+  });
+}
+async function createRootIssue(a) {
+  const title = a.title;
+  const labels = a.labels ?? [];
+  const body = checkedIssueBody(a.body ?? "", "A root issue is filed for a person to triage rather than dispatched from here, " + "so describe the work in prose.");
+  const subIssueLabel = getLabel("sub_issue");
+  if (labels.includes(subIssueLabel)) {
+    mcpFail(`create_root_issue creates an issue with no parent, so \`${subIssueLabel}\` -- the label a ` + "parent's aggregation counts its children by -- may not be applied to it. Call " + "create_sub_issue to file a child under this run's issue, or drop the label.");
+  }
+  refuseTurnLabels(labels, "A root issue");
+  const duplicate = findOpenIssueWithTitle(REPO, title);
+  if (duplicate !== null && duplicate > 0) {
+    return linkToExisting(duplicate, title, body);
+  }
+  const cmd = ["issue", "create", "--repo", REPO, "--title", title];
+  if (body)
+    cmd.push("--body", body);
+  for (const l of labels)
+    cmd.push("--label", l);
+  const { code, stdout, stderr } = gh(...cmd);
+  if (code)
+    mcpFail(stderr || stdout);
+  const num = Number(stdout.trim().split("/").pop());
+  if (!Number.isFinite(num))
+    mcpFail(`gh issue create: unexpected output: ${stdout.slice(0, 300)}`);
+  const autoStart = startAgentOn(num);
+  logOp("create_root_issue", {
+    number: num,
+    title,
+    duplicate_check: duplicate === null ? "unreadable" : "clear",
+    ...autoStart === undefined ? {} : { auto_started: autoStart }
+  });
+  return JSON.stringify({
+    number: num,
+    url: stdout.trim(),
+    parent: null,
+    root: true,
+    ...duplicate === null ? { duplicate_check: "unreadable" } : {},
+    ...autoStart === undefined ? {} : { auto_start: autoStart },
+    note: "Created as a root issue: it has no parent, by design rather than because a link failed."
+  });
+}
+function linkToExisting(number, title, body) {
+  const comment = [
+    "Filed again by an agent, under a title this issue already carries.",
+    "",
+    "`create_root_issue` searched the open issues for this title, found this one, and opened",
+    "nothing new \u2014 a second issue would have been a second run on one report. The body the",
+    "second filing would have carried is below, and the run on this issue will read it.",
+    ...body ? ["", "---", "", body] : []
+  ].join(`
+`);
+  const posted = commentOnWithId(REPO, number, comment);
+  if (posted === null) {
+    logOp("create_root_issue_duplicate_link_failed", { number, title });
+  }
+  const autoStart = startAgentOn(number);
+  logOp("create_root_issue", {
+    number,
+    title,
+    duplicate_of: number,
+    ...autoStart === undefined ? {} : { auto_started: autoStart }
+  });
+  return JSON.stringify({
+    number,
+    url: `https://github.com/${REPO}/issues/${number}`,
+    created: false,
+    duplicate_of: number,
+    linked: posted !== null,
+    ...autoStart === undefined ? {} : { auto_start: autoStart },
+    note: `#${number} already carries this title and is still open, so nothing new was filed: the ` + "report was put on that issue as a comment. Do not file it again."
+  });
+}
+function startAgentOn(number) {
+  const setting = getAgentIssueLauncher();
+  if (setting.problem !== undefined) {
+    log(`create_root_issue filed #${number}, but ${setting.problem}, so no agent was started`);
+    logOp("auto_start_skipped", { number, problem: setting.problem });
+  }
+  if (setting.agent === "")
+    return;
+  const node = nodeNumber();
+  const report = {
+    ...node === undefined ? {} : { node },
+    runUrl: (process.env.ATOMATON_RUN_URL ?? "").trim(),
+    agent: (process.env.AGENT ?? "").trim()
+  };
+  const outcome = dispatchAgentOnFiledIssue(REPO, number, setting.agent, {
+    notify: (process.env.NOTIFY ?? "").trim(),
+    report
+  });
+  if (outcome !== "dispatched") {
+    log(`create_root_issue filed #${number}, but ${setting.agent} was not started on it (${outcome})`);
+  }
+  const note = filedIssueStartNote(outcome, setting.agent);
+  return { agent: setting.agent, outcome, ...note === "" ? {} : { note } };
+}
+function shownChildren(children) {
+  return children.map(({ labels: _judgedBy, ...shown }) => shown);
+}
+function getIssue(a) {
+  const number = issueContextNumber(a);
+  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "number,title,body,state,labels,createdAt,closedAt,comments");
+  const { comments, body, ...rest } = issue ?? {};
+  const links = issueLinks(REPO, number);
+  return JSON.stringify({
+    ...links.kind ? { kind: links.kind } : {},
+    ...rest,
+    body: typeof body === "string" ? capText(body).text : body,
+    total_comments: comments?.length ?? 0,
+    parent: links.parent,
+    children: shownChildren(links.children),
+    pull_requests: links.pullRequests,
+    ...links.unavailable ? { links_unavailable: links.unavailable } : {}
+  });
+}
+function listIssues(a) {
+  const state = a.state ?? "open";
+  const limit = a.limit ?? 30;
+  const labels = a.labels ?? [];
+  const cmd = ["issue", "list", "--repo", REPO, "--state", state, "--limit", String(limit), "--json", "number,title,state,labels"];
+  for (const l of labels)
+    cmd.push("--label", l);
+  return JSON.stringify(ghJsonOrThrow(...cmd) ?? []);
+}
+function getIssueComments(a) {
+  const number = issueContextNumber(a);
+  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "title,state,comments");
+  const all = (issue?.comments ?? []).map((comment, i) => ({ index: i + 1, ...comment }));
+  const range = selectCommentRange(all.length, a.from, a.to);
+  if (a.body_offset !== undefined && range.count !== 1) {
+    mcpFail("`body_offset` continues ONE comment, so the range has to name exactly one: " + (range.count === 0 ? `${range.showing}.` : `this read selects comment(s) ${range.from}-${range.to} of ${all.length}.`) + " Pass `from` naming the comment whose cut marker gave the offset.");
+  }
+  const perCommentBudget = Math.max(MIN_COMMENT_BUDGET, Math.floor(TOOL_OUTPUT_BUDGET / Math.max(1, range.count)));
+  const selected = (range.count > 0 ? all.slice(range.from - 1, range.to) : []).map((comment) => {
+    const body = comment.body;
+    if (typeof body !== "string")
+      return comment;
+    const index = comment.index;
+    const offset = range.count === 1 ? a.body_offset ?? 0 : 0;
+    if (offset > 0 && offset >= body.length) {
+      mcpFail(`Comment ${index} is ${body.length} characters long; \`body_offset\` ${offset} is past its end. ` + "Pass the offset its cut marker named, or omit it to read from the beginning.");
+    }
+    const segment = readCommentBody(body, { index, budget: perCommentBudget, offset });
+    return { ...comment, body: segment.text };
+  });
+  const links = issueLinks(REPO, number);
+  return JSON.stringify({
+    issue: {
+      number,
+      ...links.kind ? { kind: links.kind } : {},
+      title: issue?.title,
+      state: issue?.state,
+      total_comments: all.length,
+      parent: links.parent,
+      children: shownChildren(links.children),
+      pull_requests: links.pullRequests,
+      ...links.unavailable ? { links_unavailable: links.unavailable } : {}
+    },
+    showing: range.showing,
+    comments: selected
+  });
+}
+function closeIssue(a) {
+  const num = a[ISSUE_NUMBER_ARG];
+  log(`closeIssue: #${num}`);
+  const d = ghJsonOrThrow("issue", "view", String(num), "--repo", REPO, "--json", "author");
+  const isBot = actorOfIsBot(d?.author?.is_bot) === "machinery";
+  log(`closeIssue: author.is_bot=${isBot}`);
+  if (!isBot) {
+    const request = closeRequestComment({
+      notify: resolveNotify(REPO, num),
+      body: "Atomaton: an agent finished the work on this issue and asked for it to be closed."
     });
-    symbols.prctl(PR_SET_DUMPABLE, 0n, 0n, 0n, 0n);
-    const dumpable = symbols.prctl(PR_GET_DUMPABLE, 0n, 0n, 0n, 0n);
-    if (dumpable === 0)
-      log("this process is now unreadable to its peers");
-    else
-      report("warning", `this process could not become unreadable: PR_GET_DUMPABLE reports ${dumpable}`);
-  } catch (error) {
-    report("warning", `this process could not become unreadable: ${error.message}`);
+    const posted = commentOnDetailed(REPO, num, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
+    if (!posted.ok)
+      mcpFail(`Could not ask for issue #${num} to be closed: ${posted.stderr || posted.stdout}`);
+    logOp("close_issue", { number: num, closed: false });
+    return false;
   }
-  const before = process.env.PATH ?? "";
-  const { writable, unreadable } = classifyPathEntries(before, inspect);
-  if (writable.length === 0 && unreadable.length === 0)
+  const { code, stdout, stderr } = gh("issue", "close", String(num), "--repo", REPO);
+  if (code)
+    mcpFail(stderr || stdout);
+  logOp("close_issue", { number: num, closed: true });
+  return true;
+}
+async function closeIssueAndDispatch(a, options = {}) {
+  const closed = closeIssue(a);
+  const num = a[ISSUE_NUMBER_ARG];
+  if (!closed) {
+    return JSON.stringify({
+      ok: true,
+      close_requested: num,
+      note: "The issue's author was asked on the thread to close it."
+    });
+  }
+  reportSubIssueToParent(REPO, num, "");
+  let aggregation;
+  try {
+    aggregation = await dispatchOrchestratorIfSubIssueReady(REPO, num, options);
+  } catch (e) {
+    const why = e.message ?? String(e);
+    log(`closeIssueAndDispatch: aggregation check failed for #${num}: ${why}`);
+    aggregation = { kind: "undetermined", why };
+  }
+  return JSON.stringify({
+    ok: true,
+    closed: num,
+    aggregation: aggregation.kind,
+    ...needsAttention(aggregation) ? { note: describeGateResult(aggregation, num) } : {}
+  });
+}
+async function closeParentAndReport(parentIssue, extra = {}) {
+  try {
+    const outcome = JSON.parse(await closeIssueAndDispatch({ [ISSUE_NUMBER_ARG]: parentIssue }, { continuesChain: true }));
+    if (outcome.close_requested !== undefined) {
+      return JSON.stringify({
+        merged: true,
+        closed_issue: null,
+        parent_issue: parentIssue,
+        parent_outcome: "close-requested",
+        ...extra,
+        note: `The pull request merged. Issue #${parentIssue} was opened by a person, so it was not closed -- they have been asked on the thread to close it. Nothing further is needed from you.`
+      });
+    }
+    return JSON.stringify({
+      merged: true,
+      closed_issue: parentIssue,
+      parent_issue: parentIssue,
+      parent_outcome: "closed",
+      ...extra
+    });
+  } catch (e) {
+    const why = e.message ?? String(e);
+    log(`mergePr: could not close parent issue #${parentIssue}: ${why}`);
+    return JSON.stringify({
+      merged: true,
+      closed_issue: null,
+      parent_issue: parentIssue,
+      parent_outcome: "close-failed",
+      ...extra,
+      note: `The pull request merged, but issue #${parentIssue} could not be closed: ${why}. It is still open and nothing will retry. Close it with request_close_issue, or report it.`
+    });
+  }
+}
+
+// src/adapters/github/ending-comment.ts
+import { existsSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+function endingCommentPath() {
+  const dir = (process.env.ATOMATON_RUN_DIR ?? "").trim();
+  return dir ? `${dir}/ending-comment.json` : undefined;
+}
+function commentIdFromUrl(stdout) {
+  const match = /#issuecomment-(\d+)\s*$/.exec(stdout.trim());
+  return match?.[1];
+}
+function recordEndingComment(commentId, node) {
+  if (!commentId)
     return;
-  const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
-  if (after === "") {
-    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+  const path = endingCommentPath();
+  if (!path)
+    return;
+  try {
+    writeFileSync(path, JSON.stringify({ commentId, node }));
+  } catch (e) {
+    console.error(`could not record the ending comment: ${e.message}`);
+  }
+}
+function postTurnComment(args) {
+  const cmd = ["issue", "comment", args.number];
+  if (args.repo)
+    cmd.push("--repo", args.repo);
+  cmd.push("--body", args.body);
+  const { code, stdout, stderr } = gh(...cmd);
+  if (code !== 0) {
+    console.error(`could not comment on issue ${args.number}: ${stderr || stdout}`);
     return;
   }
-  process.env.PATH = after;
-  if (writable.length > 0)
-    log(`removed WRITABLE directories from PATH: ${writable.join(", ")}`);
-  if (unreadable.length > 0)
-    log(`also removed ${unreadable.length} PATH entries this process cannot inspect`);
+  const commentId = commentIdFromUrl(stdout);
+  if (args.sessionEnds)
+    recordEndingComment(commentId, args.number);
+  return commentId;
+}
+
+// src/domain/work/unattended-pull-request.ts
+function isAttended(attendance) {
+  if (attendance.next)
+    return true;
+  return mentionsSomeone2(attendance.body);
+}
+function mentionsSomeone2(text) {
+  return mentionsSomeone(text);
+}
+function unattendedNotice(notify, agent) {
+  const mention = mentionPrefix(notify);
+  return `${mention}This pull request was opened by \`${agent}\` with no reviewer named and nobody mentioned, ` + `so nothing is scheduled to look at it. CI still runs and its result stands. ` + `Comment \`/reviewer\` to have it reviewed, or take it from here.`;
 }
 
 // src/domain/machinery/base-edit.ts
@@ -21039,442 +21305,7 @@ function pushCommit(commit, branch) {
   throw new Error(refused ? `\`${branch}\` moved on origin while this call was building its commit, so the push was refused rather than ` + "replacing somebody else's. Nothing was pushed; retry, which names a new branch." : `could not push \`${branch}\`: ${pushed.stderr || pushed.stdout}`);
 }
 
-// src/adapters/github/duplicate-issue.ts
-function findOpenIssueWithTitle(repo, title) {
-  const phrase = title.replace(/"/g, " ").replace(/\s+/g, " ").trim();
-  if (phrase === "")
-    return 0;
-  const result = ghRead("issue", "list", "--repo", repo, "--state", "open", "--search", `"${phrase}" in:title`, "--json", "number,title", "--limit", "50");
-  if (result.code !== 0)
-    return null;
-  let parsed;
-  try {
-    parsed = JSON.parse(result.stdout || "[]");
-  } catch {
-    return null;
-  }
-  if (!Array.isArray(parsed))
-    return null;
-  const open = [];
-  for (const entry of parsed) {
-    const issue = entry;
-    if (typeof issue.number === "number" && typeof issue.title === "string") {
-      open.push({ number: issue.number, title: issue.title });
-    }
-  }
-  return duplicateIssueOf(title, open);
-}
-
-// src/entrypoints/tools/mcp/github.ts
-function log8(msg) {
-  console.error(`[atomaton-github] ${msg}`);
-}
-hardenCredentialHolder(log8);
-var REPO = resolveRepoSlug() ?? "";
-function mcpFail(message) {
-  throw new Error(message);
-}
-function ghJsonOrThrow(...args) {
-  const { code, stdout, stderr } = gh(...args);
-  if (code)
-    mcpFail(stderr || stdout);
-  return stdout ? JSON.parse(stdout) : null;
-}
-function ghJsonPagesOrThrow(...args) {
-  const { code, stdout, stderr } = gh(...args, "--paginate");
-  if (code)
-    mcpFail(stderr || stdout);
-  const flat = [];
-  for (const page of splitConcatenatedJson(stdout)) {
-    if (Array.isArray(page))
-      flat.push(...page);
-  }
-  return flat;
-}
-async function resolveIssueId(number) {
-  const [owner, repo] = REPO.split("/", 2);
-  const d = ghGraphql("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){id}}}", { owner, repo, num: number });
-  return d.repository.issue.id;
-}
-var ISSUE_NUMBER_ARG = "issue_number";
-var PR_NUMBER_ARG = "pull_number";
-var ISSUE_NUMBER_ARG_SCHEMA = objectType({
-  [ISSUE_NUMBER_ARG]: positiveInt("Positive GitHub issue number, without a leading '#'.")
-});
-var ISSUE_CONTEXT_NUMBER_ARG_SCHEMA = objectType({
-  [ISSUE_NUMBER_ARG]: positiveInt("Positive GitHub issue number, without a leading '#'. " + "Omit to use the node this run is already on (an issue's number, or the pull request's on a pull request run).").optional()
-});
-var PR_CONTEXT_NUMBER_ARG_SCHEMA = objectType({
-  [PR_NUMBER_ARG]: positiveInt("Positive pull request number, without a leading '#'. " + "Omit only on a pull request run, to use the pull request this run is reviewing; " + "on an issue run, pass the number of the pull request that closes it.").optional()
-});
-var ISSUE_COMMENTS_SCHEMA = objectType({
-  [ISSUE_NUMBER_ARG]: positiveInt("Positive GitHub issue number, without a leading '#'. Omit to use the issue this run is already operating on.").optional(),
-  from: positiveInt("First comment to return, counting from 1 in the order they were posted. " + "This is the number `search_issues` reports as `comment`, so a match can be read directly.").optional(),
-  to: positiveInt("Last comment to return, inclusive. Defaults to `from`, so passing only `from` reads one comment.").optional(),
-  body_offset: coerce.number().int().min(0).describe("Character offset into ONE comment's body, 0-based. Set it to the offset a cut body's marker named to read the rest. " + "Only valid when the range selects exactly one comment: pass `from` naming that comment, and `to` equal to it or omitted.").optional()
-});
-function issueContextNumber(args) {
-  if (args[ISSUE_NUMBER_ARG] !== undefined)
-    return args[ISSUE_NUMBER_ARG];
-  const node = nodeNumber();
-  if (node === undefined) {
-    mcpFail(`\`${ISSUE_NUMBER_ARG}\` was omitted and this run has no node number in its environment. ` + `Pass \`${ISSUE_NUMBER_ARG}\` explicitly.`);
-  }
-  return node;
-}
-function prContextNumber(args) {
-  if (args[PR_NUMBER_ARG] !== undefined)
-    return args[PR_NUMBER_ARG];
-  if (!isPrRun()) {
-    mcpFail(`\`${PR_NUMBER_ARG}\` was omitted, and this run is on ` + (isIssueRun() ? `issue #${nodeNumber()}` : "neither an issue nor a pull request") + ". Pass the pull request's number explicitly \u2014 an issue's number is not a pull request's.");
-  }
-  const node = nodeNumber();
-  if (node === undefined) {
-    mcpFail(`\`${PR_NUMBER_ARG}\` was omitted and this run has no node number in its environment. ` + `Pass \`${PR_NUMBER_ARG}\` explicitly.`);
-  }
-  return node;
-}
-var ISSUE_ARGS_SCHEMA = objectType({
-  title: stringType().min(1).describe("Concise issue title."),
-  body: stringType().optional().describe("Issue body in GitHub-flavored Markdown. Defaults to an empty body."),
-  labels: stringArray("Existing repository label names to apply. Defaults to no extra labels.").optional()
-});
-var LIST_ISSUES_SCHEMA = objectType({
-  state: enumType(["open", "closed", "all"]).optional().describe("Issue state filter. Defaults to 'open'."),
-  labels: stringArray("Return only issues matching these repository labels.").optional(),
-  limit: positiveInt("Maximum issues to return. Defaults to 30; maximum 100.").max(100).optional()
-});
-var CREATE_PR_SCHEMA = objectType({
-  title: stringType().min(1).describe("Concise pull request title."),
-  body: stringType().optional().describe("Pull request body in GitHub-flavored Markdown. Atomaton adds issue traceability metadata automatically."),
-  reviewer: stringType().optional().describe("Which agent should review this once CI passes, for example 'reviewer'. Nothing reviews a pull request " + "unless you ask: opening one no longer starts anyone by itself. Omit it only when a review is genuinely " + "not wanted -- a person is then told the pull request is waiting, by name, so it does not sit unnoticed. " + "That a person will merge it is not a reason to omit it: the review is what tells them whether it may " + "be merged at all.")
-});
-var LIST_PRS_SCHEMA = objectType({
-  state: enumType(["open", "closed", "merged", "all"]).optional().describe("Pull request state filter. Defaults to 'open'."),
-  limit: positiveInt("Maximum pull requests to return. Defaults to 30; maximum 100.").max(100).optional()
-});
-var SEARCH_CODE_SCHEMA = objectType({
-  query: stringType().min(1).describe("GitHub code-search query scoped automatically to the current repository.")
-});
-var GET_BRANCH_SCHEMA = objectType({
-  branch: stringType().min(1).describe("Repository branch name, for example 'main' or 'atomaton/issue-42'.")
-});
-var GET_CHECK_RUNS_SCHEMA = objectType({
-  ref: stringType().min(1).describe("Commit SHA, branch name, or tag whose GitHub check runs should be returned.")
-});
-var SYNC_BRANCH_SCHEMA = objectType({
-  branch: stringType().optional().describe("Branch to synchronize. Defaults to the current Atomaton branch.")
-});
-var COMMIT_AND_PUSH_SCHEMA = objectType({
-  message: stringType().describe("Commit message."),
-  resolved_paths: stringArray("Paths whose conflict you have resolved, to be staged before the commit. Required for every path git " + "still holds unmerged; a path declared while it still holds git's conflict markers is refused. " + "One path or a list.").optional()
-});
-var BASE_FILE_EDIT_SCHEMA = objectType({
-  path: stringType().min(1).describe(`Repository path of a file on the base branch, under \`.github/atomaton/\`. \`config.yaml\` is refused: it ` + "decides which credentials a run may reach and is read from a ref of its own, not from a branch tip."),
-  old: stringType().optional().describe("Text to replace. It must appear exactly once in the file as the base branch holds it now."),
-  new: stringType().optional().describe("What `old` becomes."),
-  content: stringType().optional().describe("The whole new file, instead of `old`/`new`. Give one or the other, never both.")
-});
-var OPEN_BASE_EDIT_PR_SCHEMA = objectType({
-  title: stringType().min(1).describe("Pull request title."),
-  message: stringType().min(1).describe("Commit message for the single commit this tool builds on the base branch."),
-  files: arrayType(BASE_FILE_EDIT_SCHEMA).min(1).describe("The files to amend, each with `old`/`new` or `content`."),
-  body: stringType().optional().describe("Why the change is right, in your own words, appended to the pull request body below the list of files. " + "The tool writes the header, the reviewer line and the file list itself."),
-  reviewer: stringType().optional().describe("Which agent reviews this pull request once CI passes. Defaults to 'reviewer'; an empty name writes no " + "reviewer line, and a person is then told the pull request is waiting.")
-});
-function notifyTagPrefix(body, what) {
-  if (NOTIFY_TAG.has(body))
-    mcpFail(`${what} body already contains a notify tag; refusing to add another`);
-  const login = (process.env.NOTIFY ?? "").trim();
-  return login ? `${NOTIFY_TAG.write(login)}
-` : "";
-}
-function checkedIssueBody(body, instead) {
-  refuseCommandLines(body, "issue body", instead);
-  return notifyTagPrefix(body, "Issue") + withCheckedMentions(body);
-}
-function refuseTurnLabels(labels, what) {
-  const turnLabels = [getLabel("in_progress"), getLabel("waiting_for_person")];
-  const offending = labels.find((label) => turnLabels.includes(label));
-  if (offending === undefined)
-    return;
-  mcpFail(`${what} may not be created carrying \`${offending}\`. \`${turnLabels[0]}\` and ` + `\`${turnLabels[1]}\` are turn labels: the machinery applies them as a pair when a run takes a node's ` + "turn and this node has not had one, so a new issue carries neither. Pass no turn label \u2014 the " + "hand-off to a person is the notify tag already written into the body \u2014 and use ordinary " + "project labels if this issue needs triaging.");
-}
-async function createSubIssue(a) {
-  const title = a.title;
-  if (isPrRun()) {
-    refusePrRun("create_sub_issue", "Use create_root_issue to report a defect that is nobody's child, " + "create_pr to hand this pull request to a reviewer, or merge_pr to merge it once its review passes.");
-  }
-  const parentNum = nodeNumber();
-  if (parentNum === undefined) {
-    mcpFail("create_sub_issue links its issue under the node this run sits on, and this run " + "has no node number in its environment. Use create_root_issue to file an issue that is " + "nobody's child.");
-  }
-  const body = checkedIssueBody(a.body ?? "", "Use `launch_sub_agent` to start an agent on a sub-issue.");
-  let labels = a.labels ?? [];
-  refuseTurnLabels(labels, "A sub-issue");
-  const subIssueLabel = getLabel("sub_issue");
-  const ensured = gh("label", "create", subIssueLabel, "--repo", REPO, "--force", "--color", "8250df", "--description", "Child delivery task managed by Atomaton");
-  if (ensured.code)
-    mcpFail(`Failed to ensure sub-issue label '${subIssueLabel}': ${ensured.stderr || ensured.stdout}`);
-  if (!labels.includes(subIssueLabel))
-    labels = [...labels, subIssueLabel];
-  const cmd = ["issue", "create", "--repo", REPO, "--title", title];
-  if (body)
-    cmd.push("--body", body);
-  for (const l of labels)
-    cmd.push("--label", l);
-  const { code, stdout, stderr } = gh(...cmd);
-  if (code)
-    mcpFail(stderr || stdout);
-  const num = Number(stdout.trim().split("/").pop());
-  if (!Number.isFinite(num))
-    mcpFail(`gh issue create: unexpected output: ${stdout.slice(0, 300)}`);
-  try {
-    const pid = await resolveIssueId(parentNum);
-    const sid = await resolveIssueId(num);
-    ghGraphql("mutation($parent:ID!,$sub:ID!){addSubIssue(input:{issueId:$parent,subIssueId:$sub,replaceParent:true}){issue{number}}}", { parent: pid, sub: sid });
-    log8(`Linked sub-issue #${num} to parent #${parentNum} via official sub-issues API`);
-  } catch (e) {
-    mcpFail(`Issue #${num} was created, but could not be linked under #${parentNum} as a sub-issue: ${e}. ` + `Nothing records that edge except the link, so #${num} is currently a root issue and no aggregation ` + `will pick it up. Do not create it again \u2014 add it under #${parentNum} in the web UI, or retry the link.`);
-  }
-  logOp("create_sub_issue", { number: num, title, parent: parentNum });
-  return JSON.stringify({
-    number: num,
-    url: stdout.trim(),
-    parent: parentNum
-  });
-}
-async function createRootIssue(a) {
-  const title = a.title;
-  const labels = a.labels ?? [];
-  const body = checkedIssueBody(a.body ?? "", "A root issue is filed for a person to triage rather than dispatched from here, " + "so describe the work in prose.");
-  const subIssueLabel = getLabel("sub_issue");
-  if (labels.includes(subIssueLabel)) {
-    mcpFail(`create_root_issue creates an issue with no parent, so \`${subIssueLabel}\` -- the label a ` + "parent's aggregation counts its children by -- may not be applied to it. Call " + "create_sub_issue to file a child under this run's issue, or drop the label.");
-  }
-  refuseTurnLabels(labels, "A root issue");
-  const duplicate = findOpenIssueWithTitle(REPO, title);
-  if (duplicate !== null && duplicate > 0) {
-    return linkToExisting(duplicate, title, body);
-  }
-  const cmd = ["issue", "create", "--repo", REPO, "--title", title];
-  if (body)
-    cmd.push("--body", body);
-  for (const l of labels)
-    cmd.push("--label", l);
-  const { code, stdout, stderr } = gh(...cmd);
-  if (code)
-    mcpFail(stderr || stdout);
-  const num = Number(stdout.trim().split("/").pop());
-  if (!Number.isFinite(num))
-    mcpFail(`gh issue create: unexpected output: ${stdout.slice(0, 300)}`);
-  const autoStart = startAgentOn(num);
-  logOp("create_root_issue", {
-    number: num,
-    title,
-    duplicate_check: duplicate === null ? "unreadable" : "clear",
-    ...autoStart === undefined ? {} : { auto_started: autoStart }
-  });
-  return JSON.stringify({
-    number: num,
-    url: stdout.trim(),
-    parent: null,
-    root: true,
-    ...duplicate === null ? { duplicate_check: "unreadable" } : {},
-    ...autoStart === undefined ? {} : { auto_start: autoStart },
-    note: "Created as a root issue: it has no parent, by design rather than because a link failed."
-  });
-}
-function linkToExisting(number, title, body) {
-  const comment = [
-    "Filed again by an agent, under a title this issue already carries.",
-    "",
-    "`create_root_issue` searched the open issues for this title, found this one, and opened",
-    "nothing new \u2014 a second issue would have been a second run on one report. The body the",
-    "second filing would have carried is below, and the run on this issue will read it.",
-    ...body ? ["", "---", "", body] : []
-  ].join(`
-`);
-  const posted = commentOnWithId(REPO, number, comment);
-  if (posted === null) {
-    logOp("create_root_issue_duplicate_link_failed", { number, title });
-  }
-  const autoStart = startAgentOn(number);
-  logOp("create_root_issue", {
-    number,
-    title,
-    duplicate_of: number,
-    ...autoStart === undefined ? {} : { auto_started: autoStart }
-  });
-  return JSON.stringify({
-    number,
-    url: `https://github.com/${REPO}/issues/${number}`,
-    created: false,
-    duplicate_of: number,
-    linked: posted !== null,
-    ...autoStart === undefined ? {} : { auto_start: autoStart },
-    note: `#${number} already carries this title and is still open, so nothing new was filed: the ` + "report was put on that issue as a comment. Do not file it again."
-  });
-}
-function startAgentOn(number) {
-  const setting = getAgentIssueLauncher();
-  if (setting.problem !== undefined) {
-    log8(`create_root_issue filed #${number}, but ${setting.problem}, so no agent was started`);
-    logOp("auto_start_skipped", { number, problem: setting.problem });
-  }
-  if (setting.agent === "")
-    return;
-  const node = nodeNumber();
-  const report = {
-    ...node === undefined ? {} : { node },
-    runUrl: (process.env.ATOMATON_RUN_URL ?? "").trim(),
-    agent: (process.env.AGENT ?? "").trim()
-  };
-  const outcome = dispatchAgentOnFiledIssue(REPO, number, setting.agent, {
-    notify: (process.env.NOTIFY ?? "").trim(),
-    report
-  });
-  if (outcome !== "dispatched") {
-    log8(`create_root_issue filed #${number}, but ${setting.agent} was not started on it (${outcome})`);
-  }
-  const note = filedIssueStartNote(outcome, setting.agent);
-  return { agent: setting.agent, outcome, ...note === "" ? {} : { note } };
-}
-function shownChildren(children) {
-  return children.map(({ labels: _judgedBy, ...shown }) => shown);
-}
-function getIssue(a) {
-  const number = issueContextNumber(a);
-  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "number,title,body,state,labels,createdAt,closedAt,comments");
-  const { comments, body, ...rest } = issue ?? {};
-  const links = issueLinks(REPO, number);
-  return JSON.stringify({
-    ...links.kind ? { kind: links.kind } : {},
-    ...rest,
-    body: typeof body === "string" ? capText(body).text : body,
-    total_comments: comments?.length ?? 0,
-    parent: links.parent,
-    children: shownChildren(links.children),
-    pull_requests: links.pullRequests,
-    ...links.unavailable ? { links_unavailable: links.unavailable } : {}
-  });
-}
-function listIssues(a) {
-  const state = a.state ?? "open";
-  const limit = a.limit ?? 30;
-  const labels = a.labels ?? [];
-  const cmd = ["issue", "list", "--repo", REPO, "--state", state, "--limit", String(limit), "--json", "number,title,state,labels"];
-  for (const l of labels)
-    cmd.push("--label", l);
-  return JSON.stringify(ghJsonOrThrow(...cmd) ?? []);
-}
-function getIssueComments(a) {
-  const number = issueContextNumber(a);
-  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "title,state,comments");
-  const all = (issue?.comments ?? []).map((comment, i) => ({ index: i + 1, ...comment }));
-  const range = selectCommentRange(all.length, a.from, a.to);
-  if (a.body_offset !== undefined && range.count !== 1) {
-    mcpFail("`body_offset` continues ONE comment, so the range has to name exactly one: " + (range.count === 0 ? `${range.showing}.` : `this read selects comment(s) ${range.from}-${range.to} of ${all.length}.`) + " Pass `from` naming the comment whose cut marker gave the offset.");
-  }
-  const perCommentBudget = Math.max(MIN_COMMENT_BUDGET, Math.floor(TOOL_OUTPUT_BUDGET / Math.max(1, range.count)));
-  const selected = (range.count > 0 ? all.slice(range.from - 1, range.to) : []).map((comment) => {
-    const body = comment.body;
-    if (typeof body !== "string")
-      return comment;
-    const index = comment.index;
-    const offset = range.count === 1 ? a.body_offset ?? 0 : 0;
-    if (offset > 0 && offset >= body.length) {
-      mcpFail(`Comment ${index} is ${body.length} characters long; \`body_offset\` ${offset} is past its end. ` + "Pass the offset its cut marker named, or omit it to read from the beginning.");
-    }
-    const segment = readCommentBody(body, { index, budget: perCommentBudget, offset });
-    return { ...comment, body: segment.text };
-  });
-  const links = issueLinks(REPO, number);
-  return JSON.stringify({
-    issue: {
-      number,
-      ...links.kind ? { kind: links.kind } : {},
-      title: issue?.title,
-      state: issue?.state,
-      total_comments: all.length,
-      parent: links.parent,
-      children: shownChildren(links.children),
-      pull_requests: links.pullRequests,
-      ...links.unavailable ? { links_unavailable: links.unavailable } : {}
-    },
-    showing: range.showing,
-    comments: selected
-  });
-}
-function closeIssue(a) {
-  const num = a[ISSUE_NUMBER_ARG];
-  log8(`closeIssue: #${num}`);
-  const d = ghJsonOrThrow("issue", "view", String(num), "--repo", REPO, "--json", "author");
-  const isBot = !isHumanAuthor(d?.author?.is_bot);
-  log8(`closeIssue: author.is_bot=${isBot}`);
-  if (!isBot) {
-    const request = closeRequestComment({
-      notify: resolveNotify(REPO, num),
-      body: "Atomaton: an agent finished the work on this issue and asked for it to be closed."
-    });
-    const posted = commentOnDetailed(REPO, num, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
-    if (!posted.ok)
-      mcpFail(`Could not ask for issue #${num} to be closed: ${posted.stderr || posted.stdout}`);
-    logOp("close_issue", { number: num, closed: false });
-    return false;
-  }
-  const { code, stdout, stderr } = gh("issue", "close", String(num), "--repo", REPO);
-  if (code)
-    mcpFail(stderr || stdout);
-  logOp("close_issue", { number: num, closed: true });
-  return true;
-}
-async function closeIssueAndDispatch(a, options = {}) {
-  const closed = closeIssue(a);
-  const num = a[ISSUE_NUMBER_ARG];
-  if (!closed) {
-    return JSON.stringify({
-      ok: true,
-      close_requested: num,
-      note: "The issue's author was asked on the thread to close it."
-    });
-  }
-  reportSubIssueToParent(REPO, num, "");
-  let aggregation;
-  try {
-    aggregation = await dispatchOrchestratorIfSubIssueReady(REPO, num, options);
-  } catch (e) {
-    const why = e.message ?? String(e);
-    log8(`closeIssueAndDispatch: aggregation check failed for #${num}: ${why}`);
-    aggregation = { kind: "undetermined", why };
-  }
-  return JSON.stringify({
-    ok: true,
-    closed: num,
-    aggregation: aggregation.kind,
-    ...needsAttention(aggregation) ? { note: describeGateResult(aggregation, num) } : {}
-  });
-}
-function refuseClosingKeywords(text, what) {
-  const refusal = closingKeywordRefusal(closingReferences(text), what);
-  if (refusal !== undefined)
-    mcpFail(refusal);
-}
-function refuseCommandLines(text, what, instead) {
-  const refusal = commandInBodyRefusal(commandLinesIn(text), what, instead);
-  if (refusal !== undefined)
-    mcpFail(refusal);
-}
-function withCheckedMentions(body) {
-  const checked = escapeUnknownMentions(body, knownParticipants(REPO, nodeNumber() === undefined ? "" : String(nodeNumber())));
-  if (checked.escaped.length === 0)
-    return body;
-  log8(`escaped ${checked.escaped.length} unconfirmed mention(s): ${checked.escaped.join(", ")}`);
-  const notice = escapedMentionNotice(checked.escaped);
-  return notice === undefined ? checked.text : `${checked.text}
-
-${notice}`;
-}
+// src/entrypoints/tools/mcp/lib/github/pr-write.ts
 function injectParentIssue(body, reviewer) {
   const parent = nodeNumber() === undefined ? "" : String(nodeNumber());
   refuseClosingKeywords(body, "pull request body");
@@ -21516,9 +21347,9 @@ function createPr(a) {
   const base = stackedPrBase(REPO) ?? getBaseBranch();
   const reviewer = (a.reviewer ?? "").trim();
   body = injectParentIssue(body, reviewer);
-  log8(`createPr: title=${JSON.stringify(title)}, base=${JSON.stringify(base)}, REPO=${JSON.stringify(REPO)}`);
+  log(`createPr: title=${JSON.stringify(title)}, base=${JSON.stringify(base)}, REPO=${JSON.stringify(REPO)}`);
   const branch = resolveBranch();
-  log8(`createPr: resolved branch=${JSON.stringify(branch)}`);
+  log(`createPr: resolved branch=${JSON.stringify(branch)}`);
   const worktree = gitRun("status", "--porcelain");
   if (worktree.code)
     mcpFail(worktree.stderr || worktree.stdout);
@@ -21542,9 +21373,9 @@ function createPr(a) {
     cmd.push("--body", body);
   if (base)
     cmd.push("--base", base);
-  log8(`createPr: running gh ${cmd.join(" ")}`);
+  log(`createPr: running gh ${cmd.join(" ")}`);
   const { code, stdout, stderr } = gh(...cmd);
-  log8(`createPr: gh pr create rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
+  log(`createPr: gh pr create rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
   if (code)
     mcpFail(`gh pr create failed (rc=${code}): ${stderr || stdout}`);
   const num = Number(stdout.trim().split("/").pop());
@@ -21585,7 +21416,7 @@ function createPr(a) {
   if (!isAttended({ ...reviewer ? { next: { agent: reviewer } } : {}, body: body ?? "" })) {
     const openedBy = (process.env.AGENT ?? "").trim() || "an agent";
     const notify = resolveNotify(REPO, num);
-    log8(`createPr: PR #${num} has no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
+    log(`createPr: PR #${num} has no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
     gh("pr", "comment", String(num), "--repo", REPO, "--body", unattendedNotice(notify, openedBy));
   }
   return {
@@ -21651,7 +21482,7 @@ ${openedByLine()}` : body;
   if (!isAttended({ ...reviewer === "" ? {} : { next: { agent: reviewer } }, body: fullBody })) {
     const openedBy = originAgent || "an agent";
     const notify = resolveNotify(REPO, number);
-    log8(`openBaseEditPr: PR #${number} names no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
+    log(`openBaseEditPr: PR #${number} names no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
     gh("pr", "comment", String(number), "--repo", REPO, "--body", unattendedNotice(notify, openedBy));
   }
   const ask = commentOnWithId(REPO, number, withLLMContext("exclude", `Atomaton: opened this pull request from \`${branch}\`. Running CI; the result routes what happens next.`));
@@ -21662,7 +21493,7 @@ ${openedByLine()}` : body;
     validationDispatched = dispatchPrValidation(REPO, number, branch, { ask });
   }
   logOp("open_base_edit_pr", { number, branch, commit, base: tip.base, staged: staged.map((file) => file.path) });
-  log8(`openBaseEditPr: PR #${number} on ${tip.base} from ${branch} at ${commit}, ` + `${staged.length} path(s), validation ${validationDispatched ? "dispatched" : "NOT dispatched"}`);
+  log(`openBaseEditPr: PR #${number} on ${tip.base} from ${branch} at ${commit}, ` + `${staged.length} path(s), validation ${validationDispatched ? "dispatched" : "NOT dispatched"}`);
   return JSON.stringify({
     number,
     url: created.stdout.trim(),
@@ -21676,6 +21507,47 @@ ${openedByLine()}` : body;
     }
   });
 }
+
+// src/entrypoints/tools/mcp/lib/github/git.ts
+import { readFileSync as readFileSync3 } from "fs";
+import { join as join2 } from "path";
+
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+function readPullRequestOrThrow(repo, number, fields) {
+  const read = readPullRequest(repo, number, fields);
+  if (!read.known)
+    throw new Error(read.why);
+  return read.value;
+}
+function readPullRequestDiff(repo, number) {
+  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
+  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  return { known: true, diff: result.stdout };
+}
+
+// src/entrypoints/tools/mcp/lib/github/git.ts
 function mergeMessage() {
   const dir = gitRun("rev-parse", "--git-dir");
   if (dir.code)
@@ -21856,7 +21728,7 @@ function mergeBaseWith(ref) {
 function deepenToMergeBase(remoteRef) {
   const fetch = gitRun("fetch", "--unshallow", "origin", "+refs/heads/*:refs/remotes/origin/*");
   if (fetch.code) {
-    log8(`this checkout is shallow, and deepening it failed: ${fetch.stderr || fetch.stdout}`);
+    log(`this checkout is shallow, and deepening it failed: ${fetch.stderr || fetch.stdout}`);
     return false;
   }
   return mergeBaseWith(remoteRef) !== undefined;
@@ -21940,18 +21812,203 @@ function mergeBaseIntoBranchOrThrow() {
   logOp("merge_base_into_branch", { branch, base, status: "merged", base_sha: baseSha, commit, ...deepening });
   return JSON.stringify({ status: "merged", branch, base, base_sha: baseSha, commit });
 }
-var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
-var MIN_COMMENT_BUDGET = 400;
-function pick2(source, keys) {
-  if (typeof source !== "object" || source === null)
-    return {};
-  const record = source;
-  const out = {};
-  for (const key of keys)
-    if (record[key] !== undefined)
-      out[key] = record[key];
-  return out;
+
+// src/adapters/github/branch-rules.ts
+var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
+function readBranchRules(repo, baseRef) {
+  if (!baseRef)
+    return { known: false, why: "no base branch was given" };
+  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
+  if (code) {
+    if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
+      return {
+        known: true,
+        enforceable: false,
+        contexts: [],
+        pullRequestRequired: false,
+        why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
+      };
+    }
+    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
+  }
+  try {
+    const rules = JSON.parse(stdout || "[]");
+    return {
+      known: true,
+      enforceable: true,
+      contexts: rules.filter((rule) => rule.type === "required_status_checks").flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((check) => check.context),
+      pullRequestRequired: rules.some((rule) => rule.type === "pull_request")
+    };
+  } catch {
+    return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
+  }
 }
+
+// src/adapters/github/merge-signals.ts
+function log8(message) {
+  console.error(`[atomaton-merge-signals] ${message}`);
+}
+function governedPathProblems() {
+  const patterns = getGovernedPaths();
+  const listProblem = pathPatternListProblem(patterns);
+  return [
+    ...patterns.map((pattern) => pathPatternProblem(pattern)),
+    ...listProblem ? [listProblem] : []
+  ].filter((problem) => problem !== "").map((problem) => `\`merge.governed_paths\`: ${problem}`);
+}
+var STATUS_MAP = {
+  added: "added",
+  copied: "added",
+  renamed: "added",
+  removed: "removed",
+  modified: "modified",
+  changed: "modified"
+};
+var NOT_A_CHANGE = new Set(["unchanged"]);
+var PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
+var COMPLETED = "completed";
+function checkOutcome(status, conclusion) {
+  if (status !== COMPLETED)
+    return "pending";
+  return PASSING_CONCLUSIONS.has((conclusion ?? "").toLowerCase()) ? "passing" : "failing";
+}
+var MERGE_VERDICTS = {
+  CLEAN: "clear",
+  UNSTABLE: "unrequired-failure",
+  DRAFT: "draft",
+  DIRTY: "conflicting",
+  BEHIND: "behind",
+  BLOCKED: "blocked",
+  UNKNOWN: "unknown"
+};
+function mergeVerdict(reported) {
+  return MERGE_VERDICTS[reported.toUpperCase()] ?? "unknown";
+}
+function readChangedFiles(repo, num) {
+  const { code, stdout } = ghRead("api", `repos/${repo}/pulls/${num}/files?per_page=100`, "--paginate", "--jq", '.[] | [.status, .filename, (.previous_filename // "")] | @json');
+  if (code) {
+    log8(`WARN could not read changed files for #${num}; treating the merge as a person's`);
+    return { files: [], problem: `the changed files of #${num} could not be read` };
+  }
+  const files = [];
+  for (const line of stdout.split(`
+`)) {
+    if (line.trim() === "")
+      continue;
+    let status = "";
+    let path = "";
+    let previous = "";
+    try {
+      [status, path, previous] = JSON.parse(line);
+    } catch {
+      return { files: [], problem: `the changed-file list of #${num} could not be parsed` };
+    }
+    if (NOT_A_CHANGE.has((status ?? "").trim()))
+      continue;
+    const mapped = STATUS_MAP[(status ?? "").trim()];
+    if (!mapped || !path) {
+      return {
+        files: [],
+        problem: `GitHub reported file status '${status}' for #${num}, which Atomaton does not recognise`
+      };
+    }
+    files.push({ path, status: mapped });
+    if ((status ?? "").trim() === "renamed" && previous) {
+      files.push({ path: previous, status: "removed" });
+    }
+  }
+  return { files, problem: "" };
+}
+function readActiveRuns(repo, sha) {
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/runs?head_sha=${sha}`);
+  if (code) {
+    log8(`WARN could not list the workflow runs for ${sha}: ${stderr || stdout}`);
+    return [];
+  }
+  let answer;
+  try {
+    answer = stdout ? JSON.parse(stdout) : {};
+  } catch {
+    log8(`WARN could not parse the workflow runs for ${sha}`);
+    return [];
+  }
+  return (answer?.workflow_runs ?? []).filter((run) => (run.status ?? "completed") !== "completed").map((run) => ({
+    name: run.name ?? "(unnamed workflow)",
+    evidence: { status: run.status ?? "unknown" }
+  }));
+}
+function gatherMergeSignals(repo, num, throwOnFailure) {
+  const json = (...args) => {
+    const { code, stdout, stderr } = ghRead(...args);
+    if (code)
+      throwOnFailure(`gh ${args.slice(0, 3).join(" ")}: ${stderr || stdout}`);
+    return stdout ? JSON.parse(stdout) : null;
+  };
+  const pr = readPullRequest(repo, num, [
+    "isDraft",
+    "author",
+    "state",
+    "headRefOid",
+    "headRefName",
+    "baseRefName",
+    "title",
+    "labels"
+  ]);
+  if (!pr.known)
+    return throwOnFailure(pr.why);
+  const view = pr.value;
+  const mergeState = readPullRequest(repo, num, "mergeStateStatus");
+  if (!mergeState.known)
+    log8(`WARN ${mergeState.why}`);
+  const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
+  const sha = view.headRefOid ?? "";
+  const runs = sha ? json("api", `repos/${repo}/commits/${sha}/check-runs`) : null;
+  const activeRuns = sha ? readActiveRuns(repo, sha) : [];
+  const baseRefName = view.baseRefName ?? "";
+  const state = view.state ?? "UNKNOWN";
+  const required = readBranchRules(repo, baseRefName);
+  if (!required.known)
+    log8(`WARN ${required.why}; blockers will be less specific`);
+  const changed = readChangedFiles(repo, num);
+  const gates = getMergeGates();
+  const gateProblems = [...gates.problems, ...governedPathProblems()];
+  if (changed.problem)
+    gateProblems.push(changed.problem);
+  const gateMatches = changed.problem ? [] : [
+    ...matchMergeGates(gates.gates, {
+      changedFiles: changed.files,
+      labels: (view.labels ?? []).map((label) => label.name ?? "").filter(Boolean),
+      title: view.title ?? ""
+    })
+  ];
+  return {
+    signals: {
+      verdict: mergeVerdict(mergeStateStatus),
+      evidence: { mergeStateStatus, state },
+      isOpen: state.toUpperCase() === "OPEN",
+      isDraft: view.isDraft ?? false,
+      authoredByAgent: actorOfIsBot(view.author?.is_bot) === "machinery",
+      requiredChecksEnforceable: required.known ? required.enforceable : true,
+      checks: (runs?.check_runs ?? []).map((run) => ({
+        name: run.name,
+        outcome: checkOutcome(run.status, run.conclusion),
+        evidence: { status: run.status, conclusion: run.conclusion },
+        ...run.details_url ? { detailsUrl: run.details_url } : {}
+      })),
+      activeRuns,
+      requiredChecks: required.known ? required.contexts : [],
+      stackedMerge: isIssueBranch(baseRefName),
+      mergePolicy: getMergePolicy(),
+      governancePaths: changed.problem ? [] : governedPathsIn(changed.files.map((file) => file.path), getGovernedPaths()),
+      governanceUnknown: changed.problem || undefined,
+      gateMatches,
+      gateProblems
+    },
+    refs: { headRefName: view.headRefName ?? "", baseRefName }
+  };
+}
+
+// src/entrypoints/tools/mcp/lib/github/pr-read.ts
 function getPr(a) {
   const pr = readPullRequestOrThrow(REPO, prContextNumber(a), [
     "number",
@@ -22064,9 +22121,13 @@ function checkMergeReadiness(a) {
     ready: readiness.ready,
     blockers: readiness.blockers,
     ...stackedMergeFields(signals, refs),
-    merge_state_status: signals.mergeStateStatus,
+    merge_state_status: signals.evidence.mergeStateStatus,
     required_checks: signals.requiredChecks,
-    checks: signals.checks.map((c) => ({ name: c.name, status: c.status, conclusion: c.conclusion })),
+    checks: signals.checks.map((c) => ({
+      name: c.name,
+      status: c.evidence.status,
+      conclusion: c.evidence.conclusion
+    })),
     ci_dispatched: dispatched,
     summary: readiness.ready ? "Ready to merge." : `Not mergeable:
 ${formatBlockers(readiness.blockers)}` + (dispatched ? `
@@ -22082,6 +22143,20 @@ function stackedMergeFields(signals, refs) {
     stacked_merge_note: `this pull request merges into ${refs.baseRefName}, a work branch rather than the branch the work ` + "is delivered to. `merge.policy`, `merge.governed_paths` and `merge.gates` describe the delivery " + "merge and were not applied: the pull request that carries " + `${refs.baseRefName} to the base branch is judged on that aggregate instead.`
   };
 }
+
+// src/domain/work/handoff.ts
+function decidePostMergeHandoff(signals) {
+  if (signals.parentIssue === undefined)
+    return { kind: "no-parent" };
+  if (signals.parentAlreadyClosed)
+    return { kind: "already-closed", parentIssue: signals.parentIssue };
+  if (signals.originAgent) {
+    return { kind: "reinvoke-origin-agent", parentIssue: signals.parentIssue, agent: signals.originAgent };
+  }
+  return { kind: "close-directly", parentIssue: signals.parentIssue };
+}
+
+// src/entrypoints/tools/mcp/lib/github/merge.ts
 function deleteMergedBranch(branch) {
   if (!branch)
     return;
@@ -22090,7 +22165,7 @@ function deleteMergedBranch(branch) {
     report("warning", `merged, but could not delete the branch ${branch}: ${stderr || stdout}`);
     return;
   }
-  log8(`mergePr: deleted merged branch ${branch}`);
+  log(`mergePr: deleted merged branch ${branch}`);
 }
 async function mergePr() {
   if (!isPrRun()) {
@@ -22105,7 +22180,7 @@ async function mergePr() {
   const readiness = decideMergeReadiness(signals);
   const stackedMerge = stackedMergeFields(signals, refs);
   if (!readiness.ready) {
-    log8(`mergePr: refusing PR #${num} \u2014 ${readiness.blockers.map((b) => b.kind).join(", ")}`);
+    log(`mergePr: refusing PR #${num} \u2014 ${readiness.blockers.map((b) => b.kind).join(", ")}`);
     const dispatched = readiness.needsCiDispatch && headRefName ? dispatchCi(headRefName) : false;
     return JSON.stringify({
       merged: false,
@@ -22117,7 +22192,7 @@ ${formatBlockers(readiness.blockers)}`
     });
   }
   const { code, stdout, stderr } = gh("pr", "merge", String(num), "--repo", REPO, "--merge");
-  log8(`mergePr: gh pr merge rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
+  log(`mergePr: gh pr merge rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
   if (code)
     mcpFail(`gh pr merge failed (rc=${code}): ${stderr || stdout}`);
   logOp("merge_pr", { number: num });
@@ -22135,7 +22210,7 @@ ${formatBlockers(readiness.blockers)}`
     case "no-parent":
       return JSON.stringify({ merged: true, closed_issue: null, parent_outcome: "no-parent", ...stackedMerge });
     case "already-closed":
-      log8(`mergePr: parent issue #${handoff.parentIssue} already closed -- skipping post-merge re-invocation`);
+      log(`mergePr: parent issue #${handoff.parentIssue} already closed -- skipping post-merge re-invocation`);
       return JSON.stringify({
         merged: true,
         closed_issue: null,
@@ -22160,39 +22235,8 @@ ${formatBlockers(readiness.blockers)}`
       return await closeParentAndReport(handoff.parentIssue, stackedMerge);
   }
 }
-async function closeParentAndReport(parentIssue, extra = {}) {
-  try {
-    const outcome = JSON.parse(await closeIssueAndDispatch({ [ISSUE_NUMBER_ARG]: parentIssue }, { continuesChain: true }));
-    if (outcome.close_requested !== undefined) {
-      return JSON.stringify({
-        merged: true,
-        closed_issue: null,
-        parent_issue: parentIssue,
-        parent_outcome: "close-requested",
-        ...extra,
-        note: `The pull request merged. Issue #${parentIssue} was opened by a person, so it was not closed -- they have been asked on the thread to close it. Nothing further is needed from you.`
-      });
-    }
-    return JSON.stringify({
-      merged: true,
-      closed_issue: parentIssue,
-      parent_issue: parentIssue,
-      parent_outcome: "closed",
-      ...extra
-    });
-  } catch (e) {
-    const why = e.message ?? String(e);
-    log8(`mergePr: could not close parent issue #${parentIssue}: ${why}`);
-    return JSON.stringify({
-      merged: true,
-      closed_issue: null,
-      parent_issue: parentIssue,
-      parent_outcome: "close-failed",
-      ...extra,
-      note: `The pull request merged, but issue #${parentIssue} could not be closed: ${why}. It is still open and nothing will retry. Close it with request_close_issue, or report it.`
-    });
-  }
-}
+
+// src/entrypoints/tools/mcp/github.ts
 var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({
     name: "create_sub_issue",
@@ -22264,11 +22308,11 @@ var dispatch = withoutBookkeeping(rawDispatch, [
 ]);
 async function main() {
   if (!REPO) {
-    log8("GITHUB_REPOSITORY is unset and no GitHub remote could be read, so there is no repository to act on. " + "Set GITHUB_REPOSITORY, or run where `git remote get-url origin` resolves to a github.com URL.");
+    log("GITHUB_REPOSITORY is unset and no GitHub remote could be read, so there is no repository to act on. " + "Set GITHUB_REPOSITORY, or run where `git remote get-url origin` resolves to a github.com URL.");
     process.exit(1);
   }
-  log8(`Starting for ${REPO}`);
-  await serveMcpServer({ name: "atomaton-github-mcp", version: "1.0.0", tools: TOOLS, dispatch, log: log8 });
+  log(`Starting for ${REPO}`);
+  await serveMcpServer({ name: "atomaton-github-mcp", version: "1.0.0", tools: TOOLS, dispatch, log });
 }
 if (import.meta.main)
   main();

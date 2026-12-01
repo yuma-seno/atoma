@@ -326,7 +326,7 @@ function mayDispatchNewTags(request) {
   return !request.ref.startsWith("refs/tags/") && request.trigger !== "tag";
 }
 function needsReachableTags(jobs, request) {
-  if (request.target || request.event !== "push")
+  if (request.target || !request.pushed)
     return false;
   const branch = branchOf(request.ref);
   if (!branch)
@@ -353,14 +353,14 @@ function selectDeployJobs(jobs, request) {
       return null;
     return named.trigger === "tag" && tagOf(request.ref) ? { ready: [], tagCandidates: candidatesFor([named], [tagOf(request.ref)], request.defaultBranch) } : { ready: planned([named], request.ref), tagCandidates: [] };
   }
-  const pushedTag = request.event === "push" ? tagOf(request.ref) : "";
+  const pushedTag = request.pushed ? tagOf(request.ref) : "";
   const dispatchedTag = request.trigger === "tag" ? tagOf(request.ref) : "";
   const tag = pushedTag || dispatchedTag;
   if (tag) {
     return { ready: [], tagCandidates: candidatesFor(jobs, [tag], request.defaultBranch) };
   }
   const branch = branchOf(request.ref);
-  if (request.event === "push" || request.trigger === "merge") {
+  if (request.pushed || request.trigger === "merge") {
     if (!branch)
       return nothing;
     return {
@@ -448,7 +448,6 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-pending",
   "checks-failing"
 ]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/domain/delivery/check-jobs.ts
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
@@ -674,7 +673,7 @@ function main() {
   const base = {
     ref: values.ref ?? "",
     defaultBranch: (values["default-branch"] ?? "").trim(),
-    event: (values.event ?? "").trim(),
+    pushed: (values.event ?? "").trim() === "push",
     trigger: (values.trigger ?? "").trim(),
     target: (values.target ?? "").trim()
   };

@@ -13,7 +13,7 @@
 # exec, and the rule that allows it is narrow: atomaton-tools may run commands as
 # atomaton-untrusted, and as nobody else.
 #
-# ## Why `env` after sudo
+# ## Why the environment travels by name
 #
 # Ubuntu's sudoers sets `secure_path`, which replaces PATH for the command sudo
 # starts. A server is named by a command rather than a path, so without this it
@@ -21,11 +21,19 @@
 # same reason: it is the runner's, deliberately, and not writable by either tool
 # user.
 #
-# `-E` is the opposite direction: it keeps the environment atoma gave the server,
-# which is how a third-party server receives the credential its own `env:` block
-# named. The sudoers rule carries SETENV for exactly this. Preserving more than
-# that would not be an escalation -- the child is the untrusted user, so nothing
-# it is handed reaches the credentials of the class it just left.
+# The rest of the environment travels the same way, entry by entry. The wrapper
+# cannot ask sudo to preserve it: the grant carries no SETENV, and on the runner
+# this was measured on, `sudo -E` there answers "preserving the entire
+# environment is not supported, '-E' is ignored" — a dropped `env:` block — and
+# `sudo VAR=value command` is refused outright. So each exported entry becomes one
+# argument to `env`, which sudo applies after its own filtering and no sudoers
+# variant can take away; the child sees what atoma gave the server and nothing
+# else. Nothing more is being escalated to: the process receiving it is the
+# untrusted user, so no name handed over reaches the credentials of the class it
+# just left.
+#
+# `_` and bash's exported functions are left behind: neither is something a
+# server reads, and travelling either one only confuses the next exec.
 #
 # ## Where there is no second user
 #
@@ -53,4 +61,15 @@ if [ -z "${ATOMATON_UNTRUSTED_USER:-}" ]; then
   exec "$resolved" "$@"
 fi
 
-exec sudo -n -E -u "$ATOMATON_UNTRUSTED_USER" -- env HOME="$HOME" PATH="$PATH" "$resolved" "$@"
+# `env -0` separates entries with NUL, so a value holding a newline or an `=`
+# still arrives whole; bash exports only valid names, so a leading `-` cannot
+# confuse `env`'s option parsing.
+declare -a pass_env=()
+while IFS= read -r -d '' entry; do
+  case "$entry" in
+    "_"=* | "BASH_FUNC_"*) continue ;;
+  esac
+  pass_env+=("$entry")
+done < <(env -0)
+
+exec sudo -n -u "$ATOMATON_UNTRUSTED_USER" -- env "${pass_env[@]}" "$resolved" "$@"

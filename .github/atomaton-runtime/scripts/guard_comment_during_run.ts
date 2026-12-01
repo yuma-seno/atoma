@@ -307,6 +307,7 @@ function proseOnly(text) {
 }
 
 // src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
 function readRunStatus(repo, runId) {
   const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`, "--jq", ".status");
   if (read.code !== 0) {
@@ -316,7 +317,7 @@ function readRunStatus(repo, runId) {
   const status = (read.stdout ?? "").trim();
   if (status === "")
     return { read: false, why: "the run read returned no status" };
-  return { read: true, status };
+  return { read: true, finished: status === FINISHED_STATUS };
 }
 
 // src/adapters/github/outcome.ts
@@ -436,7 +437,7 @@ function claimFreshness(claim, run, nowMs) {
   if (claim.run > 0) {
     if (!run.read)
       return "unknown";
-    return run.status === "completed" ? "stale" : "fresh";
+    return run.finished ? "stale" : "fresh";
   }
   const age = ageMinutes(claim.at, nowMs);
   if (age === undefined)
@@ -518,8 +519,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")
@@ -544,9 +543,13 @@ function readControl(name, modifier) {
 }
 
 // src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/domain/work/thread.ts
@@ -620,7 +623,7 @@ var endingWalkReaders = {
   ended: (body) => ENDED_TAG.readProse(body)
 };
 function isHumanComment(comment) {
-  return isHumanActor(comment.user?.type);
+  return actorOfUserType(comment.user?.type) === "person";
 }
 function entryOf(comment) {
   const isHuman = isHumanComment(comment);

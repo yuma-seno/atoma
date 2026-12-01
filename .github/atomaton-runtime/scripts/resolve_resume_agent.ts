@@ -321,8 +321,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")
@@ -479,7 +477,7 @@ function main() {
     console.error(`Could not read comments on #${values.number}: ${error instanceof Error ? error.message : error}`);
   }
   if (!agent) {
-    commentOn(repo, values.number, withLLMContext("exclude", "Atomaton: `/resume` found no previous run on this issue to continue. Use `/<agent>` to start one."));
+    commentOn(repo, values.number, withLLMContext("exclude", "Atomaton: `!resume` found no previous run on this issue to continue. Use `/<agent>` to start one."));
   }
   writeStepOutput({ agent });
   console.error(agent ? `Resuming ${agent}` : "Nothing to resume");

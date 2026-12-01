@@ -4,12 +4,6 @@
 // src/entrypoints/machinery/manage_dispatch_loop.ts
 import { parseArgs } from "util";
 
-// src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
-}
-
 // src/domain/work/limits.ts
 function resolveLimit(configured, fallback) {
   const value = typeof configured === "number" ? configured : Number(String(configured ?? "").trim());
@@ -18,14 +12,11 @@ function resolveLimit(configured, fallback) {
 
 // src/domain/work/dispatch-chain.ts
 var DEFAULT_HANDOFF_LIMIT = 5;
-function isPerson(comment) {
-  return isHumanActor(comment.authorType);
-}
 function handoffsSincePerson(comments, isAgentComment) {
   let handoffs = 0;
   for (let i = comments.length - 1;i >= 0; i--) {
     const comment = comments[i];
-    if (isPerson(comment))
+    if (comment.actor === "person")
       break;
     if (isAgentComment(comment.body ?? ""))
       handoffs++;
@@ -85,7 +76,6 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-pending",
   "checks-failing"
 ]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -503,8 +493,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")
@@ -526,6 +514,16 @@ function readControl(name, modifier) {
     ...NOTHING,
     error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
   };
+}
+
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/adapters/github/thread.ts
@@ -606,7 +604,10 @@ var ref = defineScript(import.meta.url);
 function readComments(repo, number) {
   try {
     return {
-      comments: listComments(repo, number).map((comment) => ({ authorType: comment.user?.type, body: comment.body ?? "" })),
+      comments: listComments(repo, number).map((comment) => ({
+        actor: actorOfUserType(comment.user?.type),
+        body: comment.body ?? ""
+      })),
       read: true
     };
   } catch {

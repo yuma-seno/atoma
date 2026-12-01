@@ -14,7 +14,6 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-pending",
   "checks-failing"
 ]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -230,46 +229,9 @@ function readSecrets(raw, reserved, path, where, problems) {
 
 // src/domain/delivery/check-jobs.ts
 var CHECKS = { where: "checks.jobs", secrets: CHECK_JOB_RESERVED };
-var LEGACY_CHECK_KEYS = ["from_pull_request", "from_default_branch"];
 function resolveChecks(section) {
   const container = typeof section === "object" && section !== null ? section : {};
-  const problems = [];
-  const jobs = [];
-  const declaredIn = new Map;
-  const deprecated = [];
-  for (const key of ["jobs", ...LEGACY_CHECK_KEYS]) {
-    const raw = container[key];
-    if (raw === undefined)
-      continue;
-    const rules = key === "jobs" ? CHECKS : { where: `checks.${key}`, secrets: CHECK_JOB_RESERVED };
-    if (key !== "jobs")
-      deprecated.push(rules.where);
-    const resolved = resolveDeclaredJobs(raw, rules);
-    problems.push(...resolved.problems);
-    for (const job of resolved.jobs) {
-      const already = declaredIn.get(job.name);
-      const spansTheOldArms = key !== "jobs" && already !== undefined && already !== rules.where && already !== CHECKS.where;
-      if (already !== undefined && !spansTheOldArms) {
-        problems.push(`\`${rules.where}\`: '${job.name}' is already declared in \`${already}\`.`);
-        continue;
-      }
-      if (already === undefined)
-        declaredIn.set(job.name, rules.where);
-      jobs.push(job);
-    }
-  }
-  return { jobs, problems, deprecated };
-}
-function deprecatedCheckNotice(keys) {
-  const named = keys.map((key) => `\`${key}\``).join(" and ");
-  return `${named} ${keys.length === 1 ? "is" : "are"} read into \`checks.jobs\`, the one list of checks. ` + "An entry from either spelling now runs the same way: the list comes from the default branch, and " + "each entry may name its own `secrets`. Move the entries under `checks.jobs` when convenient.";
-}
-var saidDeprecated = false;
-function announceDeprecatedChecks(keys, log = console.error) {
-  if (saidDeprecated || keys.length === 0)
-    return;
-  saidDeprecated = true;
-  log(`::warning::${deprecatedCheckNotice(keys)}`);
+  return resolveDeclaredJobs(container.jobs, CHECKS);
 }
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
 
@@ -298,9 +260,7 @@ function loadConfig() {
   return cached;
 }
 function getChecks() {
-  const { deprecated, ...resolution } = resolveChecks(loadConfig().checks);
-  announceDeprecatedChecks(deprecated);
-  return resolution;
+  return resolveChecks(loadConfig().checks);
 }
 
 // src/entrypoints/machinery/lib/step-output.ts

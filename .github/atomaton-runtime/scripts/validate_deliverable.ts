@@ -229,43 +229,11 @@ function readSecrets(raw, reserved, path, where, problems) {
 
 // src/domain/delivery/check-jobs.ts
 var CHECKS = { where: "checks.jobs", secrets: CHECK_JOB_RESERVED };
-var LEGACY_CHECK_KEYS = ["from_pull_request", "from_default_branch"];
 function resolveChecks(section) {
   const container = typeof section === "object" && section !== null ? section : {};
-  const problems = [];
-  const jobs = [];
-  const declaredIn = new Map;
-  const deprecated = [];
-  for (const key of ["jobs", ...LEGACY_CHECK_KEYS]) {
-    const raw = container[key];
-    if (raw === undefined)
-      continue;
-    const rules = key === "jobs" ? CHECKS : { where: `checks.${key}`, secrets: CHECK_JOB_RESERVED };
-    if (key !== "jobs")
-      deprecated.push(rules.where);
-    const resolved = resolveDeclaredJobs(raw, rules);
-    problems.push(...resolved.problems);
-    for (const job of resolved.jobs) {
-      const already = declaredIn.get(job.name);
-      const spansTheOldArms = key !== "jobs" && already !== undefined && already !== rules.where && already !== CHECKS.where;
-      if (already !== undefined && !spansTheOldArms) {
-        problems.push(`\`${rules.where}\`: '${job.name}' is already declared in \`${already}\`.`);
-        continue;
-      }
-      if (already === undefined)
-        declaredIn.set(job.name, rules.where);
-      jobs.push(job);
-    }
-  }
-  return { jobs, problems, deprecated };
+  return resolveDeclaredJobs(container.jobs, CHECKS);
 }
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
-
-// src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
-function isControlCommand(name) {
-  return CONTROL_COMMAND_NAMES.includes(name);
-}
 
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
@@ -561,7 +529,6 @@ var CONFIG_SCHEMA = {
     checks: {
       children: {
         jobs: null,
-        ...Object.fromEntries(LEGACY_CHECK_KEYS.map((key) => [key, null])),
         your_workflow: null
       }
     },
@@ -627,7 +594,7 @@ function configProblems(facts) {
     problems.push(`\`${key}\` in config.yaml is not a setting Atomaton reads. Check the spelling.`);
   }
   for (const [section, atomatonLists] of [
-    ["checks", ["jobs", ...LEGACY_CHECK_KEYS]],
+    ["checks", ["jobs"]],
     ["deploy", Object.values(DEPLOY_ARMS).map((arm) => arm.key)]
   ]) {
     const value = config[section];
@@ -645,9 +612,6 @@ function configProblems(facts) {
   problems.push(...resolveChecks(config.checks).problems);
   const tools = isRecord4(config.tools) ? config.tools : {};
   problems.push(...resolveDeclaredSecrets(tools.secrets, TOOL_SECRETS).problems);
-  for (const name of agentNames.filter(isControlCommand).sort()) {
-    problems.push(`agent-definitions/${name}.md is named after the '/${name}' control command, ` + `so '/${name}' will never dispatch it. Rename the agent.`);
-  }
   if (agentNames.length === 0) {
     problems.push("No agent definitions were found. `.github/atomaton/agent-definitions/*.md` is empty or missing.");
   }

@@ -408,8 +408,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")
@@ -434,9 +432,13 @@ function readControl(name, modifier) {
 }
 
 // src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/domain/work/thread.ts
@@ -510,7 +512,7 @@ var endingWalkReaders = {
   ended: (body) => ENDED_TAG.readProse(body)
 };
 function isHumanComment(comment) {
-  return isHumanActor(comment.user?.type);
+  return actorOfUserType(comment.user?.type) === "person";
 }
 function entryOf(comment) {
   const isHuman = isHumanComment(comment);
