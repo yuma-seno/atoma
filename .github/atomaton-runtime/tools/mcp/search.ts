@@ -18066,7 +18066,6 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-pending",
   "checks-failing"
 ]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/domain/delivery/declared-secrets.ts
 var RUN_CREDENTIALS = [
@@ -18286,8 +18285,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")

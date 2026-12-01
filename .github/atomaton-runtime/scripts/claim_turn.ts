@@ -82,9 +82,13 @@ function splitConcatenatedJson(text) {
 }
 
 // src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/domain/work/agent-name.ts
@@ -288,6 +292,7 @@ function proseOnly(text) {
 }
 
 // src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
 function readRunStatus(repo, runId) {
   const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`, "--jq", ".status");
   if (read.code !== 0) {
@@ -297,7 +302,7 @@ function readRunStatus(repo, runId) {
   const status = (read.stdout ?? "").trim();
   if (status === "")
     return { read: false, why: "the run read returned no status" };
-  return { read: true, status };
+  return { read: true, finished: status === FINISHED_STATUS };
 }
 
 // src/domain/work/control-commands.ts
@@ -335,8 +340,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")
@@ -455,14 +458,14 @@ ${body}${delimiter}
 var ref = defineScript(import.meta.url);
 var READ_DELAYS_MS = [1000, 2000, 4000];
 function runFinishedOn(repo, run) {
-  const status = readRunStatus(repo, run);
-  return status.read && status.status === "completed";
+  const read = readRunStatus(repo, run);
+  return read.read && read.finished;
 }
 function readComments(repo, number) {
   return listComments(repo, number).map((comment) => ({
     id: comment.id,
     body: comment.body ?? "",
-    human: isHumanActor(comment.user?.type)
+    human: actorOfUserType(comment.user?.type) === "person"
   }));
 }
 var CLAIM_NOTICE = "Atomaton: claimed this turn.";

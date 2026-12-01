@@ -364,8 +364,6 @@ function parseCommandLine(rawLine) {
   if (commandMatch) {
     const name = commandMatch[1];
     const modifier = commandMatch[2]?.trim() ?? "";
-    if (isControlCommand(name))
-      return readControl(name, modifier === "" ? undefined : modifier);
     if (!modifier)
       return { ...NOTHING, agent: name };
     if (modifier === "recover")
@@ -435,7 +433,7 @@ function stopReachedNotice(root) {
     "",
     "It stops after its current step, so it may take a minute, and it will report here when it has.",
     "",
-    `To pick the work back up, comment \`/resume\` on #${root} \u2014 that restarts everything this stop held, rather than this piece alone.`
+    `To pick the work back up, comment \`!resume\` on #${root} \u2014 that restarts everything this stop held, rather than this piece alone.`
   ].join(`
 `);
 }
@@ -538,9 +536,13 @@ function issueLinks(repo, number) {
 }
 
 // src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/domain/work/thread.ts
@@ -618,7 +620,7 @@ var endingWalkReaders = {
   ended: (body) => ENDED_TAG.readProse(body)
 };
 function isHumanComment(comment) {
-  return isHumanActor(comment.user?.type);
+  return actorOfUserType(comment.user?.type) === "person";
 }
 function entryOf(comment) {
   const isHuman = isHumanComment(comment);
@@ -835,7 +837,6 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-pending",
   "checks-failing"
 ]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -1130,7 +1131,7 @@ function isBranchName(name) {
 }
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
-var PASSING2 = new Set(["success", "neutral", "skipped"]);
+var PASSING = new Set(["success", "neutral", "skipped"]);
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
 function handoffValidationNeeded(signals) {
   if (signals.kind !== "pull-request") {
@@ -1161,7 +1162,7 @@ function handoffValidationNeeded(signals) {
   const byName = new Map(signals.checks.map((check) => [check.name, check]));
   const unsatisfied = required.contexts.filter((context) => {
     const run = byName.get(context);
-    return run === undefined || run.status !== "completed" || !PASSING2.has((run.conclusion ?? "").toLowerCase());
+    return run === undefined || run.status !== "completed" || !PASSING.has((run.conclusion ?? "").toLowerCase());
   });
   if (unsatisfied.length === 0) {
     return { dispatch: false, why: `every required context has passed on the head commit (${required.contexts.join(", ")})` };
@@ -1369,7 +1370,7 @@ function stopRequestedNotice(commenter, deleted, alsoReached, extra) {
     lines.push("", ...preservedCommentBlock(extra.original));
   }
   if (alsoReached.length > 0) {
-    lines.push("", `It also reached the work running on ${alsoReached.map((n) => `#${n}`).join(", ")}, ` + "which is under this issue. `/resume` here brings all of it back.");
+    lines.push("", `It also reached the work running on ${alsoReached.map((n) => `#${n}`).join(", ")}, ` + "which is under this issue. `!resume` here brings all of it back.");
   }
   return lines.join(`
 `);

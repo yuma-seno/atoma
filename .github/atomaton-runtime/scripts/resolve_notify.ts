@@ -317,9 +317,13 @@ function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
 }
 
 // src/domain/work/actor.ts
-var BOT_TYPE = "Bot";
-function isHumanActor(type) {
-  return (type ?? "").trim().toLowerCase() !== BOT_TYPE.toLowerCase();
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
 // src/adapters/github/notify.ts
@@ -361,7 +365,7 @@ function resolveNotify(repo, number) {
     const tagged = NOTIFY_TAG.readProse(body);
     if (tagged)
       return tagged;
-    if (isHumanActor(hop.data.type) && hop.data.login)
+    if (actorOfUserType(hop.data.type) === "person" && hop.data.login)
       return hop.data.login;
   }
   const owner = repositoryOwner(repo);

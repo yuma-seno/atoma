@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/post_result_comment.ts
-import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
@@ -63,9 +63,167 @@ function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
 
-// src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+// src/adapters/github/ending-comment.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+function readEndingComment(path) {
+  if (!path || !existsSync(path))
+    return;
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof parsed.commentId !== "string" || !parsed.commentId)
+      return;
+    return { commentId: parsed.commentId, node: parsed.node ?? "" };
+  } catch {
+    return;
+  }
+}
+
+// src/domain/work/loop-continuation.ts
+function loopAbortFromSession(session) {
+  const runs = session?.atoma_runs;
+  if (!Array.isArray(runs) || runs.length === 0)
+    return;
+  const last = runs[runs.length - 1];
+  const recorded = last?.loop_abort;
+  if (typeof recorded !== "object" || recorded === null)
+    return;
+  const verdict = recorded;
+  if (typeof verdict.rule !== "string" || verdict.rule === "")
+    return;
+  return {
+    rule: verdict.rule,
+    tool: typeof verdict.tool === "string" ? verdict.tool : "",
+    arguments: typeof verdict.arguments === "string" ? verdict.arguments : "",
+    count: typeof verdict.count === "number" ? verdict.count : 0,
+    capped: verdict.capped === true,
+    lastError: typeof verdict.last_error === "string" && verdict.last_error !== "" ? verdict.last_error : undefined
+  };
+}
+function times(count) {
+  return count > 1 ? `${count} times in a row` : "over and over";
+}
+function repeatedCallSentence(abort) {
+  const call = abort.tool === "" ? "a tool" : `\`${abort.tool}\``;
+  const count = times(abort.count);
+  switch (abort.rule) {
+    case "identical_answers":
+      return `it called ${call} ${count} and got the same answer back every time`;
+    case "empty_results":
+      return `it called ${call} ${count} and every call returned nothing`;
+    case "identical_failures":
+      return `it called ${call} ${count} and every call failed the same way`;
+    case "cycle":
+      return `the same calls, starting with ${call}, came round in a circle ${count}`;
+    default:
+      return `it called ${call} ${count} and repeating it got no further (\`${abort.rule}\`)`;
+  }
+}
+function repeatedArguments(abort) {
+  return abort.arguments === "" ? undefined : abort.arguments;
+}
+function loopAbortLines(abort) {
+  const lines = ["> [!WARNING]", `> The loop guard stopped this run: ${repeatedCallSentence(abort)}.`];
+  const argumentsItRepeated = repeatedArguments(abort);
+  if (argumentsItRepeated !== undefined)
+    lines.push(`> The arguments it repeated were \`${argumentsItRepeated}\`.`);
+  if (abort.capped) {
+    lines.push("> The answer was cut off by the output cap, so repeating the call cannot reach what was cut.");
+  }
+  if (abort.lastError !== undefined) {
+    lines.push("> It said:", ...abort.lastError.split(`
+`).map((line) => `> ${line}`));
+  }
+  return lines;
+}
+
+// src/domain/record/tool-trouble.ts
+var NAMED = 3;
+function looksRefused(content) {
+  return /blocked by hook|shell_guard:|Tool blocked/.test(content) || /is blocked by denylist pattern/.test(content) || /is not permitted by the allowlist/.test(content) || /Refusing to close issue #[0-9]+: opened by a human/.test(content);
+}
+function looksFailed(content) {
+  if (looksRefused(content))
+    return false;
+  return /^\s*(Error|error):/.test(content) || /"status"\s*:\s*"(failed|error)"/.test(content);
+}
+function problemsIn(content) {
+  const marker = /^--- \d+ problems? reported by the '([^']+)' server/m.exec(content);
+  if (!marker)
+    return [];
+  const server = marker[1];
+  const out = [];
+  for (const line of content.slice(marker.index).split(`
+`)) {
+    const reported = /^(error|warning):\s*(.+)$/.exec(line.trim());
+    if (reported)
+      out.push({ server, problem: normaliseProblem(reported[2]) });
+  }
+  return out;
+}
+function normaliseProblem(text) {
+  return text.replace(/\s+/g, " ").replace(/#[0-9]+/g, "#N").replace(/[0-9]{3,}/g, "N").trim().slice(0, 120);
+}
+function toolTroubleLine(session, from) {
+  if (from === undefined || !Number.isFinite(from))
+    return;
+  const messages = session?.messages ?? [];
+  const servers = new Map;
+  let problems = 0;
+  let stopped = 0;
+  for (let i = Math.max(0, from);i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message?.role !== "tool")
+      continue;
+    const content = typeof message.content === "string" ? message.content : "";
+    for (const { server } of problemsIn(content)) {
+      problems += 1;
+      servers.set(server, (servers.get(server) ?? 0) + 1);
+    }
+    if (looksRefused(content) || looksFailed(content))
+      stopped += 1;
+  }
+  if (problems === 0 && stopped === 0)
+    return;
+  const parts = [];
+  if (problems > 0) {
+    const ranked = [...servers.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const shown = ranked.slice(0, NAMED).map(([server]) => `\`${server}\``);
+    const rest = ranked.length - shown.length;
+    if (rest > 0)
+      shown.push(`and ${rest} other server${rest === 1 ? "" : "s"}`);
+    const said = servers.size === 1 ? "a server reported about itself" : "servers reported about themselves";
+    parts.push(`${problems} problem${problems === 1 ? "" : "s"} ${said} (${shown.join(", ")})`);
+  }
+  if (stopped > 0)
+    parts.push(`${stopped} refused or errored tool call${stopped === 1 ? "" : "s"}`);
+  return `Counted from the session: ${parts.join(", ")}.`;
+}
+
+// src/domain/record/tool-tally.ts
+var NAMED2 = 4;
+function toolCallTally(session) {
+  const names = [];
+  for (const message of session?.messages ?? []) {
+    for (const call of message.tool_calls ?? []) {
+      const name = call.function?.name;
+      if (typeof name === "string" && name !== "")
+        names.push(name);
+    }
+  }
+  if (names.length === 0)
+    return;
+  const counts = new Map;
+  for (const name of names)
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const shown = ranked.slice(0, NAMED2).map(([name, n]) => `\`${name}\` ${n}`);
+  const rest = ranked.slice(NAMED2);
+  if (rest.length > 0) {
+    const restCalls = rest.reduce((sum, [, n]) => sum + n, 0);
+    shown.push(`and ${rest.length} other tool${rest.length === 1 ? "" : "s"} ${restCalls}`);
+  }
+  return `Spent on: ${names.length} tool calls \u2014 ${shown.join(", ")}.`;
+}
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -275,6 +433,205 @@ function escapedMentionNotice(escaped, reason = "unknown") {
 ` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run could not confirm ${one ? "that account" : "those accounts"} ` + `as a participant in this repository or this thread. Nobody was notified. If the mention was meant, mention them yourself.`;
 }
 
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+function recoveryLines(agent) {
+  return [
+    `- Continue: comment \`/${agent}\` and put what to do next on the following lines.`,
+    `- Start clean: comment \`/${agent} recover\`, which archives this session and rebuilds`,
+    "  it from the issue."
+  ];
+}
+
+// src/domain/work/ending-calls.ts
+var DIRECTIVE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
+function calledHumans(text, humans) {
+  const allowed = new Set([...humans].map((login) => login.trim().toLowerCase()).filter(Boolean));
+  const called = [];
+  for (const login of mentionsIn(text)) {
+    if (!allowed.has(login.toLowerCase()))
+      continue;
+    if (called.some((seen) => seen.toLowerCase() === login.toLowerCase()))
+      continue;
+    called.push(login);
+  }
+  return called;
+}
+
+// src/shared/redaction.ts
+var PATTERNS = [
+  /\bsk-[A-Za-z0-9_-]{16,}/g,
+  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
+  /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bASIA[0-9A-Z]{16}\b/g,
+  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
+  /\bAIza[0-9A-Za-z_-]{35}\b/g,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g
+];
+var REDACTED = "[redacted]";
+function redact(text, literals = []) {
+  let out = text;
+  for (const literal of literals)
+    out = out.split(literal).join(REDACTED);
+  for (const pattern of PATTERNS)
+    out = out.replace(pattern, REDACTED);
+  return out;
+}
+
+// src/entrypoints/machinery/lib/callees.ts
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
+var NO_CALLEES = { humans: [], participants: [], notify: "" };
+function readCalleesFile(path) {
+  if (!path || !existsSync2(path))
+    return NO_CALLEES;
+  try {
+    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    const logins = (value) => Array.isArray(value) ? value.filter((login) => typeof login === "string" && login !== "") : [];
+    return {
+      humans: logins(parsed.humans),
+      participants: logins(parsed.participants),
+      notify: typeof parsed.notify === "string" ? parsed.notify : ""
+    };
+  } catch {
+    return NO_CALLEES;
+  }
+}
+
+// src/entrypoints/machinery/lib/failure-notice.ts
+import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
+var INTERESTING = /error|fail|panic|exception|unauthorized|warn/i;
+var EXCERPT_LINES = 5;
+function logExcerpt(text) {
+  return text.split(`
+`).filter((line) => INTERESTING.test(line)).slice(-EXCERPT_LINES).map((line) => redact(line)).join(`
+`).trim();
+}
+function logExcerptFrom(path) {
+  if (!path || !existsSync3(path))
+    return "";
+  try {
+    return logExcerpt(readFileSync3(path, "utf8"));
+  } catch {
+    return "";
+  }
+}
+function failureLines(args) {
+  const lines = [
+    `${mentionPrefix(args.notify)}Atomaton: \`${args.agent}\` did not finish.`,
+    "",
+    "**The session was saved.** What this run worked out is still there.",
+    "",
+    ...recoveryLines(args.agent)
+  ];
+  if (args.runUrl)
+    lines.push("", `Workflow logs: ${args.runUrl}`);
+  if (args.excerpt) {
+    lines.push("", "From the log, which is often about the infrastructure rather than the work:", "```", args.excerpt, "```");
+  }
+  return lines;
+}
+
+// src/entrypoints/machinery/lib/flags.ts
+function isTrue(value) {
+  return value === "true";
+}
+
+// src/entrypoints/machinery/lib/script-ref.ts
+import { basename } from "path";
+import { fileURLToPath } from "url";
+
+// src/domain/machinery/machinery-layout.ts
+var USER_ROOT = ".github/atomaton";
+var RUNTIME_ROOT = ".github/atomaton-runtime";
+var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+var SKILLS_DIR = `${USER_ROOT}/skills`;
+var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+var TOOL_DEFAULTS_FILE = `${TOOLS_DIR}/defaults.yaml`;
+var DELEGATES_DIR = `${USER_ROOT}/delegates`;
+var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+var RULESETS_DIR = `${USER_ROOT}/rulesets`;
+var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+
+// src/entrypoints/machinery/lib/script-ref.ts
+function defineScript(importMetaUrl) {
+  return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
+// src/entrypoints/machinery/lib/post-result/ending.ts
+function endedTag(ending) {
+  switch (ending.ended) {
+    case "stopped":
+      return "stopped";
+    case "spent":
+    case "looped":
+      return "limit";
+    case "handed-off":
+      return "handoff";
+    case "parked":
+      return "waiting";
+    case "failed":
+    case "chain-over":
+    case "no-report":
+    case "finished":
+      return "done";
+  }
+}
+function cutShort(endedBecause) {
+  return endedBecause === "stopped" || endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit" || endedBecause === "failed";
+}
+function reachedLimit(endedBecause) {
+  return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
+}
+function howItWasCutShort(endedBecause) {
+  if (endedBecause === "stopped")
+    return "was stopped";
+  if (endedBecause === "loop")
+    return "got stuck repeating itself";
+  if (endedBecause === "failed")
+    return "did not finish";
+  if (endedBecause === "context_limit")
+    return "ran out of context";
+  return endedBecause === "iterations" ? "ran out of iterations" : "ran out of time";
+}
+
 // src/adapters/github/tags.ts
 var TAG_PREFIX = `atomaton:`;
 var EVERY_TAG_PATTERN = [];
@@ -351,84 +708,6 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
-// src/adapters/github/parent-issue.ts
-function log(message) {
-  console.error(`[atomaton-parent] ${message}`);
-}
-function parentIssueOf(repo, issue) {
-  const [owner, name] = repo.split("/", 2);
-  if (!owner || !name) {
-    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-  try {
-    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
-    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
-  } catch (error) {
-    const why = `could not read the parent of #${issue}: ${error.message}`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-}
-
-// src/adapters/github/outcome.ts
-function issueOutcome(reason) {
-  const said = (reason ?? "").toLowerCase();
-  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
-}
-function pullRequestOutcome(merged) {
-  return merged ? "done" : "abandoned";
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pull-request" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
-// src/adapters/github/pull-request.ts
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequestObject(repo, number) {
-  const what = `gh api repos/${repo}/pulls/${number}`;
-  const result = ghRead("api", `repos/${repo}/pulls/${number}`);
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-
 // src/domain/work/closed-target.ts
 function isMerged(target) {
   return target.known && target.kind === "pull-request" && target.state === "done";
@@ -449,64 +728,6 @@ function shouldMentionOnCompletion(signals) {
   if (signals.isSubIssue && signals.issueClosed)
     return false;
   return true;
-}
-
-// src/domain/work/loop-continuation.ts
-function loopAbortFromSession(session) {
-  const runs = session?.atoma_runs;
-  if (!Array.isArray(runs) || runs.length === 0)
-    return;
-  const last = runs[runs.length - 1];
-  const recorded = last?.loop_abort;
-  if (typeof recorded !== "object" || recorded === null)
-    return;
-  const verdict = recorded;
-  if (typeof verdict.rule !== "string" || verdict.rule === "")
-    return;
-  return {
-    rule: verdict.rule,
-    tool: typeof verdict.tool === "string" ? verdict.tool : "",
-    arguments: typeof verdict.arguments === "string" ? verdict.arguments : "",
-    count: typeof verdict.count === "number" ? verdict.count : 0,
-    capped: verdict.capped === true,
-    lastError: typeof verdict.last_error === "string" && verdict.last_error !== "" ? verdict.last_error : undefined
-  };
-}
-function times(count) {
-  return count > 1 ? `${count} times in a row` : "over and over";
-}
-function repeatedCallSentence(abort) {
-  const call = abort.tool === "" ? "a tool" : `\`${abort.tool}\``;
-  const count = times(abort.count);
-  switch (abort.rule) {
-    case "identical_answers":
-      return `it called ${call} ${count} and got the same answer back every time`;
-    case "empty_results":
-      return `it called ${call} ${count} and every call returned nothing`;
-    case "identical_failures":
-      return `it called ${call} ${count} and every call failed the same way`;
-    case "cycle":
-      return `the same calls, starting with ${call}, came round in a circle ${count}`;
-    default:
-      return `it called ${call} ${count} and repeating it got no further (\`${abort.rule}\`)`;
-  }
-}
-function repeatedArguments(abort) {
-  return abort.arguments === "" ? undefined : abort.arguments;
-}
-function loopAbortLines(abort) {
-  const lines = ["> [!WARNING]", `> The loop guard stopped this run: ${repeatedCallSentence(abort)}.`];
-  const argumentsItRepeated = repeatedArguments(abort);
-  if (argumentsItRepeated !== undefined)
-    lines.push(`> The arguments it repeated were \`${argumentsItRepeated}\`.`);
-  if (abort.capped) {
-    lines.push("> The answer was cut off by the output cap, so repeating the call cannot reach what was cut.");
-  }
-  if (abort.lastError !== undefined) {
-    lines.push("> It said:", ...abort.lastError.split(`
-`).map((line) => `> ${line}`));
-  }
-  return lines;
 }
 
 // src/domain/work/turn.ts
@@ -533,379 +754,56 @@ function endingOf(signals) {
   return { ended: "finished", ...continues };
 }
 
-// src/shared/redaction.ts
-var PATTERNS = [
-  /\bsk-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-ant-[A-Za-z0-9_-]{16,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{16,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bASIA[0-9A-Z]{16}\b/g,
-  /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
-  /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g
-];
-var REDACTED = "[redacted]";
-function redact(text, literals = []) {
-  let out = text;
-  for (const literal of literals)
-    out = out.split(literal).join(REDACTED);
-  for (const pattern of PATTERNS)
-    out = out.replace(pattern, REDACTED);
-  return out;
-}
-
-// src/domain/record/token-line.ts
-function renderTokenLine(u) {
-  const split = `${u.prompt ?? "?"} prompt + ${u.completion ?? "?"} completion`;
-  const share = u.cached === undefined ? "" : `, ${u.cached} of the prompt cached`;
-  return `_Tokens: ${u.total ?? "?"} total (${split}${share})_`;
-}
-
-// src/domain/record/tool-trouble.ts
-var NAMED = 3;
-function looksRefused(content) {
-  return /blocked by hook|shell_guard:|Tool blocked/.test(content) || /is blocked by denylist pattern/.test(content) || /is not permitted by the allowlist/.test(content) || /Refusing to close issue #[0-9]+: opened by a human/.test(content);
-}
-function looksFailed(content) {
-  if (looksRefused(content))
-    return false;
-  return /^\s*(Error|error):/.test(content) || /"status"\s*:\s*"(failed|error)"/.test(content);
-}
-function problemsIn(content) {
-  const marker = /^--- \d+ problems? reported by the '([^']+)' server/m.exec(content);
-  if (!marker)
-    return [];
-  const server = marker[1];
-  const out = [];
-  for (const line of content.slice(marker.index).split(`
-`)) {
-    const reported = /^(error|warning):\s*(.+)$/.exec(line.trim());
-    if (reported)
-      out.push({ server, problem: normaliseProblem(reported[2]) });
-  }
-  return out;
-}
-function normaliseProblem(text) {
-  return text.replace(/\s+/g, " ").replace(/#[0-9]+/g, "#N").replace(/[0-9]{3,}/g, "N").trim().slice(0, 120);
-}
-function toolTroubleLine(session, from) {
-  if (from === undefined || !Number.isFinite(from))
-    return;
-  const messages = session?.messages ?? [];
-  const servers = new Map;
-  let problems = 0;
-  let stopped = 0;
-  for (let i = Math.max(0, from);i < messages.length; i += 1) {
-    const message = messages[i];
-    if (message?.role !== "tool")
-      continue;
-    const content = typeof message.content === "string" ? message.content : "";
-    for (const { server } of problemsIn(content)) {
-      problems += 1;
-      servers.set(server, (servers.get(server) ?? 0) + 1);
+// src/entrypoints/machinery/lib/post-result/footer.ts
+function buildFooter(args) {
+  const lines = ["---"];
+  if (args.tokenLine !== undefined)
+    lines.push(args.tokenLine);
+  const metrics = args.repo ? ` \xB7 [metrics](https://github.com/${args.repo}/blob/atomaton-data/metrics/report.md)` : "";
+  lines.push(`_run by [${args.agent}](${args.runUrl})${metrics}_`);
+  if (args.toolTrouble !== undefined)
+    lines.push(`_${args.toolTrouble}_`);
+  if (args.endedBecause === "stopped") {
+    const saved = "\u23F8\uFE0F _Stopped on request. **The session is saved.**";
+    if (args.target !== undefined && isMerged(args.target)) {
+      lines.push(`${saved} The work this pull request carried is merged already, so there is ` + `nothing here to resume._`);
+    } else if (args.target !== undefined && args.target.known && args.target.state !== "open") {
+      lines.push(`${saved} That thread is closed, so there is nothing left to resume here \u2014 ` + `reopen it to continue._`);
+    } else {
+      lines.push(`${saved} Comment \`!resume\` to continue from here, or \`/${args.agent}\` ` + `with an instruction on the following lines._`);
     }
-    if (looksRefused(content) || looksFailed(content))
-      stopped += 1;
+  } else if (reachedLimit(args.endedBecause)) {
+    lines.push(`\u26A0\uFE0F _The run ${howItWasCutShort(args.endedBecause)}. Comment \`/${args.agent}\` to continue._`);
   }
-  if (problems === 0 && stopped === 0)
-    return;
-  const parts = [];
-  if (problems > 0) {
-    const ranked = [...servers.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    const shown = ranked.slice(0, NAMED).map(([server]) => `\`${server}\``);
-    const rest = ranked.length - shown.length;
-    if (rest > 0)
-      shown.push(`and ${rest} other server${rest === 1 ? "" : "s"}`);
-    const said = servers.size === 1 ? "a server reported about itself" : "servers reported about themselves";
-    parts.push(`${problems} problem${problems === 1 ? "" : "s"} ${said} (${shown.join(", ")})`);
-  }
-  if (stopped > 0)
-    parts.push(`${stopped} refused or errored tool call${stopped === 1 ? "" : "s"}`);
-  return `Counted from the session: ${parts.join(", ")}.`;
+  if (args.spentOn !== undefined)
+    lines.push(`_${args.spentOn}_`);
+  return lines.join(`
+`);
 }
-
-// src/domain/record/tool-tally.ts
-var NAMED2 = 4;
-function toolCallTally(session) {
-  const names = [];
-  for (const message of session?.messages ?? []) {
-    for (const call of message.tool_calls ?? []) {
-      const name = call.function?.name;
-      if (typeof name === "string" && name !== "")
-        names.push(name);
-    }
-  }
-  if (names.length === 0)
-    return;
-  const counts = new Map;
-  for (const name of names)
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const shown = ranked.slice(0, NAMED2).map(([name, n]) => `\`${name}\` ${n}`);
-  const rest = ranked.slice(NAMED2);
-  if (rest.length > 0) {
-    const restCalls = rest.reduce((sum, [, n]) => sum + n, 0);
-    shown.push(`and ${rest.length} other tool${rest.length === 1 ? "" : "s"} ${restCalls}`);
-  }
-  return `Spent on: ${names.length} tool calls \u2014 ${shown.join(", ")}.`;
-}
-
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-function recoveryLines(agent) {
-  return [
-    `- Continue: comment \`/${agent}\` and put what to do next on the following lines.`,
-    `- Start clean: comment \`/${agent} recover\`, which archives this session and rebuilds`,
-    "  it from the issue."
-  ];
-}
-
-// src/domain/work/ending-calls.ts
-var DIRECTIVE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
-function calledHumans(text, humans) {
-  const allowed = new Set([...humans].map((login) => login.trim().toLowerCase()).filter(Boolean));
-  const called = [];
-  for (const login of mentionsIn(text)) {
-    if (!allowed.has(login.toLowerCase()))
-      continue;
-    if (called.some((seen) => seen.toLowerCase() === login.toLowerCase()))
-      continue;
-    called.push(login);
-  }
-  return called;
-}
-
-// src/entrypoints/machinery/lib/callees.ts
-import { existsSync, readFileSync } from "fs";
-var NO_CALLEES = { humans: [], participants: [], notify: "" };
-function readCalleesFile(path) {
-  if (!path || !existsSync(path))
-    return NO_CALLEES;
-  try {
-    const parsed = JSON.parse(readFileSync(path, "utf8"));
-    const logins = (value) => Array.isArray(value) ? value.filter((login) => typeof login === "string" && login !== "") : [];
-    return {
-      humans: logins(parsed.humans),
-      participants: logins(parsed.participants),
-      notify: typeof parsed.notify === "string" ? parsed.notify : ""
-    };
-  } catch {
-    return NO_CALLEES;
-  }
-}
-
-// src/entrypoints/machinery/lib/failure-notice.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
-var INTERESTING = /error|fail|panic|exception|unauthorized|warn/i;
-var EXCERPT_LINES = 5;
-function logExcerpt(text) {
-  return text.split(`
-`).filter((line) => INTERESTING.test(line)).slice(-EXCERPT_LINES).map((line) => redact(line)).join(`
-`).trim();
-}
-function logExcerptFrom(path) {
-  if (!path || !existsSync2(path))
-    return "";
-  try {
-    return logExcerpt(readFileSync2(path, "utf8"));
-  } catch {
-    return "";
-  }
-}
-function failureLines(args) {
-  const lines = [
-    `${mentionPrefix(args.notify)}Atomaton: \`${args.agent}\` did not finish.`,
-    "",
-    "**The session was saved.** What this run worked out is still there.",
-    "",
-    ...recoveryLines(args.agent)
-  ];
-  if (args.runUrl)
-    lines.push("", `Workflow logs: ${args.runUrl}`);
-  if (args.excerpt) {
-    lines.push("", "From the log, which is often about the infrastructure rather than the work:", "```", args.excerpt, "```");
-  }
-  return lines;
-}
-
-// src/adapters/github/ending-comment.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3, writeFileSync } from "fs";
-function readEndingComment(path) {
-  if (!path || !existsSync3(path))
-    return;
-  try {
-    const parsed = JSON.parse(readFileSync3(path, "utf8"));
-    if (typeof parsed.commentId !== "string" || !parsed.commentId)
-      return;
-    return { commentId: parsed.commentId, node: parsed.node ?? "" };
-  } catch {
+function appendFooter(args) {
+  const current = gh("api", `repos/${args.repo}/issues/comments/${args.commentId}`, "--jq", ".body");
+  if (current.code !== 0 || !current.stdout.trim()) {
+    console.error(`could not read the ending comment ${args.commentId}: ` + `${current.stderr || current.stdout || "(empty body)"} -- the footer is not appended`);
     return;
   }
-}
+  const body = `${current.stdout.trim()}
 
-// src/entrypoints/machinery/lib/flags.ts
-function isTrue(value) {
-  return value === "true";
-}
-
-// src/entrypoints/machinery/lib/script-ref.ts
-import { basename } from "path";
-import { fileURLToPath } from "url";
-
-// src/domain/machinery/machinery-layout.ts
-var USER_ROOT = ".github/atomaton";
-var RUNTIME_ROOT = ".github/atomaton-runtime";
-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
-var SKILLS_DIR = `${USER_ROOT}/skills`;
-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
-var TOOL_DEFAULTS_FILE = `${TOOLS_DIR}/defaults.yaml`;
-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
-
-// src/entrypoints/machinery/lib/script-ref.ts
-function defineScript(importMetaUrl) {
-  return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
-}
-
-// src/entrypoints/machinery/lib/step-output.ts
-import { appendFileSync } from "fs";
-function stepOutputPath() {
-  return process.env.GITHUB_OUTPUT;
-}
-function writeStepOutput(outputs, options = {}) {
-  let text = "";
-  for (const [name, value] of Object.entries(outputs)) {
-    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
-`;
-  }
-  const path = stepOutputPath();
-  if (path)
-    appendFileSync(path, text);
-  else if (options.stdout)
-    process.stdout.write(text);
-}
-function block(name, value) {
-  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
-  const body = value === "" || value.endsWith(`
-`) ? value : `${value}
-`;
-  return `${name}<<${delimiter}
-${body}${delimiter}
-`;
-}
-
-// src/entrypoints/machinery/post_result_comment.ts
-var ref = defineScript(import.meta.url);
-function tokenUsageLine(logsFile) {
-  if (!existsSync4(logsFile))
-    return;
-  const usageLine = readFileSync4(logsFile, "utf8").split(`
-`).find((l) => l.includes("ATOMA_TOKEN_USAGE:"));
-  if (!usageLine)
-    return;
-  const prompt = /prompt=(\d+)/.exec(usageLine)?.[1];
-  const completion = /completion=(\d+)/.exec(usageLine)?.[1];
-  const total = /total=(\d+)/.exec(usageLine)?.[1];
-  const cached = /cached=(\d+)/.exec(usageLine)?.[1];
-  return renderTokenLine({ total, prompt, completion, cached });
-}
-function nodeFacts(number, type, interrupted) {
-  const repo = process.env.GITHUB_REPOSITORY ?? "";
-  if (type !== "issue") {
-    if (!interrupted)
-      return { isSubIssue: false, issueClosed: false };
-    const read = readPullRequestObject(repo, Number(number));
-    if (!read.known) {
-      return { isSubIssue: false, issueClosed: false, target: { known: false, why: read.why } };
-    }
-    const { state, merged_at: mergedAt, body } = read.value;
-    if (state !== "open" && state !== "closed") {
-      const why = `unrecognised pull request state ${JSON.stringify(state ?? null)}`;
-      return { isSubIssue: false, issueClosed: false, target: { known: false, why } };
-    }
-    return {
-      isSubIssue: false,
-      issueClosed: false,
-      target: { known: true, kind: "pull-request", state: state === "open" ? "open" : mergedAt ? "done" : "abandoned" },
-      parentIssue: PARENT_ISSUE_TAG.readProse(body ?? "")
-    };
-  }
-  const target = readTargetState(number, repo);
-  const found = parentIssueOf(repo, Number(number));
-  const parent = found.known && found.parent > 0 ? found.parent : undefined;
-  return {
-    isSubIssue: parent !== undefined,
-    issueClosed: target.known && target.state !== "open",
-    target,
-    parentIssue: parent
-  };
-}
-function readSession(path) {
-  if (!path || !existsSync4(path))
-    return;
-  try {
-    return JSON.parse(readFileSync4(path, "utf8"));
-  } catch {
+${buildFooter({
+    agent: args.agent,
+    runUrl: args.runUrl,
+    repo: args.repo,
+    tokenLine: args.tokenLine,
+    toolTrouble: args.toolTrouble
+  })}`;
+  const updated = gh("api", `repos/${args.repo}/issues/comments/${args.commentId}`, "--method", "PATCH", "-f", `body=${body}`);
+  if (updated.code !== 0) {
+    console.error(`could not append the footer: ${updated.stderr || updated.stdout}`);
     return;
   }
+  console.error(`footer appended to the ending comment ${args.commentId}`);
 }
-function lastAgentText(sessionPath, from) {
-  if (from === undefined || !Number.isFinite(from))
-    return;
-  const messages = readSession(sessionPath)?.messages ?? [];
-  for (let i = messages.length - 1;i >= from; i -= 1) {
-    const message = messages[i];
-    if (message?.role !== "assistant")
-      continue;
-    const content = message.content;
-    if (typeof content === "string" && content.trim() !== "")
-      return content;
-  }
-  return;
-}
-function endedTag(ending) {
-  switch (ending.ended) {
-    case "stopped":
-      return "stopped";
-    case "spent":
-    case "looped":
-      return "limit";
-    case "handed-off":
-      return "handoff";
-    case "parked":
-      return "waiting";
-    case "failed":
-    case "chain-over":
-    case "no-report":
-    case "finished":
-      return "done";
-  }
-}
-function cutShort(endedBecause) {
-  return endedBecause === "stopped" || endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit" || endedBecause === "failed";
-}
-function reachedLimit(endedBecause) {
-  return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
-}
-function howItWasCutShort(endedBecause) {
-  if (endedBecause === "stopped")
-    return "was stopped";
-  if (endedBecause === "loop")
-    return "got stuck repeating itself";
-  if (endedBecause === "failed")
-    return "did not finish";
-  if (endedBecause === "context_limit")
-    return "ran out of context";
-  return endedBecause === "iterations" ? "ran out of iterations" : "ran out of time";
-}
+
+// src/entrypoints/machinery/lib/post-result/comment-body.ts
 function mentionLine(ending, args) {
   if (args.endedBecause === "failed") {
     return `@${args.notify} \u2014 **${args.agent}** stopped mid-run, and no agent will run next. ` + continuation(args, "Resume it, or say what to do instead.");
@@ -996,53 +894,166 @@ function buildCommentBody(args) {
   return lines.join(`
 `);
 }
-function buildFooter(args) {
-  const lines = ["---"];
-  if (args.tokenLine !== undefined)
-    lines.push(args.tokenLine);
-  const metrics = args.repo ? ` \xB7 [metrics](https://github.com/${args.repo}/blob/atomaton-data/metrics/report.md)` : "";
-  lines.push(`_run by [${args.agent}](${args.runUrl})${metrics}_`);
-  if (args.toolTrouble !== undefined)
-    lines.push(`_${args.toolTrouble}_`);
-  if (args.endedBecause === "stopped") {
-    const saved = "\u23F8\uFE0F _Stopped on request. **The session is saved.**";
-    if (args.target !== undefined && isMerged(args.target)) {
-      lines.push(`${saved} The work this pull request carried is merged already, so there is ` + `nothing here to resume._`);
-    } else if (args.target !== undefined && args.target.known && args.target.state !== "open") {
-      lines.push(`${saved} That thread is closed, so there is nothing left to resume here \u2014 ` + `reopen it to continue._`);
-    } else {
-      lines.push(`${saved} Comment \`!resume\` to continue from here, or \`/${args.agent}\` ` + `with an instruction on the following lines._`);
-    }
-  } else if (reachedLimit(args.endedBecause)) {
-    lines.push(`\u26A0\uFE0F _The run ${howItWasCutShort(args.endedBecause)}. Comment \`/${args.agent}\` to continue._`);
-  }
-  if (args.spentOn !== undefined)
-    lines.push(`_${args.spentOn}_`);
-  return lines.join(`
-`);
-}
-function appendFooter(args) {
-  const current = gh("api", `repos/${args.repo}/issues/comments/${args.commentId}`, "--jq", ".body");
-  if (current.code !== 0 || !current.stdout.trim()) {
-    console.error(`could not read the ending comment ${args.commentId}: ` + `${current.stderr || current.stdout || "(empty body)"} -- the footer is not appended`);
-    return;
-  }
-  const body = `${current.stdout.trim()}
 
-${buildFooter({
-    agent: args.agent,
-    runUrl: args.runUrl,
-    repo: args.repo,
-    tokenLine: args.tokenLine,
-    toolTrouble: args.toolTrouble
-  })}`;
-  const updated = gh("api", `repos/${args.repo}/issues/comments/${args.commentId}`, "--method", "PATCH", "-f", `body=${body}`);
-  if (updated.code !== 0) {
-    console.error(`could not append the footer: ${updated.stderr || updated.stdout}`);
+// src/entrypoints/machinery/lib/post-result/run-facts.ts
+import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
+
+// src/adapters/github/parent-issue.ts
+function log(message) {
+  console.error(`[atomaton-parent] ${message}`);
+}
+function parentIssueOf(repo, issue) {
+  const [owner, name] = repo.split("/", 2);
+  if (!owner || !name) {
+    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+  try {
+    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
+    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+}
+
+// src/adapters/github/pull-request.ts
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequestObject(repo, number) {
+  const what = `gh api repos/${repo}/pulls/${number}`;
+  const result = ghRead("api", `repos/${repo}/pulls/${number}`);
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+
+// src/adapters/github/outcome.ts
+function issueOutcome(reason) {
+  const said = (reason ?? "").toLowerCase();
+  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
+}
+function pullRequestOutcome(merged) {
+  return merged ? "done" : "abandoned";
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pull-request" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/domain/record/token-line.ts
+function renderTokenLine(u) {
+  const split = `${u.prompt ?? "?"} prompt + ${u.completion ?? "?"} completion`;
+  const share = u.cached === undefined ? "" : `, ${u.cached} of the prompt cached`;
+  return `_Tokens: ${u.total ?? "?"} total (${split}${share})_`;
+}
+
+// src/entrypoints/machinery/lib/post-result/run-facts.ts
+function tokenUsageLine(logsFile) {
+  if (!existsSync4(logsFile))
+    return;
+  const usageLine = readFileSync4(logsFile, "utf8").split(`
+`).find((l) => l.includes("ATOMA_TOKEN_USAGE:"));
+  if (!usageLine)
+    return;
+  const prompt = /prompt=(\d+)/.exec(usageLine)?.[1];
+  const completion = /completion=(\d+)/.exec(usageLine)?.[1];
+  const total = /total=(\d+)/.exec(usageLine)?.[1];
+  const cached = /cached=(\d+)/.exec(usageLine)?.[1];
+  return renderTokenLine({ total, prompt, completion, cached });
+}
+function nodeFacts(number, type, interrupted) {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (type !== "issue") {
+    if (!interrupted)
+      return { isSubIssue: false, issueClosed: false };
+    const read = readPullRequestObject(repo, Number(number));
+    if (!read.known) {
+      return { isSubIssue: false, issueClosed: false, target: { known: false, why: read.why } };
+    }
+    const { state, merged_at: mergedAt, body } = read.value;
+    if (state !== "open" && state !== "closed") {
+      const why = `unrecognised pull request state ${JSON.stringify(state ?? null)}`;
+      return { isSubIssue: false, issueClosed: false, target: { known: false, why } };
+    }
+    return {
+      isSubIssue: false,
+      issueClosed: false,
+      target: { known: true, kind: "pull-request", state: state === "open" ? "open" : mergedAt ? "done" : "abandoned" },
+      parentIssue: PARENT_ISSUE_TAG.readProse(body ?? "")
+    };
+  }
+  const target = readTargetState(number, repo);
+  const found = parentIssueOf(repo, Number(number));
+  const parent = found.known && found.parent > 0 ? found.parent : undefined;
+  return {
+    isSubIssue: parent !== undefined,
+    issueClosed: target.known && target.state !== "open",
+    target,
+    parentIssue: parent
+  };
+}
+function readSession(path) {
+  if (!path || !existsSync4(path))
+    return;
+  try {
+    return JSON.parse(readFileSync4(path, "utf8"));
+  } catch {
     return;
   }
-  console.error(`footer appended to the ending comment ${args.commentId}`);
 }
+function lastAgentText(sessionPath, from) {
+  if (from === undefined || !Number.isFinite(from))
+    return;
+  const messages = readSession(sessionPath)?.messages ?? [];
+  for (let i = messages.length - 1;i >= from; i -= 1) {
+    const message = messages[i];
+    if (message?.role !== "assistant")
+      continue;
+    const content = message.content;
+    if (typeof content === "string" && content.trim() !== "")
+      return content;
+  }
+  return;
+}
+
+// src/entrypoints/machinery/post_result_comment.ts
+var ref = defineScript(import.meta.url);
 function colourForStepFailure(stepFailed, atomaFailed) {
   if (!stepFailed || atomaFailed)
     return;
@@ -1085,7 +1096,7 @@ function main() {
     console.error("post_result_comment.ts: --output is required (the agent's stdout file)");
     process.exit(2);
   }
-  const redacted = redact(existsSync4(outputFile) ? readFileSync4(outputFile, "utf8") : "");
+  const redacted = redact(existsSync5(outputFile) ? readFileSync5(outputFile, "utf8") : "");
   let output = redacted;
   let salvaged = false;
   let wroteNothing = false;
@@ -1187,9 +1198,5 @@ function main() {
 if (import.meta.main)
   main();
 export {
-  buildCommentBody,
-  buildFooter,
-  lastAgentText,
-  makesCompletionMention,
   ref
 };

@@ -6600,11 +6600,6 @@ var require_dist = __commonJS(function(exports, module) {
   exports.default = formatsPlugin;
 });
 
-// src/entrypoints/tools/mcp/attachments.ts
-import { mkdirSync, mkdtempSync, rmSync, statSync as statSync2, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import { basename, dirname, isAbsolute, join, resolve, sep } from "path";
-
 // node_modules/zod/v3/helpers/util.js
 var util;
 (function(util) {
@@ -17784,6 +17779,599 @@ async function serveMcpServer(options) {
   await server.connect(new StdioServerTransport);
 }
 
+// src/entrypoints/tools/lib/harden.ts
+import { statSync } from "fs";
+
+// src/domain/machinery/tool-hardening.ts
+function pathWithoutWorldWritable(path, isWorldWritable) {
+  return path.split(":").filter((entry) => entry !== "" && entry !== "." && !isWorldWritable(entry)).join(":");
+}
+function classifyPathEntries(path, inspect) {
+  const writable = [];
+  const unreadable = [];
+  for (const entry of path.split(":")) {
+    if (entry === "" || entry === ".") {
+      writable.push(entry === "" ? "(empty, meaning the current directory)" : entry);
+      continue;
+    }
+    const verdict = inspect(entry);
+    if (verdict === "writable")
+      writable.push(entry);
+    else if (verdict === "unreadable")
+      unreadable.push(entry);
+  }
+  return { writable, unreadable };
+}
+
+// src/entrypoints/tools/lib/harden.ts
+var PR_SET_DUMPABLE = 4;
+var PR_GET_DUMPABLE = 3;
+function inspect(directory) {
+  try {
+    return (statSync(directory).mode & 2) !== 0 ? "writable" : "safe";
+  } catch {
+    return "unreadable";
+  }
+}
+function hardenCredentialHolder(log) {
+  try {
+    const { dlopen, FFIType } = __require("bun:ffi");
+    const { symbols } = dlopen("libc.so.6", {
+      prctl: {
+        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
+        returns: FFIType.i32
+      }
+    });
+    symbols.prctl(PR_SET_DUMPABLE, 0n, 0n, 0n, 0n);
+    const dumpable = symbols.prctl(PR_GET_DUMPABLE, 0n, 0n, 0n, 0n);
+    if (dumpable === 0)
+      log("this process is now unreadable to its peers");
+    else
+      report("warning", `this process could not become unreadable: PR_GET_DUMPABLE reports ${dumpable}`);
+  } catch (error) {
+    report("warning", `this process could not become unreadable: ${error.message}`);
+  }
+  const before = process.env.PATH ?? "";
+  const { writable, unreadable } = classifyPathEntries(before, inspect);
+  if (writable.length === 0 && unreadable.length === 0)
+    return;
+  const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
+  if (after === "") {
+    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+    return;
+  }
+  process.env.PATH = after;
+  if (writable.length > 0)
+    log(`removed WRITABLE directories from PATH: ${writable.join(", ")}`);
+  if (unreadable.length > 0)
+    log(`also removed ${unreadable.length} PATH entries this process cannot inspect`);
+}
+
+// src/entrypoints/tools/mcp/lib/attachments/attach-file.ts
+import { statSync as statSync2 } from "fs";
+import { basename, isAbsolute, resolve as resolve2, sep as sep2 } from "path";
+
+// src/entrypoints/tools/mcp/lib/attachments/fetch-attachment.ts
+import { mkdirSync, writeFileSync } from "fs";
+import { dirname, join, resolve, sep } from "path";
+
+// src/adapters/github/gh.ts
+function run(cmd) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function gitRun(...args) {
+  return run(["git", ...args]);
+}
+function gitRunWith(options, ...args) {
+  const proc = Bun.spawnSync({
+    cmd: ["git", ...args],
+    stdout: "pipe",
+    stderr: "pipe",
+    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
+    env: { ...process.env, ...options.env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+
+// src/adapters/github/repo-slug.ts
+var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
+function repoSlugFromRemoteUrl(url) {
+  const trimmed = url.trim();
+  const prefix = GITHUB_REMOTE_PREFIXES.find((candidate) => trimmed.startsWith(candidate));
+  if (prefix === undefined)
+    return;
+  const path = trimmed.slice(prefix.length);
+  const slug = path.endsWith(".git") ? path.slice(0, -4) : path;
+  return slug || undefined;
+}
+function resolveRepoSlug() {
+  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
+  if (fromEnv)
+    return fromEnv;
+  try {
+    const { code, stdout } = gitRun("remote", "get-url", "origin");
+    if (code === 0 && stdout)
+      return repoSlugFromRemoteUrl(stdout);
+  } catch {}
+  return;
+}
+
+// src/entrypoints/tools/mcp/lib/attachments/shared.ts
+function log(message) {
+  console.error(`[atomaton-attachments] ${message}`);
+}
+var UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
+var REQUEST_ABORT_MS = 120000;
+var TMP_ROOT = "/tmp";
+function escapeLabel(text) {
+  return text.replace(/[\\[\]\n\r]/g, (character) => character === `
+` || character === "\r" ? " " : `\\${character}`);
+}
+function resolveRepo() {
+  const slug = resolveRepoSlug();
+  if (slug)
+    return slug;
+  throw new Error("GITHUB_REPOSITORY is unset and no GitHub remote could be read, so there is no repository to report a published draft against.");
+}
+
+// src/entrypoints/tools/mcp/lib/attachments/fetch-attachment.ts
+var ATTACHMENT_DIR = "/tmp/atomaton-workspace/attachments";
+var FETCH_ATTACHMENT_SCHEMA = objectType({
+  url: stringType().min(1).describe("The attachment URL to fetch: `https://github.com/user-attachments/files/<id>/<name>`, or a " + "`private-user-images.githubusercontent.com` URL. Every other host is refused."),
+  filename: stringType().min(1).optional().describe("What to save it as, such as `\u30DA\u30C0\u30EB.docx`. Defaults to the URL's last segment, which is often a generic " + "`default.docx` rather than the name the comment shows. A file name, not a path."),
+  dir: stringType().min(1).optional().describe(`The directory to save into. Defaults to \`${ATTACHMENT_DIR}\`, which survives into the next run on this ` + `issue; an absolute path under ${TMP_ROOT} only.`)
+});
+function attachmentUrlAllowed(url) {
+  if (url.protocol !== "https:")
+    return false;
+  if (url.hostname === "github.com")
+    return url.pathname.startsWith("/user-attachments/");
+  return url.hostname === "private-user-images.githubusercontent.com";
+}
+function attachmentUrlFrom(raw) {
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error(`${raw} is not an absolute URL.`);
+  }
+  if (!attachmentUrlAllowed(url)) {
+    throw new Error(`${raw} is not an attachment this tool fetches. It reads ` + "`https://github.com/user-attachments/files/<id>/<name>` and " + "`https://private-user-images.githubusercontent.com/...`, and refuses every other host: what it does with " + "the answer is write a file, and the URL is the caller's.");
+  }
+  return url;
+}
+function attachmentPathFor(url, parts = {}) {
+  const root = resolve(TMP_ROOT);
+  const requested = parts.dir ?? ATTACHMENT_DIR;
+  const dir = resolve(requested);
+  if (!(dir === root || dir.startsWith(root + sep))) {
+    throw new Error(`'${requested}' resolves to '${dir}', outside ${TMP_ROOT}. An attachment is written under ${TMP_ROOT} only: ` + "a file inside the checkout would be committed as this run's work.");
+  }
+  const name = parts.filename ?? decodeSegment(url.pathname.split("/").filter(Boolean).pop() ?? "");
+  if (!name) {
+    throw new Error(`${url.href} names no file, so pass \`filename\` to say what to save it as.`);
+  }
+  if (name === "." || name === ".." || /[/\\\0]/.test(name)) {
+    throw new Error(`'${name}' is not a file name. Pass the name alone \u2014 the directory is \`dir\`.`);
+  }
+  return join(dir, name);
+}
+function decodeSegment(segment) {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+async function downloadAttachment(source, dest) {
+  const started = Date.now();
+  log(`fetch_attachment ${source} -> ${dest}`);
+  const response = await fetch(source, {
+    method: "GET",
+    redirect: "follow",
+    signal: AbortSignal.timeout(REQUEST_ABORT_MS)
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(refusalFor(response.status, source));
+  }
+  const contentType = response.headers.get("content-type");
+  if (isMarkup(contentType)) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(markupRefusal(source, contentType));
+  }
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (declared > UPLOAD_LIMIT_BYTES) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error(overTheCeiling(source, declared));
+  }
+  const chunks = [];
+  let bytes = 0;
+  const stream = response.body;
+  if (stream) {
+    for await (const chunk of stream) {
+      bytes += chunk.length;
+      if (bytes > UPLOAD_LIMIT_BYTES)
+        throw new Error(overTheCeiling(source, bytes));
+      chunks.push(chunk);
+    }
+  }
+  mkdirSync(dirname(dest), { recursive: true });
+  writeFileSync(dest, Buffer.concat(chunks));
+  log(`fetch_attachment ${bytes}B ${contentType ?? "(no content-type)"} in ${Date.now() - started}ms`);
+  return { bytes, contentType };
+}
+function isMarkup(contentType) {
+  return /^(text\/html|application\/xhtml\+xml)\b/i.test((contentType ?? "").trim());
+}
+function markupRefusal(source, contentType) {
+  return `${source} answered 200 as ${contentType}, which is a page rather than a document, and nothing was written. ` + "A login wall answers that way, and a path to it would be a path to a web page. Whether an attachment on a private " + "repository answers this page or a 404 has not been measured. Check the URL opens in a browser that is signed " + "in, or attach the file to the issue again.";
+}
+function overTheCeiling(source, bytes) {
+  return `${source} is ${bytes} bytes, over the ${UPLOAD_LIMIT_BYTES}-byte limit an attachment is saved at, so the read ` + "stopped there and nothing was written. A partial file would be indistinguishable from a whole one.";
+}
+function refusalFor(status, source) {
+  if (status === 404) {
+    return `${source} answered 404 and nothing was written. The case this tool does not cover is an attachment on a ` + "private repository: it sends no credential, and whether an anonymous GET of a private asset is refused has " + "not been measured \u2014 so a 404 here may be a visibility answer rather than an absence.";
+  }
+  if (status === 401 || status === 403) {
+    return `${source} answered ${status} and nothing was written. That is a refusal rather than an absence, and an ` + "attachment on a private repository read without a credential is the likely cause: this tool sends none.";
+  }
+  return `${source} answered ${status} and nothing was written.`;
+}
+async function fetchAttachment(a) {
+  const url = attachmentUrlFrom(a.url);
+  const dest = attachmentPathFor(url, { filename: a.filename, dir: a.dir });
+  const { bytes, contentType } = await downloadAttachment(url.href, dest);
+  return JSON.stringify({ path: dest, bytes, content_type: contentType, source_url: url.href }, null, 2);
+}
+var FETCH_ATTACHMENT_DESCRIPTION = "Fetch one file a person attached to an issue and save it under /tmp, so a document can be opened, edited and " + "delivered (`publish_draft`) instead of pasted into the conversation. It reads " + "`https://github.com/user-attachments/files/<id>/<name>` and `https://private-user-images.githubusercontent.com/...` " + "and refuses every other host. It carries no credential \u2014 what it fetches is what an anonymous reader gets \u2014 and " + "the 302 GitHub answers is followed inside this call, because the signed URL it points at expires in five minutes " + "and a Location kept for a second call would already be dead. Returns the saved `path`, the decoded `bytes`, the " + "`content_type` and the `source_url`. A body over 25MB \u2014 the attachment ceiling \u2014 is refused and nothing is " + "written: `content-length` is checked first and the count is kept as the body streams, so up to the ceiling is held " + "in memory and the read is abandoned at the first chunk past it. A 200 carrying HTML is refused the same way \u2014 a " + "page rather than a document, and a path to it would be a path to a web page. `filename` names the saved file, since " + "an asset URL's last segment is often a generic `default.docx` while the comment shows the name it was attached as. " + "An attachment on a private repository is not measured: no credential is sent, so it comes back refused, and whether " + "GitHub answers a 404 or a page is unknown.";
+
+// src/entrypoints/tools/mcp/lib/attachments/attach-file.ts
+var ATTACH_BUDGET_MS = 150000;
+var MAX_ATTACH_FILES = 10;
+var ATTACH_FILE_SCHEMA = objectType({
+  path: stringType().min(1).describe("A local file: a path inside this run's checkout, or an absolute one under /tmp."),
+  name: stringType().min(1).optional().describe("The name GitHub receives and shows on a link. Defaults to the file's own name."),
+  alt: stringType().optional().describe("Alt text, for an image only. Defaults to the name without its extension. Refused on a video (a player has " + "no alt attribute) and on any other file (it renders as a link whose text is the name).")
+});
+var ATTACH_SCHEMA = objectType({
+  files: arrayType(ATTACH_FILE_SCHEMA).min(1).max(MAX_ATTACH_FILES).describe(`The files to attach, at most ${MAX_ATTACH_FILES}. Every one is validated before any is uploaded, because an ` + "upload cannot be undone.")
+});
+var OFFICE_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+var OFFICE_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+var OFFICE_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+var ATTACH_TYPES = [
+  { extension: "png", contentType: "image/png", rendering: "image" },
+  { extension: "gif", contentType: "image/gif", rendering: "image" },
+  { extension: "jpg", contentType: "image/jpeg", rendering: "image" },
+  { extension: "jpeg", contentType: "image/jpeg", rendering: "image" },
+  { extension: "svg", contentType: "image/svg+xml", rendering: "image" },
+  { extension: "webp", contentType: "image/webp", rendering: "image" },
+  { extension: "mp4", contentType: "video/mp4", rendering: "video" },
+  { extension: "mov", contentType: "video/quicktime", rendering: "video" },
+  { extension: "webm", contentType: "video/webm", rendering: "video" },
+  { extension: "pdf", contentType: "application/pdf", rendering: "file" },
+  { extension: "docx", contentType: OFFICE_DOCX, rendering: "file" },
+  { extension: "pptx", contentType: OFFICE_PPTX, rendering: "file" },
+  { extension: "xlsx", contentType: OFFICE_XLSX, rendering: "file" },
+  { extension: "xls", contentType: "application/vnd.ms-excel", rendering: "file" },
+  { extension: "xlsm", contentType: "application/vnd.ms-excel.sheet.macroEnabled.12", rendering: "file" },
+  { extension: "odt", contentType: "application/vnd.oasis.opendocument.text", rendering: "file" },
+  { extension: "fodt", contentType: "application/vnd.oasis.opendocument.text-flat-xml", rendering: "file" },
+  { extension: "ods", contentType: "application/vnd.oasis.opendocument.spreadsheet", rendering: "file" },
+  { extension: "fods", contentType: "application/vnd.oasis.opendocument.spreadsheet-flat-xml", rendering: "file" },
+  { extension: "odp", contentType: "application/vnd.oasis.opendocument.presentation", rendering: "file" },
+  { extension: "fodp", contentType: "application/vnd.oasis.opendocument.presentation-flat-xml", rendering: "file" },
+  { extension: "odg", contentType: "application/vnd.oasis.opendocument.graphics", rendering: "file" },
+  { extension: "fodg", contentType: "application/vnd.oasis.opendocument.graphics-flat-xml", rendering: "file" },
+  { extension: "odf", contentType: "application/vnd.oasis.opendocument.formula", rendering: "file" },
+  { extension: "rtf", contentType: "application/rtf", rendering: "file" },
+  { extension: "doc", contentType: "application/msword", rendering: "file" },
+  { extension: "txt", contentType: "text/plain", rendering: "file" },
+  { extension: "md", contentType: "text/markdown", rendering: "file" },
+  { extension: "copilotmd", contentType: "text/markdown", rendering: "file" },
+  { extension: "csv", contentType: "text/csv", rendering: "file" },
+  { extension: "tsv", contentType: "text/tab-separated-values", rendering: "file" },
+  { extension: "log", contentType: "text/plain", rendering: "file" },
+  { extension: "json", contentType: "application/json", rendering: "file" },
+  { extension: "jsonc", contentType: "application/json", rendering: "file" },
+  { extension: "c", contentType: "text/x-c", rendering: "file" },
+  { extension: "cs", contentType: "text/plain", rendering: "file" },
+  { extension: "cpp", contentType: "text/x-c++", rendering: "file" },
+  { extension: "css", contentType: "text/css", rendering: "file" },
+  { extension: "drawio", contentType: "application/xml", rendering: "file" },
+  { extension: "dmp", contentType: "application/octet-stream", rendering: "file" },
+  { extension: "html", contentType: "text/html", rendering: "file" },
+  { extension: "htm", contentType: "text/html", rendering: "file" },
+  { extension: "java", contentType: "text/x-java", rendering: "file" },
+  { extension: "js", contentType: "text/javascript", rendering: "file" },
+  { extension: "ipynb", contentType: "application/json", rendering: "file" },
+  { extension: "patch", contentType: "text/x-diff", rendering: "file" },
+  { extension: "php", contentType: "application/x-httpd-php", rendering: "file" },
+  { extension: "cpuprofile", contentType: "application/json", rendering: "file" },
+  { extension: "pdb", contentType: "application/octet-stream", rendering: "file" },
+  { extension: "py", contentType: "text/x-python", rendering: "file" },
+  { extension: "sh", contentType: "text/x-sh", rendering: "file" },
+  { extension: "sql", contentType: "text/plain", rendering: "file" },
+  { extension: "ts", contentType: "text/typescript", rendering: "file" },
+  { extension: "tsx", contentType: "text/typescript", rendering: "file" },
+  { extension: "xml", contentType: "application/xml", rendering: "file" },
+  { extension: "yaml", contentType: "text/yaml", rendering: "file" },
+  { extension: "yml", contentType: "text/yaml", rendering: "file" },
+  { extension: "zip", contentType: "application/zip", rendering: "file" },
+  { extension: "gz", contentType: "application/gzip", rendering: "file" },
+  { extension: "tgz", contentType: "application/gzip", rendering: "file" },
+  { extension: "debug", contentType: "text/plain", rendering: "file" },
+  { extension: "msg", contentType: "application/vnd.ms-outlook", rendering: "file" },
+  { extension: "eml", contentType: "message/rfc822", rendering: "file" },
+  { extension: "bmp", contentType: "image/bmp", rendering: "file" },
+  { extension: "tif", contentType: "image/tiff", rendering: "file" },
+  { extension: "tiff", contentType: "image/tiff", rendering: "file" },
+  { extension: "mp3", contentType: "audio/mpeg", rendering: "file" },
+  { extension: "wav", contentType: "audio/wav", rendering: "file" }
+];
+var IMAGE_LIMIT_BYTES = 10 * 1024 * 1024;
+var VIDEO_LIMIT_BYTES = 100 * 1024 * 1024;
+function ceilingFor(rendering) {
+  if (rendering === "image")
+    return IMAGE_LIMIT_BYTES;
+  if (rendering === "video")
+    return VIDEO_LIMIT_BYTES;
+  return UPLOAD_LIMIT_BYTES;
+}
+function ceilingReason(rendering, ceiling) {
+  if (rendering === "image")
+    return `GitHub's ceiling for an image is ${ceiling} bytes`;
+  if (rendering === "video") {
+    return `a video is sent up to ${ceiling} bytes, which is a paid plan's limit; the endpoint is what refuses a free plan's`;
+  }
+  return `GitHub's ceiling for a file that is not an image or a video is ${ceiling} bytes`;
+}
+function supportedExtensions() {
+  return ATTACH_TYPES.map((type) => `.${type.extension}`).join(", ");
+}
+function attachTypeFor(name) {
+  const dot = name.lastIndexOf(".");
+  const extension = dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
+  const found = ATTACH_TYPES.find((type) => type.extension === extension);
+  if (!found) {
+    const named = dot === -1 ? `${name} has no extension` : `'${name}' is not a file type this tool attaches`;
+    throw new Error(`${named}. Supported: ${supportedExtensions()}`);
+  }
+  return found;
+}
+function isSingleImage(markdown, url) {
+  if (!markdown.startsWith("!["))
+    return false;
+  let index = 2;
+  while (index < markdown.length) {
+    const character = markdown[index];
+    if (character === "\\") {
+      index += 2;
+      continue;
+    }
+    if (character === "]")
+      break;
+    index += 1;
+  }
+  if (markdown[index] !== "]")
+    return false;
+  return markdown.slice(index + 1) === `(${url})`;
+}
+var ALT_PROBE_URL = "https://example.invalid/probe";
+function sourceWithinRun(filePath) {
+  const base = resolve2(process.cwd());
+  const roots = [base, TMP_ROOT];
+  const source = isAbsolute(filePath) ? resolve2(filePath) : resolve2(base, filePath);
+  if (!roots.some((root) => source === root || source.startsWith(root + sep2))) {
+    throw new Error(`'${filePath}' resolves to '${source}', which is outside the places an attachment may be read from ` + `(${roots.join(", ")}). Pass an absolute path, or one relative to ${base}.`);
+  }
+  return source;
+}
+function assertFileName(name, filePath) {
+  if (name === "." || name === ".." || /[/\\\0]/.test(name)) {
+    throw new Error(`'${name}' is not a file name for '${filePath}'. Pass the name alone \u2014 an attachment is uploaded under one ` + "name, and a slash would be read as a path.");
+  }
+}
+function resolveAttachFiles(files) {
+  const out = [];
+  for (const file of files) {
+    const source = sourceWithinRun(file.path);
+    let size;
+    try {
+      const stats = statSync2(source);
+      if (stats.isDirectory()) {
+        throw new Error(`'${file.path}' is a directory (${source}); an attachment is one regular file.`);
+      }
+      if (!stats.isFile()) {
+        throw new Error(`'${file.path}' is not a regular file (${source}); a pipe or a device is read forever rather than uploaded.`);
+      }
+      size = stats.size;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (message.includes("is a directory") || message.includes("is not a regular file"))
+        throw error;
+      throw new Error(`could not read '${file.path}': no such file at ${source}`);
+    }
+    if (size === 0) {
+      throw new Error(`'${file.path}' is empty (${source}); an empty file uploads and renders as a broken attachment.`);
+    }
+    const name = file.name ?? basename(source);
+    assertFileName(name, file.path);
+    const type = attachTypeFor(name);
+    const ceiling = ceilingFor(type.rendering);
+    if (size > ceiling) {
+      throw new Error(`${source} is ${size} bytes, and ${ceilingReason(type.rendering, ceiling)}. ` + `'.${type.extension}' is a ${type.rendering}, so nothing was uploaded.`);
+    }
+    out.push({
+      path: file.path,
+      source,
+      name,
+      alt: altFor(file, name, type),
+      size,
+      rendering: type.rendering,
+      contentType: type.contentType
+    });
+  }
+  return out;
+}
+function altFor(file, name, type) {
+  if (type.rendering === "video" && file.alt !== undefined) {
+    throw new Error(`'${file.path}' is a video, and a video renders as a player with no alt attribute, so \`alt\` is refused ` + "rather than silently dropped.");
+  }
+  if (type.rendering === "file" && file.alt !== undefined) {
+    throw new Error(`'${file.path}' renders as a link, not an image, so \`alt\` would be dropped. The link text is the file's ` + "`name`; drop the alt text.");
+  }
+  if (type.rendering !== "image")
+    return null;
+  const alt = file.alt ?? name.replace(/\.[^.]*$/, "").replaceAll(".", " ");
+  if (!isSingleImage(`![${escapeLabel(alt)}](${ALT_PROBE_URL})`, ALT_PROBE_URL)) {
+    throw new Error(`'${file.path}': alt text '${alt}' cannot be rendered into an image without closing it early, so nothing ` + "was uploaded. Remove the brackets and backslashes from `alt`.");
+  }
+  return alt;
+}
+function markdownFor(file, url) {
+  if (file.rendering === "image")
+    return `![${escapeLabel(file.alt ?? "")}](${url})`;
+  if (file.rendering === "video")
+    return url;
+  return `[${escapeLabel(file.name)}](${url})`;
+}
+var PRODUCTION_HOSTS = { api: "https://api.github.com", uploads: "https://uploads.github.com" };
+function attachHeaders(token) {
+  return { authorization: `token ${token}`, accept: "application/vnd.github+json" };
+}
+async function repositoryIdFor(repo, token, hosts = PRODUCTION_HOSTS, signal = AbortSignal.timeout(REQUEST_ABORT_MS)) {
+  const url = `${hosts.api.replace(/\/+$/, "")}/repos/${repo}`;
+  const response = await fetch(url, {
+    method: "GET",
+    headers: attachHeaders(token),
+    redirect: "manual",
+    signal
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 404) {
+      throw new Error(`GET ${url} answered 404, so the repository's numeric id could not be read and nothing was uploaded. Either ` + "the token cannot see this repository, or GITHUB_REPOSITORY names one that does not exist.");
+    }
+    throw new Error(`GET ${url} answered ${response.status}, so nothing was uploaded.`);
+  }
+  const body = await response.json();
+  if (typeof body.id !== "number" || body.id <= 0) {
+    throw new Error(`GET ${url} answered without a numeric repository id, so nothing was uploaded.`);
+  }
+  return body.id;
+}
+async function uploadAttachment(file, repositoryId, token, hosts = PRODUCTION_HOSTS, signal = AbortSignal.timeout(REQUEST_ABORT_MS)) {
+  const url = new URL("/user-attachments/assets", `${hosts.uploads.replace(/\/+$/, "")}/`);
+  url.searchParams.set("name", file.name);
+  url.searchParams.set("content_type", file.contentType);
+  url.searchParams.set("repository_id", String(repositoryId));
+  const started = Date.now();
+  log(`attach_file ${file.source} ${file.size}B as ${file.name}`);
+  const response = await fetch(url.href, {
+    method: "POST",
+    headers: { ...attachHeaders(token), "content-type": "application/octet-stream" },
+    body: Bun.file(file.source),
+    redirect: "manual",
+    signal
+  });
+  if (!response.ok) {
+    const detail = (await response.text().catch(() => "")).trim().slice(0, 500);
+    throw new Error(uploadRefusal(response.status, response.headers, file, url.href, detail));
+  }
+  let asset;
+  try {
+    asset = await response.json();
+  } catch {
+    throw new Error(`${url.href} answered 200 with a body that is not JSON, so the asset URL could not be read.`);
+  }
+  if (typeof asset.url !== "string" || !asset.url) {
+    throw new Error(`${url.href} answered 200 without an asset URL.`);
+  }
+  let parsed;
+  try {
+    parsed = new URL(asset.url);
+  } catch {
+    throw new Error(`${url.href} answered with '${asset.url}', which is not an absolute URL.`);
+  }
+  if (!attachmentUrlAllowed(parsed)) {
+    throw new Error(`${url.href} answered with '${asset.url}', which is not an attachment address \u2014 this tool returns only ` + "`https://github.com/user-attachments/...` and `https://private-user-images.githubusercontent.com/...`.");
+  }
+  log(`attach_file ${file.name} ${file.size}B in ${Date.now() - started}ms`);
+  return asset.url;
+}
+function uploadRefusal(status, headers, file, url, detail) {
+  if (status === 404) {
+    return `${url} answered 404 for '${file.name}', so nothing was attached. This endpoint answers 404 rather than 403 ` + "when the credential cannot write, so it means one of two things: the run's token has no write access to the " + "repository, or this token's kind \u2014 a github-actions[bot] installation token \u2014 is not one the endpoint accepts " + "for attachments. Which of the two it is has not been measured; if the github tools can write to this " + "repository, the token's kind is the answer.";
+  }
+  if (status === 422) {
+    return `${url} answered 422 for '${file.name}', so nothing was attached: the endpoint refused the file itself. ` + `Its message: ${detail || "(none)"}`;
+  }
+  if (status === 429) {
+    const retryAfter = headers.get("retry-after");
+    return `${url} answered 429 for '${file.name}': rate limited, and nothing was attached. ` + (retryAfter ? `Retry after ${retryAfter} seconds.` : "No Retry-After header was sent, so wait and try again.") + " This tool does not retry on its own.";
+  }
+  if (status >= 300 && status < 400) {
+    return `${url} answered ${status} with a redirect to '${headers.get("location") ?? "(no location)"}'. This tool does ` + "not follow redirects on an upload, so nothing was attached.";
+  }
+  return `${url} answered ${status} for '${file.name}', so nothing was attached. ${detail}`.trim();
+}
+async function attachFile(a, options = {}) {
+  const token = (process.env.GH_TOKEN ?? "").trim();
+  if (!token) {
+    throw new Error("GH_TOKEN is not in this server's environment, so nothing can be uploaded. This is the one tool here that " + "sends a credential; the server receives it through `tools.servers.attachments.env` in tools.yaml, which " + "the runner writes from the run's own token.");
+  }
+  const budget = options.budgetMs ?? ATTACH_BUDGET_MS;
+  const hosts = options.hosts ?? PRODUCTION_HOSTS;
+  const deadline = Date.now() + budget;
+  const signalFor = (what) => {
+    const left = deadline - Date.now();
+    if (left <= 0) {
+      throw new Error(`the ${budget}-millisecond budget for one attach_file call ran out before ${what}, so nothing ` + "more was sent. Attach fewer files at once; each upload is a separate request and this bound exists so " + "atoma does not discard the call, which would leave undeletable assets and return no URLs.");
+    }
+    return AbortSignal.timeout(Math.min(REQUEST_ABORT_MS, left));
+  };
+  const repo = resolveRepo();
+  const files = resolveAttachFiles(a.files);
+  const uploaded = [];
+  try {
+    const id = await repositoryIdFor(repo, token, hosts, signalFor("the repository was read"));
+    for (const file of files) {
+      const url = await uploadAttachment(file, id, token, hosts, signalFor(`'${file.name}' was uploaded`));
+      uploaded.push({ path: file.path, url, markdown: markdownFor(file, url), contentType: file.contentType });
+    }
+  } catch (error) {
+    const kept = uploaded.length === 0 ? "Nothing was uploaded before it." : `The ${uploaded.length} uploaded before it cannot be deleted from GitHub, so their URLs are still worth ` + `having: ${uploaded.map((entry) => `${entry.path} -> ${entry.url}`).join("; ")}`;
+    throw new Error(`${error.message} ${kept}`);
+  }
+  return JSON.stringify({ files: uploaded, uploaded: uploaded.length }, null, 2);
+}
+var ATTACH_DESCRIPTION = "Upload files to GitHub's attachment store and return a URL and pasteable markdown for each, so an image, a video " + "or a document appears in a comment or an issue body the way it does when a person drags one in \u2014 rather than " + "linked from a branch (`publish_draft`). Every file is checked before any is uploaded: the extension must be one " + `GitHub accepts (${supportedExtensions()}), and an image may be ${IMAGE_LIMIT_BYTES} bytes, a video ${VIDEO_LIMIT_BYTES} ` + `(the server refuses what the plan does not allow), and anything else ${UPLOAD_LIMIT_BYTES}. An empty file, a ` + "directory and a pipe are refused. Only the extension is checked; the bytes are not inspected, so a mislabelled " + "file uploads and renders as what its name says. Returns, per file, `path`, `url`, `markdown` and `contentType`, " + "and the count as `uploaded`. The markdown is `![alt](url)` for an image, `[name](url)` for anything else, and the " + "URL ALONE for a video: markdown has no video syntax and GitHub renders a bare URL as a player only when it is the " + "whole content of a paragraph, so put it on its own paragraph with nothing else in it. An upload cannot be " + "deleted afterwards \u2014 there is no endpoint for it \u2014 so a refused file is an error rather than a skipped one, and " + "a failure part-way returns the URLs already made, so put the files that matter first. Sends the run's GitHub " + "token to two hosts: api.github.com, for the repository's numeric id, and uploads.github.com, where the bytes go. " + `The whole call shares one ${ATTACH_BUDGET_MS}-millisecond budget and takes at most ${MAX_ATTACH_FILES} files, ` + "because a call atoma discards would leave assets that cannot be deleted and return no URL.";
+
+// src/entrypoints/tools/mcp/lib/attachments/publish-draft.ts
+import { mkdtempSync, rmSync, statSync as statSync3 } from "fs";
+import { tmpdir } from "os";
+import { isAbsolute as isAbsolute2, join as join2, resolve as resolve3, sep as sep3 } from "path";
+
 // src/adapters/runner/config.ts
 import { readFileSync } from "fs";
 
@@ -17797,7 +18385,6 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-pending",
   "checks-failing"
 ]);
-var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -17906,66 +18493,8 @@ function getDocsBranch() {
   return branch?.trim().replace(/^refs\/heads\//, "") || DEFAULT_DOCS_BRANCH;
 }
 
-// src/adapters/github/gh.ts
-function run(cmd) {
-  const proc = Bun.spawnSync({
-    cmd,
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
-}
-function gitRun(...args) {
-  return run(["git", ...args]);
-}
-function gitRunWith(options, ...args) {
-  const proc = Bun.spawnSync({
-    cmd: ["git", ...args],
-    stdout: "pipe",
-    stderr: "pipe",
-    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
-    env: { ...process.env, ...options.env }
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
-}
-function mustSucceed(result, what) {
-  if (result.code !== 0)
-    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
-}
-
-// src/adapters/github/repo-slug.ts
-var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
-function repoSlugFromRemoteUrl(url) {
-  const trimmed = url.trim();
-  const prefix = GITHUB_REMOTE_PREFIXES.find((candidate) => trimmed.startsWith(candidate));
-  if (prefix === undefined)
-    return;
-  const path = trimmed.slice(prefix.length);
-  const slug = path.endsWith(".git") ? path.slice(0, -4) : path;
-  return slug || undefined;
-}
-function resolveRepoSlug() {
-  const fromEnv = (process.env.GITHUB_REPOSITORY ?? "").trim();
-  if (fromEnv)
-    return fromEnv;
-  try {
-    const { code, stdout } = gitRun("remote", "get-url", "origin");
-    if (code === 0 && stdout)
-      return repoSlugFromRemoteUrl(stdout);
-  } catch {}
-  return;
-}
-
 // src/adapters/github/branch-reads.ts
-function log(message) {
+function log2(message) {
   console.error(`[atomaton-branch-reads] ${message}`);
 }
 function isLocalBranch(name) {
@@ -17982,7 +18511,7 @@ function readOriginBranch(branch) {
   const { code, stdout, stderr } = gitRun("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
   if (code !== 0) {
     const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
-    log(`WARN ${why}`);
+    log2(`WARN ${why}`);
     return { known: false, why };
   }
   const wanted = `refs/heads/${branch}`;
@@ -18001,101 +18530,23 @@ function readRemoteDefaultBranch() {
   const symref = gitRun("ls-remote", "--symref", "origin", "HEAD");
   if (symref.code !== 0) {
     const why = `could not read origin, so its default branch is unknown: ${symref.stderr || symref.stdout}`;
-    log(`WARN ${why}`);
+    log2(`WARN ${why}`);
     return { known: false, why };
   }
   const branch = defaultBranchFrom(symref.stdout);
   if (!branch) {
     const why = "origin named no default branch (its HEAD is not a symbolic ref)";
-    log(`WARN ${why}`);
+    log2(`WARN ${why}`);
     return { known: false, why };
   }
   return { known: true, branch };
 }
 
-// src/entrypoints/tools/lib/harden.ts
-import { statSync } from "fs";
-
-// src/domain/machinery/tool-hardening.ts
-function pathWithoutWorldWritable(path, isWorldWritable) {
-  return path.split(":").filter((entry) => entry !== "" && entry !== "." && !isWorldWritable(entry)).join(":");
-}
-function classifyPathEntries(path, inspect) {
-  const writable = [];
-  const unreadable = [];
-  for (const entry of path.split(":")) {
-    if (entry === "" || entry === ".") {
-      writable.push(entry === "" ? "(empty, meaning the current directory)" : entry);
-      continue;
-    }
-    const verdict = inspect(entry);
-    if (verdict === "writable")
-      writable.push(entry);
-    else if (verdict === "unreadable")
-      unreadable.push(entry);
-  }
-  return { writable, unreadable };
-}
-
-// src/entrypoints/tools/lib/harden.ts
-var PR_SET_DUMPABLE = 4;
-var PR_GET_DUMPABLE = 3;
-function inspect(directory) {
-  try {
-    return (statSync(directory).mode & 2) !== 0 ? "writable" : "safe";
-  } catch {
-    return "unreadable";
-  }
-}
-function hardenCredentialHolder(log) {
-  try {
-    const { dlopen, FFIType } = __require("bun:ffi");
-    const { symbols } = dlopen("libc.so.6", {
-      prctl: {
-        args: [FFIType.i32, FFIType.u64, FFIType.u64, FFIType.u64, FFIType.u64],
-        returns: FFIType.i32
-      }
-    });
-    symbols.prctl(PR_SET_DUMPABLE, 0n, 0n, 0n, 0n);
-    const dumpable = symbols.prctl(PR_GET_DUMPABLE, 0n, 0n, 0n, 0n);
-    if (dumpable === 0)
-      log("this process is now unreadable to its peers");
-    else
-      report("warning", `this process could not become unreadable: PR_GET_DUMPABLE reports ${dumpable}`);
-  } catch (error) {
-    report("warning", `this process could not become unreadable: ${error.message}`);
-  }
-  const before = process.env.PATH ?? "";
-  const { writable, unreadable } = classifyPathEntries(before, inspect);
-  if (writable.length === 0 && unreadable.length === 0)
-    return;
-  const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
-  if (after === "") {
-    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
-    return;
-  }
-  process.env.PATH = after;
-  if (writable.length > 0)
-    log(`removed WRITABLE directories from PATH: ${writable.join(", ")}`);
-  if (unreadable.length > 0)
-    log(`also removed ${unreadable.length} PATH entries this process cannot inspect`);
-}
-
-// src/entrypoints/tools/mcp/attachments.ts
+// src/entrypoints/tools/mcp/lib/attachments/publish-draft.ts
 function indexEnv(indexPath) {
   return { env: { GIT_INDEX_FILE: indexPath } };
 }
-function log2(message) {
-  console.error(`[atomaton-attachments] ${message}`);
-}
-hardenCredentialHolder(log2);
-var UPLOAD_LIMIT_BYTES = 25 * 1024 * 1024;
 var MAX_READ_BYTES = 128 * 1024 * 1024;
-var REQUEST_ABORT_MS = 120000;
-var ATTACH_BUDGET_MS = 150000;
-var MAX_ATTACH_FILES = 10;
-var TMP_ROOT = "/tmp";
-var ATTACHMENT_DIR = "/tmp/atomaton-workspace/attachments";
 var DRAFT_FILE_MODE = "100644";
 function commitIdentity() {
   const agent = (process.env.AGENT ?? "").trim() || "engineer";
@@ -18109,19 +18560,6 @@ var DRAFT_FILE_SCHEMA = objectType({
 var PUBLISH_DRAFT_SCHEMA = objectType({
   files: arrayType(DRAFT_FILE_SCHEMA).min(1).describe("The drafts to publish, each as a local `path` and the `target` it takes on the branch."),
   message: stringType().min(1).describe("Commit message for this publication.")
-});
-var FETCH_ATTACHMENT_SCHEMA = objectType({
-  url: stringType().min(1).describe("The attachment URL to fetch: `https://github.com/user-attachments/files/<id>/<name>`, or a " + "`private-user-images.githubusercontent.com` URL. Every other host is refused."),
-  filename: stringType().min(1).optional().describe("What to save it as, such as `\u30DA\u30C0\u30EB.docx`. Defaults to the URL's last segment, which is often a generic " + "`default.docx` rather than the name the comment shows. A file name, not a path."),
-  dir: stringType().min(1).optional().describe(`The directory to save into. Defaults to \`${ATTACHMENT_DIR}\`, which survives into the next run on this ` + `issue; an absolute path under ${TMP_ROOT} only.`)
-});
-var ATTACH_FILE_SCHEMA = objectType({
-  path: stringType().min(1).describe("A local file: a path inside this run's checkout, or an absolute one under /tmp."),
-  name: stringType().min(1).optional().describe("The name GitHub receives and shows on a link. Defaults to the file's own name."),
-  alt: stringType().optional().describe("Alt text, for an image only. Defaults to the name without its extension. Refused on a video (a player has " + "no alt attribute) and on any other file (it renders as a link whose text is the name).")
-});
-var ATTACH_SCHEMA = objectType({
-  files: arrayType(ATTACH_FILE_SCHEMA).min(1).max(MAX_ATTACH_FILES).describe(`The files to attach, at most ${MAX_ATTACH_FILES}. Every one is validated before any is uploaded, because an ` + "upload cannot be undone.")
 });
 function encodedPath(target) {
   return target.split("/").map((segment) => encodeURIComponent(segment).replace(/\(/g, "%28").replace(/\)/g, "%29")).join("/");
@@ -18160,18 +18598,18 @@ function indexInfoFor(entries) {
   return entries.map((entry) => `${DRAFT_FILE_MODE} blob ${entry.blob}	${entry.target}\x00`).join("");
 }
 function resolveDraftFiles(files) {
-  const base = resolve(process.cwd());
+  const base = resolve3(process.cwd());
   const roots = [base, TMP_ROOT];
   const seen = new Set;
   const out = [];
   for (const file of files) {
-    const source = isAbsolute(file.path) ? resolve(file.path) : resolve(base, file.path);
-    if (!roots.some((root) => source === root || source.startsWith(root + sep))) {
+    const source = isAbsolute2(file.path) ? resolve3(file.path) : resolve3(base, file.path);
+    if (!roots.some((root) => source === root || source.startsWith(root + sep3))) {
       throw new Error(`'${file.path}' resolves to '${source}', which is outside the places a draft may be read from ` + `(${roots.join(", ")}). Pass an absolute path, or one relative to ${base}.`);
     }
     let size;
     try {
-      const stats = statSync2(source);
+      const stats = statSync3(source);
       if (!stats.isFile()) {
         throw new Error(`'${file.path}' is not a file (${source}); a draft is one file per target.`);
       }
@@ -18197,7 +18635,7 @@ function normalizeTarget(target) {
   const trimmed = target.replace(/^\/+/, "");
   if (!trimmed)
     throw new Error("a draft's target cannot be empty.");
-  if (isAbsolute(target) || target.startsWith("/")) {
+  if (isAbsolute2(target) || target.startsWith("/")) {
     throw new Error(`target '${target}' must be relative to the branch, not absolute.`);
   }
   if (trimmed.startsWith("-")) {
@@ -18223,430 +18661,6 @@ function gitInIndex(indexPath, args) {
 }
 function gitInIndexStdin(indexPath, args, input) {
   return gitRunWith({ ...indexEnv(indexPath), stdin: input }, ...args);
-}
-function resolveRepo() {
-  const slug = resolveRepoSlug();
-  if (slug)
-    return slug;
-  throw new Error("GITHUB_REPOSITORY is unset and no GitHub remote could be read, so there is no repository to report a published draft against.");
-}
-function attachmentUrlAllowed(url) {
-  if (url.protocol !== "https:")
-    return false;
-  if (url.hostname === "github.com")
-    return url.pathname.startsWith("/user-attachments/");
-  return url.hostname === "private-user-images.githubusercontent.com";
-}
-function attachmentUrlFrom(raw) {
-  let url;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new Error(`${raw} is not an absolute URL.`);
-  }
-  if (!attachmentUrlAllowed(url)) {
-    throw new Error(`${raw} is not an attachment this tool fetches. It reads ` + "`https://github.com/user-attachments/files/<id>/<name>` and " + "`https://private-user-images.githubusercontent.com/...`, and refuses every other host: what it does with " + "the answer is write a file, and the URL is the caller's.");
-  }
-  return url;
-}
-function attachmentPathFor(url, parts = {}) {
-  const root = resolve(TMP_ROOT);
-  const requested = parts.dir ?? ATTACHMENT_DIR;
-  const dir = resolve(requested);
-  if (!(dir === root || dir.startsWith(root + sep))) {
-    throw new Error(`'${requested}' resolves to '${dir}', outside ${TMP_ROOT}. An attachment is written under ${TMP_ROOT} only: ` + "a file inside the checkout would be committed as this run's work.");
-  }
-  const name = parts.filename ?? decodeSegment(url.pathname.split("/").filter(Boolean).pop() ?? "");
-  if (!name) {
-    throw new Error(`${url.href} names no file, so pass \`filename\` to say what to save it as.`);
-  }
-  if (name === "." || name === ".." || /[/\\\0]/.test(name)) {
-    throw new Error(`'${name}' is not a file name. Pass the name alone \u2014 the directory is \`dir\`.`);
-  }
-  return join(dir, name);
-}
-function decodeSegment(segment) {
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return segment;
-  }
-}
-async function downloadAttachment(source, dest) {
-  const started = Date.now();
-  log2(`fetch_attachment ${source} -> ${dest}`);
-  const response = await fetch(source, {
-    method: "GET",
-    redirect: "follow",
-    signal: AbortSignal.timeout(REQUEST_ABORT_MS)
-  });
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error(refusalFor(response.status, source));
-  }
-  const contentType = response.headers.get("content-type");
-  if (isMarkup(contentType)) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error(markupRefusal(source, contentType));
-  }
-  const declared = Number(response.headers.get("content-length") ?? "");
-  if (declared > UPLOAD_LIMIT_BYTES) {
-    await response.body?.cancel().catch(() => {});
-    throw new Error(overTheCeiling(source, declared));
-  }
-  const chunks = [];
-  let bytes = 0;
-  const stream = response.body;
-  if (stream) {
-    for await (const chunk of stream) {
-      bytes += chunk.length;
-      if (bytes > UPLOAD_LIMIT_BYTES)
-        throw new Error(overTheCeiling(source, bytes));
-      chunks.push(chunk);
-    }
-  }
-  mkdirSync(dirname(dest), { recursive: true });
-  writeFileSync(dest, Buffer.concat(chunks));
-  log2(`fetch_attachment ${bytes}B ${contentType ?? "(no content-type)"} in ${Date.now() - started}ms`);
-  return { bytes, contentType };
-}
-function isMarkup(contentType) {
-  return /^(text\/html|application\/xhtml\+xml)\b/i.test((contentType ?? "").trim());
-}
-function markupRefusal(source, contentType) {
-  return `${source} answered 200 as ${contentType}, which is a page rather than a document, and nothing was written. ` + "A login wall answers that way, and a path to it would be a path to a web page. Whether an attachment on a private " + "repository answers this page or a 404 has not been measured. Check the URL opens in a browser that is signed " + "in, or attach the file to the issue again.";
-}
-function overTheCeiling(source, bytes) {
-  return `${source} is ${bytes} bytes, over the ${UPLOAD_LIMIT_BYTES}-byte limit an attachment is saved at, so the read ` + "stopped there and nothing was written. A partial file would be indistinguishable from a whole one.";
-}
-function refusalFor(status, source) {
-  if (status === 404) {
-    return `${source} answered 404 and nothing was written. The case this tool does not cover is an attachment on a ` + "private repository: it sends no credential, and whether an anonymous GET of a private asset is refused has " + "not been measured \u2014 so a 404 here may be a visibility answer rather than an absence.";
-  }
-  if (status === 401 || status === 403) {
-    return `${source} answered ${status} and nothing was written. That is a refusal rather than an absence, and an ` + "attachment on a private repository read without a credential is the likely cause: this tool sends none.";
-  }
-  return `${source} answered ${status} and nothing was written.`;
-}
-async function fetchAttachment(a) {
-  const url = attachmentUrlFrom(a.url);
-  const dest = attachmentPathFor(url, { filename: a.filename, dir: a.dir });
-  const { bytes, contentType } = await downloadAttachment(url.href, dest);
-  return JSON.stringify({ path: dest, bytes, content_type: contentType, source_url: url.href }, null, 2);
-}
-var OFFICE_DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-var OFFICE_PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-var OFFICE_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
-var ATTACH_TYPES = [
-  { extension: "png", contentType: "image/png", rendering: "image" },
-  { extension: "gif", contentType: "image/gif", rendering: "image" },
-  { extension: "jpg", contentType: "image/jpeg", rendering: "image" },
-  { extension: "jpeg", contentType: "image/jpeg", rendering: "image" },
-  { extension: "svg", contentType: "image/svg+xml", rendering: "image" },
-  { extension: "webp", contentType: "image/webp", rendering: "image" },
-  { extension: "mp4", contentType: "video/mp4", rendering: "video" },
-  { extension: "mov", contentType: "video/quicktime", rendering: "video" },
-  { extension: "webm", contentType: "video/webm", rendering: "video" },
-  { extension: "pdf", contentType: "application/pdf", rendering: "file" },
-  { extension: "docx", contentType: OFFICE_DOCX, rendering: "file" },
-  { extension: "pptx", contentType: OFFICE_PPTX, rendering: "file" },
-  { extension: "xlsx", contentType: OFFICE_XLSX, rendering: "file" },
-  { extension: "xls", contentType: "application/vnd.ms-excel", rendering: "file" },
-  { extension: "xlsm", contentType: "application/vnd.ms-excel.sheet.macroEnabled.12", rendering: "file" },
-  { extension: "odt", contentType: "application/vnd.oasis.opendocument.text", rendering: "file" },
-  { extension: "fodt", contentType: "application/vnd.oasis.opendocument.text-flat-xml", rendering: "file" },
-  { extension: "ods", contentType: "application/vnd.oasis.opendocument.spreadsheet", rendering: "file" },
-  { extension: "fods", contentType: "application/vnd.oasis.opendocument.spreadsheet-flat-xml", rendering: "file" },
-  { extension: "odp", contentType: "application/vnd.oasis.opendocument.presentation", rendering: "file" },
-  { extension: "fodp", contentType: "application/vnd.oasis.opendocument.presentation-flat-xml", rendering: "file" },
-  { extension: "odg", contentType: "application/vnd.oasis.opendocument.graphics", rendering: "file" },
-  { extension: "fodg", contentType: "application/vnd.oasis.opendocument.graphics-flat-xml", rendering: "file" },
-  { extension: "odf", contentType: "application/vnd.oasis.opendocument.formula", rendering: "file" },
-  { extension: "rtf", contentType: "application/rtf", rendering: "file" },
-  { extension: "doc", contentType: "application/msword", rendering: "file" },
-  { extension: "txt", contentType: "text/plain", rendering: "file" },
-  { extension: "md", contentType: "text/markdown", rendering: "file" },
-  { extension: "copilotmd", contentType: "text/markdown", rendering: "file" },
-  { extension: "csv", contentType: "text/csv", rendering: "file" },
-  { extension: "tsv", contentType: "text/tab-separated-values", rendering: "file" },
-  { extension: "log", contentType: "text/plain", rendering: "file" },
-  { extension: "json", contentType: "application/json", rendering: "file" },
-  { extension: "jsonc", contentType: "application/json", rendering: "file" },
-  { extension: "c", contentType: "text/x-c", rendering: "file" },
-  { extension: "cs", contentType: "text/plain", rendering: "file" },
-  { extension: "cpp", contentType: "text/x-c++", rendering: "file" },
-  { extension: "css", contentType: "text/css", rendering: "file" },
-  { extension: "drawio", contentType: "application/xml", rendering: "file" },
-  { extension: "dmp", contentType: "application/octet-stream", rendering: "file" },
-  { extension: "html", contentType: "text/html", rendering: "file" },
-  { extension: "htm", contentType: "text/html", rendering: "file" },
-  { extension: "java", contentType: "text/x-java", rendering: "file" },
-  { extension: "js", contentType: "text/javascript", rendering: "file" },
-  { extension: "ipynb", contentType: "application/json", rendering: "file" },
-  { extension: "patch", contentType: "text/x-diff", rendering: "file" },
-  { extension: "php", contentType: "application/x-httpd-php", rendering: "file" },
-  { extension: "cpuprofile", contentType: "application/json", rendering: "file" },
-  { extension: "pdb", contentType: "application/octet-stream", rendering: "file" },
-  { extension: "py", contentType: "text/x-python", rendering: "file" },
-  { extension: "sh", contentType: "text/x-sh", rendering: "file" },
-  { extension: "sql", contentType: "text/plain", rendering: "file" },
-  { extension: "ts", contentType: "text/typescript", rendering: "file" },
-  { extension: "tsx", contentType: "text/typescript", rendering: "file" },
-  { extension: "xml", contentType: "application/xml", rendering: "file" },
-  { extension: "yaml", contentType: "text/yaml", rendering: "file" },
-  { extension: "yml", contentType: "text/yaml", rendering: "file" },
-  { extension: "zip", contentType: "application/zip", rendering: "file" },
-  { extension: "gz", contentType: "application/gzip", rendering: "file" },
-  { extension: "tgz", contentType: "application/gzip", rendering: "file" },
-  { extension: "debug", contentType: "text/plain", rendering: "file" },
-  { extension: "msg", contentType: "application/vnd.ms-outlook", rendering: "file" },
-  { extension: "eml", contentType: "message/rfc822", rendering: "file" },
-  { extension: "bmp", contentType: "image/bmp", rendering: "file" },
-  { extension: "tif", contentType: "image/tiff", rendering: "file" },
-  { extension: "tiff", contentType: "image/tiff", rendering: "file" },
-  { extension: "mp3", contentType: "audio/mpeg", rendering: "file" },
-  { extension: "wav", contentType: "audio/wav", rendering: "file" }
-];
-var IMAGE_LIMIT_BYTES = 10 * 1024 * 1024;
-var VIDEO_LIMIT_BYTES = 100 * 1024 * 1024;
-function ceilingFor(rendering) {
-  if (rendering === "image")
-    return IMAGE_LIMIT_BYTES;
-  if (rendering === "video")
-    return VIDEO_LIMIT_BYTES;
-  return UPLOAD_LIMIT_BYTES;
-}
-function ceilingReason(rendering, ceiling) {
-  if (rendering === "image")
-    return `GitHub's ceiling for an image is ${ceiling} bytes`;
-  if (rendering === "video") {
-    return `a video is sent up to ${ceiling} bytes, which is a paid plan's limit; the endpoint is what refuses a free plan's`;
-  }
-  return `GitHub's ceiling for a file that is not an image or a video is ${ceiling} bytes`;
-}
-function supportedExtensions() {
-  return ATTACH_TYPES.map((type) => `.${type.extension}`).join(", ");
-}
-function attachTypeFor(name) {
-  const dot = name.lastIndexOf(".");
-  const extension = dot === -1 ? "" : name.slice(dot + 1).toLowerCase();
-  const found = ATTACH_TYPES.find((type) => type.extension === extension);
-  if (!found) {
-    const named = dot === -1 ? `${name} has no extension` : `'${name}' is not a file type this tool attaches`;
-    throw new Error(`${named}. Supported: ${supportedExtensions()}`);
-  }
-  return found;
-}
-function escapeLabel(text) {
-  return text.replace(/[\\[\]\n\r]/g, (character) => character === `
-` || character === "\r" ? " " : `\\${character}`);
-}
-function isSingleImage(markdown, url) {
-  if (!markdown.startsWith("!["))
-    return false;
-  let index = 2;
-  while (index < markdown.length) {
-    const character = markdown[index];
-    if (character === "\\") {
-      index += 2;
-      continue;
-    }
-    if (character === "]")
-      break;
-    index += 1;
-  }
-  if (markdown[index] !== "]")
-    return false;
-  return markdown.slice(index + 1) === `(${url})`;
-}
-var ALT_PROBE_URL = "https://example.invalid/probe";
-function sourceWithinRun(filePath) {
-  const base = resolve(process.cwd());
-  const roots = [base, TMP_ROOT];
-  const source = isAbsolute(filePath) ? resolve(filePath) : resolve(base, filePath);
-  if (!roots.some((root) => source === root || source.startsWith(root + sep))) {
-    throw new Error(`'${filePath}' resolves to '${source}', which is outside the places an attachment may be read from ` + `(${roots.join(", ")}). Pass an absolute path, or one relative to ${base}.`);
-  }
-  return source;
-}
-function assertFileName(name, filePath) {
-  if (name === "." || name === ".." || /[/\\\0]/.test(name)) {
-    throw new Error(`'${name}' is not a file name for '${filePath}'. Pass the name alone \u2014 an attachment is uploaded under one ` + "name, and a slash would be read as a path.");
-  }
-}
-function resolveAttachFiles(files) {
-  const out = [];
-  for (const file of files) {
-    const source = sourceWithinRun(file.path);
-    let size;
-    try {
-      const stats = statSync2(source);
-      if (stats.isDirectory()) {
-        throw new Error(`'${file.path}' is a directory (${source}); an attachment is one regular file.`);
-      }
-      if (!stats.isFile()) {
-        throw new Error(`'${file.path}' is not a regular file (${source}); a pipe or a device is read forever rather than uploaded.`);
-      }
-      size = stats.size;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "";
-      if (message.includes("is a directory") || message.includes("is not a regular file"))
-        throw error;
-      throw new Error(`could not read '${file.path}': no such file at ${source}`);
-    }
-    if (size === 0) {
-      throw new Error(`'${file.path}' is empty (${source}); an empty file uploads and renders as a broken attachment.`);
-    }
-    const name = file.name ?? basename(source);
-    assertFileName(name, file.path);
-    const type = attachTypeFor(name);
-    const ceiling = ceilingFor(type.rendering);
-    if (size > ceiling) {
-      throw new Error(`${source} is ${size} bytes, and ${ceilingReason(type.rendering, ceiling)}. ` + `'.${type.extension}' is a ${type.rendering}, so nothing was uploaded.`);
-    }
-    out.push({
-      path: file.path,
-      source,
-      name,
-      alt: altFor(file, name, type),
-      size,
-      rendering: type.rendering,
-      contentType: type.contentType
-    });
-  }
-  return out;
-}
-function altFor(file, name, type) {
-  if (type.rendering === "video" && file.alt !== undefined) {
-    throw new Error(`'${file.path}' is a video, and a video renders as a player with no alt attribute, so \`alt\` is refused ` + "rather than silently dropped.");
-  }
-  if (type.rendering === "file" && file.alt !== undefined) {
-    throw new Error(`'${file.path}' renders as a link, not an image, so \`alt\` would be dropped. The link text is the file's ` + "`name`; drop the alt text.");
-  }
-  if (type.rendering !== "image")
-    return null;
-  const alt = file.alt ?? name.replace(/\.[^.]*$/, "").replaceAll(".", " ");
-  if (!isSingleImage(`![${escapeLabel(alt)}](${ALT_PROBE_URL})`, ALT_PROBE_URL)) {
-    throw new Error(`'${file.path}': alt text '${alt}' cannot be rendered into an image without closing it early, so nothing ` + "was uploaded. Remove the brackets and backslashes from `alt`.");
-  }
-  return alt;
-}
-function markdownFor(file, url) {
-  if (file.rendering === "image")
-    return `![${escapeLabel(file.alt ?? "")}](${url})`;
-  if (file.rendering === "video")
-    return url;
-  return `[${escapeLabel(file.name)}](${url})`;
-}
-var PRODUCTION_HOSTS = { api: "https://api.github.com", uploads: "https://uploads.github.com" };
-function attachHeaders(token) {
-  return { authorization: `token ${token}`, accept: "application/vnd.github+json" };
-}
-async function repositoryIdFor(repo, token, hosts = PRODUCTION_HOSTS, signal = AbortSignal.timeout(REQUEST_ABORT_MS)) {
-  const url = `${hosts.api.replace(/\/+$/, "")}/repos/${repo}`;
-  const response = await fetch(url, {
-    method: "GET",
-    headers: attachHeaders(token),
-    redirect: "manual",
-    signal
-  });
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {});
-    if (response.status === 404) {
-      throw new Error(`GET ${url} answered 404, so the repository's numeric id could not be read and nothing was uploaded. Either ` + "the token cannot see this repository, or GITHUB_REPOSITORY names one that does not exist.");
-    }
-    throw new Error(`GET ${url} answered ${response.status}, so nothing was uploaded.`);
-  }
-  const body = await response.json();
-  if (typeof body.id !== "number" || body.id <= 0) {
-    throw new Error(`GET ${url} answered without a numeric repository id, so nothing was uploaded.`);
-  }
-  return body.id;
-}
-async function uploadAttachment(file, repositoryId, token, hosts = PRODUCTION_HOSTS, signal = AbortSignal.timeout(REQUEST_ABORT_MS)) {
-  const url = new URL("/user-attachments/assets", `${hosts.uploads.replace(/\/+$/, "")}/`);
-  url.searchParams.set("name", file.name);
-  url.searchParams.set("content_type", file.contentType);
-  url.searchParams.set("repository_id", String(repositoryId));
-  const started = Date.now();
-  log2(`attach_file ${file.source} ${file.size}B as ${file.name}`);
-  const response = await fetch(url.href, {
-    method: "POST",
-    headers: { ...attachHeaders(token), "content-type": "application/octet-stream" },
-    body: Bun.file(file.source),
-    redirect: "manual",
-    signal
-  });
-  if (!response.ok) {
-    const detail = (await response.text().catch(() => "")).trim().slice(0, 500);
-    throw new Error(uploadRefusal(response.status, response.headers, file, url.href, detail));
-  }
-  let asset;
-  try {
-    asset = await response.json();
-  } catch {
-    throw new Error(`${url.href} answered 200 with a body that is not JSON, so the asset URL could not be read.`);
-  }
-  if (typeof asset.url !== "string" || !asset.url) {
-    throw new Error(`${url.href} answered 200 without an asset URL.`);
-  }
-  let parsed;
-  try {
-    parsed = new URL(asset.url);
-  } catch {
-    throw new Error(`${url.href} answered with '${asset.url}', which is not an absolute URL.`);
-  }
-  if (!attachmentUrlAllowed(parsed)) {
-    throw new Error(`${url.href} answered with '${asset.url}', which is not an attachment address \u2014 this tool returns only ` + "`https://github.com/user-attachments/...` and `https://private-user-images.githubusercontent.com/...`.");
-  }
-  log2(`attach_file ${file.name} ${file.size}B in ${Date.now() - started}ms`);
-  return asset.url;
-}
-function uploadRefusal(status, headers, file, url, detail) {
-  if (status === 404) {
-    return `${url} answered 404 for '${file.name}', so nothing was attached. This endpoint answers 404 rather than 403 ` + "when the credential cannot write, so it means one of two things: the run's token has no write access to the " + "repository, or this token's kind \u2014 a github-actions[bot] installation token \u2014 is not one the endpoint accepts " + "for attachments. Which of the two it is has not been measured; if the github tools can write to this " + "repository, the token's kind is the answer.";
-  }
-  if (status === 422) {
-    return `${url} answered 422 for '${file.name}', so nothing was attached: the endpoint refused the file itself. ` + `Its message: ${detail || "(none)"}`;
-  }
-  if (status === 429) {
-    const retryAfter = headers.get("retry-after");
-    return `${url} answered 429 for '${file.name}': rate limited, and nothing was attached. ` + (retryAfter ? `Retry after ${retryAfter} seconds.` : "No Retry-After header was sent, so wait and try again.") + " This tool does not retry on its own.";
-  }
-  if (status >= 300 && status < 400) {
-    return `${url} answered ${status} with a redirect to '${headers.get("location") ?? "(no location)"}'. This tool does ` + "not follow redirects on an upload, so nothing was attached.";
-  }
-  return `${url} answered ${status} for '${file.name}', so nothing was attached. ${detail}`.trim();
-}
-async function attachFile(a, options = {}) {
-  const token = (process.env.GH_TOKEN ?? "").trim();
-  if (!token) {
-    throw new Error("GH_TOKEN is not in this server's environment, so nothing can be uploaded. This is the one tool here that " + "sends a credential; the server receives it through `tools.servers.attachments.env` in tools.yaml, which " + "the runner writes from the run's own token.");
-  }
-  const budget = options.budgetMs ?? ATTACH_BUDGET_MS;
-  const hosts = options.hosts ?? PRODUCTION_HOSTS;
-  const deadline = Date.now() + budget;
-  const signalFor = (what) => {
-    const left = deadline - Date.now();
-    if (left <= 0) {
-      throw new Error(`the ${budget}-millisecond budget for one attach_file call ran out before ${what}, so nothing ` + "more was sent. Attach fewer files at once; each upload is a separate request and this bound exists so " + "atoma does not discard the call, which would leave undeletable assets and return no URLs.");
-    }
-    return AbortSignal.timeout(Math.min(REQUEST_ABORT_MS, left));
-  };
-  const repo = resolveRepo();
-  const files = resolveAttachFiles(a.files);
-  const uploaded = [];
-  try {
-    const id = await repositoryIdFor(repo, token, hosts, signalFor("the repository was read"));
-    for (const file of files) {
-      const url = await uploadAttachment(file, id, token, hosts, signalFor(`'${file.name}' was uploaded`));
-      uploaded.push({ path: file.path, url, markdown: markdownFor(file, url), contentType: file.contentType });
-    }
-  } catch (error) {
-    const kept = uploaded.length === 0 ? "Nothing was uploaded before it." : `The ${uploaded.length} uploaded before it cannot be deleted from GitHub, so their URLs are still worth ` + `having: ${uploaded.map((entry) => `${entry.path} -> ${entry.url}`).join("; ")}`;
-    throw new Error(`${error.message} ${kept}`);
-  }
-  return JSON.stringify({ files: uploaded, uploaded: uploaded.length }, null, 2);
 }
 function remoteTip(branch) {
   const read = readOriginBranch(branch);
@@ -18679,9 +18693,9 @@ async function publishDraft(a) {
     throw new Error(`'${branch}' is the branch this run has checked out, so publishing there would put the drafts into the work ` + `this run is delivering. Set \`tools.servers.attachments.settings.branch\` in this repository's config.yaml to the orphan branch the documents belong on.`);
   }
   const drafts = resolveDraftFiles(a.files);
-  const tmp = mkdtempSync(join(tmpdir(), "atomaton-publish-"));
+  const tmp = mkdtempSync(join2(tmpdir(), "atomaton-publish-"));
   try {
-    const index = join(tmp, "index");
+    const index = join2(tmp, "index");
     const blobs = [];
     for (const draft of drafts) {
       const hashed = gitRun("hash-object", "-w", "--no-filters", "--", draft.source);
@@ -18724,7 +18738,7 @@ async function publishDraft(a) {
       const raced = /non-fast-forward|fetch first|rejected/i.test(`${pushed.stderr} ${pushed.stdout}`);
       throw new Error(raced ? `something else pushed to '${branch}' between the read and the write, so this commit was refused ` + `rather than dropping theirs. Run it again; the drafts are still on disk.` : `could not push '${branch}': ${pushed.stderr || pushed.stdout}`);
     }
-    log2(`publish ${branch} ${commitSha.slice(0, 12)} ${drafts.length} file(s)`);
+    log(`publish ${branch} ${commitSha.slice(0, 12)} ${drafts.length} file(s)`);
     return JSON.stringify({
       branch,
       commit_sha: commitSha,
@@ -18740,8 +18754,9 @@ async function publishDraft(a) {
   }
 }
 var PUBLISH_DRAFT_DESCRIPTION = "Publish documents onto an orphan branch and report the branch, the commit and a blob URL per file. An IMAGE " + `(${INLINE_IMAGE_EXTENSIONS.join(", ")}) also gets ` + "`raw_url` and `markdown`: a comment renders " + "`![alt](raw_url)` in place, so the picture shows the way a native attachment does \u2014 where the blob URL is a link " + "labelled with itself. Paste that markdown, not the blob one. A VIDEO gets neither: a raw URL is an image reference " + "and GitHub turns a URL into a player only for its own attachment host, so publish a video and link its blob URL. " + "A raw URL is not as stable as a native attachment: the same path always resolves to what the branch holds now, so " + "replacing the file changes what an old comment shows and rewriting the branch breaks the link. " + "The branch is this repository's own setting \u2014 `tools.servers.attachments.settings.branch` in config.yaml, " + "default `business-docs` \u2014 and is deliberately not an argument: naming a branch from the outside is what let a " + "publish land on somebody's work branch. " + "The branch is created as a root commit the first time and appended to by fast-forward afterwards, so a document's " + "history accumulates and a diff can be read. Nothing is checked out: the commit is built from objects and pushed as " + "a refspec, so the run's work tree, HEAD and index are untouched. Publishing onto the remote's default branch is " + "refused \u2014 an orphan branch is safe because it is not the reviewed one.";
-var FETCH_ATTACHMENT_DESCRIPTION = "Fetch one file a person attached to an issue and save it under /tmp, so a document can be opened, edited and " + "delivered (`publish_draft`) instead of pasted into the conversation. It reads " + "`https://github.com/user-attachments/files/<id>/<name>` and `https://private-user-images.githubusercontent.com/...` " + "and refuses every other host. It carries no credential \u2014 what it fetches is what an anonymous reader gets \u2014 and " + "the 302 GitHub answers is followed inside this call, because the signed URL it points at expires in five minutes " + "and a Location kept for a second call would already be dead. Returns the saved `path`, the decoded `bytes`, the " + "`content_type` and the `source_url`. A body over 25MB \u2014 the attachment ceiling \u2014 is refused and nothing is " + "written: `content-length` is checked first and the count is kept as the body streams, so up to the ceiling is held " + "in memory and the read is abandoned at the first chunk past it. A 200 carrying HTML is refused the same way \u2014 a " + "page rather than a document, and a path to it would be a path to a web page. `filename` names the saved file, since " + "an asset URL's last segment is often a generic `default.docx` while the comment shows the name it was attached as. " + "An attachment on a private repository is not measured: no credential is sent, so it comes back refused, and whether " + "GitHub answers a 404 or a page is unknown.";
-var ATTACH_DESCRIPTION = "Upload files to GitHub's attachment store and return a URL and pasteable markdown for each, so an image, a video " + "or a document appears in a comment or an issue body the way it does when a person drags one in \u2014 rather than " + "linked from a branch (`publish_draft`). Every file is checked before any is uploaded: the extension must be one " + `GitHub accepts (${supportedExtensions()}), and an image may be ${IMAGE_LIMIT_BYTES} bytes, a video ${VIDEO_LIMIT_BYTES} ` + `(the server refuses what the plan does not allow), and anything else ${UPLOAD_LIMIT_BYTES}. An empty file, a ` + "directory and a pipe are refused. Only the extension is checked; the bytes are not inspected, so a mislabelled " + "file uploads and renders as what its name says. Returns, per file, `path`, `url`, `markdown` and `contentType`, " + "and the count as `uploaded`. The markdown is `![alt](url)` for an image, `[name](url)` for anything else, and the " + "URL ALONE for a video: markdown has no video syntax and GitHub renders a bare URL as a player only when it is the " + "whole content of a paragraph, so put it on its own paragraph with nothing else in it. An upload cannot be " + "deleted afterwards \u2014 there is no endpoint for it \u2014 so a refused file is an error rather than a skipped one, and " + "a failure part-way returns the URLs already made, so put the files that matter first. Sends the run's GitHub " + "token to two hosts: api.github.com, for the repository's numeric id, and uploads.github.com, where the bytes go. " + `The whole call shares one ${ATTACH_BUDGET_MS}-millisecond budget and takes at most ${MAX_ATTACH_FILES} files, ` + "because a call atoma discards would leave assets that cannot be deleted and return no URL.";
+
+// src/entrypoints/tools/mcp/attachments.ts
+hardenCredentialHolder(log);
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "publish_draft",
@@ -18763,7 +18778,7 @@ var { tools, dispatch } = buildMcpTools([
   })
 ]);
 async function main() {
-  await serveMcpServer({ name: "atomaton-attachments-mcp", version: "1.0.0", tools, dispatch, log: log2 });
+  await serveMcpServer({ name: "atomaton-attachments-mcp", version: "1.0.0", tools, dispatch, log });
 }
 if (import.meta.main)
   main();

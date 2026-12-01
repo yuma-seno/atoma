@@ -17979,7 +17979,7 @@ function serialisedPathList(value) {
 var GREP_SCHEMA = objectType({
   pattern: stringType().describe("Extended regular expression, as `grep -E` reads it."),
   path: preprocessType(serialisedPathList, unionType([stringType(), arrayType(stringType()).min(1)])).optional().describe("File or directory to search, or several of them. Default: the working directory, which is searched with node_modules and .git skipped -- say exclude: [] to search even those."),
-  glob: stringType().optional().describe("Only search files whose name matches this shell glob, such as `*.ts`. Matched against the file name, not the whole path."),
+  glob: stringType().optional().describe("Only search files whose name matches this shell glob, such as `*.ts` -- matched against the file name. A glob with a `/` in it, e.g. `src/**/*.ts`, matches whole file paths below the search instead, like the `glob` tool: the files are resolved first, so an empty answer names the glob, never an untested pattern. Hidden directories participate the same way there, under the same skips."),
   exclude: arrayType(stringType()).optional().describe("Skip files and directories whose name matches any of these globs, such as `node_modules` or `*.min.js`. A list passed here replaces the defaults, so `exclude: []` skips nothing: it is how a search without path reaches node_modules and .git."),
   context: numberType().int().min(0).max(20).optional().describe("Lines of surrounding context to include with each match. Default 0."),
   max_matches: numberType().int().min(1).optional().describe(`How many lines to return. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. The result says when it stopped early.`),
@@ -17997,25 +17997,80 @@ function grepFiles(a) {
   const defaultsApply = a.exclude === undefined && a.path === undefined;
   const skips = a.exclude?.length ? a.exclude : defaultsApply ? DEFAULT_SKIPS : [];
   const skipNote = defaultsApply ? " (node_modules and .git skipped; pass exclude: [] to search everything)" : "";
-  const args = ["-E", "-n", "-I", "-r"];
+  const glob = a.glob;
+  const pathGlob = glob !== undefined && glob.includes("/");
+  let chunks;
+  if (pathGlob) {
+    const globber = new Bun.Glob(glob);
+    const skipGlobs = skips.map((skip) => new Bun.Glob(skip));
+    const isSkipped = (path) => skipGlobs.some((skip) => path.split("/").some((part) => skip.match(part)));
+    const named = new Set;
+    let skipped = 0;
+    for (const target of targets) {
+      const at = within(target);
+      if (!existsSync(at)) {
+        throw new Error(`grep failed: '${target}' does not exist`);
+      }
+      if (!statSync2(at).isDirectory()) {
+        if (isSkipped(shown(at)))
+          skipped++;
+        else
+          named.add(shown(at));
+        continue;
+      }
+      for (const hit of globber.scanSync({ cwd: at, onlyFiles: true, dot: true })) {
+        const path = shown(resolve(at, hit));
+        if (isSkipped(path)) {
+          skipped++;
+        } else
+          named.add(path);
+      }
+    }
+    if (named.size === 0) {
+      return skipped > 0 ? {
+        text: `No file matches ${glob} under ${targets.join(", ")}: all ${skipped} file(s) it named were skipped${defaultsApply ? skipNote : `, and the skip list was: ${skips.join(", ")}`}.`
+      } : {
+        text: `No file under ${targets.join(", ")} matches the glob ${glob}, so the pattern was never tried -- the glob is the empty part, not the search. Drop it, or spell it to the files this pattern is in.`
+      };
+    }
+    const CHUNK_BYTES = 120 * 1024;
+    chunks = [];
+    let bytes = 0;
+    for (const path of named) {
+      const current = chunks[chunks.length - 1];
+      if (current && bytes + path.length + 1 <= CHUNK_BYTES) {
+        current.push(path);
+        bytes += path.length + 1;
+      } else {
+        chunks.push([path]);
+        bytes = path.length;
+      }
+    }
+  }
+  const args = ["-E", "-n", "-H", "-I", "-r"];
   if (!a.case_sensitive)
     args.push("-i");
   if (a.context)
     args.push(`-C${a.context}`);
-  if (a.glob)
-    args.push(`--include=${a.glob}`);
-  for (const skip of skips) {
-    args.push(`--exclude=${skip}`, `--exclude-dir=${skip}`);
+  if (glob && !pathGlob)
+    args.push(`--include=${glob}`);
+  if (!pathGlob) {
+    for (const skip of skips) {
+      args.push(`--exclude=${skip}`, `--exclude-dir=${skip}`);
+    }
   }
-  args.push(`-m${limit + 1}`, "-e", a.pattern, "--", ...targets);
-  const run = spawnSync("grep", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  if (run.error)
-    throw new Error(`grep could not be run: ${run.error.message}`);
-  if (run.status !== null && run.status > 1) {
-    throw new Error(`grep failed (exit ${run.status}): ${(run.stderr || "").trim() || "no output"}`);
+  args.push(`-m${limit + 1}`, "-e", a.pattern, "--");
+  let found = [];
+  for (const operands of chunks ?? [targets]) {
+    const run = spawnSync("grep", [...args, ...operands], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+    if (run.error)
+      throw new Error(`grep could not be run: ${run.error.message}`);
+    if (run.status !== null && run.status > 1) {
+      throw new Error(`grep failed (exit ${run.status}): ${(run.stderr || "").trim() || "no output"}`);
+    }
+    found = found.concat((run.stdout || "").split(`
+`).filter((line) => line.length > 0));
   }
-  const found = (run.stdout || "").split(`
-`).filter((line) => line.length > 0);
   if (found.length === 0) {
     return {
       text: `No match for ${a.pattern}${a.glob ? ` in ${a.glob} files` : ""} under ${targets.join(", ")}${skipNote}.`
@@ -18041,16 +18096,19 @@ ${kept.join(`
 `)}${note}` };
 }
 var GLOB_SCHEMA = objectType({
-  pattern: stringType().describe("Glob over paths, such as `src/**/*.ts`. Matched against the path relative to `path`."),
+  pattern: stringType().describe("Glob over paths, such as `src/**/*.ts`. Matched against the path relative to `path`. Hidden directories are searched too, so `**` reaches `.github/`; the one place never searched is `.git`, whatever the pattern names."),
   path: stringType().optional().describe("Directory to search under. Default: the working directory.")
 });
 function globFiles(a) {
   const root = within(a.path ?? ".");
   const found = [];
-  for (const hit of new Bun.Glob(a.pattern).scanSync({ cwd: root, onlyFiles: true, dot: false })) {
+  for (const hit of new Bun.Glob(a.pattern).scanSync({ cwd: root, onlyFiles: true, dot: true })) {
     const full = resolve(root, hit);
+    const spelled = shown(full);
+    if (spelled.split("/").includes(".git"))
+      continue;
     try {
-      found.push({ path: shown(full), at: statSync2(full).mtimeMs });
+      found.push({ path: spelled, at: statSync2(full).mtimeMs });
     } catch {}
   }
   if (found.length === 0)
@@ -18154,7 +18212,7 @@ var { tools, dispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "glob",
-    description: "Find files by a glob over their paths, such as src/**/*.ts, most recently changed first. Use this to find where something lives by name, and grep to find it by content.",
+    description: "Find files by a glob over their paths, such as src/**/*.ts, most recently changed first. Use this to find where something lives by name, and grep to find it by content. Hidden directories are searched; `.git` is never, whatever the pattern names.",
     schema: GLOB_SCHEMA,
     handler: globFiles
   }),

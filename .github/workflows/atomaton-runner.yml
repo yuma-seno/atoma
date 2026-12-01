@@ -570,12 +570,14 @@ jobs:
           #
           # Downward only. It names the target user rather than ALL, so there is no rule
           # that could run anything as root, and the untrusted user is given no sudoers
-          # entry at all. SETENV is what lets `run_as_untrusted.sh` keep the environment
-          # atoma gave a server -- how a third-party server receives the credential its own
-          # `env:` block named. That is not an escalation: the process receiving it is the
-          # untrusted user.
+          # entry at all. Nothing environment-shaped is asked of the grant, so it carries
+          # no SETENV tag: run_as_untrusted.sh moves the environment of every server it
+          # drops across by spelling each exported entry on the command line of the env
+          # that sudo runs, which no env_reset can take away -- measured on this runner
+          # (#777), where "sudo -E" answers a warning and drops the whole block. The
+          # carry preflight in the Run agent step is what answers for that path.
           SUDOERS_TMP=$(mktemp)
-          echo "atomaton-tools ALL=(atomaton-untrusted) NOPASSWD: SETENV: ALL" > "$SUDOERS_TMP"
+          echo "atomaton-tools ALL=(atomaton-untrusted) NOPASSWD: ALL" > "$SUDOERS_TMP"
           sudo visudo -cf "$SUDOERS_TMP"
           sudo install -m 0440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/atomaton-untrusted
           rm -f "$SUDOERS_TMP"
@@ -817,6 +819,7 @@ jobs:
           ATOMATON_ASK_ID: ${{ inputs.ask || steps.claim.outputs.ask }}
           NOTIFY: ${{ steps.notify.outputs.notify }}
           ATOMATON_DISPATCHED_BY: ${{ inputs.dispatched_by }}
+          ATOMATON_UNTRUSTED_USER: atomaton-untrusted
           ATOMATON_OPS_LOG: ${{ runner.temp }}/atomaton-run/atomaton_ops.log
           OPENAI_BASE_URL_IN: ${{ vars.OPENAI_BASE_URL }}
           ATOMA_PROVIDER_IN: ${{ vars.ATOMA_PROVIDER }}
@@ -831,7 +834,7 @@ jobs:
           # Exported because the invocation below passes each one explicitly to `env`, and a
           # step's `env:` block is present in the shell's environment already -- this makes
           # the dependency visible rather than implicit.
-          export GITHUB_RUN_ID NUMBER NOTIFY TYPE ATOMATON_OPS_LOG ATOMATON_DISPATCHED_BY ATOMATON_ASK_ID
+          export GITHUB_RUN_ID NUMBER NOTIFY TYPE ATOMATON_OPS_LOG ATOMATON_DISPATCHED_BY ATOMATON_ASK_ID ATOMATON_UNTRUSTED_USER
 
           # The tools file is written now, from the config, rather than shipped. See
           # `scripts/write_tools_file.ts` for what shipping a generated file cost.
@@ -875,10 +878,31 @@ jobs:
           fi
 
           # And the downward grant the wrapper uses. The shell and every third-party server
-          # reach their uid through this, so a missing rule is the same class of failure as
-          # above -- and the real invocation cannot say which sudo failed.
-          if ! sudo -n -u "atomaton-tools" sudo -n -E -u "atomaton-untrusted" true 2>/dev/null; then
+          # reach their uid through this, and the real invocation cannot say which sudo
+          # failed -- so it is asked here, twice, while the failure is still nameable and
+          # the boundary flag is still unwritten.
+          #
+          # The first asks for the grant itself: no rule, no drop, atoma never starts.
+          #
+          # The second asks what the grant DOES with a value. Measured on the runner:
+          # `sudo -E` there answers "preserving the entire environment is not supported,
+          # '-E' is ignored" and exits 0, so a check on status alone reports a broken
+          # environment as healthy -- and the breakage it hides is every wrapped server
+          # starting without the names its own `env:` block declares, which is how a
+          # project's image credential vanishes. The wrapper sends the environment entry
+          # by entry for exactly this reason (run_as_untrusted.sh); the value must survive
+          # that path, and empty means it does not.
+          if ! sudo -n -u "atomaton-tools" sudo -n -u "atomaton-untrusted" true 2>/dev/null; then
             echo "::error::cannot run the shell and third-party servers as atomaton-untrusted: the sudo rule is missing; atoma never started"
+            exit 1
+          fi
+
+          CARRY_RESULT="$(sudo -n -u "atomaton-tools" sudo -n -u "atomaton-untrusted" env ATOMATON_PREFLIGHT_CARRY=pass bash -c 'printf %s "$ATOMATON_PREFLIGHT_CARRY"' 2>/dev/null)" || {
+            echo "::error::the sudo grant to atomaton-untrusted refused an explicit environment entry; atoma never started"
+            exit 1
+          }
+          if [ "$CARRY_RESULT" != "pass" ]; then
+            echo "::error::the sudo grant to atomaton-untrusted did not carry an explicit environment entry across; every wrapped server would start without the environment its own env: block names; atoma never started"
             exit 1
           fi
 
@@ -933,6 +957,7 @@ jobs:
           ATOMATON_ASK_ID: ${{ inputs.ask || steps.claim.outputs.ask }}
           NOTIFY: ${{ steps.notify.outputs.notify }}
           ATOMATON_DISPATCHED_BY: ${{ inputs.dispatched_by }}
+          ATOMATON_UNTRUSTED_USER: atomaton-untrusted
           ATOMATON_OPS_LOG: ${{ runner.temp }}/atomaton-run/atomaton_ops.log
           OPENAI_BASE_URL_IN: ${{ vars.OPENAI_BASE_URL }}
           ATOMA_PROVIDER_IN: ${{ vars.ATOMA_PROVIDER }}
