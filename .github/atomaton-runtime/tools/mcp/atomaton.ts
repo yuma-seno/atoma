@@ -6895,7 +6895,7 @@ function readTargetState(number, repo) {
     return { known: false, why: "the response was not JSON" };
   }
   const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pull-request" : "issue";
+  const kind = isPr ? "pr" : "issue";
   const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
   if (parsed.state === "open")
     return { known: true, kind, state: "open", labels };
@@ -7489,7 +7489,7 @@ function mayStartWorkOn(target) {
   return target.known && target.state === "open";
 }
 function isMerged(target) {
-  return target.known && target.kind === "pull-request" && target.state === "done";
+  return target.known && target.kind === "pr" && target.state === "done";
 }
 function canBeReopened(target) {
   return target.known && !isMerged(target);
@@ -7768,7 +7768,7 @@ function dispatchRunner(d) {
   return "dispatched";
 }
 
-// src/entrypoints/tools/lib/dispatch_sub_agent.ts
+// src/entrypoints/tools/lib/dispatch-sub-agent.ts
 function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env.AGENT ?? "").trim()) {
   if (!Number.isInteger(issue) || issue <= 0) {
     throw new Error(`issue must be a positive integer, got: ${issue}`);
@@ -8254,7 +8254,7 @@ function closeRequestComment(request) {
 ${body}` : head;
 }
 
-// src/entrypoints/tools/lib/conclude_issue.ts
+// src/entrypoints/tools/lib/conclude-issue.ts
 async function concludeIssue(issue, summary) {
   const repo = process.env.GITHUB_REPOSITORY ?? "";
   const { code, stdout } = gh("issue", "view", String(issue), "--repo", repo, "--json", "author");

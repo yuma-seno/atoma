@@ -18,7 +18,7 @@ description: The same work as `delegate`, on a model with no per-request cap. St
 # ## What this can do that a top-level free agent could not
 #
 # The free tier has a per-request prompt cap that is not published as a number and
-# that a run in this project exceeds before the model says anything: `fetch_events.ts`
+# that a run in this project exceeds before the model says anything: `fetch-events.ts`
 # puts the issue body, every comment, and up to 30,000 characters of diff into the
 # context, measured at a p50 of ~27k tokens. So an agent started on the free tier
 # fails on its first inference.

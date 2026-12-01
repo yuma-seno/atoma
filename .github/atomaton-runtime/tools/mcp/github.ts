@@ -18268,6 +18268,10 @@ var CREATE_PR_SCHEMA = objectType({
   body: stringType().optional().describe("Pull request body in GitHub-flavored Markdown. Atomaton adds issue traceability metadata automatically."),
   reviewer: stringType().optional().describe("Which agent should review this once CI passes, for example 'reviewer'. Nothing reviews a pull request " + "unless you ask: opening one no longer starts anyone by itself. Omit it only when a review is genuinely " + "not wanted -- a person is then told the pull request is waiting, by name, so it does not sit unnoticed. " + "That a person will merge it is not a reason to omit it: the review is what tells them whether it may " + "be merged at all.")
 });
+var UPDATE_PR_SCHEMA = objectType({
+  [PR_NUMBER_ARG]: positiveInt("Positive pull request number, without a leading '#'. Required: the body of any pull request can be " + "replaced, so the target is never inferred from this run."),
+  body: stringType().describe("The whole new body, in GitHub-flavored Markdown. Atomaton keeps the `/<agent>` reviewer line, its " + "own tags, the `Part of #N` line and the `Opened by` footnote from the body being replaced and " + "writes them around this text, so write none of those yourself.")
+});
 var LIST_PRS_SCHEMA = objectType({
   state: enumType(["open", "closed", "merged", "all"]).optional().describe("Pull request state filter. Defaults to 'open'."),
   limit: positiveInt("Maximum pull requests to return. Defaults to 30; maximum 100.").max(100).optional()
@@ -19549,7 +19553,7 @@ function readTargetState(number, repo) {
     return { known: false, why: "the response was not JSON" };
   }
   const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pull-request" : "issue";
+  const kind = isPr ? "pr" : "issue";
   const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
   if (parsed.state === "open")
     return { known: true, kind, state: "open", labels };
@@ -19569,7 +19573,7 @@ function mayStartWorkOn(target) {
   return target.known && target.state === "open";
 }
 function isMerged(target) {
-  return target.known && target.kind === "pull-request" && target.state === "done";
+  return target.known && target.kind === "pr" && target.state === "done";
 }
 function canBeReopened(target) {
   return target.known && !isMerged(target);
@@ -21144,6 +21148,41 @@ function unattendedNotice(notify, agent) {
   return `${mention}This pull request was opened by \`${agent}\` with no reviewer named and nobody mentioned, ` + `so nothing is scheduled to look at it. CI still runs and its result stands. ` + `Comment \`/reviewer\` to have it reviewed, or take it from here.`;
 }
 
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+function readPullRequestOrThrow(repo, number, fields) {
+  const read = readPullRequest(repo, number, fields);
+  if (!read.known)
+    throw new Error(read.why);
+  return read.value;
+}
+function readPullRequestDiff(repo, number) {
+  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
+  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  return { known: true, diff: result.stdout };
+}
+
 // src/domain/machinery/base-edit.ts
 function amendPathProblem(path) {
   if (path.trim() === "")
@@ -21306,37 +21345,87 @@ function pushCommit(commit, branch) {
 }
 
 // src/entrypoints/tools/mcp/lib/github/pr-write.ts
-function injectParentIssue(body, reviewer) {
-  const parent = nodeNumber() === undefined ? "" : String(nodeNumber());
-  refuseClosingKeywords(body, "pull request body");
-  refuseCommandLines(body, "pull request body", "Pass the agent as the `reviewer` argument instead; the machinery writes the line for you.");
-  body = notifyTagPrefix(body, "PR") + withCheckedMentions(body);
-  const reviewerLine = reviewer ? `/${reviewer}
+function composePrBody(text, furniture) {
+  const reviewer = furniture.reviewer ? `/${furniture.reviewer}
 
 ` : "";
-  if (!parent)
-    return `${reviewerLine}${body}${openedByLine()}`;
-  if (PARENT_ISSUE_TAG.has(body)) {
-    mcpFail("PR body already contains a parent-issue tag; refusing to add another");
-  }
-  const line = `${partOfLine(Number(parent))}
+  const parentTag = furniture.parent === undefined ? "" : `${PARENT_ISSUE_TAG.write(furniture.parent)}
 `;
-  const originAgent = (process.env.AGENT ?? "").trim();
-  const originLine = originAgent ? `${ORIGIN_AGENT_TAG.write(originAgent)}
+  const originAgent = furniture.originAgent ? `${ORIGIN_AGENT_TAG.write(furniture.originAgent)}
 ` : "";
-  return `${reviewerLine}${PARENT_ISSUE_TAG.write(Number(parent))}
-${originLine}${line}${body}${openedByLine()}`;
+  const partOf = furniture.parent === undefined ? "" : `${partOfLine(furniture.parent)}
+`;
+  const notify = furniture.notify ? `${NOTIFY_TAG.write(furniture.notify)}
+` : "";
+  return `${reviewer}${parentTag}${originAgent}${partOf}${notify}${text}${footnote(furniture.openedBy ?? "")}`;
 }
-function openedByLine() {
+function openedBy() {
   const agent = (process.env.AGENT ?? "").trim();
   if (!agent)
     return "";
   const runUrl = (process.env.ATOMATON_RUN_URL ?? "").trim();
-  const who = runUrl ? `[\`${agent}\`](${runUrl})` : `\`${agent}\``;
-  return `
+  return runUrl ? `[\`${agent}\`](${runUrl})` : `\`${agent}\``;
+}
+function footnote(who) {
+  return who ? `
 ---
 _Opened by ${who}_
-`;
+` : "";
+}
+var REVIEWER_LINE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})[ \\t]*\\r?\\n`);
+var PART_OF_LINE = /^Part of #(\d+)[ \t]*$/m;
+var OPENED_BY_LINE = /_Opened by ([^\n]+)_/;
+function refuseFurniture(body) {
+  const present = [
+    ...PARENT_ISSUE_TAG.has(body) ? ["a parent-issue tag"] : [],
+    ...NOTIFY_TAG.has(body) ? ["a notify tag"] : [],
+    ...ORIGIN_AGENT_TAG.has(body) ? ["an origin-agent tag"] : [],
+    ...PART_OF_LINE.test(body) ? ["a `Part of #N` line"] : [],
+    ...OPENED_BY_LINE.test(body) ? ["an `Opened by` footnote"] : []
+  ];
+  if (present.length === 0)
+    return;
+  mcpFail(`The new body contains ${present.join(", ")}. \`update_pr\` keeps those from the body it replaces and ` + "writes them around yours, so a copy in the new text would be a second one. Pass only the prose that " + "changed, and let the machinery keep the rest.");
+}
+function prBodyFurniture(body) {
+  const prose = proseOnly(body);
+  const furniture = {};
+  const reviewer = REVIEWER_LINE.exec(prose);
+  if (reviewer)
+    furniture.reviewer = reviewer[1];
+  const partOf = PART_OF_LINE.exec(prose);
+  const parent = PARENT_ISSUE_TAG.readProse(body) ?? (partOf ? Number(partOf[1]) : undefined);
+  if (parent !== undefined)
+    furniture.parent = parent;
+  const originAgent = ORIGIN_AGENT_TAG.readProse(body);
+  if (originAgent)
+    furniture.originAgent = originAgent;
+  const notify = NOTIFY_TAG.readProse(body);
+  if (notify)
+    furniture.notify = notify;
+  const openedByWho = OPENED_BY_LINE.exec(prose);
+  if (openedByWho)
+    furniture.openedBy = openedByWho[1];
+  return furniture;
+}
+function injectParentIssue(body, reviewer) {
+  const parent = nodeNumber();
+  refuseClosingKeywords(body, "pull request body");
+  refuseCommandLines(body, "pull request body", "Pass the agent as the `reviewer` argument instead; the machinery writes the line for you.");
+  body = notifyTagPrefix(body, "PR") + withCheckedMentions(body);
+  const furniture = { openedBy: openedBy() };
+  if (reviewer)
+    furniture.reviewer = reviewer;
+  if (parent === undefined)
+    return composePrBody(body, furniture);
+  if (PARENT_ISSUE_TAG.has(body)) {
+    mcpFail("PR body already contains a parent-issue tag; refusing to add another");
+  }
+  furniture.parent = parent;
+  const originAgent = (process.env.AGENT ?? "").trim();
+  if (originAgent)
+    furniture.originAgent = originAgent;
+  return composePrBody(body, furniture);
 }
 function createPr(a) {
   const title = a.title;
@@ -21432,6 +21521,22 @@ function createPr(a) {
     meta: validationDispatched ? { session_ends: true } : {}
   };
 }
+function updatePr(a) {
+  const number = a.pull_number;
+  const text = a.body;
+  refuseClosingKeywords(text, "pull request body");
+  refuseCommandLines(text, "pull request body", "A handoff or a request belongs in this run's closing message; the body's own `/<agent>` line is " + "kept from the body being replaced.");
+  refuseFurniture(text);
+  const current = readPullRequestOrThrow(REPO, number, ["body", "url"]);
+  const furniture = prBodyFurniture(typeof current.body === "string" ? current.body : "");
+  const body = composePrBody(withCheckedMentions(text), furniture);
+  const { code, stdout, stderr } = gh("pr", "edit", String(number), "--repo", REPO, "--body", body);
+  log(`updatePr: gh pr edit rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
+  if (code)
+    mcpFail(`gh pr edit failed (rc=${code}): ${stderr || stdout}`);
+  logOp("update_pr", { number });
+  return JSON.stringify({ number, url: typeof current.url === "string" ? current.url : "" });
+}
 async function openBaseEditPr(a) {
   for (const file of a.files) {
     const problem = amendPathProblem(file.path);
@@ -21471,7 +21576,7 @@ async function openBaseEditPr(a) {
   pushCommit(commit, branch);
   const originAgent = (process.env.AGENT ?? "").trim();
   const fullBody = originAgent ? `${body}${ORIGIN_AGENT_TAG.write(originAgent)}
-${openedByLine()}` : body;
+${footnote(openedBy())}` : body;
   const created = gh("pr", "create", "--repo", REPO, "--title", a.title, "--head", branch, "--base", tip.base, "--body", fullBody);
   if (created.code) {
     throw new Error(`The commit ${commit} is pushed to \`${branch}\`, but the pull request could not be opened: ` + `${created.stderr || created.stdout}. Open one from that branch against \`${tip.base}\` by hand; nothing else ` + "is missing.");
@@ -21511,43 +21616,6 @@ ${openedByLine()}` : body;
 // src/entrypoints/tools/mcp/lib/github/git.ts
 import { readFileSync as readFileSync3 } from "fs";
 import { join as join2 } from "path";
-
-// src/adapters/github/pull-request.ts
-function viewArgs(repo, number, fields) {
-  const json = typeof fields === "string" ? fields : fields.join(",");
-  return ["pr", "view", String(number), "--repo", repo, "--json", json];
-}
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequest(repo, number, fields) {
-  const what = `gh pr view ${number} --repo ${repo}`;
-  const result = ghRead(...viewArgs(repo, number, fields));
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-function readPullRequestOrThrow(repo, number, fields) {
-  const read = readPullRequest(repo, number, fields);
-  if (!read.known)
-    throw new Error(read.why);
-  return read.value;
-}
-function readPullRequestDiff(repo, number) {
-  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
-  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  return { known: true, diff: result.stdout };
-}
-
-// src/entrypoints/tools/mcp/lib/github/git.ts
 function mergeMessage() {
   const dir = gitRun("rev-parse", "--git-dir");
   if (dir.code)
@@ -22254,6 +22322,12 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({ name: "list_issues", description: "List issue summaries in the current repository, optionally filtered by state and labels. Use this to discover or scan issues; use get_issue when full body and comments are needed. Returns a JSON array and does not mutate GitHub.", schema: LIST_ISSUES_SCHEMA, handler: listIssues }),
   defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and always states which of how many it showed. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
   defineMcpTool({ name: "create_pr", description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch, and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the reviewer when they pass and the engineer when they do not. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.", schema: CREATE_PR_SCHEMA, handler: createPr }),
+  defineMcpTool({
+    name: "update_pr",
+    description: "Replace one pull request's body, keeping the parts of it the machinery wrote. Use this after a review round " + "or a conflict resolution has changed what the pull request does: its body is what a later reader reads " + "first, and this is the only tool that writes one. `pull_number` is required \u2014 the target is never inferred " + "from this run. The text you pass replaces the prose, and these are kept from the body being replaced and " + "written around it: the `/<agent>` reviewer line, the parent-issue, notify and origin-agent tags, the " + "`Part of #N` line and the `Opened by` footnote. None of those may appear in the body you pass \u2014 the call is " + "refused rather than duplicating one \u2014 and neither may a closing keyword (`Closes #N`) or a command on a " + "line of its own. The title is not changed. Returns {number, url}.",
+    schema: UPDATE_PR_SCHEMA,
+    handler: updatePr
+  }),
   defineMcpTool({ name: "get_pr", description: "Retrieve one pull request's metadata, including state and base/head branches. Use this for PR status and identity; use get_pr_diff or review tools for code and review details. Returns a JSON object and does not mutate GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPr }),
   defineMcpTool({ name: "get_pr_diff", description: "Retrieve the unified diff for one pull request. Use this to review code changes; it does not include review conversations. Returns plain diff text and does not mutate GitHub. A large diff is truncated and says so in the text where the cut falls -- if you see that marker, the files after it were NOT shown and you have not seen the whole change.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPrDiff }),
   defineMcpTool({ name: "list_prs", description: "List pull request summaries in the current repository, optionally filtered by state. Use this to discover PRs; use get_pr for full metadata. Returns a JSON array and does not mutate GitHub.", schema: LIST_PRS_SCHEMA, handler: listPrs }),

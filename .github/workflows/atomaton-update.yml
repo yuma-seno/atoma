@@ -45,4 +45,4 @@ jobs:
           REPO: ${{ github.repository }}
           SOURCE: ${{ inputs.source }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/update_atomaton.ts" --repo "${REPO}" --source "${SOURCE}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/update-atomaton.ts" --repo "${REPO}" --source "${SOURCE}"

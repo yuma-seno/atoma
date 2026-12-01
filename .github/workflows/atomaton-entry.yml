@@ -45,7 +45,7 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           SENDER: ${{ github.event.sender.login }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve_entry_agent.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve-entry-agent.ts"
   run:
     if: needs.route.outputs.agent != ''
     uses: ./.github/workflows/atomaton-runner.yml
