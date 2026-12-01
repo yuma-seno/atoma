@@ -12,6 +12,7 @@ use crate::domain::ports::{FinishReason, LlmPort, ToolCallResult, ToolPort};
 use crate::domain::repetition::{Repetition, RepetitionDetector};
 use crate::domain::session::{Message, Session, ToolCall};
 use crate::domain::tool_loop::{CallOutcome, LoopTracker, LoopVerdict};
+use crate::domain::tool_ref;
 use crate::infra::llm::shared::{StreamInterrupted, MAX_STREAM_RETRIES};
 
 use super::RunFacts;
@@ -252,113 +253,205 @@ pub enum InferenceResult {
     SessionEnded,
 }
 
+/// One call from a turn, with everything about it that a server is not needed for.
+///
+/// Prepared before anything is sent, because two decisions belong to the turn rather
+/// than to the call: whether its `$ref`s resolve, and whether a server is asked at all.
+/// Both are settled against the session as it stands when the turn begins, which is
+/// what makes "an earlier turn, never this one" a property of the code rather than a
+/// promise to the model.
+struct PreparedCall {
+    id: String,
+    name: String,
+    /// What would be sent. Meaningless on the refusal path, where nothing is.
+    arguments: Value,
+    /// What the loop guard sees. Taken from the RESOLVED arguments: two calls that
+    /// differ only in whether they wrote a result out or referenced it are the same
+    /// call, and a guard that treated them as different would miss the repeat.
+    signature: String,
+    /// The whole answer to give instead of calling a server, prefix included.
+    refusal: Option<String>,
+}
+
+/// What the loop guard compares calls by: the tool and its arguments.
+///
+/// Serialized from the arguments the call will be made with, falling back to the text
+/// the model wrote when they cannot be serialized at all.
+fn signature_of(name: &str, arguments: &Value, tool_call: &ToolCall) -> String {
+    format!(
+        "{}:{}",
+        name,
+        serde_json::to_string(arguments).unwrap_or_else(|_| tool_call.function.arguments.clone())
+    )
+}
+
+/// Decide everything about a turn's calls that does not need a server.
+fn prepare_calls(tool_calls: &[ToolCall], session: &Session) -> Vec<PreparedCall> {
+    tool_calls
+        .iter()
+        .map(|tool_call| {
+            let name = tool_call.function.name.clone();
+            let (arguments, signature, refusal) =
+                match serde_json::from_str::<Value>(&tool_call.function.arguments) {
+                    Err(e) => (
+                        Value::Null,
+                        tool_call.function.arguments.clone(),
+                        Some(format!(
+                            "Invalid JSON arguments for tool '{}': {}\nRaw: {}",
+                            name, e, tool_call.function.arguments,
+                        )),
+                    ),
+                    Ok(parsed) => {
+                        let signature = signature_of(&name, &parsed, tool_call);
+                        match tool_ref::resolve(&parsed, |id| session.completed_tool_result(id)) {
+                            Ok(resolved) => {
+                                let signature = signature_of(&name, &resolved, tool_call);
+                                (resolved, signature, None)
+                            }
+                            Err(e) => (parsed, signature, Some(format!("Error: {}", e))),
+                        }
+                    }
+                };
+            PreparedCall {
+                id: tool_call.id.clone(),
+                name,
+                arguments,
+                signature,
+                refusal,
+            }
+        })
+        .collect()
+}
+
 /// Execute all tool calls from an LLM response, appending their results to the session.
 ///
 /// The assistant turn that asked for the calls is appended by the caller, not here: it
 /// is the response message, and only the caller has it -- with the text, the tool calls
 /// and the provider items it arrived with, none of which may be rebuilt.
 ///
-/// Returns `true` if any tool requested session suspension.
+/// # One turn, run together
 ///
-/// Tool calls are executed sequentially. Parallel execution requires ToolPort
-/// to adopt `&self` with internal synchronization.
+/// Every call of the turn is dispatched before any of them is awaited, so calls to
+/// different servers overlap. Calls to ONE server still queue on that server's own
+/// connection, which answers one request at a time (`domain::ports::ToolPort`).
+///
+/// This is also what fixes the meaning of a `$ref`: all of the turn's arguments are
+/// resolved against the session before the first of its results exists, so a call can
+/// name an earlier turn's result and never a call beside it (`domain::tool_ref`).
+///
+/// The consequence worth knowing: the loop guard (#35) judges a turn's calls in order
+/// once its results are in, so a verdict reached on the third of four calls no longer
+/// prevents the fourth from running -- it was dispatched at the same moment as the
+/// third. What the verdict still does is stop the run, or buy it the one recovery note,
+/// before the model is asked anything else.
+///
+/// Returns `true` if any tool requested session suspension.
 async fn execute_tool_calls(
     agent_name: &str,
     tool_calls: &[ToolCall],
     session: &mut Session,
-    tools: &mut Box<dyn ToolPort + Send>,
+    tools: &dyn ToolPort,
     loop_tracker: &mut LoopTracker,
     facts: &mut RunFacts,
 ) -> Result<bool> {
+    let prepared = prepare_calls(tool_calls, session);
+
+    let dispatched: Vec<&PreparedCall> = prepared
+        .iter()
+        .filter(|call| call.refusal.is_none())
+        .collect();
+    for call in &dispatched {
+        tracing::info!("Executing tool: {} (id: {})", call.name, call.id);
+    }
+    // Polled together on this task: `join_all` drives every future it is given, so the
+    // requests are in flight at once and nothing is spawned.
+    let answers = futures_util::future::join_all(
+        dispatched
+            .iter()
+            .map(|call| tools.call_tool(agent_name, &call.name, &call.arguments)),
+    )
+    .await;
+
+    let mut answers = answers.into_iter();
     let mut session_ends = false;
-    // Set instead of returned, so the batch this turn asked for is finished before the
-    // run is. Walking out of the middle of it left the assistant's `tool_calls` with
-    // some of its results missing, which no provider will accept -- so the session that
-    // recorded the most work was the one session that could not be resumed.
+    // Set instead of returned, so the batch this turn asked for is answered in full
+    // before the run is: an assistant turn whose results are some of its calls is a
+    // conversation no provider accepts.
     //
-    // The remaining calls are NOT executed. Once the guard has stopped this batch,
-    // taking further actions is doing work that has already been decided against; they
-    // are answered instead, which keeps the conversation whole without committing
-    // anything. The wording holds on both paths a verdict leaves by: the run may end
-    // here, or a `--loop-retries` run may be given its one recovery note and continue.
+    // The FIRST verdict is the one kept. Every call is recorded -- they all ran -- but
+    // a later call that trips nothing must not overwrite a verdict an earlier one
+    // reached, which is how the guard's one stop stays a stop.
     let mut abort: Option<LoopVerdict> = None;
 
-    for tool_call in tool_calls {
-        if abort.is_some() {
-            session.messages.push(Message::tool(
-                &tool_call.id,
-                "Error: not executed. The loop guard stopped this batch before this call was reached.",
-            ));
-            continue;
-        }
-        let tool_name = &tool_call.function.name;
-
-        let arguments = match serde_json::from_str::<Value>(&tool_call.function.arguments) {
-            Ok(args) => args,
-            Err(e) => {
-                let msg = format!(
-                    "Invalid JSON arguments for tool '{}': {}\nRaw: {}",
-                    tool_name, e, tool_call.function.arguments,
-                );
-                tracing::error!("{}", msg);
-                session.messages.push(Message::tool(&tool_call.id, &msg));
-                let signature = format!("{}:{}", tool_name, tool_call.function.arguments);
-                abort = loop_tracker.record(&signature, CallOutcome::Failed);
-                continue;
+    for call in &prepared {
+        let verdict = match &call.refusal {
+            Some(refusal) => {
+                // Not dispatched, and not a failure of the tool either: what is wrong
+                // is in the call, and the message says so in the same place a tool
+                // failure arrives, so the model can write the call again.
+                tracing::error!("Tool '{}' not executed: {}", call.name, refusal);
+                session.messages.push(Message::tool(&call.id, refusal));
+                loop_tracker.record(&call.signature, CallOutcome::Failed)
             }
-        };
-        let signature = format!(
-            "{}:{}",
-            tool_name,
-            serde_json::to_string(&arguments)
-                .unwrap_or_else(|_| tool_call.function.arguments.clone())
-        );
-
-        tracing::info!("Executing tool: {} (id: {})", tool_name, tool_call.id);
-
-        match tools.call_tool(agent_name, tool_name, &arguments).await {
-            Ok(result) => {
-                // Counted before anything else looks at the result: the call reached a
-                // server and was answered, and both of those are true whether the answer
-                // was a report, a refusal or an empty string.
-                facts.record_server_call(result.server.as_deref(), tool_name);
-                // The result's own text, because the rule that matters is whether the
-                // answer changed -- see `domain::tool_loop`. A call carrying only
-                // images or metadata answered with something, just not with words.
-                abort = if result.content.is_empty() && !result.images.is_empty() {
-                    loop_tracker.record(&signature, CallOutcome::Informative)
-                } else {
-                    loop_tracker.record(&signature, CallOutcome::Answered(&result.content))
-                };
-                tracing::debug!(
-                    "Tool '{}' result ({} chars)",
-                    tool_name,
-                    result.content.len()
-                );
-                session
-                    .messages
-                    .push(tool_result_message(&tool_call.id, &result));
-                if result.session_ends {
-                    tracing::info!(
-                        "Tool '{}' requested session suspension — will end after this iteration",
-                        tool_name
-                    );
-                    session_ends = true;
+            None => {
+                let answer = answers
+                    .next()
+                    .expect("one answer per call that was dispatched");
+                match answer {
+                    Ok(result) => {
+                        // Counted before anything else looks at the result: the call
+                        // reached a server and was answered, and both of those are true
+                        // whether the answer was a report, a refusal or an empty string.
+                        facts.record_server_call(result.server.as_deref(), &call.name);
+                        // The result's own text, because the rule that matters is
+                        // whether the answer changed -- see `domain::tool_loop`. A call
+                        // carrying only images or metadata answered with something,
+                        // just not with words.
+                        let verdict = if result.content.is_empty() && !result.images.is_empty() {
+                            loop_tracker.record(&call.signature, CallOutcome::Informative)
+                        } else {
+                            loop_tracker
+                                .record(&call.signature, CallOutcome::Answered(&result.content))
+                        };
+                        tracing::debug!(
+                            "Tool '{}' result ({} chars)",
+                            call.name,
+                            result.content.len()
+                        );
+                        session
+                            .messages
+                            .push(tool_result_message(&call.id, &result));
+                        if result.session_ends {
+                            tracing::info!(
+                                "Tool '{}' requested session suspension — will end after this iteration",
+                                call.name
+                            );
+                            session_ends = true;
+                        }
+                        verdict
+                    }
+                    Err(e) => {
+                        // A call that failed still reached the server that refused it,
+                        // and a refusal is that server doing its job -- so it counts.
+                        // The name is looked up rather than carried because
+                        // `ToolCallResult` is not built on this path; `tool_servers` is
+                        // the registry's own table.
+                        facts.record_server_call(
+                            tools.server_for(&call.name).as_deref(),
+                            &call.name,
+                        );
+                        let msg = format!("Error: {}", e);
+                        tracing::error!("Tool '{}' failed: {}", call.name, e);
+                        session.messages.push(Message::tool(&call.id, &msg));
+                        loop_tracker
+                            .record(&call.signature, CallOutcome::Failed)
+                            .map(|verdict| verdict.with_last_error(e.to_string()))
+                    }
                 }
             }
-            Err(e) => {
-                // A call that failed still reached the server that refused it, and a
-                // refusal is that server doing its job -- so it counts. The name is
-                // looked up rather than carried because `ToolCallResult` is not built on
-                // this path; `tool_servers` is the registry's own table.
-                facts.record_server_call(tools.server_for(tool_name).as_deref(), tool_name);
-                let msg = format!("Error: {}", e);
-                tracing::error!("Tool '{}' failed: {}", tool_name, e);
-                session.messages.push(Message::tool(&tool_call.id, &msg));
-                abort = loop_tracker
-                    .record(&signature, CallOutcome::Failed)
-                    .map(|verdict| verdict.with_last_error(e.to_string()));
-            }
+        };
+        if abort.is_none() {
+            abort = verdict;
         }
     }
 
@@ -681,7 +774,7 @@ pub async fn inference_loop(
     session: &mut Session,
     tool_definitions: Option<&[Value]>,
     extra_body: &HashMap<String, Value>,
-    tools: &mut Box<dyn ToolPort + Send>,
+    tools: &dyn ToolPort,
     max_iterations: Option<u32>,
     max_runtime: Option<Duration>,
     stop_file: Option<&Path>,
@@ -1221,6 +1314,91 @@ mod tests {
             context_limit: 200_000,
         })));
         assert!(!is_soft_stop(&anyhow::anyhow!("the provider hung up")));
+    }
+
+    fn tool_call(id: &str, name: &str, arguments: &str) -> ToolCall {
+        use crate::domain::session::ToolCallFunction;
+        ToolCall {
+            id: id.to_string(),
+            type_: "function".to_string(),
+            function: ToolCallFunction {
+                name: name.to_string(),
+                arguments: arguments.to_string(),
+            },
+        }
+    }
+
+    /// A session holding one finished call, which is what a `$ref` may name.
+    fn session_with_a_result(id: &str, text: &str) -> Session {
+        Session {
+            messages: vec![Message::tool(id, text)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_reference_becomes_the_result_before_the_call_is_dispatched() {
+        let session = session_with_a_result("c1", "the stored result");
+        let prepared = prepare_calls(
+            &[tool_call(
+                "c2",
+                "write",
+                r#"{"path":"a.md","content":{"$ref":"c1"}}"#,
+            )],
+            &session,
+        );
+
+        assert_eq!(
+            prepared[0].arguments,
+            serde_json::json!({"path": "a.md", "content": "the stored result"})
+        );
+        assert_eq!(prepared[0].refusal, None);
+    }
+
+    /// The verdict has to survive the model writing the payload out one turn and
+    /// referencing it the next: both are the same call, and a guard that saw two would
+    /// miss the repeat the feature is most likely to produce.
+    #[test]
+    fn a_call_by_reference_and_the_same_call_written_out_have_one_signature() {
+        let session = session_with_a_result("c1", "the stored result");
+        let prepared = prepare_calls(
+            &[
+                tool_call("c2", "write", r#"{"content":"the stored result"}"#),
+                tool_call("c3", "write", r#"{"content":{"$ref":"c1"}}"#),
+            ],
+            &session,
+        );
+
+        assert_eq!(prepared[0].signature, prepared[1].signature);
+    }
+
+    #[test]
+    fn a_reference_nothing_answers_refuses_the_call_with_the_id_in_it() {
+        let session = Session::default();
+        let prepared = prepare_calls(
+            &[tool_call("c2", "write", r#"{"content":{"$ref":"c1"}}"#)],
+            &session,
+        );
+
+        let refusal = prepared[0].refusal.as_deref().expect("refused");
+        assert!(refusal.contains("c1"), "{refusal}");
+        assert!(refusal.contains("not executed"), "{refusal}");
+    }
+
+    /// Unparseable arguments were refused before this feature and are refused the same
+    /// way: the message is the model's, and it must not change shape underneath it.
+    #[test]
+    fn arguments_that_are_not_json_are_refused_as_before() {
+        let prepared = prepare_calls(
+            &[tool_call("c1", "write", "{not json")],
+            &Session::default(),
+        );
+
+        let refusal = prepared[0].refusal.as_deref().expect("refused");
+        assert!(
+            refusal.starts_with("Invalid JSON arguments for tool 'write'"),
+            "{refusal}"
+        );
     }
 
     fn user_with_image(url: &str) -> Message {

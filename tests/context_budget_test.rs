@@ -52,7 +52,7 @@ impl ToolDefPort for StubToolDefPort {
 struct StubMcpFactory;
 #[async_trait::async_trait]
 impl McpFactory for StubMcpFactory {
-    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort + Send>> {
+    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
         Ok(Box::new(MockMcpRegistry::new()))
     }
 }
@@ -377,7 +377,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     struct ProbeMcpFactory;
     #[async_trait::async_trait]
     impl McpFactory for ProbeMcpFactory {
-        async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort + Send>> {
+        async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
             Ok(Box::new(
                 MockMcpRegistry::new()
                     .with_tool("probe", "the one tool the scripted call makes")

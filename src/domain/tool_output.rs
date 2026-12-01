@@ -35,6 +35,15 @@
 //! A byte budget delivers about a third of its nominal size for Japanese text, and
 //! that repository's issues are part Japanese. A limit whose real size depends on the
 //! language of the content is a limit nobody can reason about.
+//!
+//! # What a reference resolves to
+//!
+//! The capped text, not the original. [`crate::domain::tool_ref`] lets a later call's
+//! argument name an earlier call's result instead of the model copying it, and what it
+//! resolves to is the string the session stores -- which is this cap's output. Nothing
+//! keeps the uncapped text, so nothing reaches past the limit through a reference; a
+//! caller that needs the rest asks the tool for a narrower range, with the numbers the
+//! marker printed.
 
 /// How much of one tool result reaches the model, for a server that does not say
 /// otherwise.
