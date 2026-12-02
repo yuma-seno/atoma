@@ -1389,5 +1389,59 @@
         "started": "2026-11-29T07:00:38Z"
       }
     ]
+  },
+  {
+    "path": "sessions/pr-69/reviewer.json",
+    "agent": "reviewer",
+    "messages": 45,
+    "calls": 26,
+    "failed": 0,
+    "refused": 0,
+    "skills": [
+      "japanese"
+    ],
+    "reported": true,
+    "tools": {
+      "read": 5,
+      "grep": 11,
+      "get_pr_reviews": 1,
+      "list_pr_review_comments": 1,
+      "get_pr": 1,
+      "get_issue_comments": 1,
+      "list": 2,
+      "get_check_runs": 1,
+      "glob": 1,
+      "check_merge_readiness": 1,
+      "load_skill": 1
+    },
+    "acts": {},
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-02T00:55:10Z",
+        "ended_because": "completed",
+        "iterations": 14,
+        "loop_recoveries": 0,
+        "messages": 45,
+        "seconds": 65,
+        "server_calls": {
+          "files_readonly": {
+            "glob": 1,
+            "grep": 11,
+            "list": 2,
+            "read": 5
+          },
+          "github": {
+            "check_merge_readiness": 1,
+            "get_check_runs": 1,
+            "get_issue_comments": 1,
+            "get_pr": 1,
+            "get_pr_reviews": 1,
+            "list_pr_review_comments": 1
+          }
+        },
+        "started": "2026-12-02T00:54:05Z"
+      }
+    ]
   }
 ]
