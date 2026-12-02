@@ -1587,5 +1587,62 @@
         "started": "2026-12-02T00:53:56Z"
       }
     ]
+  },
+  {
+    "path": "sessions/pr-72/reviewer.json",
+    "agent": "reviewer",
+    "messages": 54,
+    "calls": 31,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": true,
+    "tools": {
+      "get_pr": 1,
+      "get_pr_reviews": 1,
+      "list_pr_review_comments": 1,
+      "get_issue_comments": 1,
+      "get_pr_diff": 1,
+      "read": 10,
+      "list": 1,
+      "grep": 9,
+      "fetch": 3,
+      "get_check_runs": 1,
+      "glob": 1,
+      "check_merge_readiness": 1
+    },
+    "acts": {},
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-02T07:05:56Z",
+        "ended_because": "completed",
+        "iterations": 18,
+        "loop_recoveries": 0,
+        "messages": 54,
+        "seconds": 287,
+        "server_calls": {
+          "files_readonly": {
+            "glob": 1,
+            "grep": 9,
+            "list": 1,
+            "read": 10
+          },
+          "github": {
+            "check_merge_readiness": 1,
+            "get_check_runs": 1,
+            "get_issue_comments": 1,
+            "get_pr": 1,
+            "get_pr_diff": 1,
+            "get_pr_reviews": 1,
+            "list_pr_review_comments": 1
+          },
+          "web": {
+            "fetch": 3
+          }
+        },
+        "started": "2026-12-02T07:01:09Z"
+      }
+    ]
   }
 ]
