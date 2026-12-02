@@ -25,8 +25,8 @@ extra_headers:
 knows_about: []
 mcp_servers:
   # The read-only half of the pair. `files_readonly` is the same program as `files`
-  # with the three tools that write withheld, so a delegate started with this
-  # definition cannot change the tree even if it is asked to.
+  # started `--mode readonly`, so a delegate started with this definition cannot
+  # change the tree even if it is asked to.
   #
   # No `shell` here either, and that is the same rule rather than an omission: the
   # reviewer has no shell, and a shell is a way to write.

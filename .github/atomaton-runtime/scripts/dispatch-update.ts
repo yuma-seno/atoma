@@ -213,6 +213,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
+  const supersede = match[1];
+  const by = match[2];
+  const run = match[3];
+  if (supersede === undefined || by === undefined || run === undefined)
+    return;
+  return { supersede: Number(supersede), by: Number(by), run: Number(run) };
+}, ({ supersede, by, run }) => `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -222,6 +230,7 @@ var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -319,6 +328,117 @@ var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
 // src/domain/delivery/check-jobs.ts
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
 
+// src/domain/delivery/deploy-jobs.ts
+function refPatternProblem(pattern) {
+  const body = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
+  if (body.includes("*")) {
+    return `"${pattern}" uses a '*' somewhere other than the end, which this matcher cannot honour, ` + 'so it would match nothing. Write a literal ref, or a prefix followed by "*" \u2014 e.g. "v*".';
+  }
+  if (/[?[\]{}]/.test(body)) {
+    return `"${pattern}" uses a glob character this matcher cannot honour, so it would match nothing. ` + 'Write a literal ref, or a prefix followed by "*".';
+  }
+  return "";
+}
+function readPatterns(raw, key, required, where, problems) {
+  const list = raw ?? [];
+  if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || p.trim() === "")) {
+    problems.push(`${where}: \`${key}\` must be an array of non-empty patterns.`);
+    return null;
+  }
+  const patterns = list.map((p) => p.trim());
+  const bad = patterns.map(refPatternProblem).find((problem) => problem !== "");
+  if (bad) {
+    problems.push(`${where}: ${bad}`);
+    return null;
+  }
+  if (required && patterns.length === 0) {
+    problems.push(`${where}: \`${key}\` needs at least one pattern \u2014 e.g. ["v*"].`);
+    return null;
+  }
+  return patterns;
+}
+function refsFrom(keys) {
+  const owned = [...keys.tags ? ["tags"] : [], ...keys.branches ? ["branches"] : []];
+  return {
+    keys: owned,
+    read: (entry, where, problems) => {
+      const tags = keys.tags ? readPatterns(entry.tags, "tags", true, where, problems) : [];
+      const branches = keys.branches ? readPatterns(entry.branches, "branches", false, where, problems) : [];
+      return tags === null || branches === null ? null : { tags, branches };
+    }
+  };
+}
+var DEPLOY_ARMS = {
+  merge: {
+    key: "on_merge",
+    rules: {
+      where: "deploy.on_merge",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true })
+    }
+  },
+  tag: {
+    key: "on_tag",
+    rules: {
+      where: "deploy.on_tag",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true, tags: true })
+    }
+  },
+  demand: {
+    key: "on_demand",
+    rules: {
+      where: "deploy.on_demand",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
+    }
+  }
+};
+var TRIGGERS = Object.keys(DEPLOY_ARMS);
+
+// src/domain/delivery/declared-config.ts
+var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+
+// src/domain/delivery/deliverable-integrity.ts
+var CONFIG_SCHEMA = {
+  children: {
+    base_branch: null,
+    environment: { children: { setup_commands: null, max_reloads: null } },
+    checks: {
+      children: {
+        jobs: null,
+        your_workflow: null
+      }
+    },
+    deploy: {
+      children: {
+        on_merge: null,
+        on_tag: null,
+        on_demand: null,
+        your_workflow: null
+      }
+    },
+    merge: { children: { policy: null, governed_paths: null, gates: null } },
+    update: { children: { on_new_release: null, detection_scope: null } },
+    chain: {
+      children: {
+        after_handoffs: null,
+        after_runs_without_change: null,
+        labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
+      }
+    },
+    agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
+    tools: {
+      children: {
+        secrets: null,
+        watch: { anyName: null },
+        servers: { anyName: { anyName: null } },
+        packages: { children: { npm: null, bun: null, pip: null } }
+      }
+    }
+  }
+};
+
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
@@ -399,6 +519,7 @@ var readers = {
     const answers = ENDED_TAG.readProse(body)?.answers;
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
+  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
   endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
 };
 var endingWalkReaders = {
@@ -409,74 +530,6 @@ var endingWalkReaders = {
 };
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
-// src/domain/delivery/deploy-jobs.ts
-function refPatternProblem(pattern) {
-  const body = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
-  if (body.includes("*")) {
-    return `"${pattern}" uses a '*' somewhere other than the end, which this matcher cannot honour, ` + 'so it would match nothing. Write a literal ref, or a prefix followed by "*" \u2014 e.g. "v*".';
-  }
-  if (/[?[\]{}]/.test(body)) {
-    return `"${pattern}" uses a glob character this matcher cannot honour, so it would match nothing. ` + 'Write a literal ref, or a prefix followed by "*".';
-  }
-  return "";
-}
-function readPatterns(raw, key, required, where, problems) {
-  const list = raw ?? [];
-  if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || p.trim() === "")) {
-    problems.push(`${where}: \`${key}\` must be an array of non-empty patterns.`);
-    return null;
-  }
-  const patterns = list.map((p) => p.trim());
-  const bad = patterns.map(refPatternProblem).find((problem) => problem !== "");
-  if (bad) {
-    problems.push(`${where}: ${bad}`);
-    return null;
-  }
-  if (required && patterns.length === 0) {
-    problems.push(`${where}: \`${key}\` needs at least one pattern \u2014 e.g. ["v*"].`);
-    return null;
-  }
-  return patterns;
-}
-function refsFrom(keys) {
-  const owned = [...keys.tags ? ["tags"] : [], ...keys.branches ? ["branches"] : []];
-  return {
-    keys: owned,
-    read: (entry, where, problems) => {
-      const tags = keys.tags ? readPatterns(entry.tags, "tags", true, where, problems) : [];
-      const branches = keys.branches ? readPatterns(entry.branches, "branches", false, where, problems) : [];
-      return tags === null || branches === null ? null : { tags, branches };
-    }
-  };
-}
-var DEPLOY_ARMS = {
-  merge: {
-    key: "on_merge",
-    rules: {
-      where: "deploy.on_merge",
-      secrets: DEPLOY_JOB_RESERVED,
-      extra: refsFrom({ branches: true })
-    }
-  },
-  tag: {
-    key: "on_tag",
-    rules: {
-      where: "deploy.on_tag",
-      secrets: DEPLOY_JOB_RESERVED,
-      extra: refsFrom({ branches: true, tags: true })
-    }
-  },
-  demand: {
-    key: "on_demand",
-    rules: {
-      where: "deploy.on_demand",
-      secrets: DEPLOY_JOB_RESERVED,
-      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
-    }
-  }
-};
-var TRIGGERS = Object.keys(DEPLOY_ARMS);
 
 // src/adapters/actions/dispatch-targets.ts
 function log(message) {

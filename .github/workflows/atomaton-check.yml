@@ -42,7 +42,7 @@ jobs:
         id: plan
         shell: bash
         run: |
-          SCRIPT="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/plan-checks.ts"
+          SCRIPT="./.github/atomaton-runtime/scripts/plan-checks.ts"
           if [ ! -f "$SCRIPT" ]; then
             echo "::warning::no plan-checks.ts at $SCRIPT, so no check could be planned. Expected once, on the change that adds it."
             echo "jobs=[]" >> "$GITHUB_OUTPUT"
@@ -89,6 +89,7 @@ jobs:
           rm -rf "${RUNNER_TEMP}/atomaton-machinery"
           mv "atomaton-machinery" "${RUNNER_TEMP}/atomaton-machinery"
           echo "ATOMATON_MACHINERY_ROOT=${RUNNER_TEMP}/atomaton-machinery" >> "$GITHUB_ENV"
+          echo "machinery moved to ${RUNNER_TEMP}/atomaton-machinery; the work tree holds only the repository"
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -96,7 +97,7 @@ jobs:
       - name: Run configured environment setup
         shell: bash
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this check's commands
         shell: bash
         env:
@@ -142,7 +143,7 @@ jobs:
       - name: Run configured environment setup
         shell: bash
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
+          bun run "./.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this check's commands
         shell: bash
         env:
@@ -210,6 +211,7 @@ jobs:
           rm -rf "${RUNNER_TEMP}/atomaton-machinery"
           mv "atomaton-machinery" "${RUNNER_TEMP}/atomaton-machinery"
           echo "ATOMATON_MACHINERY_ROOT=${RUNNER_TEMP}/atomaton-machinery" >> "$GITHUB_ENV"
+          echo "machinery moved to ${RUNNER_TEMP}/atomaton-machinery; the work tree holds only the repository"
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -217,7 +219,7 @@ jobs:
       - name: Run configured environment setup
         shell: bash
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Install Atoma CLI
         shell: bash
         run: |
@@ -267,7 +269,7 @@ jobs:
       - name: Check the tool servers against their guards
         shell: bash
         run: |+
-          SCRIPT="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/check-live-tools.ts"
+          SCRIPT="${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/check-live-tools.ts"
           if [ ! -f "$SCRIPT" ]; then
             echo "::warning::no check-live-tools.ts at $SCRIPT, so the tool-server guard could not run. Expected once, on the change that adds it."
             exit 0

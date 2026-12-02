@@ -47,4 +47,4 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           COMMENTER: ${{ github.event.pull_request.user.login }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts" --repo "${REPO}" --number "${NUMBER}" --commenter "${COMMENTER}"
+          bun run "./.github/atomaton-runtime/scripts/dispatch-pr-validation.ts" --repo "${REPO}" --number "${NUMBER}" --commenter "${COMMENTER}" --asked-by-person "true"

@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/check-ending.ts
-import { existsSync as existsSync3, readFileSync as readFileSync3, writeFileSync } from "fs";
+import { existsSync as existsSync3, readFileSync as readFileSync2, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/agent-name.ts
@@ -251,13 +251,9 @@ function endingCallProblem(calls) {
   return `it calls ${count} things: ${namedCalls(calls)}`;
 }
 
-// src/entrypoints/machinery/extract-directive.ts
-import { existsSync, readFileSync } from "fs";
+// src/adapters/runner/agent-definitions.ts
+import { existsSync, readdirSync } from "fs";
 import { join } from "path";
-
-// src/entrypoints/machinery/lib/script-ref.ts
-import { basename } from "path";
-import { fileURLToPath } from "url";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -275,28 +271,19 @@ var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
 
-// src/entrypoints/machinery/lib/script-ref.ts
-function defineScript(importMetaUrl) {
-  return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
-}
-
-// src/entrypoints/machinery/extract-directive.ts
-var ref = defineScript(import.meta.url);
-var COMMAND_RE2 = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
+// src/adapters/runner/agent-definitions.ts
 function hasAgentDefinition(name, defDir) {
   return name !== "" && existsSync(join(defDir, `${name}.md`));
 }
-if (false)
-  ;
 
 // src/entrypoints/machinery/lib/callees.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
+import { existsSync as existsSync2, readFileSync } from "fs";
 var NO_CALLEES = { humans: [], participants: [], notify: "" };
 function readCalleesFile(path) {
   if (!path || !existsSync2(path))
     return NO_CALLEES;
   try {
-    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    const parsed = JSON.parse(readFileSync(path, "utf8"));
     const logins = (value) => Array.isArray(value) ? value.filter((login) => typeof login === "string" && login !== "") : [];
     return {
       humans: logins(parsed.humans),
@@ -308,8 +295,15 @@ function readCalleesFile(path) {
   }
 }
 
+// src/entrypoints/machinery/lib/script-ref.ts
+import { basename } from "path";
+import { fileURLToPath } from "url";
+function defineScript(importMetaUrl) {
+  return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
 // src/entrypoints/machinery/check-ending.ts
-var ref2 = defineScript(import.meta.url);
+var ref = defineScript(import.meta.url);
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
@@ -327,7 +321,7 @@ function main() {
     console.error("usage: check-ending.ts --output-file FILE --def-dir DIR --problem-file FILE --people-file FILE");
     process.exit(2);
   }
-  const output = existsSync3(outputFile) ? readFileSync3(outputFile, "utf8") : "";
+  const output = existsSync3(outputFile) ? readFileSync2(outputFile, "utf8") : "";
   const callees = readCalleesFile(values["people-file"]);
   const calls = endingCalls(output, {
     knowsAgent: (name) => hasAgentDefinition(name, defDir),
@@ -341,5 +335,5 @@ function main() {
 if (import.meta.main)
   main();
 export {
-  ref2 as ref
+  ref
 };

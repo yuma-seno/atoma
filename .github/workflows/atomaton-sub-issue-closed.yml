@@ -29,7 +29,10 @@ jobs:
       is_sub_issue: ${{ steps.check.outputs.is_sub_issue }}
       parent_number: ${{ steps.check.outputs.parent_number }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -43,7 +46,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/check-sub-issue-closure.ts"
+          bun run "./.github/atomaton-runtime/scripts/check-sub-issue-closure.ts"
   aggregate:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -51,7 +54,10 @@ jobs:
     needs:
       - check
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -65,13 +71,16 @@ jobs:
           PARENT: ${{ needs.check.outputs.parent_number }}
           CLOSED_NUM: ${{ github.event.issue.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
+          bun run "./.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
   stop-run:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     if: github.event.sender.type != 'Bot'
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -85,12 +94,15 @@ jobs:
           CLOSER: ${{ github.event.sender.login }}
           CLOSER_TYPE: ${{ github.event.sender.type }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/stop-on-close.ts" --number "${NUMBER}" --closer "${CLOSER}" --closer-type "${CLOSER_TYPE}"
+          bun run "./.github/atomaton-runtime/scripts/stop-on-close.ts" --number "${NUMBER}" --closer "${CLOSER}" --closer-type "${CLOSER_TYPE}"
   strip-turn-labels:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -101,12 +113,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${NUMBER}"
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${NUMBER}"
   prune:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -117,4 +132,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/prune-atomaton-data.ts"
+          bun run "./.github/atomaton-runtime/scripts/prune-atomaton-data.ts"

@@ -46,9 +46,9 @@ jobs:
           ATOMATON_PUSH_AFTER: ${{ github.event.after }}
           ATOMATON_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
-          SCRIPT="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts"
+          SCRIPT="./.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts"
           if [ ! -f "$SCRIPT" ]; then
             echo "::warning::$SCRIPT is not on the default branch yet, so nothing was dispatched and nothing was deployed. This is expected once, on the upgrade that adds it."
             exit 0
           fi
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts" --repo "${ATOMATON_REPO}"
+          bun run "./.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts" --repo "${ATOMATON_REPO}"

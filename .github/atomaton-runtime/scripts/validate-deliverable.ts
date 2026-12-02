@@ -2,10 +2,72 @@
 // @bun
 
 // src/entrypoints/machinery/validate-deliverable.ts
-import { existsSync, mkdtempSync, readdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { existsSync as existsSync2, mkdtempSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join as join4 } from "path";
 import { parseArgs } from "util";
+
+// src/adapters/runner/config.ts
+import { readFileSync } from "fs";
+
+// src/domain/delivery/path-patterns.ts
+var NEGATION = "!";
+function pathPatternNegates(pattern) {
+  return pattern.startsWith(NEGATION);
+}
+function pathPatternTarget(pattern) {
+  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
+}
+function pathPatternListProblem(patterns) {
+  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
+    return "";
+  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
+}
+var GLOB_CHARACTERS = /[*?[\]{}]/;
+function pathPatternProblem(pattern) {
+  if (typeof pattern !== "string" || pattern.trim() === "") {
+    return "a path pattern must be a non-empty string";
+  }
+  if (pattern !== pattern.trim()) {
+    return `"${pattern}" has surrounding whitespace`;
+  }
+  if (pattern === NEGATION) {
+    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
+  }
+  if (pattern.startsWith(NEGATION + NEGATION)) {
+    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
+  }
+  const target = pathPatternTarget(pattern);
+  if (target !== target.trim()) {
+    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
+  }
+  if (target.endsWith("/")) {
+    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
+  }
+  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
+  if (body === "") {
+    return `"${pattern}" names no directory. Write the directory before the "/**".`;
+  }
+  const glob = GLOB_CHARACTERS.exec(body);
+  if (glob) {
+    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
+  }
+  return "";
+}
+
+// src/domain/delivery/merge-readiness.ts
+var HEAD_WILL_CHANGE = new Set([
+  "not-open",
+  "draft",
+  "conflicting",
+  "behind",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
+  "checks-pending",
+  "checks-failing"
+]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -333,51 +395,6 @@ function resolveDeployJobs(deploy) {
   return problems.length > 0 ? { jobs: [], problems } : { jobs, problems };
 }
 
-// src/domain/delivery/path-patterns.ts
-var NEGATION = "!";
-function pathPatternNegates(pattern) {
-  return pattern.startsWith(NEGATION);
-}
-function pathPatternTarget(pattern) {
-  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
-}
-function pathPatternListProblem(patterns) {
-  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
-    return "";
-  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
-}
-var GLOB_CHARACTERS = /[*?[\]{}]/;
-function pathPatternProblem(pattern) {
-  if (typeof pattern !== "string" || pattern.trim() === "") {
-    return "a path pattern must be a non-empty string";
-  }
-  if (pattern !== pattern.trim()) {
-    return `"${pattern}" has surrounding whitespace`;
-  }
-  if (pattern === NEGATION) {
-    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
-  }
-  if (pattern.startsWith(NEGATION + NEGATION)) {
-    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
-  }
-  const target = pathPatternTarget(pattern);
-  if (target !== target.trim()) {
-    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
-  }
-  if (target.endsWith("/")) {
-    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
-  }
-  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
-  if (body === "") {
-    return `"${pattern}" names no directory. Write the directory before the "/**".`;
-  }
-  const glob = GLOB_CHARACTERS.exec(body);
-  if (glob) {
-    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
-  }
-  return "";
-}
-
 // src/domain/delivery/merge-gates.ts
 var CONDITION_KEYS = [
   "files_added",
@@ -671,6 +688,43 @@ function configProblems(facts) {
   return problems;
 }
 
+// src/adapters/runner/deliverable-facts.ts
+import { existsSync, readdirSync, statSync } from "fs";
+function entriesIn(dir, cannot) {
+  if (!existsSync(dir))
+    return [];
+  if (!statSync(dir).isDirectory()) {
+    throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
+  }
+  return readdirSync(dir);
+}
+function agentNamesIn(agentDir) {
+  return entriesIn(agentDir, "agent definitions cannot be read").filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -".md".length)).sort();
+}
+function workflowFilesIn(workflowDir) {
+  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+}
+
+// src/adapters/runner/config.ts
+function parseConfig(text) {
+  return Bun.YAML.parse(text);
+}
+function readConfigFile(path) {
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return { status: "missing", path };
+    return { status: "broken", path, reason: error.message };
+  }
+  try {
+    return { status: "read", path, config: parseConfig(text) };
+  } catch (error) {
+    return { status: "broken", path, reason: error.message };
+  }
+}
+
 // src/domain/machinery/generated-file-hint.ts
 var EDITABLE_SOURCE = "`tools.servers` in .github/atomaton/config.yaml";
 function withEditableSource(problem) {
@@ -691,7 +745,7 @@ var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
 
 // src/domain/machinery/shipped-servers.ts
-import { readFileSync } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 import { basename, dirname, join } from "path";
 import { fileURLToPath } from "url";
 function defaultPath() {
@@ -702,7 +756,7 @@ var cached;
 function toolDefaults(path = defaultPath()) {
   if (cached)
     return cached;
-  const parsed = Bun.YAML.parse(readFileSync(path, "utf8"));
+  const parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
   cached = { watch: parsed.watch ?? {}, servers: parsed.servers ?? {} };
   return cached;
 }
@@ -834,47 +888,46 @@ ${stderr}`);
 function writeToolsFileFor(root) {
   const atomaDir = join4(root, ".github", "atomaton");
   const runtimeTools = join4(root, ".github", "atomaton-runtime", "tools");
-  const config = Bun.YAML.parse(readFileSync2(join4(atomaDir, "config.yaml"), "utf8"));
-  const collisions = reservedServerNames(config.tools);
+  const config = readConfigFile(join4(atomaDir, "config.yaml"));
+  if (config.status !== "read") {
+    throw new Error(config.status === "missing" ? `${config.path} is missing` : `${config.path} is not valid YAML: ${config.reason}`);
+  }
+  const tools = config.config.tools;
+  const collisions = reservedServerNames(tools);
   if (collisions.length > 0) {
     throw new Error(`\`tools.servers\` may not be named ${collisions.join(", ")} \u2014 reserved by the core`);
   }
   const out = join4(mkdtempSync(join4(tmpdir(), "atomaton-validate-")), "tools.yaml");
-  writeFileSync(out, Bun.YAML.stringify(toolsFileFrom(config.tools, runtimeTools, join4(runtimeTools, "defaults.yaml")), null, 2));
+  writeFileSync(out, Bun.YAML.stringify(toolsFileFrom(tools, runtimeTools, join4(runtimeTools, "defaults.yaml")), null, 2));
   return out;
 }
-function agentNames(agentDir) {
-  if (!existsSync(agentDir))
-    return [];
-  return readdirSync(agentDir).filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -".md".length)).sort();
-}
-function workflowFiles(workflowDir) {
-  if (!existsSync(workflowDir))
-    return [];
-  return readdirSync(workflowDir).filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
-}
 function collect(root, atoma) {
-  if (!existsSync(root))
+  if (!existsSync2(root))
     throw new CannotCheck(`--root ${root} does not exist`);
   const atomaDir = join4(root, ".github", "atomaton");
   const agentDir = join4(atomaDir, "agent-definitions");
   const configFile = join4(atomaDir, "config.yaml");
-  const names = agentNames(agentDir);
+  let names;
+  let workflowFiles;
+  try {
+    names = agentNamesIn(agentDir);
+    workflowFiles = workflowFilesIn(join4(root, ".github", "workflows"));
+  } catch (error) {
+    throw new CannotCheck(error.message);
+  }
   const problems = [];
-  if (!existsSync(configFile)) {
+  if (!existsSync2(configFile)) {
     problems.push(`${configFile} is missing. Every workflow reads it.`);
   } else {
-    let config;
-    try {
-      config = Bun.YAML.parse(readFileSync2(configFile, "utf8"));
-    } catch (error) {
-      problems.push(`${configFile} is not valid YAML: ${error.message}`);
+    const config = readConfigFile(configFile);
+    if (config.status === "broken") {
+      problems.push(`${configFile} is not valid YAML: ${config.reason}`);
     }
-    if (config !== undefined) {
+    if (config.status === "read" && config.config !== undefined) {
       problems.push(...configProblems({
-        config,
+        config: config.config,
         agentNames: names,
-        workflowFiles: workflowFiles(join4(root, ".github", "workflows"))
+        workflowFiles
       }));
     }
   }

@@ -35,8 +35,9 @@ mcp_servers:
   # The READ-ONLY delegate, and not `delegate`. This agent holds `files_readonly`
   # and nothing that writes; a sub-run holding `files` would put a writing server
   # one tool call away, which is the promise this agent's whole tool set makes.
-  # A sub-run's servers must be a subset of its caller's, and the pair of entries
-  # in `tools/defaults.yaml` is how that is kept visible.
+  # A sub-run's servers must be a subset of its caller's: `mcp/delegate.ts` checks
+  # that when the tool is called, against this very list, and refuses the call
+  # rather than starting a sub-run with more reach than this agent has.
   #
   # This is the agent most likely to be told the free tier could not carry the task:
   # what it delegates is a diff or a stretch of source, which is the shape the tier

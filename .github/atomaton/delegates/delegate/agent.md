@@ -36,8 +36,8 @@ mcp_servers:
   # `delegate_readonly/` is the same role with `files_readonly` and no `shell`, for
   # a caller that holds no writing server itself. The two are separate definitions
   # rather than one with a flag because atoma resolves this list against the tools
-  # file it is handed, and the pair is what keeps a sub-run's servers a subset of
-  # its caller's.
+  # file it is handed, and `mcp/delegate.ts` refuses a call whose sub-run would hold
+  # a server the calling agent does not.
   #
   # This directory is NOT `agent-definitions/`, and that is deliberate: a
   # definition there is a `/<name>` a person can dispatch, an entry in every
