@@ -1,5 +1,5 @@
 {
-  "version": "v0.32.1",
+  "version": "v0.33.0",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/scripts/aggregate-sub-issues.ts",
@@ -13,6 +13,7 @@
     ".github/atomaton-runtime/scripts/dispatch-agent.ts",
     ".github/atomaton-runtime/scripts/dispatch-cd.ts",
     ".github/atomaton-runtime/scripts/dispatch-ci.ts",
+    ".github/atomaton-runtime/scripts/dispatch-deploy-entry.ts",
     ".github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts",
     ".github/atomaton-runtime/scripts/dispatch-new-tags.ts",
     ".github/atomaton-runtime/scripts/dispatch-post-merge.ts",
@@ -126,11 +127,13 @@
     ".github/atomaton/skills/security/on-demand-audit/SKILL.md",
     ".github/atomaton/skills/writing/japanese/SKILL.md",
     ".github/workflows/atomaton-check.yml",
+    ".github/workflows/atomaton-deploy-entry.yml",
     ".github/workflows/atomaton-deploy.yml",
     ".github/workflows/atomaton-entry.yml",
     ".github/workflows/atomaton-manual-comment.yml",
     ".github/workflows/atomaton-new-release.yml",
     ".github/workflows/atomaton-pr-closed.yml",
+    ".github/workflows/atomaton-pr-entry.yml",
     ".github/workflows/atomaton-run-watch.yml",
     ".github/workflows/atomaton-runner.yml",
     ".github/workflows/atomaton-sub-issue-closed.yml",

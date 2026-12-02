@@ -11,13 +11,13 @@
 # Upstream: https://github.com/yuma-seno/atomaton
 
 name: Atomaton Check
+run-name: Atomaton Check on ${{ inputs.pr_head }}
 'on':
-  workflow_dispatch: {}
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
+  workflow_dispatch:
+    inputs:
+      pr_head:
+        description: The pull request's head commit SHA. The tree this run checks, checked out as data -- never the branch the workflow itself is read from. Empty checks out the ref the run was dispatched at.
+        type: string
 permissions:
   contents: read
 jobs:
@@ -42,13 +42,13 @@ jobs:
         id: plan
         shell: bash
         run: |
-          PLANNER="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/plan-checks.ts"
-          if [ ! -f "$PLANNER" ]; then
-            echo "::warning::$PLANNER is not on the default branch yet, so no check could be planned. This is expected once, on the change that adds it."
+          SCRIPT="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/plan-checks.ts"
+          if [ ! -f "$SCRIPT" ]; then
+            echo "::warning::no plan-checks.ts at $SCRIPT, so no check could be planned. Expected once, on the change that adds it."
             echo "jobs=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          bun run "$PLANNER"
+          bun run "$SCRIPT"
       - name: Split the list by whether an entry names a secret
         id: split
         shell: bash
@@ -76,6 +76,8 @@ jobs:
     steps:
       - name: Checkout the pull request
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.pr_head }}
       - name: Checkout the delivery machinery from the default branch
         uses: actions/checkout@v4
         with:
@@ -131,6 +133,7 @@ jobs:
       - name: Checkout the pull request, as data
         uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.pr_head }}
           path: .atomaton-pull-request
       - name: Setup Bun
         with:
@@ -194,6 +197,8 @@ jobs:
     steps:
       - name: Checkout the pull request, as the tree under test
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.pr_head }}
       - name: Checkout the delivery machinery from the default branch
         uses: actions/checkout@v4
         with:
@@ -220,22 +225,55 @@ jobs:
           if [ "$VERSION" = "source" ]; then
             echo "Building Atoma from source (atoma-src/) ..."
             cargo install --path atoma-src --force --locked
-          elif [ "$VERSION" = "latest" ]; then
-            URL="https://github.com/yuma-seno/atoma/releases/latest/download/atoma-linux-x86_64"
-            echo "Downloading Atoma ${VERSION} ..."
-            curl -fsSL "$URL" -o /usr/local/bin/atoma
-            chmod +x /usr/local/bin/atoma
           else
-            URL="https://github.com/yuma-seno/atoma/releases/download/${VERSION}/atoma-linux-x86_64"
+            if [ "$VERSION" = "latest" ]; then
+              URL="https://github.com/yuma-seno/atoma/releases/latest/download/atoma-linux-x86_64"
+            else
+              URL="https://github.com/yuma-seno/atoma/releases/download/${VERSION}/atoma-linux-x86_64"
+            fi
             echo "Downloading Atoma ${VERSION} ..."
-            curl -fsSL "$URL" -o /usr/local/bin/atoma
+            waits=(15 60 180)
+            attempt=1
+            while :; do
+              rc=0
+              status=$(curl -sSL --connect-timeout 20 --max-time 120 -o /usr/local/bin/atoma -w '%{http_code}' "$URL") || rc=$?
+              if [ "$rc" -eq 0 ] && [ "$status" = "200" ]; then
+                break
+              fi
+              if [ "$rc" -eq 0 ]; then
+                reason="$URL answered $status"
+              else
+                reason="curl exited $rc after answering $status"
+              fi
+              case "$status" in
+                408|429) ;;
+                4??)
+                  echo "::error::$reason, and no retry changes a $status."
+                  exit 1
+                  ;;
+              esac
+              if [ "$attempt" -gt ${#waits[@]} ]; then
+                echo "::error::$reason on all $(( ${#waits[@]} + 1 )) attempts."
+                exit 1
+              fi
+              wait=${waits[$((attempt - 1))]}
+              echo "::warning::$reason; retrying in ${wait}s."
+              sleep "$wait"
+              attempt=$((attempt + 1))
+            done
             chmod +x /usr/local/bin/atoma
           fi
           atoma --version
       - name: Check the tool servers against their guards
         shell: bash
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/check-live-tools.ts"
+        run: |+
+          SCRIPT="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/check-live-tools.ts"
+          if [ ! -f "$SCRIPT" ]; then
+            echo "::warning::no check-live-tools.ts at $SCRIPT, so the tool-server guard could not run. Expected once, on the change that adds it."
+            exit 0
+          fi
+          bun run "$SCRIPT"
+
       - name: Run the end-to-end suite against the real CLI
         shell: bash
         env:

@@ -18378,12 +18378,15 @@ function pathPatternProblem(pattern) {
 }
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -18494,6 +18497,14 @@ function decideMergeReadiness(signals) {
         detail: `GitHub reports mergeStateStatus=${signals.evidence.mergeStateStatus ?? "null"}; retry shortly`
       });
   }
+  for (const context of signals.staleMirrorChecks) {
+    if (!signals.requiredChecks.includes(context))
+      continue;
+    blockers.push({
+      kind: "checks-stale",
+      detail: `required check "${context}" on the head commit is an older verdict than CI's own run of that name, ` + "which concluded passing later; the ruleset reads the mirror and not that run, so this merge is " + "refused until the mirror is written again with the newer conclusion"
+    });
+  }
   if (!signals.authoredByAgent) {
     blockers.push({
       kind: "human-authored",
@@ -18538,7 +18549,8 @@ function decideMergeReadiness(signals) {
     }
   }
   const needsCiDispatch = blockers.some((b) => b.kind === "checks-missing") && !blockers.some((b) => CI_WOULD_BE_WASTED.has(b.kind));
-  return { ready: blockers.length === 0, blockers, needsCiDispatch };
+  const needsValidationDispatch = blockers.some((b) => b.kind === "checks-stale") && !blockers.some((b) => HEAD_WILL_CHANGE.has(b.kind));
+  return { ready: blockers.length === 0, blockers, needsCiDispatch, needsValidationDispatch };
 }
 function formatBlockers(blockers) {
   return blockers.map((b, i) => `${i + 1}. [${b.kind}] ${b.detail}`).join(`
@@ -20642,8 +20654,13 @@ function dispatchPostMergeAgent(repo, subIssueNum, agent) {
     continuesChain: true
   }) === "dispatched";
 }
-function dispatchCi(branch) {
-  return dispatchWorkflow("dispatchCi", getWorkflowName("ci", DEFAULT_CI_WORKFLOW), ["--ref", branch], log7);
+function defaultBranchDeclaresInput(repo, workflow, input) {
+  const viewed = ghRead("workflow", "view", workflow, ...repo ? ["--repo", repo] : [], "--yaml");
+  if (viewed.code) {
+    log7(`defaultBranchDeclaresInput: could not read ${workflow} at the default branch: ${viewed.stderr || viewed.stdout}`);
+    return false;
+  }
+  return new RegExp(`^\\s+${input}:\\s*$`, "m").test(viewed.stdout);
 }
 function dispatchCd(baseRef) {
   if (isIssueBranch(baseRef)) {
@@ -20657,21 +20674,34 @@ function dispatchCd(baseRef) {
       return false;
     }
   }
-  return dispatchDeploy("dispatchCd", "merge", baseRef);
+  return dispatchDeploy("dispatchCd", "merge", branchRef(baseRef));
+}
+function branchRef(branch) {
+  return branch ? `refs/heads/${branch}` : "";
 }
 function dispatchDeploy(context, trigger, ref, repo) {
-  const { workflow, args } = deployDispatch(trigger, ref, repo);
+  const { workflow, args } = deployDispatch(trigger, ref, { repo, form: "probe" });
   return dispatchWorkflow(context, workflow, args, log7);
 }
-function deployDispatch(trigger, ref, repo) {
+function deployDispatch(trigger, ref, options) {
+  const { repo, push } = options;
+  const repoArg = repo ? ["--repo", repo] : [];
+  const named = ref.replace(/^refs\/(?:heads|tags)\//, "");
   const configured = getWorkflowName("cd");
+  if (configured) {
+    return { workflow: configured, args: [...repoArg, ...named ? ["--ref", named] : []] };
+  }
+  const withInputs = options.form === "inputs" || defaultBranchDeclaresInput(repo ?? "", DEFAULT_CD_WORKFLOW, "ref");
   return {
-    workflow: configured || DEFAULT_CD_WORKFLOW,
-    args: [
-      ...repo ? ["--repo", repo] : [],
-      ...ref ? ["--ref", ref] : [],
-      ...configured ? [] : ["-f", `trigger=${trigger}`]
-    ]
+    workflow: DEFAULT_CD_WORKFLOW,
+    args: withInputs ? [
+      ...repoArg,
+      "-f",
+      `trigger=${trigger}`,
+      "-f",
+      `ref=${ref}`,
+      ...push ? ["-f", `push_before=${push.before}`, "-f", `push_after=${push.after}`] : []
+    ] : [...repoArg, ...named ? ["--ref", named] : [], "-f", `trigger=${trigger}`]
   };
 }
 function dispatchAgentOnFiledIssue(repo, issue, agent, options = {}) {
@@ -21654,10 +21684,35 @@ function unfinishedMerge() {
     return;
   return { head: head.stdout.trim(), description: mergeMessage() };
 }
-function pushBranch(branch) {
+function permanentPushRejection(text) {
+  return /refusing to allow|protected branch|resource not accessible/i.test(text);
+}
+function undoRefusedPush(refusal, branch, undo) {
+  const head = gitRun("rev-parse", "HEAD");
+  if (head.code) {
+    return `${refusal}
+
+GitHub refused this push permanently, and the commit it carried could not be read back ` + `to remove it: ${head.stderr || head.stdout}`;
+  }
+  const from = head.stdout.trim();
+  const reset = gitRun("reset", undo.mode === "soft" ? "--soft" : "--hard", undo.to);
+  if (reset.code) {
+    return `${refusal}
+
+GitHub refused this push permanently. The commit it carried (${from.slice(0, 12)}) is still ` + `on '${branch}': removing it failed (${reset.stderr || reset.stdout}), so every later push of this branch ` + `carries it and meets the same refusal.`;
+  }
+  logOp("push_rollback", { branch, from, to: undo.to, mode: undo.mode });
+  const where = undo.mode === "soft" ? "Nothing was lost: those changes are still in the worktree and staged in the index, so a commit that " + "leaves the refused path out carries them." : "The worktree is clean at that commit again, and merge_base_into_branch rebuilds the merge \u2014 which meets " + "the same refusal while its cause stands.";
+  return `${refusal}
+
+GitHub refused this push permanently, so the commit it carried (${from.slice(0, 12)}) was taken ` + `back off '${branch}', which is at ${undo.to.slice(0, 12)} again. ${where} Retrying the same content meets the ` + `same refusal: the message above names the path and the permission, and neither changes on its own.`;
+}
+function pushBranch(branch, undo) {
   const { code, stdout, stderr } = gitRun("push", "-u", "origin", branch);
-  if (code)
-    mcpFail(stderr || stdout);
+  if (code) {
+    const refusal = stderr || stdout;
+    mcpFail(undo && permanentPushRejection(refusal) ? undoRefusedPush(refusal, branch, undo) : refusal);
+  }
   const pushed = !/Everything up-to-date/i.test(`${stdout} ${stderr}`);
   if (!pushed)
     return false;
@@ -21714,6 +21769,7 @@ function commitAndPush(a) {
   const commitMessage = merge ? `${message}
 
 ${merge.description || `Merge ${merge.head}`}` : message;
+  const beforeCommit = gitRun("rev-parse", "HEAD");
   let committed = true;
   {
     const result = gitRun("commit", "-m", commitMessage);
@@ -21723,7 +21779,8 @@ ${merge.description || `Merge ${merge.head}`}` : message;
       committed = false;
     }
   }
-  const pushed = pushBranch(branch);
+  const undo = committed && beforeCommit.code === 0 ? { to: beforeCommit.stdout.trim(), mode: "soft" } : undefined;
+  const pushed = pushBranch(branch, undo);
   if (committed || pushed)
     logOp("commit_and_push", { committed });
   return JSON.stringify({ ok: true, committed, pushed, ...merge ? { merge_head: merge.head } : {} });
@@ -21855,6 +21912,7 @@ function mergeBaseIntoBranchOrThrow() {
   if (ancestor.code !== 1) {
     mcpFail(`Cannot compare '${branch}' with '${base}': ${ancestor.stderr || ancestor.stdout}`);
   }
+  const beforeMerge = gitRun("rev-parse", "HEAD");
   const merge = gitRun("merge", "--no-ff", "-m", `Merge base branch '${base}' (${baseSha.slice(0, 12)}) into '${branch}'`, remoteRef);
   const unmerged = gitRun("diff", "--name-only", "--diff-filter=U");
   const files = unmerged.stdout.split(`
@@ -21876,10 +21934,18 @@ function mergeBaseIntoBranchOrThrow() {
   if (head.code)
     mcpFail(`Cannot resolve HEAD after the merge: ${head.stderr || head.stdout}`);
   const commit = head.stdout.trim();
-  pushBranch(branch);
+  pushBranch(branch, beforeMerge.code === 0 ? { to: beforeMerge.stdout.trim(), mode: "hard" } : undefined);
   logOp("merge_base_into_branch", { branch, base, status: "merged", base_sha: baseSha, commit, ...deepening });
   return JSON.stringify({ status: "merged", branch, base, base_sha: baseSha, commit });
 }
+
+// src/adapters/github/mirror-checks.ts
+var MIRROR_EXTERNAL_ID = "atomaton-mirror";
+function isMirrorCheckRun(run) {
+  const id = (run.external_id ?? "").trim();
+  return id === "" || id === MIRROR_EXTERNAL_ID;
+}
+var PASSING = new Set(["success", "neutral", "skipped"]);
 
 // src/adapters/github/branch-rules.ts
 var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
@@ -21939,6 +22005,38 @@ function checkOutcome(status, conclusion) {
   if (status !== COMPLETED)
     return "pending";
   return PASSING_CONCLUSIONS.has((conclusion ?? "").toLowerCase()) ? "passing" : "failing";
+}
+var OUTCOME_RANK = { passing: 0, pending: 1, failing: 2 };
+var outcomeOf = (run) => checkOutcome(run.status, run.conclusion);
+function reduceCheckRuns(runs) {
+  const byName = new Map;
+  for (const run of runs) {
+    const list = byName.get(run.name);
+    if (list)
+      list.push(run);
+    else
+      byName.set(run.name, [run]);
+  }
+  const checks = [];
+  const staleMirrors = [];
+  for (const [name, list] of byName) {
+    const mirrors = list.filter((run) => isMirrorCheckRun(run));
+    const candidates = mirrors.length > 0 ? mirrors : list;
+    const spoken = candidates.reduce((a, b) => OUTCOME_RANK[outcomeOf(b)] > OUTCOME_RANK[outcomeOf(a)] ? b : a);
+    const outcome = outcomeOf(spoken);
+    checks.push({
+      name,
+      outcome,
+      evidence: { status: spoken.status, conclusion: spoken.conclusion },
+      ...spoken.details_url ? { detailsUrl: spoken.details_url } : {}
+    });
+    if (mirrors.length === 0 || outcome === "passing")
+      continue;
+    const caughtUp = list.some((run) => !isMirrorCheckRun(run) && outcomeOf(run) === "passing" && (run.completed_at ?? "") > (spoken.completed_at ?? ""));
+    if (caughtUp)
+      staleMirrors.push(name);
+  }
+  return { checks, staleMirrors };
 }
 var MERGE_VERDICTS = {
   CLEAN: "clear",
@@ -22005,6 +22103,27 @@ function readActiveRuns(repo, sha) {
     evidence: { status: run.status ?? "unknown" }
   }));
 }
+function readCheckRunsNamingHead(repo, sha) {
+  const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
+  if (!workflow)
+    return [];
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/workflows/${workflow}/runs?per_page=100`);
+  if (code) {
+    log8(`WARN could not list the runs of ${workflow} that name ${sha}: ${stderr || stdout}`);
+    return [];
+  }
+  let answer;
+  try {
+    answer = stdout ? JSON.parse(stdout) : {};
+  } catch {
+    log8(`WARN could not parse the runs of ${workflow}`);
+    return [];
+  }
+  return (answer?.workflow_runs ?? []).filter((run) => (run.display_title ?? "").includes(sha)).filter((run) => (run.status ?? "completed") !== "completed").map((run) => ({
+    name: run.name ?? "(unnamed workflow)",
+    evidence: { status: run.status ?? "unknown" }
+  }));
+}
 function gatherMergeSignals(repo, num, throwOnFailure) {
   const json = (...args) => {
     const { code, stdout, stderr } = ghRead(...args);
@@ -22030,8 +22149,9 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
     log8(`WARN ${mergeState.why}`);
   const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
   const sha = view.headRefOid ?? "";
-  const runs = sha ? json("api", `repos/${repo}/commits/${sha}/check-runs`) : null;
-  const activeRuns = sha ? readActiveRuns(repo, sha) : [];
+  const runs = sha ? json("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`) : null;
+  const reduced = reduceCheckRuns(runs?.check_runs ?? []);
+  const activeRuns = sha ? [...readActiveRuns(repo, sha), ...readCheckRunsNamingHead(repo, sha)] : [];
   const baseRefName = view.baseRefName ?? "";
   const state = view.state ?? "UNKNOWN";
   const required = readBranchRules(repo, baseRefName);
@@ -22057,12 +22177,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       isDraft: view.isDraft ?? false,
       authoredByAgent: actorOfIsBot(view.author?.is_bot) === "machinery",
       requiredChecksEnforceable: required.known ? required.enforceable : true,
-      checks: (runs?.check_runs ?? []).map((run) => ({
-        name: run.name,
-        outcome: checkOutcome(run.status, run.conclusion),
-        evidence: { status: run.status, conclusion: run.conclusion },
-        ...run.details_url ? { detailsUrl: run.details_url } : {}
-      })),
+      checks: reduced.checks,
+      staleMirrorChecks: reduced.staleMirrors,
       activeRuns,
       requiredChecks: required.known ? required.contexts : [],
       stackedMerge: isIssueBranch(baseRefName),
@@ -22072,7 +22188,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       gateMatches,
       gateProblems
     },
-    refs: { headRefName: view.headRefName ?? "", baseRefName }
+    refs: { headRefName: view.headRefName ?? "", baseRefName, headRefOid: sha }
   };
 }
 
@@ -22183,7 +22299,7 @@ function checkMergeReadiness(a) {
   const { signals, refs } = gatherMergeSignals(REPO, num, mcpFail);
   const headRefName = refs.headRefName;
   const readiness = decideMergeReadiness(signals);
-  const dispatched = readiness.needsCiDispatch && headRefName ? dispatchCi(headRefName) : false;
+  const dispatched = (readiness.needsCiDispatch || readiness.needsValidationDispatch) && headRefName ? dispatchPrValidation(REPO, num, headRefName, { askedByPerson: false }) : false;
   return JSON.stringify({
     number: num,
     ready: readiness.ready,
@@ -22196,11 +22312,12 @@ function checkMergeReadiness(a) {
       status: c.evidence.status,
       conclusion: c.evidence.conclusion
     })),
-    ci_dispatched: dispatched,
+    ci_dispatched: dispatched && readiness.needsCiDispatch,
+    validation_dispatched: dispatched && readiness.needsValidationDispatch,
     summary: readiness.ready ? "Ready to merge." : `Not mergeable:
 ${formatBlockers(readiness.blockers)}` + (dispatched ? `
 
-CI has been dispatched for the head commit; re-check shortly.` : "")
+Validation has been started for the head commit; re-check shortly.` : "")
   });
 }
 function stackedMergeFields(signals, refs) {
@@ -22249,12 +22366,13 @@ async function mergePr() {
   const stackedMerge = stackedMergeFields(signals, refs);
   if (!readiness.ready) {
     log(`mergePr: refusing PR #${num} \u2014 ${readiness.blockers.map((b) => b.kind).join(", ")}`);
-    const dispatched = readiness.needsCiDispatch && headRefName ? dispatchCi(headRefName) : false;
+    const dispatched = (readiness.needsCiDispatch || readiness.needsValidationDispatch) && headRefName ? dispatchPrValidation(REPO, num, headRefName, { askedByPerson: false }) : false;
     return JSON.stringify({
       merged: false,
       blockers: readiness.blockers,
       ...stackedMerge,
-      ci_dispatched: dispatched,
+      ci_dispatched: dispatched && readiness.needsCiDispatch,
+      validation_dispatched: dispatched && readiness.needsValidationDispatch,
       reason: `Not mergeable:
 ${formatBlockers(readiness.blockers)}`
     });
@@ -22341,14 +22459,14 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "merge_base_into_branch",
-    description: "Bring this run's base branch into the checked-out branch, as a merge commit, and push it. The base is resolved the way create_pr resolves it: a sub-issue's is its parent's branch, anything else the configured base branch, and a pull request run's is the base the pull request aims at. It takes no arguments and touches no branch but this one: no cascade, no writes to a child's or sibling's branch, no rebase, no force-push. Returns {status: 'up_to_date'} when the base is already an ancestor, {status: 'merged', base, base_sha, commit} after a clean merge, or {status: 'conflicts', base, base_sha, files} \u2014 in which case nothing is committed and the conflicts are left in the worktree: a text file holds git's markers, and both sides of every path stay in the index (`git show :2:<path>` this branch, `git show :3:<path>` the base), so a binary conflicted path is decided the same way. Resolve each one and call commit_and_push with resolved_paths naming it to close the merge. Every outcome is recorded in the ops log.",
+    description: "Bring this run's base branch into the checked-out branch, as a merge commit, and push it. The base is resolved the way create_pr resolves it: a sub-issue's is its parent's branch, anything else the configured base branch, and a pull request run's is the base the pull request aims at. It takes no arguments and touches no branch but this one: no cascade, no writes to a child's or sibling's branch, no rebase, no force-push. Returns {status: 'up_to_date'} when the base is already an ancestor, {status: 'merged', base, base_sha, commit} after a clean merge, or {status: 'conflicts', base, base_sha, files} \u2014 in which case nothing is committed and the conflicts are left in the worktree: a text file holds git's markers, and both sides of every path stay in the index (`git show :2:<path>` this branch, `git show :3:<path>` the base), so a binary conflicted path is decided the same way. Resolve each one and call commit_and_push with resolved_paths naming it to close the merge. A push GitHub refuses permanently \u2014 a path this credential may not write, a protected branch \u2014 takes the merge commit back off the branch and leaves the worktree clean at the commit before it, rather than leaving a commit every later push carries into the same refusal. Every outcome is recorded in the ops log.",
     schema: objectType({}),
     handler: mergeBaseIntoBranch
   }),
   defineMcpTool({ name: "get_check_runs", description: "Retrieve GitHub Actions and other check runs for a commit, branch, or tag. Use this to verify CI status after pushing or before merge decisions. Returns one object per check with `name`, `status`, `conclusion` and `html_url` -- follow the URL for a failing check's log, which is not included. Does not wait for incomplete checks.", schema: GET_CHECK_RUNS_SCHEMA, handler: getCheckRuns }),
   defineMcpTool({
     name: "check_merge_readiness",
-    description: "Report whether a pull request can be merged right now, and every reason it cannot. Read the `blockers` array rather than assuming a fixed set: kinds include failing, pending and absent required checks, merge conflicts, a branch behind its base, branch protection, draft state, a human author, a change under a governed path, a condition this project declared in `merge.gates`, and merge policy. Call this before merge_pr, and to explain a refused merge. When the only thing missing is a CI run on the head commit, this dispatches CI and says so \u2014 re-check afterwards rather than merging blind. A required check that has not registered yet while a workflow run for the head commit is still going is `checks-pending`, not `checks-missing`: the run in flight will create it, and nothing is dispatched. Read-only apart from that dispatch.",
+    description: "Report whether a pull request can be merged right now, and every reason it cannot. Read the `blockers` array rather than assuming a fixed set: kinds include failing, pending and absent required checks, merge conflicts, a branch behind its base, branch protection, draft state, a human author, a change under a governed path, a condition this project declared in `merge.gates`, and merge policy. Call this before merge_pr, and to explain a refused merge. When the only thing missing is a CI run on the head commit, this dispatches CI and says so \u2014 re-check afterwards rather than merging blind. A required check whose mirror on the head commit holds an older verdict than CI's own run of the same name is `checks-stale`: that dispatches a validation, which moves the check run the ruleset actually reads, so re-check the same way. A required check that has not registered yet while a workflow run for the head commit is still going is `checks-pending`, not `checks-missing`: the run in flight will create it, and nothing is dispatched. Read-only apart from that dispatch.",
     schema: PR_CONTEXT_NUMBER_ARG_SCHEMA,
     handler: checkMergeReadiness
   }),
@@ -22356,7 +22474,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({ name: "list_pr_review_comments", description: "Retrieve line-level review comments for one pull request. Use this to find file- and line-specific feedback; use get_pr_reviews for overall review decisions. Returns { total, omitted, comments } where each comment has `author`, `path`, `line`, `in_reply_to` and `body`; the surrounding code is not included, read it with the `read` tool or get_pr_diff, and a non-zero `omitted` means the rest did not fit. Does not mutate GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: listPrReviewComments }),
   defineMcpTool({
     name: "commit_and_push",
-    description: "Stage all worktree changes, create one commit, and push the checked-out branch to origin. Use this after validation and before create_pr; do not call it with unrelated or unreviewed changes present. Returns JSON success status and fails rather than rewriting remote history. A sub-issue's branch is cut from its parent's branch and the work already written against the base branch is carried onto it; where a file both sides changed, this refuses naming those files. A conflict is resolved by declaring it: pass resolved_paths naming each path, after writing the side you want into the file. Nothing else counts as a resolution \u2014 a text file's markers are a backstop, and a binary has none, so both sides sit in the index (`git show :2:<path>` the version already on the branch, `git show :3:<path>` the one this run brings) until you choose. While a merge is in progress it refuses until every conflicted path is declared, and closes the merge as a merge commit once they are (the message then records the base that was taken in).",
+    description: "Stage all worktree changes, create one commit, and push the checked-out branch to origin. Use this after validation and before create_pr; do not call it with unrelated or unreviewed changes present. Returns JSON success status and fails rather than rewriting remote history. A sub-issue's branch is cut from its parent's branch and the work already written against the base branch is carried onto it; where a file both sides changed, this refuses naming those files. A conflict is resolved by declaring it: pass resolved_paths naming each path, after writing the side you want into the file. Nothing else counts as a resolution \u2014 a text file's markers are a backstop, and a binary has none, so both sides sit in the index (`git show :2:<path>` the version already on the branch, `git show :3:<path>` the one this run brings) until you choose. While a merge is in progress it refuses until every conflicted path is declared, and closes the merge as a merge commit once they are (the message then records the base that was taken in). A push GitHub refuses permanently \u2014 a path this credential may not write, a protected branch \u2014 does not leave the commit stranded: the commit this call made is taken back off the branch, and the error says what was removed, where the work still is, and that the same content meets the same refusal.",
     schema: COMMIT_AND_PUSH_SCHEMA,
     handler: commitAndPush
   }),

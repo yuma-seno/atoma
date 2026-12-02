@@ -463,12 +463,15 @@ function openPrForHead(repo, branch, token = "") {
 import { readFileSync } from "fs";
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -1218,9 +1221,26 @@ var DEPLOY_ARMS = {
 };
 var TRIGGERS = Object.keys(DEPLOY_ARMS);
 
+// src/domain/delivery/shipped-workflows.ts
+var PR_ENTRY_WORKFLOW = "atomaton-pr-entry.yml";
+
 // src/adapters/actions/dispatch-targets.ts
 function log(message) {
   console.error(`[atomaton-github] ${message}`);
+}
+function dispatchPrValidation(repo, prNumber, branch, options = {}) {
+  return dispatchWorkflow(`dispatchPrValidation: validating PR #${prNumber}`, "atomaton-validate-pr.yml", [
+    "--repo",
+    repo,
+    "-f",
+    `number=${prNumber}`,
+    "-f",
+    `branch=${branch}`,
+    "-f",
+    `asked_by_person=${options.askedByPerson === true ? "true" : "false"}`,
+    "-f",
+    `ask=${options.ask ?? ""}`
+  ], log);
 }
 function dispatchUpdateConflictAgent(repo, prNumber, agent) {
   return dispatchDirective(repo, prNumber, agent, {
@@ -1872,6 +1892,10 @@ function main() {
     prNumber = Number(number);
     log4(`opened pull request #${prNumber}`);
   }
+  if (!defaultBranchHasPullRequestEntry(repo)) {
+    const started = dispatchPrValidation(repo, prNumber, branch, { askedByPerson: false });
+    log4(started ? `dispatched validation for #${prNumber}: the default branch carries no ${PR_ENTRY_WORKFLOW} to hand it over` : `WARN could not dispatch validation for #${prNumber}, and the default branch carries no ${PR_ENTRY_WORKFLOW} to hand it over \u2014 its required check will not register by itself`);
+  }
   const notice = findOpenNotice(repo);
   const selfMerging = conflicts.length === 0 && plan.kept.length === 0;
   let merging = false;
@@ -1946,6 +1970,10 @@ ${doneComment(plan, prNumber, merging)}`);
       log4(`WARN could not answer in #${source}: ${said.stderr.trim()}`);
   }
   log4(`update to ${targetTag} is on #${prNumber}${merging ? ", merged after the repository's checks passed" : ""}`);
+}
+function defaultBranchHasPullRequestEntry(repo) {
+  const read = ghRead("api", `repos/${repo}/contents/.github/workflows/${PR_ENTRY_WORKFLOW}`);
+  return read.code === 0;
 }
 if (import.meta.main)
   main();

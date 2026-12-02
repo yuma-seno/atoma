@@ -79,22 +79,32 @@ function parseRun(raw) {
     conclusion: typeof record.conclusion === "string" ? record.conclusion : null
   };
 }
-function newestDispatchRun(repo, workflow, ref) {
-  const { code, stdout } = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--branch", ref, "--event", "workflow_dispatch", "--limit", "1", "--json", "databaseId,status,conclusion");
+function namesRef(title, ref) {
+  return typeof title === "string" && ref !== "" && title.trim().endsWith(ref);
+}
+function newestDispatchRunNamed(repo, workflow, ref) {
+  const { code, stdout } = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--event", "workflow_dispatch", "--limit", "50", "--json", "databaseId,status,conclusion,displayTitle");
   if (code !== 0)
     return null;
   try {
     const runs = JSON.parse(stdout || "[]");
     if (!Array.isArray(runs))
       return null;
-    return parseRun(runs[0]);
+    for (const raw of runs) {
+      if (typeof raw !== "object" || raw === null)
+        continue;
+      if (!namesRef(raw.displayTitle, ref))
+        continue;
+      return parseRun(raw);
+    }
+    return null;
   } catch {
     return null;
   }
 }
-function waitForDispatchRun(repo, workflow, ref, options = runWaitOptions()) {
+function waitForDispatchRunNamed(repo, workflow, ref, options = runWaitOptions()) {
   for (let attempt = 0;attempt < options.attempts; attempt += 1) {
-    const run = newestDispatchRun(repo, workflow, ref);
+    const run = newestDispatchRunNamed(repo, workflow, ref);
     if (run)
       return run;
     if (attempt + 1 < options.attempts)
@@ -324,12 +334,15 @@ function proseOnly(text) {
 import { readFileSync } from "fs";
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -599,22 +612,41 @@ var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
 function log(message) {
   console.error(`[atomaton-github] ${message}`);
 }
+function defaultBranchDeclaresInput(repo, workflow, input) {
+  const viewed = ghRead("workflow", "view", workflow, ...repo ? ["--repo", repo] : [], "--yaml");
+  if (viewed.code) {
+    log(`defaultBranchDeclaresInput: could not read ${workflow} at the default branch: ${viewed.stderr || viewed.stdout}`);
+    return false;
+  }
+  return new RegExp(`^\\s+${input}:\\s*$`, "m").test(viewed.stdout);
+}
 function dispatchTagDeploy(repo, tag) {
-  const { workflow, args } = deployDispatch("tag", tag, repo);
+  const ref = `refs/tags/${tag}`;
+  const { workflow, args } = deployDispatch("tag", ref, { repo, form: "inputs" });
   if (!dispatchWorkflow(`dispatchTagDeploy: ${tag}`, workflow, args, log))
     return null;
   const wait = runWaitOptions();
-  return waitForDispatchRun(repo, workflow, tag, { ...wait, attempts: Math.min(wait.attempts, 60) });
+  return waitForDispatchRunNamed(repo, workflow, ref, { ...wait, attempts: Math.min(wait.attempts, 60) });
 }
-function deployDispatch(trigger, ref, repo) {
+function deployDispatch(trigger, ref, options) {
+  const { repo, push } = options;
+  const repoArg = repo ? ["--repo", repo] : [];
+  const named = ref.replace(/^refs\/(?:heads|tags)\//, "");
   const configured = getWorkflowName("cd");
+  if (configured) {
+    return { workflow: configured, args: [...repoArg, ...named ? ["--ref", named] : []] };
+  }
+  const withInputs = options.form === "inputs" || defaultBranchDeclaresInput(repo ?? "", DEFAULT_CD_WORKFLOW, "ref");
   return {
-    workflow: configured || DEFAULT_CD_WORKFLOW,
-    args: [
-      ...repo ? ["--repo", repo] : [],
-      ...ref ? ["--ref", ref] : [],
-      ...configured ? [] : ["-f", `trigger=${trigger}`]
-    ]
+    workflow: DEFAULT_CD_WORKFLOW,
+    args: withInputs ? [
+      ...repoArg,
+      "-f",
+      `trigger=${trigger}`,
+      "-f",
+      `ref=${ref}`,
+      ...push ? ["-f", `push_before=${push.before}`, "-f", `push_after=${push.after}`] : []
+    ] : [...repoArg, ...named ? ["--ref", named] : [], "-f", `trigger=${trigger}`]
   };
 }
 

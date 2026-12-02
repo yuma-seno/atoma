@@ -24,6 +24,23 @@ function ghCommand() {
 function gh(...args) {
   return run([...ghCommand(), ...args]);
 }
+function ghRead(...args) {
+  let result = gh(...args);
+  for (const delay of [2000, 6000]) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = gh(...args);
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
 function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
   const { code, stdout, stderr } = gh(...argv);
@@ -235,12 +252,15 @@ function proseOnly(text) {
 import { readFileSync } from "fs";
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -686,6 +706,14 @@ var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
 function log(message) {
   console.error(`[atomaton-github] ${message}`);
 }
+function defaultBranchDeclaresInput(repo, workflow, input) {
+  const viewed = ghRead("workflow", "view", workflow, ...repo ? ["--repo", repo] : [], "--yaml");
+  if (viewed.code) {
+    log(`defaultBranchDeclaresInput: could not read ${workflow} at the default branch: ${viewed.stderr || viewed.stdout}`);
+    return false;
+  }
+  return new RegExp(`^\\s+${input}:\\s*$`, "m").test(viewed.stdout);
+}
 function dispatchCd(baseRef) {
   if (isIssueBranch(baseRef)) {
     log(`dispatchCd: merged into ${baseRef}, which is work in progress; not deploying`);
@@ -698,21 +726,34 @@ function dispatchCd(baseRef) {
       return false;
     }
   }
-  return dispatchDeploy("dispatchCd", "merge", baseRef);
+  return dispatchDeploy("dispatchCd", "merge", branchRef(baseRef));
+}
+function branchRef(branch) {
+  return branch ? `refs/heads/${branch}` : "";
 }
 function dispatchDeploy(context, trigger, ref, repo) {
-  const { workflow, args } = deployDispatch(trigger, ref, repo);
+  const { workflow, args } = deployDispatch(trigger, ref, { repo, form: "probe" });
   return dispatchWorkflow(context, workflow, args, log);
 }
-function deployDispatch(trigger, ref, repo) {
+function deployDispatch(trigger, ref, options) {
+  const { repo, push } = options;
+  const repoArg = repo ? ["--repo", repo] : [];
+  const named = ref.replace(/^refs\/(?:heads|tags)\//, "");
   const configured = getWorkflowName("cd");
+  if (configured) {
+    return { workflow: configured, args: [...repoArg, ...named ? ["--ref", named] : []] };
+  }
+  const withInputs = options.form === "inputs" || defaultBranchDeclaresInput(repo ?? "", DEFAULT_CD_WORKFLOW, "ref");
   return {
-    workflow: configured || DEFAULT_CD_WORKFLOW,
-    args: [
-      ...repo ? ["--repo", repo] : [],
-      ...ref ? ["--ref", ref] : [],
-      ...configured ? [] : ["-f", `trigger=${trigger}`]
-    ]
+    workflow: DEFAULT_CD_WORKFLOW,
+    args: withInputs ? [
+      ...repoArg,
+      "-f",
+      `trigger=${trigger}`,
+      "-f",
+      `ref=${ref}`,
+      ...push ? ["-f", `push_before=${push.before}`, "-f", `push_after=${push.after}`] : []
+    ] : [...repoArg, ...named ? ["--ref", named] : [], "-f", `trigger=${trigger}`]
   };
 }
 
