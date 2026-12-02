@@ -45,7 +45,7 @@ jobs:
         env:
           ATOMATON_COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/parse_comment_command.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/parse-comment-command.ts"
         if: ((github.event.comment.user.type == 'Bot') && (contains(github.event.comment.body, 'atomaton:dispatch'))) || ((github.event.comment.user.type != 'Bot') && (contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
       - name: 'Guard: reject comment while atomaton/in-progress'
         id: guard
@@ -58,7 +58,7 @@ jobs:
           PARSED: ${{ steps.command.outputs.parsed }}
           STATE: ${{ github.event.issue.state }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/guard_comment_during_run.ts" --number "${NUMBER}" --comment-id "${COMMENT_ID}" --commenter "${COMMENTER}" --parsed "${PARSED}" --state "${STATE}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/guard-comment-during-run.ts" --number "${NUMBER}" --comment-id "${COMMENT_ID}" --commenter "${COMMENTER}" --parsed "${PARSED}" --state "${STATE}"
         if: (github.event.comment.user.type != 'Bot') && steps.command.outputs.control != 'stop'
       - name: 'Guard: refuse a command on a closed issue or pull request'
         id: closed-guard
@@ -72,7 +72,7 @@ jobs:
           FROM_CONTROL: ${{ steps.command.outputs.control }}
         run: |
           if [ -n "$FROM_COMMAND" ]; then COMMAND="/$FROM_COMMAND"; else COMMAND="!$FROM_CONTROL"; fi
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/guard_command_on_closed.ts" --number "${NUMBER}" --commenter "${COMMENTER}" --command "${COMMAND}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/guard-command-on-closed.ts" --number "${NUMBER}" --commenter "${COMMENTER}" --command "${COMMAND}"
         if: (github.event.comment.user.type != 'Bot') && steps.command.outputs.control != 'stop' && (steps.command.outputs.agent != '' || steps.command.outputs.control != '') && steps.guard.outputs.blocked != 'true'
       - name: Resolve target context
         id: target
@@ -98,7 +98,7 @@ jobs:
           COMMENTER: ${{ github.event.comment.user.login }}
           ATOMATON_COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/request_stop.ts" --number "${NUMBER}" --comment-id "${COMMENT_ID}" --commenter "${COMMENTER}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/request-stop.ts" --number "${NUMBER}" --comment-id "${COMMENT_ID}" --commenter "${COMMENTER}"
         if: steps.command.outputs.control == 'stop'
       - name: Dispatch the update workflow
         shell: bash
@@ -107,7 +107,7 @@ jobs:
           REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch_update.ts" --repo "${REPO}" --source "${NUMBER}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-update.ts" --repo "${REPO}" --source "${NUMBER}"
         if: steps.command.outputs.control == 'upgrade' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
       - name: Resolve the agent to resume
         id: resume
@@ -116,7 +116,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve_resume_agent.ts" --number "${NUMBER}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve-resume-agent.ts" --number "${NUMBER}"
         if: steps.command.outputs.control == 'resume'
       - name: Resume the work this issue was stopped with
         shell: bash
@@ -126,7 +126,7 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
           NOTIFY: ${{ github.event.comment.user.login }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resume_subtree.ts" --number "${NUMBER}" --notify "${NOTIFY}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resume-subtree.ts" --number "${NUMBER}" --notify "${NOTIFY}"
         if: steps.command.outputs.control == 'resume' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
       - name: Decide what to dispatch
         id: dispatch
@@ -163,7 +163,7 @@ jobs:
           COMMENTER: ${{ github.event.comment.user.login }}
           ASK: ${{ github.event.comment.id }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch_pr_validation.ts" --repo "${REPO}" --number "${NUMBER}" --commenter "${COMMENTER}" --asked-by-person "true" --ask "${ASK}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts" --repo "${REPO}" --number "${NUMBER}" --commenter "${COMMENTER}" --asked-by-person "true" --ask "${ASK}"
         if: steps.dispatch.outputs.agent != '' && steps.target.outputs.type == 'pr' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
   run:
     if: (needs.parse.outputs.agent != '') && (needs.parse.outputs.type != 'pr')

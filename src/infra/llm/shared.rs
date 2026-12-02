@@ -1617,7 +1617,7 @@ mod tests {
     /// The machine line is what a caller greps, so its shape is the part that may not
     /// drift: the prefix, then `key=value` fields and not one word of prose.
     ///
-    /// `report_config_findings.ts` reads `ATOMA_CONFIG_FINDING` by taking everything
+    /// `report-config-findings.ts` reads `ATOMA_CONFIG_FINDING` by taking everything
     /// after the prefix and hashing it, and a caller doing the same with this line is
     /// the point of the line existing. A sentence in it would change the hash on every
     /// rewording and, for a defect report, open a duplicate issue each time.

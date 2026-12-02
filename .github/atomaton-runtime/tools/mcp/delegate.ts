@@ -18016,7 +18016,6 @@ var SHELL_PROGRAM_TOOLS = ["bash"];
 var EXACT_DELEGATE_TOOL_SETS = [
   {
     delegate: "delegate",
-    tools: ["read", "grep", "glob", "edit", "write", "list", "bash"],
     servers: [
       { server: "files", provides: FILES_PROGRAM_TOOLS },
       { server: "shell", provides: SHELL_PROGRAM_TOOLS }
@@ -18025,7 +18024,6 @@ var EXACT_DELEGATE_TOOL_SETS = [
   },
   {
     delegate: "delegate_large",
-    tools: ["read", "grep", "glob", "edit", "write", "list", "bash"],
     servers: [
       { server: "files", provides: FILES_PROGRAM_TOOLS },
       { server: "shell", provides: SHELL_PROGRAM_TOOLS }
@@ -18034,13 +18032,11 @@ var EXACT_DELEGATE_TOOL_SETS = [
   },
   {
     delegate: "delegate_readonly",
-    tools: ["read", "grep", "glob", "list"],
     servers: [{ server: "files_readonly", provides: FILES_PROGRAM_TOOLS }],
     promise: "The read-only sub-run holds the four reading tools and nothing that writes. The allowlist " + "is the whole of what makes the delegate safe to hand to an agent that must not change the " + "tree, and it narrows only a server whose tools arrive under their bare names \u2014 the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
   },
   {
     delegate: "delegate_readonly_large",
-    tools: ["read", "grep", "glob", "list"],
     servers: [{ server: "files_readonly", provides: FILES_PROGRAM_TOOLS }],
     promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
   }

@@ -40,7 +40,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/parse_pr_metadata.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/parse-pr-metadata.ts"
   resolve-parent:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -63,7 +63,7 @@ jobs:
           REPO: ${{ github.repository }}
           SUB: ${{ needs.parse.outputs.parent_issue }}
         run: |
-          PARENT=$(bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve_orchestrator_parent.ts" --repo "${REPO}" --sub "${SUB}")
+          PARENT=$(bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts" --repo "${REPO}" --sub "${SUB}")
           echo "parent_issue=${PARENT}" >> "$GITHUB_OUTPUT"
   notify-parent:
     runs-on: ubuntu-latest
@@ -110,7 +110,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch_post_merge.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-post-merge.ts"
   aggregate-sub-issues:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -135,7 +135,7 @@ jobs:
           PARENT: ${{ needs.resolve-parent.outputs.parent_issue }}
           CLOSED_NUM: ${{ needs.parse.outputs.parent_issue }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/aggregate_sub_issues.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
   notify-rejected:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -162,7 +162,7 @@ jobs:
           REPO: ${{ github.event.repository.name }}
           CLOSER: ${{ github.actor }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/notify_pr_rejected.ts"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/notify-pr-rejected.ts"
   stop-run:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -180,7 +180,7 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           MERGED: ${{ github.event.pull_request.merged }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/stop_on_pr_close.ts" --number "${PR_NUMBER}" --merged "${MERGED}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/stop-on-pr-close.ts" --number "${PR_NUMBER}" --merged "${MERGED}"
   strip-turn-labels:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -196,4 +196,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/manage_turn_labels.ts" --phase "closed" --number "${PR_NUMBER}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${PR_NUMBER}"

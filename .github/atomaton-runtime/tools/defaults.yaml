@@ -11,7 +11,7 @@
 
 watch:
   after_tool:
-    - ./hooks/workspace_guard.ts
+    - ./hooks/workspace-guard.ts
   # #12: the session that is about to be compacted is archived to atomaton-data
   # first. atoma runs the file-wide `before_compaction` hooks before it replaces
   # the session with its compacted form (summary + recent turns), so the turns the
@@ -19,7 +19,7 @@ watch:
   # cannot archive does not stop the compaction, which cannot be refused anyway --
   # the window is already full.
   before_compaction:
-    - ./hooks/archive_before_compaction.ts
+    - ./hooks/archive-before-compaction.ts
 servers:
   # Every server here is `unprefixed`, so a tool is called by its own name -- `read`,
   # `bash`, `create_pr` -- rather than by `server__name`. Those are the names every
@@ -51,12 +51,12 @@ servers:
     env:
       {}
     hooks:
-      # Counts `grep`, `glob` and `list` towards the same search streak `shell_guard`
+      # Counts `grep`, `glob` and `list` towards the same search streak `shell-guard`
       # keeps, and refuses past the same limit. Without it, giving the agents a real
       # search tool would have opened an uncounted path around a rule that already
       # exists -- the same act, through a better door.
-      before_tool: ./hooks/files_guard.ts
-      after_tool: ./hooks/note_file_opened.ts
+      before_tool: ./hooks/files-guard.ts
+      after_tool: ./hooks/note-file-opened.ts
   files_readonly:
     description: "Reads and searches files and changes nothing, for agents that must not write."
     unprefixed: true
@@ -88,8 +88,8 @@ servers:
         - grep
         - glob
         - list
-      before_tool: ./hooks/files_guard.ts
-      after_tool: ./hooks/note_file_opened.ts
+      before_tool: ./hooks/files-guard.ts
+      after_tool: ./hooks/note-file-opened.ts
   shell:
     description: "Runs one foreground command. Guarded, and holds no credentials of its own."
     unprefixed: true
@@ -101,7 +101,7 @@ servers:
       {}
     request_timeout_secs: 3600
     hooks:
-      before_tool: ./hooks/shell_guard.ts
+      before_tool: ./hooks/shell-guard.ts
   github:
     description: "Issues, pull requests, comments, and every Git mutation."
     unprefixed: true

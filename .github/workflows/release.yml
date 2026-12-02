@@ -49,11 +49,11 @@
 # an agent's own merges:
 #
 # - the release pull request fires no `pull_request` event, so its required check
-#   would never start: `dispatch_pr_validation.ts` starts it, through the same
+#   would never start: `dispatch-pr-validation.ts` starts it, through the same
 #   bridge an agent's pull request is validated with, and the validator writes
 #   `atomaton-check` itself through the Checks API;
 # - the merge fires no `push`, so `deploy.on_merge` would never run:
-#   `dispatch_cd.ts` starts the deploy, through `dispatchCd`;
+#   `dispatch-cd.ts` starts the deploy, through `dispatchCd`;
 # - the tag `release.sh tag` creates fires no `push` either, so the publish would
 #   never run: the deploy workflow's own `dispatch-new-tags` job bridges that one,
 #   and nothing here needs to.
@@ -387,7 +387,7 @@ jobs:
           # required `atomaton-check` run itself, the same script an agent's pull
           # request is validated through. No `--ask`: the release body names no
           # `/<agent>`, so validation dispatches nobody.
-          bun .github/atomaton-runtime/scripts/dispatch_pr_validation.ts \
+          bun .github/atomaton-runtime/scripts/dispatch-pr-validation.ts \
             --repo "$GITHUB_REPOSITORY" --number "$PR" --branch "$BRANCH" --asked-by-person true
 
   merge-release:
@@ -485,7 +485,7 @@ jobs:
           # the `on_merge` entries, `release.sh tag` creates the tag from the
           # declaration this pull request merged, and the deploy's own
           # `dispatch-new-tags` job starts the tag's build and publish.
-          bun .github/atomaton-runtime/scripts/dispatch_cd.ts --repo "$REPO" --ref main
+          bun .github/atomaton-runtime/scripts/dispatch-cd.ts --repo "$REPO" --ref main
 
           # The dispatched run is the one to watch. It may not exist for a few
           # seconds, and the FIRST match is the right one: the tag's own run names

@@ -86,7 +86,7 @@ jobs:
         shell: bash
         run: |
           STATUS=0
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/validate_deliverable.ts" --root "pr-head" --report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" || STATUS=$?
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/validate-deliverable.ts" --root "pr-head" --report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" || STATUS=$?
           if [ "$STATUS" -gt 1 ]; then
             echo "::error::the deliverable could not be validated; see the log above"
             exit 1
@@ -95,7 +95,7 @@ jobs:
         id: cfg
         shell: bash
         run: |
-          WORKFLOW=$(bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/get_config_value.ts" "checks.your_workflow" "atomaton-check.yml")
+          WORKFLOW=$(bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/get-config-value.ts" "checks.your_workflow" "atomaton-check.yml")
           echo "workflow=${WORKFLOW}" >> "$GITHUB_OUTPUT"
       - name: Run CI and write its result where the ruleset looks
         id: validate
@@ -103,7 +103,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/validate_pull_request.ts" --repo "${{ github.repository }}" --number "${{ inputs.number }}" --branch "${{ inputs.branch }}" --workflow "${{ steps.cfg.outputs.workflow }}" --def-dir "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton/agent-definitions" --asked-by-person "${{ inputs.asked_by_person }}" --deliverable-report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" --head-tree "pr-head"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/validate-pull-request.ts" --repo "${{ github.repository }}" --number "${{ inputs.number }}" --branch "${{ inputs.branch }}" --workflow "${{ steps.cfg.outputs.workflow }}" --def-dir "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton/agent-definitions" --asked-by-person "${{ inputs.asked_by_person }}" --deliverable-report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" --head-tree "pr-head"
       - name: Dispatch the agent the result calls for
         shell: bash
         env:
@@ -115,5 +115,5 @@ jobs:
           REPO: ${{ github.repository }}
           ASK: ${{ inputs.ask }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch_agent.ts" --agent "${AGENT}" --number "${NUMBER}" --type "pr" --repo "${REPO}" --ask "${ASK}" --run-id "${{ github.run_id }}" --answers-request "true" --verdict-passed "${VERDICT_PASSED}" --context "validation of #${NUMBER} finished: ${SUMMARY}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-agent.ts" --agent "${AGENT}" --number "${NUMBER}" --type "pr" --repo "${REPO}" --ask "${ASK}" --run-id "${{ github.run_id }}" --answers-request "true" --verdict-passed "${VERDICT_PASSED}" --context "validation of #${NUMBER} finished: ${SUMMARY}"
         if: steps.validate.outputs.next_agent != ''

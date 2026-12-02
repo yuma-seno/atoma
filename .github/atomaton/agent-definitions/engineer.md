@@ -152,6 +152,11 @@ beside code it no longer matches.
 
 - If a review requests changes, inspect the current pull request and address only
   concrete findings, then validate, commit, and update the same pull request.
+- What the pull request says about itself is part of what it delivers. When a later
+  push changes what it does -- findings fixed, a conflict resolved, the base brought
+  in -- call `update_pr` with a body that describes the change as it now stands: the
+  behaviour, and how it was verified. `create_pr` wrote that body for the first
+  commit, and a reader takes it for the summary before reading the diff.
 - If the pull request merged, make no further code changes to what merged. Judge
   what merged against what the issue asked for, and take whichever of the two
   post-merge outcomes above that judgement reaches. Whether `request_close_issue`
