@@ -439,12 +439,15 @@ function deploymentRefusal(branch, rules) {
 import { readFileSync } from "fs";
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -603,10 +606,10 @@ function branchesToVerify(selected, request) {
   }
   return [...branches];
 }
-function reachableTags(repo, before, ref, tags) {
+function reachableTags(repo, before, after, tags) {
   if (tags.length === 0)
     return [];
-  const added = commitsAdded(repo, before.trim(), ref);
+  const added = commitsAdded(repo, before.trim(), after.trim());
   if (added === null) {
     console.error("::error::Could not read which commits arrived with this push, so a tag it made reachable " + "would not be deployed. Refused rather than skipped.");
     process.exit(1);
@@ -661,7 +664,7 @@ function keepTagsInsideTheirBranches(repo, candidates, tagSha) {
   return kept;
 }
 function main() {
-  const values = parseAcrossReleases(["ref", "default-branch", "event", "trigger", "target", "repo", "before"], Bun.argv.slice(2));
+  const values = parseAcrossReleases(["ref", "default-branch", "trigger", "target", "repo", "before", "after"], Bun.argv.slice(2));
   const repo = (values.repo ?? "").trim();
   const { jobs, problems } = resolveDeployJobs(getDeploySection());
   if (problems.length > 0) {
@@ -670,10 +673,12 @@ function main() {
     console.error("::error::`deploy` could not be read, so nothing was deployed.");
     process.exit(1);
   }
+  const before = (values.before ?? "").trim();
+  const after = (values.after ?? "").trim();
   const base = {
     ref: values.ref ?? "",
     defaultBranch: (values["default-branch"] ?? "").trim(),
-    pushed: (values.event ?? "").trim() === "push",
+    pushed: before !== "" && after !== "",
     trigger: (values.trigger ?? "").trim(),
     target: (values.target ?? "").trim()
   };
@@ -688,7 +693,7 @@ function main() {
     return cached;
   };
   const tags = needsReachableTags(jobs, { ...base, reachableTags: [] }) ? tagsNow() : [];
-  const request = { ...base, reachableTags: reachableTags(repo, values.before ?? "", base.ref, tags) };
+  const request = { ...base, reachableTags: reachableTags(repo, before, after, tags) };
   const selection = selectDeployJobs(jobs, request);
   if (selection === null) {
     const known = jobs.map((job) => job.name).join(", ") || "none are configured";

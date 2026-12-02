@@ -365,15 +365,42 @@ jobs:
           if [ "$VERSION" = "source" ]; then
             echo "Building Atoma from source (atoma-src/) ..."
             cargo install --path atoma-src --force --locked
-          elif [ "$VERSION" = "latest" ]; then
-            URL="https://github.com/yuma-seno/atoma/releases/latest/download/atoma-linux-x86_64"
-            echo "Downloading Atoma ${VERSION} ..."
-            curl -fsSL "$URL" -o /usr/local/bin/atoma
-            chmod +x /usr/local/bin/atoma
           else
-            URL="https://github.com/yuma-seno/atoma/releases/download/${VERSION}/atoma-linux-x86_64"
+            if [ "$VERSION" = "latest" ]; then
+              URL="https://github.com/yuma-seno/atoma/releases/latest/download/atoma-linux-x86_64"
+            else
+              URL="https://github.com/yuma-seno/atoma/releases/download/${VERSION}/atoma-linux-x86_64"
+            fi
             echo "Downloading Atoma ${VERSION} ..."
-            curl -fsSL "$URL" -o /usr/local/bin/atoma
+            waits=(15 60 180)
+            attempt=1
+            while :; do
+              rc=0
+              status=$(curl -sSL --connect-timeout 20 --max-time 120 -o /usr/local/bin/atoma -w '%{http_code}' "$URL") || rc=$?
+              if [ "$rc" -eq 0 ] && [ "$status" = "200" ]; then
+                break
+              fi
+              if [ "$rc" -eq 0 ]; then
+                reason="$URL answered $status"
+              else
+                reason="curl exited $rc after answering $status"
+              fi
+              case "$status" in
+                408|429) ;;
+                4??)
+                  echo "::error::$reason, and no retry changes a $status."
+                  exit 1
+                  ;;
+              esac
+              if [ "$attempt" -gt ${#waits[@]} ]; then
+                echo "::error::$reason on all $(( ${#waits[@]} + 1 )) attempts."
+                exit 1
+              fi
+              wait=${waits[$((attempt - 1))]}
+              echo "::warning::$reason; retrying in ${wait}s."
+              sleep "$wait"
+              attempt=$((attempt + 1))
+            done
             chmod +x /usr/local/bin/atoma
           fi
           atoma --version
@@ -770,7 +797,15 @@ jobs:
             echo "::warning::Could not read .github/atomaton/config.yaml from ${DEFAULT_BRANCH} (absent, or the fetch failed); this run reaches no declared credentials."
           fi
 
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/read-secret-names.ts" --config "$RUNNER_TEMP/atomaton-declared-secrets.yaml"
+          SCRIPT="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/read-secret-names.ts"
+          if [ ! -f "$SCRIPT" ]; then
+            # Nothing would read the declaration file on this path, so the empty answer goes
+            # where this step's answers go: the output the slots read.
+            echo "::warning::no read-secret-names script at $SCRIPT; this run reaches no declared credentials."
+            echo "names=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          bun run "$SCRIPT" --config "$TRUSTED_CONFIG"
       - name: Collect this run's credentials into a file
         shell: bash
         env:

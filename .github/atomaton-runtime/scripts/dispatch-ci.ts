@@ -24,6 +24,23 @@ function ghCommand() {
 function gh(...args) {
   return run([...ghCommand(), ...args]);
 }
+function ghRead(...args) {
+  let result = gh(...args);
+  for (const delay of [2000, 6000]) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = gh(...args);
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
 function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
   const { code, stdout, stderr } = gh(...argv);
@@ -235,12 +252,15 @@ function proseOnly(text) {
 import { readFileSync } from "fs";
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -510,8 +530,21 @@ var DEFAULT_CI_WORKFLOW = "atomaton-check.yml";
 function log(message) {
   console.error(`[atomaton-github] ${message}`);
 }
-function dispatchCi(branch) {
-  return dispatchWorkflow("dispatchCi", getWorkflowName("ci", DEFAULT_CI_WORKFLOW), ["--ref", branch], log);
+function ciDispatchArgs(repo, workflow, prHead, branch) {
+  const target = ["--repo", repo];
+  return prHead && defaultBranchDeclaresInput(repo, workflow, "pr_head") ? [...target, "-f", `pr_head=${prHead}`] : [...target, "--ref", branch];
+}
+function defaultBranchDeclaresInput(repo, workflow, input) {
+  const viewed = ghRead("workflow", "view", workflow, ...repo ? ["--repo", repo] : [], "--yaml");
+  if (viewed.code) {
+    log(`defaultBranchDeclaresInput: could not read ${workflow} at the default branch: ${viewed.stderr || viewed.stdout}`);
+    return false;
+  }
+  return new RegExp(`^\\s+${input}:\\s*$`, "m").test(viewed.stdout);
+}
+function dispatchCi(repo, prHead, branch) {
+  const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
+  return dispatchWorkflow("dispatchCi", workflow, ciDispatchArgs(repo, workflow, prHead, branch), log);
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -528,21 +561,23 @@ function main() {
     args: Bun.argv.slice(2),
     options: {
       repo: { type: "string" },
+      "pr-head": { type: "string" },
       branch: { type: "string" }
     }
   });
   const repo = (values.repo ?? process.env.GITHUB_REPOSITORY ?? "").trim();
+  const prHead = (values["pr-head"] ?? "").trim();
   const branch = (values.branch ?? "").trim();
-  if (!repo || !branch) {
-    console.error("usage: dispatch-ci.ts --repo OWNER/REPO --branch BRANCH  (or set GITHUB_REPOSITORY)");
+  if (!repo || !prHead || !branch) {
+    console.error("usage: dispatch-ci.ts --repo OWNER/REPO --pr-head SHA --branch BRANCH  (or set GITHUB_REPOSITORY)");
     process.exit(2);
   }
-  const sent = dispatchCi(branch);
+  const sent = dispatchCi(repo, prHead, branch);
   if (!sent) {
-    console.error(`::error::could not dispatch the check workflow against ${branch}. Nothing was started \u2014 ` + "check the workflow name, then re-run this step.");
+    console.error(`::error::could not dispatch the check workflow for ${prHead}. Nothing was started \u2014 ` + "check the workflow name, then re-run this step.");
     process.exit(1);
   }
-  console.error(`[dispatch-ci] the check workflow was started against ${branch}`);
+  console.error(`[dispatch-ci] the check workflow was started for ${prHead}`);
 }
 if (import.meta.main)
   main();

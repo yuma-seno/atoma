@@ -11,6 +11,7 @@
 # Upstream: https://github.com/yuma-seno/atomaton
 
 name: Atomaton Deploy
+run-name: Atomaton Deploy ${{ inputs.trigger }} ${{ inputs.ref || github.ref }}
 'on':
   workflow_dispatch:
     inputs:
@@ -24,13 +25,23 @@ name: Atomaton Deploy
         required: false
         type: string
         default: demand
-  push:
-    tags:
-      - '**'
-    branches:
-      - '**'
+      ref:
+        description: The branch or tag to deploy, as `refs/heads/<branch>` or `refs/tags/<tag>`. Leave it empty to deploy the ref this run was started at.
+        required: false
+        type: string
+        default: ''
+      push_before:
+        description: Leave this alone. The commit a push started from, on the run Atomaton starts for one.
+        required: false
+        type: string
+        default: ''
+      push_after:
+        description: Leave this alone. The commit a push delivered, on the run Atomaton starts for one.
+        required: false
+        type: string
+        default: ''
 concurrency:
-  group: atomaton-deploy-${{ github.ref }}
+  group: atomaton-deploy-${{ inputs.ref || github.ref }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -56,13 +67,13 @@ jobs:
         id: plan
         shell: bash
         env:
-          ATOMATON_DEPLOY_REF: ${{ github.ref }}
-          ATOMATON_DEPLOY_EVENT: ${{ github.event_name }}
+          ATOMATON_DEPLOY_REF: ${{ inputs.ref || github.ref }}
           ATOMATON_DEPLOY_TRIGGER: ${{ inputs.trigger }}
           ATOMATON_DEPLOY_TARGET_INPUT: ${{ inputs.target }}
           ATOMATON_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           ATOMATON_REPO: ${{ github.repository }}
-          ATOMATON_PUSH_BEFORE: ${{ github.event.before }}
+          ATOMATON_PUSH_BEFORE: ${{ inputs.push_before }}
+          ATOMATON_PUSH_AFTER: ${{ inputs.push_after }}
           GH_TOKEN: ${{ github.token }}
         run: |
           PLANNER="${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/plan-deploy.ts"
@@ -71,7 +82,7 @@ jobs:
             echo "jobs=[]" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/plan-deploy.ts" --ref "${ATOMATON_DEPLOY_REF}" --default-branch "${ATOMATON_DEFAULT_BRANCH}" --event "${ATOMATON_DEPLOY_EVENT}" --trigger "${ATOMATON_DEPLOY_TRIGGER}" --target "${ATOMATON_DEPLOY_TARGET_INPUT}" --repo "${ATOMATON_REPO}" --before "${ATOMATON_PUSH_BEFORE}"
+          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/plan-deploy.ts" --ref "${ATOMATON_DEPLOY_REF}" --default-branch "${ATOMATON_DEFAULT_BRANCH}" --trigger "${ATOMATON_DEPLOY_TRIGGER}" --target "${ATOMATON_DEPLOY_TARGET_INPUT}" --repo "${ATOMATON_REPO}" --before "${ATOMATON_PUSH_BEFORE}" --after "${ATOMATON_PUSH_AFTER}"
   deploy:
     name: deploy (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}

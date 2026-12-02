@@ -889,12 +889,15 @@ function dispatchRunner(d) {
 import { readFileSync } from "fs";
 
 // src/domain/delivery/merge-readiness.ts
-var CI_WOULD_BE_WASTED = new Set([
+var HEAD_WILL_CHANGE = new Set([
   "not-open",
   "draft",
   "conflicting",
   "behind",
-  "mergeability-unknown",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
   "checks-pending",
   "checks-failing"
 ]);
@@ -1123,6 +1126,17 @@ function readBranchRules(repo, baseRef) {
   }
 }
 
+// src/adapters/github/mirror-checks.ts
+var MIRROR_EXTERNAL_ID = "atomaton-mirror";
+function isMirrorCheckRun(run) {
+  const id = (run.external_id ?? "").trim();
+  return id === "" || id === MIRROR_EXTERNAL_ID;
+}
+var PASSING = new Set(["success", "neutral", "skipped"]);
+function isPassingCheckRun(run) {
+  return run.status === "completed" && PASSING.has((run.conclusion ?? "").toLowerCase());
+}
+
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
   const json = typeof fields === "string" ? fields : fields.join(",");
@@ -1159,7 +1173,6 @@ function isBranchName(name) {
 }
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
-var PASSING = new Set(["success", "neutral", "skipped"]);
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
 function handoffValidationNeeded(signals) {
   if (signals.kind !== "pr") {
@@ -1187,10 +1200,9 @@ function handoffValidationNeeded(signals) {
   if (required.contexts.length === 0) {
     return { dispatch: false, why: "the base branch requires no status checks" };
   }
-  const byName = new Map(signals.checks.map((check) => [check.name, check]));
   const unsatisfied = required.contexts.filter((context) => {
-    const run = byName.get(context);
-    return run === undefined || run.status !== "completed" || !PASSING.has((run.conclusion ?? "").toLowerCase());
+    const mirrors = signals.checks.filter((check) => check.name === context && isMirrorCheckRun(check));
+    return mirrors.length === 0 || mirrors.some((run) => !isPassingCheckRun(run));
   });
   if (unsatisfied.length === 0) {
     return { dispatch: false, why: `every required context has passed on the head commit (${required.contexts.join(", ")})` };
@@ -1264,7 +1276,7 @@ function ensure(kind, repoArg, number) {
   }
 }
 function readChecks(repo, sha) {
-  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?per_page=100`);
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
     log2(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
@@ -1274,7 +1286,8 @@ function readChecks(repo, sha) {
     return check_runs.map((run) => ({
       name: run.name ?? "",
       status: run.status ?? "",
-      conclusion: run.conclusion ?? null
+      conclusion: run.conclusion ?? null,
+      external_id: run.external_id ?? null
     }));
   } catch {
     log2(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
