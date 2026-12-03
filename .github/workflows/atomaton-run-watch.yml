@@ -33,7 +33,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -48,4 +51,4 @@ jobs:
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/reconcile-run-ending.ts" --display-title "${DISPLAY_TITLE}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" --conclusion "${CONCLUSION}"
+          bun run "./.github/atomaton-runtime/scripts/reconcile-run-ending.ts" --display-title "${DISPLAY_TITLE}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" --conclusion "${CONCLUSION}"

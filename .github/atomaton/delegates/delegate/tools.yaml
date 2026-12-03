@@ -26,16 +26,20 @@ watch: {}
 servers:
   # Every server here is `unprefixed`, for the same reason as every entry in
   # `tools/defaults.yaml`: a tool is called by its own name — `read`, `bash` — which
-  # is what this server's own tool description promises its caller, and what a bare
-  # `tool_allowlist` pattern requires. Patterns are matched against the name the
-  # sub-run calls the tool by, so without this a tool arrives as `files__read` and
-  # a bare pattern matches nothing at all.
+  # is what this server's own tool description promises its caller. Without it a tool
+  # arrives as `files__read`, and a caller told "its own `grep`, `glob` and `read`"
+  # would find no tool by those names.
   files:
     unprefixed: true
     command: bun
     args:
       - run
       - "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/tools/mcp/files.ts"
+      # This sub-run may change the tree — its caller commits what it writes — so it is
+      # started in the mode that offers `edit` and `write`. The read-only folders name
+      # the same program with `readonly`.
+      - --mode
+      - readwrite
     env: {}
     hooks: {}
   shell:

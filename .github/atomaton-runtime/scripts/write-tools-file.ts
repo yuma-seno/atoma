@@ -2,21 +2,26 @@
 // @bun
 
 // src/entrypoints/machinery/write-tools-file.ts
-import { mkdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { mkdirSync, writeFileSync } from "fs";
 import { dirname as dirname2 } from "path";
 import { parseArgs } from "util";
 
-// src/domain/machinery/tools-file.ts
-import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
-
-// src/shared/tool-output.ts
-var TOOL_OUTPUT_BUDGET = 8000;
-var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
-
-// src/domain/machinery/shipped-servers.ts
+// src/adapters/runner/config.ts
 import { readFileSync } from "fs";
-import { basename, dirname, join } from "path";
-import { fileURLToPath } from "url";
+
+// src/domain/delivery/merge-readiness.ts
+var HEAD_WILL_CHANGE = new Set([
+  "not-open",
+  "draft",
+  "conflicting",
+  "behind",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
+  "checks-pending",
+  "checks-failing"
+]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -33,6 +38,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 var BUILT_FROM = [
   [USER_ROOT, "content"],
   [SCRIPTS_DIR, "entrypoints/machinery"],
@@ -45,7 +51,209 @@ function sourceOf(deployed) {
   return found[1];
 }
 
+// src/domain/delivery/declared-secrets.ts
+var RUN_CREDENTIALS = [
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ORCAROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ATOMA_COPILOT_TOKEN",
+  "GH_TOKEN"
+];
+var AGENT_ENV_NAMES = [
+  "HOME",
+  "PATH",
+  "AGENT",
+  "ATOMATON_UNTRUSTED_USER",
+  MACHINERY_ROOT_VAR,
+  "GITHUB_REPOSITORY",
+  "BRANCH",
+  "NUMBER",
+  "NOTIFY",
+  "TYPE",
+  "ATOMATON_RELOAD_COUNT",
+  "ATOMATON_OPS_LOG",
+  "ATOMATON_RUN_DIR",
+  "ATOMATON_RUN_URL",
+  "ATOMATON_DISPATCHED_BY",
+  "ATOMATON_ASK_ID",
+  "GITHUB_RUN_ID",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME",
+  "OPENAI_BASE_URL",
+  "ATOMA_PROVIDER"
+];
+var RUN_STEP_NAMES = [
+  "OPENROUTER_BASE_URL",
+  "ORCAROUTER_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "COPILOT_BASE_URL",
+  "ATOMA_PROVIDER_IN",
+  "OPENAI_BASE_URL_IN"
+];
+var TOOL_SECRETS = {
+  field: "tools.secrets",
+  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
+};
+var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
+var PR_TREE_VAR = "ATOMATON_PR_TREE";
+var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
+var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
+
+// src/domain/delivery/check-jobs.ts
+var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/delivery/deploy-jobs.ts
+function refPatternProblem(pattern) {
+  const body = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
+  if (body.includes("*")) {
+    return `"${pattern}" uses a '*' somewhere other than the end, which this matcher cannot honour, ` + 'so it would match nothing. Write a literal ref, or a prefix followed by "*" \u2014 e.g. "v*".';
+  }
+  if (/[?[\]{}]/.test(body)) {
+    return `"${pattern}" uses a glob character this matcher cannot honour, so it would match nothing. ` + 'Write a literal ref, or a prefix followed by "*".';
+  }
+  return "";
+}
+function readPatterns(raw, key, required, where, problems) {
+  const list = raw ?? [];
+  if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || p.trim() === "")) {
+    problems.push(`${where}: \`${key}\` must be an array of non-empty patterns.`);
+    return null;
+  }
+  const patterns = list.map((p) => p.trim());
+  const bad = patterns.map(refPatternProblem).find((problem) => problem !== "");
+  if (bad) {
+    problems.push(`${where}: ${bad}`);
+    return null;
+  }
+  if (required && patterns.length === 0) {
+    problems.push(`${where}: \`${key}\` needs at least one pattern \u2014 e.g. ["v*"].`);
+    return null;
+  }
+  return patterns;
+}
+function refsFrom(keys) {
+  const owned = [...keys.tags ? ["tags"] : [], ...keys.branches ? ["branches"] : []];
+  return {
+    keys: owned,
+    read: (entry, where, problems) => {
+      const tags = keys.tags ? readPatterns(entry.tags, "tags", true, where, problems) : [];
+      const branches = keys.branches ? readPatterns(entry.branches, "branches", false, where, problems) : [];
+      return tags === null || branches === null ? null : { tags, branches };
+    }
+  };
+}
+var DEPLOY_ARMS = {
+  merge: {
+    key: "on_merge",
+    rules: {
+      where: "deploy.on_merge",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true })
+    }
+  },
+  tag: {
+    key: "on_tag",
+    rules: {
+      where: "deploy.on_tag",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true, tags: true })
+    }
+  },
+  demand: {
+    key: "on_demand",
+    rules: {
+      where: "deploy.on_demand",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
+    }
+  }
+};
+var TRIGGERS = Object.keys(DEPLOY_ARMS);
+
+// src/domain/delivery/declared-config.ts
+var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+
+// src/domain/delivery/deliverable-integrity.ts
+var CONFIG_SCHEMA = {
+  children: {
+    base_branch: null,
+    environment: { children: { setup_commands: null, max_reloads: null } },
+    checks: {
+      children: {
+        jobs: null,
+        your_workflow: null
+      }
+    },
+    deploy: {
+      children: {
+        on_merge: null,
+        on_tag: null,
+        on_demand: null,
+        your_workflow: null
+      }
+    },
+    merge: { children: { policy: null, governed_paths: null, gates: null } },
+    update: { children: { on_new_release: null, detection_scope: null } },
+    chain: {
+      children: {
+        after_handoffs: null,
+        after_runs_without_change: null,
+        labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
+      }
+    },
+    agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
+    tools: {
+      children: {
+        secrets: null,
+        watch: { anyName: null },
+        servers: { anyName: { anyName: null } },
+        packages: { children: { npm: null, bun: null, pip: null } }
+      }
+    }
+  }
+};
+
+// src/adapters/runner/config.ts
+function parseConfig(text) {
+  return Bun.YAML.parse(text);
+}
+function readConfigFile(path) {
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT")
+      return { status: "missing", path };
+    return { status: "broken", path, reason: error.message };
+  }
+  try {
+    return { status: "read", path, config: parseConfig(text) };
+  } catch (error) {
+    return { status: "broken", path, reason: error.message };
+  }
+}
+
+// src/domain/machinery/tools-file.ts
+import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+
+// src/shared/tool-output.ts
+var TOOL_OUTPUT_BUDGET = 8000;
+var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
+
 // src/domain/machinery/shipped-servers.ts
+import { readFileSync as readFileSync2 } from "fs";
+import { basename, dirname, join } from "path";
+import { fileURLToPath } from "url";
 function defaultPath() {
   const belowSrc = sourceOf(TOOLS_DIR).split("/");
   return join(dirname(fileURLToPath(import.meta.url)), "..", "..", ...belowSrc, basename(TOOL_DEFAULTS_FILE));
@@ -54,7 +262,7 @@ var cached;
 function toolDefaults(path = defaultPath()) {
   if (cached)
     return cached;
-  const parsed = Bun.YAML.parse(readFileSync(path, "utf8"));
+  const parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
   cached = { watch: parsed.watch ?? {}, servers: parsed.servers ?? {} };
   return cached;
 }
@@ -91,7 +299,7 @@ function toolsFileFrom(tools, hookBase, defaultsPath) {
   const shippedNames = new Set(Object.keys(defaults.servers));
   for (const [name, server] of Object.entries(mergedServers(tools?.servers, defaults))) {
     const { settings: _delivery, ...forTheCore } = server;
-    if (isRecord(forTheCore.hooks))
+    if (isRecord2(forTheCore.hooks))
       forTheCore.hooks = absoluteHooks(forTheCore.hooks, hookBase);
     if (Object.hasOwn(defaults.servers, name) && forTheCore.max_output_chars === undefined) {
       forTheCore.max_output_chars = TOOL_OUTPUT_BACKSTOP;
@@ -122,7 +330,7 @@ function mergedWatch(configured, defaults) {
   return out;
 }
 var HOOK_SCRIPT_KEYS = ["before_tool", "after_tool", "before_compaction"];
-function isRecord(value) {
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function absoluteHooks(hooks, base) {
@@ -172,14 +380,16 @@ function main() {
     console.error("usage: write-tools-file.ts --config config.yaml --defaults defaults.yaml --out tools.yaml --hook-base DIR");
     process.exit(2);
   }
-  let tools;
-  try {
-    const config = Bun.YAML.parse(readFileSync2(values.config, "utf8"));
-    tools = config.tools;
-  } catch (error) {
-    console.error(`::error::${values.config}: could not read the tool servers: ${error.message}`);
+  const config = readConfigFile(values.config);
+  if (config.status === "missing") {
+    console.error(`::error::${values.config} is missing: every agent's tool servers come from \`tools.servers\` in it, so the run would start with no tools.`);
     process.exit(1);
   }
+  if (config.status === "broken") {
+    console.error(`::error::${values.config} is not valid YAML, so the tool servers could not be read: ${config.reason}`);
+    process.exit(1);
+  }
+  const tools = config.config?.tools;
   const collisions = reservedServerNames(tools);
   if (collisions.length > 0) {
     console.error(`::error::${values.config}: \`tools.servers\` may not be named ${collisions.join(", ")} \u2014 ` + "`hooks` is the core's reserved key for the hooks that apply to every server, so a server " + "by that name would silently become one.");

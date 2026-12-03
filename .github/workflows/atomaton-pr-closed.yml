@@ -28,7 +28,10 @@ jobs:
     outputs:
       parent_issue: ${{ steps.parse-metadata.outputs.parent_number }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -40,7 +43,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/parse-pr-metadata.ts"
+          bun run "./.github/atomaton-runtime/scripts/parse-pr-metadata.ts"
   resolve-parent:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -50,7 +53,10 @@ jobs:
     needs:
       - parse
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -63,7 +69,7 @@ jobs:
           REPO: ${{ github.repository }}
           SUB: ${{ needs.parse.outputs.parent_issue }}
         run: |
-          PARENT=$(bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts" --repo "${REPO}" --sub "${SUB}")
+          PARENT=$(bun run "./.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts" --repo "${REPO}" --sub "${SUB}")
           echo "parent_issue=${PARENT}" >> "$GITHUB_OUTPUT"
   notify-parent:
     runs-on: ubuntu-latest
@@ -95,7 +101,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
     if: github.event.pull_request.merged == true
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -110,7 +119,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/dispatch-post-merge.ts"
+          bun run "./.github/atomaton-runtime/scripts/dispatch-post-merge.ts"
   aggregate-sub-issues:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -122,7 +131,10 @@ jobs:
       - parse
       - reinvoke-origin-agent
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -135,7 +147,7 @@ jobs:
           PARENT: ${{ needs.resolve-parent.outputs.parent_issue }}
           CLOSED_NUM: ${{ needs.parse.outputs.parent_issue }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
+          bun run "./.github/atomaton-runtime/scripts/aggregate-sub-issues.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
   notify-rejected:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -145,7 +157,10 @@ jobs:
     needs:
       - parse
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -162,12 +177,15 @@ jobs:
           REPO: ${{ github.event.repository.name }}
           CLOSER: ${{ github.actor }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/notify-pr-rejected.ts"
+          bun run "./.github/atomaton-runtime/scripts/notify-pr-rejected.ts"
   stop-run:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -180,12 +198,15 @@ jobs:
           PR_NUMBER: ${{ github.event.pull_request.number }}
           MERGED: ${{ github.event.pull_request.merged }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/stop-on-pr-close.ts" --number "${PR_NUMBER}" --merged "${MERGED}"
+          bun run "./.github/atomaton-runtime/scripts/stop-on-pr-close.ts" --number "${PR_NUMBER}" --merged "${MERGED}"
   strip-turn-labels:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -196,4 +217,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${PR_NUMBER}"
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${PR_NUMBER}"

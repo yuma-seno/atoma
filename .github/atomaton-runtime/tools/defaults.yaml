@@ -41,6 +41,11 @@ servers:
   # which has no line range and no content search: measured over two runs, 37 of 63
   # shell calls were `sed -n A,Bp` and `grep -rn`, rebuilding both by hand. See
   # `tools/mcp/files.ts` for what was evaluated before writing one.
+  #
+  # `--mode` is not optional and has no default: one program serves both entries, and
+  # the mode is what decides whether `edit` and `write` exist at all. The server
+  # refuses to start without it rather than picking one, because the entry that starts
+  # it is the only thing that knows which of the two it is meant to be.
   files:
     description: Reads, searches and changes files in the work tree.
     unprefixed: true
@@ -48,6 +53,8 @@ servers:
     args:
       - run
       - "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/tools/mcp/files.ts"
+      - --mode
+      - readwrite
     env:
       {}
     hooks:
@@ -64,30 +71,28 @@ servers:
     args:
       - run
       - "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/tools/mcp/files.ts"
+      # The mode is the whole of what makes this entry read-only: the same program,
+      # started so that `edit` and `write` are neither advertised nor performed. It
+      # used to be a `tool_allowlist` here, and that is the arrangement this replaces --
+      # a list is a statement about the registry, kept in step with the program by
+      # whoever edits either, and one line written wrong left a server described as
+      # changing nothing that could change a file, with nothing reporting it.
+      #
+      # A `tool_allowlist` on a project's own `files_readonly` override still narrows
+      # this further; it composes on top of the mode rather than replacing it.
+      #
+      # Atomaton's own release checks what this server offers against the live one as
+      # well: `.github/atomaton/scripts/publish-release.sh` asks these servers what they
+      # advertise and holds them to it before publishing. That is Atomaton's release, not
+      # this repository's -- `deploy` ships empty, so nothing here runs it for you unless
+      # you wire it. Whichever release runs it, it runs after a merge and never on a pull
+      # request: starting a pull request's declared servers is not something a check that
+      # reads its configuration as data may do.
+      - --mode
+      - readonly
     env:
       {}
     hooks:
-      # Named as operations rather than as a list of every tool that exists, which is
-      # the failure this replaces: the old list held five names, so every read the
-      # server had that nobody thought of on the day was refused by a server whose whole
-      # purpose is reading -- 64 calls, all of them reads. Six tools now, and the three
-      # that write are the ones left out.
-      #
-      # A pattern here that matches nothing is reported at startup, in the run's log,
-      # so this list cannot quietly stop applying.
-      #
-      # Atomaton's own release checks it against the live server as well:
-      # `.github/atomaton/scripts/publish-release.sh` asks these servers what they offer and holds every
-      # pattern here to it before publishing. That is Atomaton's release, not this
-      # repository's -- `deploy` ships empty, so nothing here
-      # runs it for you unless you wire it. Whichever release runs it, it runs after
-      # a merge and never on a pull request: starting a pull request's declared
-      # servers is not something a check that reads its configuration as data may do.
-      tool_allowlist:
-        - read
-        - grep
-        - glob
-        - list
       before_tool: ./hooks/files-guard.ts
       after_tool: ./hooks/note-file-opened.ts
   shell:
@@ -262,8 +267,10 @@ servers:
     hooks: {}
   # The same program, with a sub-run that cannot write. It exists so that an agent
   # holding `files_readonly` — the reviewer — cannot reach a writing server by
-  # delegating to one: a sub-run's servers must be a subset of its caller's, and
-  # that is a configuration fact rather than something a runtime check can see.
+  # delegating to one: a sub-run's servers must be a subset of its caller's. That is
+  # checked when a delegate is called, against the caller's own definition and the
+  # files this roster would hand the sub-run; see `handleDelegateRun` in
+  # `mcp/delegate.ts`.
   #
   # `files_readonly` and no `shell`, because a shell is a way to write.
   #

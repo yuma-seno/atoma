@@ -17605,6 +17605,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
+  const supersede = match[1];
+  const by = match[2];
+  const run = match[3];
+  if (supersede === undefined || by === undefined || run === undefined)
+    return;
+  return { supersede: Number(supersede), by: Number(by), run: Number(run) };
+}, ({ supersede, by, run }) => `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -17614,6 +17622,7 @@ var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -17881,6 +17890,24 @@ function log(message) {
   console.error(`[atomaton-files] ${message}`);
 }
 hardenCredentialHolder(log);
+function refuseStart(reason) {
+  console.error(`[atomaton-files] ${reason}`);
+  process.exit(2);
+}
+function modeFrom(argv) {
+  const spelled = argv.filter((arg) => arg === "--mode" || arg.startsWith("--mode="));
+  if (spelled.length !== 1) {
+    refuseStart(`--mode must be given exactly once, and this start gave it ${spelled.length} time(s). ` + "Pass `--mode readwrite` or `--mode readonly`: which tools this server offers is what the " + "mode decides, so a start that does not name one would be a server guessing at which of the " + "two entries started it \u2014 and a read-only entry that guessed wrong can change files.");
+  }
+  const given = spelled[0];
+  const value = given.includes("=") ? given.slice(given.indexOf("=") + 1) : argv[argv.indexOf(given) + 1] ?? "";
+  if (value !== "readwrite" && value !== "readonly") {
+    refuseStart(`--mode '${value}' is not a mode this server has. It has two: 'readwrite', which offers ` + "read, grep, glob, edit, write and list, and 'readonly', which offers the four that read.");
+  }
+  return value;
+}
+var MODE = modeFrom(Bun.argv.slice(2));
+var READONLY_REFUSAL = "This server was started with `--mode readonly`, so it cannot change a file: `edit` and `write` " + "are not offered here and neither is performed. An agent that may change the tree, or one started " + "as `files`, is the one to make this change.";
 var ROOTS = [resolve(process.cwd()), WORKSPACE_PATH];
 var DEFAULT_READ_LINES = 400;
 var DEFAULT_MAX_MATCHES = 60;
@@ -18139,6 +18166,8 @@ var EDIT_SCHEMA = objectType({
   replace_all: booleanType().optional().default(false).describe("Replace every occurrence instead of requiring exactly one.")
 });
 function editFile(a) {
+  if (MODE === "readonly")
+    throw new Error(READONLY_REFUSAL);
   const full = within(a.path);
   if (!existsSync(full))
     throw new Error(`'${a.path}' does not exist. Use write to create it.`);
@@ -18161,6 +18190,8 @@ var WRITE_SCHEMA = objectType({
   content: stringType().describe("The whole contents of the file. This replaces what is there.")
 });
 function writeWholeFile(a) {
+  if (MODE === "readonly")
+    throw new Error(READONLY_REFUSAL);
   const full = within(a.path);
   mkdirSync(dirname(full), { recursive: true });
   const existed = existsSync(full);
@@ -18197,7 +18228,7 @@ function listDirectory(a) {
 ${rows.join(`
 `) || "(empty)"}` };
 }
-var { tools, dispatch } = buildMcpTools([
+var ALL_TOOLS = [
   defineMcpTool({
     name: "read",
     description: "Read a range of lines from a file, numbered. Write the range into path -- `src/x.ts:120-260`, both ends included, or `src/x.ts:120` to read on from there -- which is one argument; offset and limit say the same thing when you want to give them. A result that stopped early names the path to continue from, so a file of any size can be read in order without guessing. A file that holds an image comes back as an image, for an agent whose definition sets vision. Prefer this over cat, head, tail or sed through the shell, which return unnumbered text and cost a round trip.",
@@ -18234,8 +18265,12 @@ var { tools, dispatch } = buildMcpTools([
     schema: LIST_SCHEMA,
     handler: listDirectory
   })
-]);
+];
+var WRITING_TOOLS = new Set(["edit", "write"]);
+var { tools: ADVERTISED, dispatch } = buildMcpTools(ALL_TOOLS);
+var tools = MODE === "readonly" ? ADVERTISED.filter((tool) => !WRITING_TOOLS.has(tool.name)) : ADVERTISED;
 async function main() {
+  log(`started --mode ${MODE}: offering ${tools.map((tool) => tool.name).join(", ")}`);
   await serveMcpServer({ name: "atomaton-files-mcp", version: "1.0.0", tools, dispatch, log });
 }
 if (import.meta.main)

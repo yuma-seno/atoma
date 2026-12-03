@@ -336,6 +336,10 @@ function stripQuotes(line, limit) {
 // src/domain/work/mention.ts
 var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+function mentionPrefix(login) {
+  const name = (login ?? "").trim();
+  return name ? `@${name} ` : "";
+}
 
 // src/adapters/github/tags.ts
 var TAG_PREFIX = `atomaton:`;
@@ -398,6 +402,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
+  const supersede = match[1];
+  const by = match[2];
+  const run = match[3];
+  if (supersede === undefined || by === undefined || run === undefined)
+    return;
+  return { supersede: Number(supersede), by: Number(by), run: Number(run) };
+}, ({ supersede, by, run }) => `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -407,6 +419,7 @@ var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -530,6 +543,21 @@ function parseCommentCommand(body) {
   }
   return NOTHING;
 }
+function commandLabel(command) {
+  return command.command.error !== "" ? command.line : command.command.control ? controlLabel(command.command.control) : `/${command.command.agent}`;
+}
+function commandsIn(body) {
+  const found = [];
+  if (!body)
+    return found;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      found.push({ line: rawLine.trim(), command: parsed });
+  }
+  return found;
+}
 function parseCommandLine(rawLine) {
   const line = rawLine.trim();
   const bangMatch = CONTROL_RE.exec(line);
@@ -636,6 +664,46 @@ function askSuperseded(comments, readers, askId, agent, verdictPassed) {
   }
   return;
 }
+function askStanding(comments, readers, askId) {
+  const claimedAsks = new Set;
+  const answeredAsks = new Set;
+  const supersededAsks = new Set;
+  for (const entry of comments) {
+    const superseded = readers.supersededAsk(entry.body);
+    if (superseded !== undefined)
+      supersededAsks.add(superseded);
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0)
+      answeredAsks.add(answer);
+  }
+  if (claimedAsks.has(askId))
+    return "claimed";
+  if (answeredAsks.has(askId))
+    return "answered";
+  if (supersededAsks.has(askId))
+    return "superseded";
+  let newerAsk = false;
+  let actedOnSomethingElse = false;
+  for (const entry of comments) {
+    if (entry.quoted || entry.id <= askId)
+      continue;
+    if (readers.requestedAgent(entry.body) !== "" || readers.isDispatchMarker(entry.body)) {
+      newerAsk = true;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
+      actedOnSomethingElse = true;
+    }
+  }
+  if (newerAsk)
+    return "newer-ask";
+  return actedOnSomethingElse ? "moved-past" : "newest";
+}
 function shapedThread(comments, readers) {
   const kept = [];
   const events = [];
@@ -687,6 +755,7 @@ var readers = {
     const answers = ENDED_TAG.readProse(body)?.answers;
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
+  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
   endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
 };
 var endingWalkReaders = {
@@ -818,6 +887,116 @@ function dispatchUnconfirmedNotice(unconfirmed) {
 `);
 }
 
+// src/adapters/github/comments.ts
+function commentOn(repo, number, body) {
+  return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
+}
+
+// src/adapters/github/removed-comment.ts
+var MAX_PRESERVED_CHARS = 30000;
+function fenceFor(text) {
+  let longest = 0;
+  for (const run of text.match(/`+/g) ?? [])
+    longest = Math.max(longest, run.length);
+  return "`".repeat(Math.max(3, longest + 1));
+}
+function preservedCommentBlock(original) {
+  const truncated = original.length > MAX_PRESERVED_CHARS;
+  const kept = truncated ? original.slice(0, MAX_PRESERVED_CHARS) : original;
+  const fence = fenceFor(kept);
+  return [
+    "<details><summary>Your comment, as you wrote it</summary>",
+    "",
+    fence,
+    kept,
+    fence,
+    ...truncated ? ["", `The comment was longer than ${MAX_PRESERVED_CHARS.toLocaleString("en-US")} characters; the rest is not preserved here.`] : [],
+    "",
+    "</details>"
+  ];
+}
+function standingReason(standing) {
+  return standing === "newer-ask" ? "A newer command on this issue/PR is the one the machinery took up, so this one was never going to be acted on." : "The machinery had already moved past this command by the time it could have been acted on, so it was never run.";
+}
+function takenDownNotice(opts) {
+  const what = opts.deleted ? `Your \`${opts.command}\` command will never be run, so the comment carrying it was removed.` : `Your \`${opts.command}\` command will never be run, and the comment carrying it could not be removed.`;
+  const record = opts.deleted && opts.supersededBy !== undefined ? SUPERSEDE_TAG.write({ supersede: opts.commentId, by: opts.supersededBy.ask, run: opts.supersededBy.run }) : undefined;
+  const lines = [
+    LLM_CONTEXT_TAG.write("exclude"),
+    ...opts.deleted ? [QUOTES_TAG.write(opts.commentId)] : [],
+    ...record === undefined ? [] : [record],
+    `${opts.mention}${what}`,
+    opts.reason,
+    "",
+    "Comment again if you still want that run."
+  ];
+  if (opts.deleted && opts.original !== "")
+    lines.push("", ...preservedCommentBlock(opts.original));
+  return lines.join(`
+`);
+}
+function takeDownPersonCommand(opts) {
+  const log = opts.log ?? ((message) => console.error(message));
+  const repo = (opts.repo ?? "").trim();
+  const apiPath = `repos/${repo || "{owner}/{repo}"}`;
+  const read = ghRead("api", `${apiPath}/issues/comments/${opts.askId}`, "--jq", "{body: .body, login: .user.login, type: .user.type}");
+  if (read.code !== 0) {
+    log(`comment #${opts.askId} on #${opts.number} could not be read (${read.stderr || `gh exited ${read.code}`}); nothing removed`);
+    return "gone";
+  }
+  let comment;
+  try {
+    comment = JSON.parse(read.stdout);
+  } catch {
+    log(`comment #${opts.askId} on #${opts.number} did not read back as JSON; nothing removed`);
+    return "gone";
+  }
+  if (actorOfUserType(comment.type) !== "person") {
+    log(`comment #${opts.askId} on #${opts.number} is the machinery's own; nothing removed`);
+    return "kept";
+  }
+  const original = comment.body ?? "";
+  const commands = commandsIn(proseOnly(original)).map(commandLabel);
+  if (commands.length === 0) {
+    log(`comment #${opts.askId} on #${opts.number} carries no command the machinery would read; nothing removed`);
+    return "kept";
+  }
+  let standing;
+  try {
+    standing = askStanding(readAskState(repo || "{owner}/{repo}", opts.number).comments, readers, opts.askId);
+  } catch (e) {
+    log(`the thread on #${opts.number} could not be read, so comment #${opts.askId} was kept: ${e}`);
+    return "kept";
+  }
+  if (standing === "claimed" || standing === "answered" || standing === "superseded") {
+    log(`comment #${opts.askId} on #${opts.number} has been ${standing}; nothing removed`);
+    return "kept";
+  }
+  const reason = opts.reason ?? (standing === "newest" ? undefined : standingReason(standing));
+  if (reason === undefined) {
+    log(`comment #${opts.askId} on #${opts.number} is still the newest request; nothing removed`);
+    return "kept";
+  }
+  const deleted = gh("api", "--method", "DELETE", `${apiPath}/issues/comments/${opts.askId}`).code === 0;
+  const notice = takenDownNotice({
+    mention: mentionPrefix(comment.login),
+    command: commands[0],
+    reason,
+    deleted,
+    original,
+    commentId: opts.askId,
+    supersededBy: opts.supersededBy
+  });
+  if (repo !== "") {
+    if (!commentOn(repo, opts.number, notice))
+      log(`could not post the take-down notice on #${opts.number}`);
+  } else if (gh("issue", "comment", String(opts.number), "--body", notice).code !== 0) {
+    log(`could not post the take-down notice on #${opts.number}`);
+  }
+  log(`comment #${opts.askId} on #${opts.number} (${commands[0]}) ${deleted ? "was removed" : "could not be removed"}; ` + `its author was told why no run will start from it`);
+  return deleted ? "removed" : "failed";
+}
+
 // src/adapters/actions/dispatch.ts
 function runnerWorkflow() {
   return process.env.ATOMATON_DISPATCH_WORKFLOW || "atomaton-runner.yml";
@@ -849,7 +1028,20 @@ function refuseClosedTarget(d, state) {
   } else {
     log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
   }
+  takeDownAsk(d, "Nothing is started on a closed issue or pull request, so this command was never going to run.");
   return "refused-closed";
+}
+function takeDownAsk(d, reason) {
+  const askId = Number(d.ask);
+  if (!Number.isInteger(askId) || askId <= 0)
+    return;
+  takeDownPersonCommand({
+    ...d.repo === undefined ? {} : { repo: d.repo },
+    number: d.number,
+    askId,
+    ...reason === undefined ? {} : { reason },
+    log: d.log ?? ((message) => console.error(message))
+  });
 }
 function postDispatchMarker(d) {
   const log = d.log ?? ((message) => console.error(message));
@@ -976,6 +1168,8 @@ function refuseSupersededAsk(d) {
   if (why === undefined)
     return;
   log(`${d.context}: the ask this dispatch answers on #${d.number} is no longer waiting ` + `(${why}), so ${d.agent} was not started`);
+  if (why === "newer-open-ask")
+    takeDownAsk(d);
   return "superseded";
 }
 function dispatchRunner(d) {

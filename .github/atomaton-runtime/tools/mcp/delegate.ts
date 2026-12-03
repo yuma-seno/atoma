@@ -17607,6 +17607,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
+  const supersede = match[1];
+  const by = match[2];
+  const run = match[3];
+  if (supersede === undefined || by === undefined || run === undefined)
+    return;
+  return { supersede: Number(supersede), by: Number(by), run: Number(run) };
+}, ({ supersede, by, run }) => `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -17616,6 +17624,7 @@ var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -17950,6 +17959,10 @@ function requestedServersIn(agentText) {
   }
   return names.filter(Boolean);
 }
+function serversOutsideCaller(callerServers, subRunServers) {
+  const held = new Set(callerServers);
+  return subRunServers.filter((name) => !held.has(name));
+}
 function resolveRoster(rosterPath, read, exists) {
   const problems = [];
   const defs = [];
@@ -18012,6 +18025,7 @@ function reportFrom(envelope, stderr = "", exitCode) {
   return `The delegate produced no report: the sub-run ended because of \`${because}\` ` + `after ${envelope.seconds ?? 0}s and ${envelope.iterations ?? 0} iteration(s)${status}.` + why + advice;
 }
 var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
+var FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
 var SHELL_PROGRAM_TOOLS = ["bash"];
 var EXACT_DELEGATE_TOOL_SETS = [
   {
@@ -18032,15 +18046,20 @@ var EXACT_DELEGATE_TOOL_SETS = [
   },
   {
     delegate: "delegate_readonly",
-    servers: [{ server: "files_readonly", provides: FILES_PROGRAM_TOOLS }],
-    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The allowlist " + "is the whole of what makes the delegate safe to hand to an agent that must not change the " + "tree, and it narrows only a server whose tools arrive under their bare names \u2014 the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
   },
   {
     delegate: "delegate_readonly_large",
-    servers: [{ server: "files_readonly", provides: FILES_PROGRAM_TOOLS }],
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
     promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
   }
 ];
+
+// src/entrypoints/tools/lib/turn-identity.ts
+function runAgent() {
+  return (process.env.AGENT ?? "").trim();
+}
 
 // src/domain/delivery/declared-secrets.ts
 var RUN_CREDENTIALS = [
@@ -18148,6 +18167,20 @@ function frontmatter(text, defPath) {
 function rolePrompt(text) {
   return text.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").trim();
 }
+function callerServers() {
+  const agent = runAgent();
+  if (!agent) {
+    throw new Error("Cannot delegate: this run does not know which agent it is \u2014 `AGENT` is unset \u2014 so the servers " + "a sub-run would be handed cannot be checked against the ones this run holds. A sub-run's " + "servers must be a subset of its caller's, so no sub-run was started. Call the delegate from " + "an agent run rather than from outside one.");
+  }
+  const path = join2(machineryPath(AGENT_DEFINITIONS_DIR), `${agent}.md`);
+  let text;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch (e) {
+    throw new Error(`Cannot delegate: ${path} could not be read (${e.message}), so what this run may ` + "reach is unknown and a sub-run's servers cannot be checked against it. A sub-run's servers " + "must be a subset of its caller's, so no sub-run was started.");
+  }
+  return requestedServersIn(text);
+}
 function readToolsFile(path, toolsDir) {
   let parsed;
   try {
@@ -18237,6 +18270,11 @@ function subRunEnv(env) {
   return out;
 }
 async function handleDelegateRun(def, args) {
+  const caller = callerServers();
+  const outside = serversOutsideCaller(caller, def.servers);
+  if (outside.length > 0) {
+    throw new Error(`Cannot delegate: \`${def.name}\` would hand its sub-run servers this run does not hold \u2014 ` + `${outside.join(", ")}. A sub-run's servers must be a subset of its caller's, so no sub-run ` + `was started. This run holds [${caller.join(", ")}]; \`${def.name}/tools.yaml\` declares ` + `[${def.servers.join(", ")}]. Give the delegate a folder whose servers this agent has, or ` + "do the work here instead.");
+  }
   const credentials = providerCredentials(process.env);
   if (Object.keys(credentials).length === 0) {
     throw new Error("Cannot delegate: this run holds no provider credential, so the sub-run could not call a model. " + "Do the work here instead.");

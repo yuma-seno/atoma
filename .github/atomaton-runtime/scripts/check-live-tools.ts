@@ -14,7 +14,7 @@ var EXACT_TOOL_SETS = [
   {
     server: "files_readonly",
     tools: ["read", "grep", "glob", "list"],
-    promise: "files_readonly is the same program as files, and only its tool_allowlist keeps edit and write " + "away from the agents that must not change the tree \u2014 the reviewer."
+    promise: "files_readonly is the same program as files, started `--mode readonly`, and that mode is the " + "only thing keeping edit and write away from the agents that must not change the tree \u2014 the " + "reviewer."
   },
   {
     server: "atomaton_env",
@@ -125,6 +125,7 @@ function resolveRoster(rosterPath, read, exists) {
   return { defs, problems };
 }
 var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
+var FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
 var SHELL_PROGRAM_TOOLS = ["bash"];
 var EXACT_DELEGATE_TOOL_SETS = [
   {
@@ -145,12 +146,12 @@ var EXACT_DELEGATE_TOOL_SETS = [
   },
   {
     delegate: "delegate_readonly",
-    servers: [{ server: "files_readonly", provides: FILES_PROGRAM_TOOLS }],
-    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The allowlist " + "is the whole of what makes the delegate safe to hand to an agent that must not change the " + "tree, and it narrows only a server whose tools arrive under their bare names \u2014 the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
   },
   {
     delegate: "delegate_readonly_large",
-    servers: [{ server: "files_readonly", provides: FILES_PROGRAM_TOOLS }],
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
     promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
   }
 ];
@@ -190,6 +191,7 @@ function defineScript(importMetaUrl) {
 
 // src/entrypoints/machinery/check-live-tools.ts
 var ref = defineScript(import.meta.url);
+var MCP_INIT_BUDGET_SECS = 300;
 function serveStoppingProvider(seen) {
   return Bun.serve({
     hostname: "127.0.0.1",
@@ -251,13 +253,14 @@ async function advertisedTools(atoma, toolsFile, work, server) {
       "--max-iterations",
       "2",
       "--max-runtime-secs",
-      "120"
+      String(MCP_INIT_BUDGET_SECS + 30)
     ], {
       stdout: "inherit",
       stderr: "inherit",
       env: {
         ...env,
         [MACHINERY_ROOT_VAR]: machineryRoot() ?? ".",
+        ATOMA_MCP_INIT_TIMEOUT: String(MCP_INIT_BUDGET_SECS),
         ATOMA_PROVIDER: "openai",
         OPENAI_API_KEY: "effective-tool-set-probe",
         OPENAI_BASE_URL: `http://127.0.0.1:${provider.port}`
@@ -338,7 +341,15 @@ async function main() {
   for (const definition of definitions) {
     console.log(`::group::atoma validate --with-live-tools ${definition}`);
     const { GH_TOKEN: _dropped, ...env } = process.env;
-    const result = Bun.spawnSync([atoma, "validate", "--agent-def", `${defs}/${definition}`, "--tools-file", toolsFile, "--with-live-tools"], { stdout: "inherit", stderr: "inherit", env: { ...env, [MACHINERY_ROOT_VAR]: machineryRoot() ?? "." } });
+    const result = Bun.spawnSync([atoma, "validate", "--agent-def", `${defs}/${definition}`, "--tools-file", toolsFile, "--with-live-tools"], {
+      stdout: "inherit",
+      stderr: "inherit",
+      env: {
+        ...env,
+        [MACHINERY_ROOT_VAR]: machineryRoot() ?? ".",
+        ATOMA_MCP_INIT_TIMEOUT: String(MCP_INIT_BUDGET_SECS)
+      }
+    });
     console.log("::endgroup::");
     if (result.exitCode !== 0)
       failed += 1;
@@ -350,7 +361,7 @@ async function main() {
   console.log(`${definitions.length} agent definition(s) checked against their live tool servers.`);
   const wrong = await checkExactToolSets(atoma, toolsFile, work);
   if (wrong > 0) {
-    console.error(`::error::${wrong} server(s) do not advertise the tools they are supposed to. The allowlist that ` + "narrows them is the only thing that does, so this is a capability an agent now has.");
+    console.error(`::error::${wrong} server(s) do not advertise the tools they are supposed to. The entry that ` + "narrows them \u2014 an allowlist, or the `--mode` the program is started in \u2014 is the only thing " + "that does, so this is a capability an agent now has.");
     process.exit(1);
   }
   console.log(`${EXACT_TOOL_SETS.length} server(s) advertise exactly the tools they promise.`);

@@ -24,7 +24,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
       - name: Setup Bun
         with:
           bun-version: 1.4.2
@@ -36,4 +39,4 @@ jobs:
           REPO: ${{ github.repository }}
           ATOMATON_UPDATE_TOKEN: ${{ secrets.ATOMATON_UPDATE_TOKEN }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/notify-new-release.ts" --repo "${REPO}"
+          bun run "./.github/atomaton-runtime/scripts/notify-new-release.ts" --repo "${REPO}"

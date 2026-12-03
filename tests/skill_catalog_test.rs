@@ -26,6 +26,7 @@ fn the_repositorys_skills_load_under_their_leaf_names() {
             "customer-doc",
             "environment",
             "gh-actions-surface",
+            "invariant-shape",
             "japanese",
             "on-demand-audit",
             "pipeline-setup",

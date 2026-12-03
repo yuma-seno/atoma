@@ -2,8 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/extract-directive.ts
-import { existsSync, readFileSync } from "fs";
-import { join } from "path";
+import { existsSync as existsSync2, readFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/agent-name.ts
@@ -28,9 +27,9 @@ function lineForms(rawLine) {
   return variants;
 }
 
-// src/entrypoints/machinery/lib/script-ref.ts
-import { basename } from "path";
-import { fileURLToPath } from "url";
+// src/adapters/runner/agent-definitions.ts
+import { existsSync, readdirSync } from "fs";
+import { join } from "path";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -48,7 +47,14 @@ var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
 
+// src/adapters/runner/agent-definitions.ts
+function hasAgentDefinition(name, defDir) {
+  return name !== "" && existsSync(join(defDir, `${name}.md`));
+}
+
 // src/entrypoints/machinery/lib/script-ref.ts
+import { basename } from "path";
+import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
@@ -83,9 +89,6 @@ ${body}${delimiter}
 // src/entrypoints/machinery/extract-directive.ts
 var ref = defineScript(import.meta.url);
 var COMMAND_RE2 = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
-function hasAgentDefinition(name, defDir) {
-  return name !== "" && existsSync(join(defDir, `${name}.md`));
-}
 function extractDirective(output, defDir) {
   for (const rawLine of output.split(`
 `)) {
@@ -112,7 +115,7 @@ function main() {
     console.error("usage: extract-directive.ts --output-file FILE --def-dir DIR");
     process.exit(2);
   }
-  const output = existsSync(values["output-file"]) ? readFileSync(values["output-file"], "utf8") : "";
+  const output = existsSync2(values["output-file"]) ? readFileSync(values["output-file"], "utf8") : "";
   const directive = extractDirective(output, values["def-dir"]);
   writeStepOutput({ directive });
 }
@@ -120,6 +123,5 @@ if (import.meta.main)
   main();
 export {
   extractDirective,
-  hasAgentDefinition,
   ref
 };

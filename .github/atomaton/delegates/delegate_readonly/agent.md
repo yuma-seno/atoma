@@ -14,15 +14,17 @@ extra_headers:
 knows_about: []
 mcp_servers:
   # The read-only half of the pair. `files_readonly` is the same program as `files`
-  # with the three tools that write withheld, so a delegate started with this
-  # definition cannot change the tree even if it is asked to.
+  # started `--mode readonly`, so a delegate started with this definition cannot
+  # change the tree even if it is asked to.
   #
   # This definition exists because a sub-run's servers must be a subset of its
   # caller's. The reviewer holds `files_readonly` and nothing that writes; if it
   # could delegate to a sub-run holding `files`, the read-only promise would be one
   # tool call away from being false. So the pair is two entries in
   # `tools/defaults.yaml` — `delegate` and `delegate_readonly` — and the caller is
-  # given the one that matches what it already holds.
+  # given the one that matches what it already holds. The server checks that subset
+  # when the delegate is called, so this folder growing a server the caller does not
+  # hold is a refusal rather than a wider sub-run.
   #
   # No `shell` here either, and that is the same rule rather than an omission: the
   # reviewer has no shell, and a shell is a way to write.
