@@ -1535,6 +1535,56 @@
     ]
   },
   {
+    "path": "sessions/issue-77/atomaton.json",
+    "agent": "atomaton",
+    "messages": 29,
+    "calls": 14,
+    "failed": 1,
+    "refused": 2,
+    "skills": [],
+    "reported": false,
+    "tools": {
+      "bash": 6,
+      "glob": 1,
+      "read": 2,
+      "grep": 1,
+      "edit": 1,
+      "commit_and_push": 2,
+      "create_pr": 1
+    },
+    "acts": {
+      "other": 5,
+      "verify": 1
+    },
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-04T03:17:32Z",
+        "ended_because": "completed",
+        "iterations": 11,
+        "loop_recoveries": 0,
+        "messages": 29,
+        "seconds": 136,
+        "server_calls": {
+          "files": {
+            "edit": 1,
+            "glob": 1,
+            "grep": 1,
+            "read": 2
+          },
+          "github": {
+            "commit_and_push": 2,
+            "create_pr": 1
+          },
+          "shell": {
+            "bash": 6
+          }
+        },
+        "started": "2026-12-04T03:15:16Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/pr-56/atomaton.json",
     "agent": "atomaton",
     "messages": 56,
