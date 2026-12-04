@@ -1,0 +1,1 @@
+{"compactions":0,"ended_because":"failed","finish_reason":null,"iterations":0,"loop_abort":null,"loop_recoveries":0,"response":null,"seconds":0,"session_path":"/tmp/atomaton-workspace/e2e80/session.json","usage":{"cached_prompt_tokens":null,"completion_tokens":0,"prompt_tokens":0,"total_tokens":0,"written_prompt_tokens":null}}

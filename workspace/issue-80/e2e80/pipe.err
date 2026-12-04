@@ -1,0 +1,24 @@
+[2m2026-12-04T15:12:43.614225Z[0m [32m INFO[0m [2matoma::infra::llm[0m[2m:[0m LLM provider: openai (chat-completions) at https://api.openai.com/v1
+[2m2026-12-04T15:12:43.614342Z[0m [32m INFO[0m [2matoma::application::runner[0m[2m:[0m Loaded agent: e2e (model: gpt-4o-mini)
+[2m2026-12-04T15:12:43.614361Z[0m [32m INFO[0m [2matoma::application::runner[0m[2m:[0m Session has 0 messages
+[2m2026-12-04T15:12:43.614634Z[0m [32m INFO[0m [2matoma::application::runner[0m[2m:[0m Read prompt from stdin (13 bytes)
+[2m2026-12-04T15:12:43.614655Z[0m [32m INFO[0m [2matoma::application::runner::execution[0m[2m:[0m Inference iteration 1 (2 messages in session)
+[2m2026-12-04T15:12:43.879819Z[0m [31mERROR[0m [2matoma::application::runner[0m[2m:[0m Run failed: LLM API error (401 Unauthorized) [request req_d5f1206ae9f8481cbbebaa8cc1e93ece]: {
+  "error": {
+    "message": "Incorrect API key provided: sk-dummy*****used. You can find your API key at https://platform.openai.com/account/api-keys.",
+    "type": "invalid_request_error",
+    "code": "invalid_api_key",
+    "param": null
+  },
+  "status": 401
+}
+[2m2026-12-04T15:12:43.880188Z[0m [32m INFO[0m [2matoma::application::runner[0m[2m:[0m Session saved to: "/tmp/atomaton-workspace/e2e80/out2.json"
+Error: LLM API error (401 Unauthorized) [request req_d5f1206ae9f8481cbbebaa8cc1e93ece]: {
+  "error": {
+    "message": "Incorrect API key provided: sk-dummy*****used. You can find your API key at https://platform.openai.com/account/api-keys.",
+    "type": "invalid_request_error",
+    "code": "invalid_api_key",
+    "param": null
+  },
+  "status": 401
+}
