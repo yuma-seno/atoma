@@ -1,5 +1,5 @@
 {
-  "version": "v0.35.0",
+  "version": "v0.35.1",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/scripts/aggregate-sub-issues.ts",
@@ -53,7 +53,7 @@
     ".github/atomaton-runtime/scripts/redact-stream.ts",
     ".github/atomaton-runtime/scripts/report-cancelled-run.ts",
     ".github/atomaton-runtime/scripts/report-config-findings.ts",
-    ".github/atomaton-runtime/scripts/report_pre_claim_failure.ts",
+    ".github/atomaton-runtime/scripts/report-pre-claim-failure.ts",
     ".github/atomaton-runtime/scripts/request-stop.ts",
     ".github/atomaton-runtime/scripts/resolve-entry-agent.ts",
     ".github/atomaton-runtime/scripts/resolve-issue-branch.ts",
@@ -68,7 +68,7 @@
     ".github/atomaton-runtime/scripts/run-environment-setup.ts",
     ".github/atomaton-runtime/scripts/save-agent-session.ts",
     ".github/atomaton-runtime/scripts/save-workspace.ts",
-    ".github/atomaton-runtime/scripts/scan_secrets.ts",
+    ".github/atomaton-runtime/scripts/scan-secrets.ts",
     ".github/atomaton-runtime/scripts/should-continue-stalled.ts",
     ".github/atomaton-runtime/scripts/stop-on-close.ts",
     ".github/atomaton-runtime/scripts/stop-on-pr-close.ts",

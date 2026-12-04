@@ -45,6 +45,7 @@ checks:
   jobs:
     - name: secrets
       commands:
+<<<<<<< .github/atomaton/config.yaml (ours)
         - bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/scan_secrets.ts"
     # The project's own checks: one job, three commands in this order, stopping at
     # the first failure -- which is why they are one entry and not three: one job,
@@ -54,6 +55,9 @@ checks:
         - cargo fmt --check
         - cargo clippy -- -D warnings
         - cargo test --locked
+=======
+        - bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/scan-secrets.ts"
+>>>>>>> .github/atomaton/config.yaml (theirs)
     # - name: test-macos
     #   runs_on: macos-latest
     #   commands: ["bun test"]

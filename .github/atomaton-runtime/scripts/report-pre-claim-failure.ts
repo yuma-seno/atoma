@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // @bun
 
-// src/entrypoints/machinery/report_pre_claim_failure.ts
+// src/entrypoints/machinery/report-pre-claim-failure.ts
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
@@ -639,7 +639,7 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
-// src/entrypoints/machinery/report_pre_claim_failure.ts
+// src/entrypoints/machinery/report-pre-claim-failure.ts
 var ref = defineScript(import.meta.url);
 function main() {
   const { values } = parseArgs({
@@ -654,7 +654,7 @@ function main() {
     }
   });
   if (!values.number || !values.agent) {
-    console.error("usage: report_pre_claim_failure.ts --number N --agent AGENT --run-id ID [--ask ID] [--run-url URL] [--notify LOGIN]");
+    console.error("usage: report-pre-claim-failure.ts --number N --agent AGENT --run-id ID [--ask ID] [--run-url URL] [--notify LOGIN]");
     process.exit(2);
   }
   const repo = process.env.GITHUB_REPOSITORY ?? "";
@@ -676,7 +676,7 @@ function main() {
     taker: { read: true, finished: true }
   });
   if (!decision.write) {
-    console.error(`report_pre_claim_failure: no handover to settle on #${number} (${decision.why}); nothing to do`);
+    console.error(`report-pre-claim-failure: no handover to settle on #${number} (${decision.why}); nothing to do`);
     return;
   }
   let notify = (values.notify ?? "").trim();
