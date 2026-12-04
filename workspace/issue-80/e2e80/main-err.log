@@ -1,0 +1,4 @@
+[2m2026-12-04T15:21:31.300862Z[0m [32m INFO[0m [2matoma::infra::llm[0m[2m:[0m LLM provider: openai (chat-completions) at https://api.openai.com/v1
+[2m2026-12-04T15:21:31.300965Z[0m [32m INFO[0m [2matoma::application::runner[0m[2m:[0m Loaded agent: e2e (model: gpt-4o-mini)
+[2m2026-12-04T15:21:31.300999Z[0m [32m INFO[0m [2matoma::application::runner[0m[2m:[0m Session has 1 messages
+Error: stdin did not close within 60s -- a writer is probably holding the pipe open. Failing the run rather than hanging before its first turn; pass the prompt with --prompt-file to avoid the pipe entirely.
