@@ -1320,7 +1320,7 @@ jobs:
           ASK: ${{ inputs.ask }}
           NOTIFY: ${{ steps.notify.outputs.notify }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report_pre_claim_failure.ts" --number "${NUMBER}" --agent "${AGENT}" --run-id "${{ github.run_id }}" --ask "${ASK}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --notify "${NOTIFY}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report-pre-claim-failure.ts" --number "${NUMBER}" --agent "${AGENT}" --run-id "${{ github.run_id }}" --ask "${ASK}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --notify "${NOTIFY}"
         if: always() && (failure() || cancelled()) && steps.claim.outcome != 'success'
       - name: 'Move the turn labels: a run that stopped before claiming hands back'
         shell: bash

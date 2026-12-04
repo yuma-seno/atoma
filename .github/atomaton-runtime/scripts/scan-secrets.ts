@@ -856,7 +856,7 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
-// src/entrypoints/machinery/scan_secrets.ts
+// src/entrypoints/machinery/scan-secrets.ts
 var ref = defineScript(import.meta.url);
 function baseBranch2(env, projectBase) {
   const fromEvent = (env.GITHUB_BASE_REF ?? "").trim();
