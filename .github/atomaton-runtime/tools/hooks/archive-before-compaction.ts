@@ -22,11 +22,12 @@ import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,

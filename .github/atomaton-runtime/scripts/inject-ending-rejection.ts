@@ -5,6 +5,9 @@
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
 import { parseArgs } from "util";
 
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);

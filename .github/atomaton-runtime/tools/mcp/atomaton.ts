@@ -6601,11 +6601,12 @@ var require_dist = __commonJS(function(exports, module) {
 });
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -6618,16 +6619,36 @@ function ghCommand() {
   return fake ? [process.execPath, fake] : ["gh"];
 }
 function gh(...args) {
-  return run([...ghCommand(), ...args]);
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
+}
+function runDispatch(argv) {
+  return run([...ghCommand(), ...argv]);
 }
 function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
     if (result.code === 0 || !looksTransient(result))
       return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
     Bun.sleepSync(delay);
-    result = gh(...args);
+    result = attempt();
   }
   return result;
 }
@@ -6696,15 +6717,39 @@ function splitConcatenatedJson(text) {
   }
   return results;
 }
-function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
-  const { code, stdout, stderr } = gh(...argv);
+  const { code, stdout, stderr } = runDispatch(argv);
   if (code) {
-    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
-    return false;
+    const error = stderr || stdout;
+    log(`${context}: WARN failed to dispatch ${workflow}: ${error}`);
+    return { ok: false, error };
   }
   log(`${context}: dispatched ${workflow}`);
-  return true;
+  return { ok: true, error: "" };
+}
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeName(addressee) {
+  return addressee[resolvedAgainstRoster];
+}
+function acceptedAddressee(resolution) {
+  return resolution.kind === "resolved" || resolution.kind === "unverified" ? resolution.addressee : undefined;
 }
 
 // src/domain/work/agent-name.ts
@@ -6761,6 +6806,9 @@ function pathPatternProblem(pattern) {
   }
   return "";
 }
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
 
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([
@@ -7221,11 +7269,25 @@ var NEW_RELEASE_SCOPES = ["all", "marked"];
 function isNewReleaseScope(value) {
   return typeof value === "string" && NEW_RELEASE_SCOPES.includes(value);
 }
-var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+var MERGE_POLICIES = ["auto", "manual"];
+function isMergePolicy(value) {
+  return typeof value === "string" && MERGE_POLICIES.includes(value);
+}
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
-var DEFAULT_CI_WORKFLOW = "atomaton-check.yml";
-var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
 var REQUIRED_AGENT_KEYS = [
@@ -7348,6 +7410,10 @@ function configProblems(facts) {
   if (scope !== undefined && !isNewReleaseScope(scope)) {
     problems.push(`\`update.detection_scope\` is '${String(scope)}', which is not a scope. ` + `Set ${NEW_RELEASE_SCOPES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
+  const policy = merge.policy;
+  if (policy !== undefined && !isMergePolicy(policy)) {
+    problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
     problems.push("`update.on_new_release` is `pr-agent`, so `agents.on_update_conflict` must name the agent " + "to start on an update pull request that stops on a conflict.");
@@ -7458,10 +7524,10 @@ function loadConfig() {
   return config;
 }
 var DEFAULT_LABELS = {
-  sub_issue: "atomaton/sub-issue",
-  launched: "atomaton/launched",
   in_progress: "atomaton/in-progress",
-  waiting_for_person: "atomaton/waiting-for-person"
+  waiting_for_person: "atomaton/waiting-for-person",
+  sub_issue: "atomaton/sub-issue",
+  launched: "atomaton/launched"
 };
 function getLabel(key) {
   return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
@@ -7723,6 +7789,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -7960,6 +8034,64 @@ function actorOfIsBot(isBot) {
   return actorFrom(isBot);
 }
 
+// src/domain/work/handover.ts
+function holderOf(state) {
+  if (state === "claimed")
+    return "agent";
+  if (state === "wrapped-up")
+    return "person";
+  return "machine";
+}
+function handoverOf(bodies, readers, ask) {
+  if (ask <= 0)
+    return { state: "unclaimed", ask: 0, run: 0 };
+  let settled = { state: "unclaimed", ask, run: 0 };
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const claim = readers.claim(body);
+    if (claim !== undefined && claim.ask === ask) {
+      settled = { state: "claimed", ask, run: claim.run };
+      continue;
+    }
+    const record = readers.handover(body);
+    if (record !== undefined && record.ask === ask) {
+      settled = { state: "wrapped-up", ask, run: record.run };
+    }
+  }
+  return settled;
+}
+function handoverOfRun(bodies, readers, run) {
+  if (run <= 0)
+    return;
+  let settled;
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const record = readers.handover(body);
+    if (record !== undefined && record.run === run)
+      settled = record;
+  }
+  return settled;
+}
+function wrapUpHandover(args) {
+  const { ask, run, readers } = args;
+  const asked = ask > 0 ? handoverOf(args.bodies, readers, ask) : undefined;
+  const recorded = asked?.state === "wrapped-up" || handoverOfRun(args.bodies, readers, run) !== undefined;
+  const answered = ask > 0 && args.bodies.some((body) => !readers.quoted(body) && readers.ended(body)?.answers === ask);
+  if (recorded)
+    return { write: false, why: "already-recorded" };
+  if (asked?.state === "claimed")
+    return { write: false, why: "taken" };
+  if (answered)
+    return { write: false, why: "answered" };
+  if (!args.taker.read)
+    return { write: false, why: "unreadable" };
+  if (!args.taker.finished)
+    return { write: false, why: "taker-still-live" };
+  return { write: true, record: { state: "wrapped-up", ask, run } };
+}
+
 // src/domain/work/thread.ts
 function eventOf(entry, readers) {
   if (entry.quoted)
@@ -7967,6 +8099,8 @@ function eventOf(entry, readers) {
   const ending = readers.ending(entry.body);
   if (ending !== "")
     return ending;
+  if (readers.wrappedUp(entry.body))
+    return "wrapped-up";
   if (readers.requestedAgent(entry.body) !== "")
     return "asked";
   return;
@@ -8083,10 +8217,11 @@ function shapedThread(comments, readers) {
         events.push(event);
     }
   }
+  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
   return {
     comments: kept,
     events,
-    holder: openClaim !== undefined ? "agent" : "person",
+    holder: holderOf(handover) === "agent" ? "agent" : "person",
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
@@ -8114,13 +8249,15 @@ var readers = {
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
   claim: (body) => TOOK_TAG.readProse(body),
-  ended: (body) => ENDED_TAG.readProse(body)
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
 };
 function isHumanComment(comment) {
   return actorOfUserType(comment.user?.type) === "person";
@@ -8217,12 +8354,24 @@ function dispatchRefusedNotice(refused) {
   ].join(`
 `);
 }
+var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse detection|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+function classifyDispatchRejection(error) {
+  return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
+}
 function dispatchFailedNotice(failed) {
-  const { agent, number, context, notify } = failed;
+  const { agent, number, context, notify, rejection, attempts } = failed;
+  const said = rejection.trim();
   return [
     `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
     "",
     `What was about to happen: ${context}.`,
+    "",
+    ...attempts > 1 ? [
+      `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
+      ""
+    ] : [],
+    ...said === "" ? ["`gh` exited non-zero without printing a reason, so there is nothing to quote here."] : ["What `gh workflow run` answered, verbatim:", "", ...said.split(`
+`).map((line) => `> ${line}`.trimEnd())],
     "",
     "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
   ].join(`
@@ -8239,6 +8388,12 @@ function dispatchUnconfirmedNotice(unconfirmed) {
     "",
     "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
   ].join(`
+`);
+}
+
+// src/adapters/github/handover-record.ts
+function handoverRecordBody(record, body) {
+  return [LLM_CONTEXT_TAG.write("exclude"), HANDOVER_TAG.write(record), body].join(`
 `);
 }
 
@@ -8364,7 +8519,7 @@ function takeDownPersonCommand(opts) {
 
 // src/adapters/actions/dispatch.ts
 function runnerWorkflow() {
-  return process.env.ATOMATON_DISPATCH_WORKFLOW || "atomaton-runner.yml";
+  return dispatchableWorkflow(process.env.ATOMATON_DISPATCH_WORKFLOW || RUNNER_WORKFLOW);
 }
 function refusalEndingLines(d) {
   if (d.refusalEnding === undefined)
@@ -8537,6 +8692,71 @@ function refuseSupersededAsk(d) {
     takeDownAsk(d);
   return "superseded";
 }
+var DISPATCH_RETRY_DELAY_MS = [1000, 2000];
+function startRun(d, args) {
+  const log = d.log ?? ((message) => console.error(message));
+  const attempts = DISPATCH_RETRY_DELAY_MS.length + 1;
+  for (let attempt = 1;; attempt++) {
+    const call = dispatchWorkflowAttempt(d.context, runnerWorkflow(), args, d.log);
+    if (call.ok)
+      return { started: true };
+    const rejection = classifyDispatchRejection(call.error);
+    logOp("dispatch-attempt", {
+      target: d.type,
+      agent: d.agent,
+      number: Number(d.number),
+      attempt,
+      rejection
+    });
+    const delay = DISPATCH_RETRY_DELAY_MS[attempt - 1];
+    if (rejection === "permanent" || delay === undefined) {
+      log(`${d.context}: GitHub rejected the dispatch of ${d.agent} on #${d.number} ` + `(${rejection === "permanent" ? "permanently" : `still, after ${attempts} attempts`}), so nothing was started`);
+      return { started: false, cause: call.error, attempts: attempt };
+    }
+    log(`${d.context}: the dispatch of ${d.agent} on #${d.number} was refused transiently ` + `(attempt ${attempt} of ${attempts}), waiting ${delay}ms and trying again`);
+    Bun.sleepSync(delay);
+  }
+}
+function settleHandover(d, ending) {
+  const log = d.log ?? ((message) => console.error(message));
+  try {
+    return wrapUpHandover({
+      bodies: listComments(d.repo ?? "{owner}/{repo}", d.number).map((comment) => comment.body ?? ""),
+      readers: endingWalkReaders,
+      ask: ending.answers,
+      run: ending.run,
+      taker: { read: true, finished: true }
+    });
+  } catch (e) {
+    log(`${d.context}: could not read the thread on #${d.number}, so the handover of #${ending.answers} was not recorded: ${e}`);
+    return;
+  }
+}
+function refuseRejectedDispatch(d, markerId, failed) {
+  const log = d.log ?? ((message) => console.error(message));
+  const ending = d.refusalEnding;
+  if (ending === undefined)
+    return "failed";
+  if (markerId !== undefined) {
+    gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
+  }
+  const settlement = settleHandover(d, ending);
+  if (settlement !== undefined && !settlement.write && (settlement.why === "taken" || settlement.why === "answered")) {
+    log(`${d.context}: GitHub reported an error for the dispatch of ${d.agent} on #${d.number}, but the ask ` + `#${ending.answers} was ${settlement.why === "taken" ? "claimed" : "answered"} anyway, so nothing was declared failed`);
+    return "failed";
+  }
+  const notice = dispatchFailedNotice({
+    agent: d.agent,
+    number: Number(d.number),
+    context: d.context,
+    notify: d.notify ?? "",
+    rejection: failed.cause,
+    attempts: failed.attempts
+  });
+  const body = settlement?.write === true ? handoverRecordBody(settlement.record, notice) : withLLMContext("exclude", notice);
+  gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
+  return "failed";
+}
 function dispatchRunner(d) {
   if (!d.agent.trim()) {
     const log = d.log ?? ((message) => console.error(message));
@@ -8578,35 +8798,60 @@ function dispatchRunner(d) {
     "--field",
     `dispatched_by=${d.dispatchedBy ?? ""}`
   ];
-  if (!dispatchWorkflow(d.context, runnerWorkflow(), args, d.log)) {
-    if (d.refusalEnding !== undefined) {
-      if (markerId !== undefined) {
-        gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
-      }
-      const body = [
-        ...refusalEndingLines(d),
-        dispatchFailedNotice({
-          agent: d.agent,
-          number: Number(d.number),
-          context: d.context,
-          notify: d.notify ?? ""
-        })
-      ].join(`
-`);
-      gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
-    }
-    return "failed";
-  }
+  const start = startRun(d, args);
+  if (!start.started)
+    return refuseRejectedDispatch(d, markerId, start);
   const here = nodeNumber();
   const elsewhere = d.continuesChain !== true && here !== undefined && String(d.number) !== String(here);
   logDispatch(d.type, d.agent, { number: Number(d.number), ...elsewhere ? { elsewhere: true } : {} });
   return "dispatched";
 }
 
+// src/entrypoints/tools/lib/dispatch-sub-agent.ts
+function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env.AGENT ?? "").trim()) {
+  if (!Number.isInteger(issue) || issue <= 0) {
+    throw new Error(`issue must be a positive integer, got: ${issue}`);
+  }
+  const name = addresseeName(agent);
+  if (!isAgentName(name)) {
+    throw new Error(`agent must be a valid lowercase agent name, got: ${name}`);
+  }
+  const outcome = dispatchRunner({
+    context: `${name} was to be started on sub-issue #${issue}`,
+    agent: name,
+    type: "issue",
+    number: issue,
+    notify,
+    dispatchedBy
+  });
+  if (outcome === "refused-closed") {
+    throw new Error(`#${issue} is not open, so ${name} was not started on it; the issue says so.`);
+  }
+  if (outcome === "refused-outstanding") {
+    throw new Error(`#${issue} already has an agent asked for on it, so ${name} was not started. ` + "Wait for that run, or comment on the issue yourself.");
+  }
+  if (outcome === "unconfirmed") {
+    throw new Error(`nothing on #${issue} records a dispatch to ${name}, so ${name} was not started. ` + "This is usually transient \u2014 try the launch again.");
+  }
+  if (outcome !== "dispatched") {
+    throw new Error(`could not dispatch ${name} on sub-issue #${issue}; see the workflow log for the gh error`);
+  }
+  const launchedLabel = getLabel("launched");
+  gh("label", "create", launchedLabel, "--force", "-c", "1f883d", "-d", "Atomaton has dispatched an agent for this sub-task");
+  const { code: labelCode } = gh("issue", "edit", String(issue), "--add-label", launchedLabel);
+  if (labelCode !== 0) {
+    console.error(`Warning: failed to add '${launchedLabel}' label to #${issue}`);
+  }
+  return { issue, agent: name };
+}
+
 // src/adapters/runner/agent-definitions.ts
-import { existsSync as existsSync2, readdirSync as readdirSync2 } from "fs";
+import { readdirSync as readdirSync2 } from "fs";
 function agentDefinitionsDir() {
   return machineryPath(AGENT_DEFINITIONS_DIR);
+}
+function agentResolver(defDir = agentDefinitionsDir()) {
+  return resolver(() => definedAgents(defDir));
 }
 function definedAgents(defDir = agentDefinitionsDir()) {
   try {
@@ -8615,58 +8860,16 @@ function definedAgents(defDir = agentDefinitionsDir()) {
     return [];
   }
 }
-function unknownAgentRefusal(name) {
-  if (name === "")
-    return;
-  const known = definedAgents();
-  if (known.includes(name))
-    return;
-  if (known.length === 0) {
-    console.error(`[atomaton-agent-definitions] no agent definitions under ${agentDefinitionsDir()}, ` + `so '${name}' cannot be checked against them; accepting it unchecked`);
-    return;
+function unresolvedAddresseeRefusal(resolution) {
+  if (resolution.kind === "unknown")
+    return unknownAddresseeMessage(resolution);
+  if (resolution.kind === "unverified") {
+    console.error(`[atomaton-agent-definitions] no agent definitions under ${agentDefinitionsDir()}, ` + `so '${addresseeName(resolution.addressee)}' cannot be checked against them; accepting it unchecked`);
   }
-  return `\`${name}\` has no agent definition under ${AGENT_DEFINITIONS_DIR}, so no run would ever start for it: ` + `the name would be written where a dispatch is read from, and the reader would skip it because it can ` + `start nothing. Agents that do have a definition: ${known.join(", ")}.`;
+  return;
 }
-
-// src/entrypoints/tools/lib/dispatch-sub-agent.ts
-function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env.AGENT ?? "").trim()) {
-  if (!Number.isInteger(issue) || issue <= 0) {
-    throw new Error(`issue must be a positive integer, got: ${issue}`);
-  }
-  if (!isAgentName(agent)) {
-    throw new Error(`agent must be a valid lowercase agent name, got: ${agent}`);
-  }
-  const unknown = unknownAgentRefusal(agent);
-  if (unknown) {
-    throw new Error(`${unknown} Pass one of those as \`agent\`.`);
-  }
-  const outcome = dispatchRunner({
-    context: `${agent} was to be started on sub-issue #${issue}`,
-    agent,
-    type: "issue",
-    number: issue,
-    notify,
-    dispatchedBy
-  });
-  if (outcome === "refused-closed") {
-    throw new Error(`#${issue} is not open, so ${agent} was not started on it; the issue says so.`);
-  }
-  if (outcome === "refused-outstanding") {
-    throw new Error(`#${issue} already has an agent asked for on it, so ${agent} was not started. ` + "Wait for that run, or comment on the issue yourself.");
-  }
-  if (outcome === "unconfirmed") {
-    throw new Error(`nothing on #${issue} records a dispatch to ${agent}, so ${agent} was not started. ` + "This is usually transient \u2014 try the launch again.");
-  }
-  if (outcome !== "dispatched") {
-    throw new Error(`could not dispatch ${agent} on sub-issue #${issue}; see the workflow log for the gh error`);
-  }
-  const launchedLabel = getLabel("launched");
-  gh("label", "create", launchedLabel, "--force", "-c", "1f883d", "-d", "Atomaton has dispatched an agent for this sub-task");
-  const { code: labelCode } = gh("issue", "edit", String(issue), "--add-label", launchedLabel);
-  if (labelCode !== 0) {
-    console.error(`Warning: failed to add '${launchedLabel}' label to #${issue}`);
-  }
-  return { issue, agent };
+function unknownAddresseeMessage(resolution) {
+  return `\`${resolution.name}\` has no agent definition under ${AGENT_DEFINITIONS_DIR}, so no run would ever start for it: ` + `the name would be written where a dispatch is read from, and the reader would skip it because it can ` + `start nothing. Agents that do have a definition: ${resolution.known.join(", ")}.`;
 }
 
 // src/adapters/github/parent-issue.ts
@@ -8734,7 +8937,7 @@ function runAgent() {
 }
 
 // src/adapters/github/ending-comment.ts
-import { existsSync as existsSync3, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync } from "fs";
 function endingCommentPath() {
   const dir = (process.env.ATOMATON_RUN_DIR ?? "").trim();
   return dir ? `${dir}/ending-comment.json` : undefined;
@@ -19967,6 +20170,27 @@ function attachReportChannel(next) {
     deliver(next, level, message);
 }
 
+// src/adapters/mcp/hardening.ts
+var state = { kind: "not-run" };
+function noteHardened() {
+  state = { kind: "ran" };
+}
+function refuseHardening(reason) {
+  state = { kind: "refused", reason };
+}
+function hardeningState() {
+  return state;
+}
+function hardeningRefusal() {
+  const current = hardeningState();
+  if (current.kind === "ran")
+    return;
+  if (current.kind === "refused") {
+    return `${current.reason} No tool call is answered from this process.`;
+  }
+  return "this server did not call hardenCredentialHolder at startup, so it never made itself " + "unreadable to its peers: `tools/lib/harden.ts` must be called before the server serves. " + "No tool call is answered from here until it is.";
+}
+
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
 import process2 from "process";
 
@@ -20111,6 +20335,11 @@ async function serveMcpServer(options) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {} } = request.params;
+    const refusal = options.hardening === "exempt" ? undefined : hardeningRefusal();
+    if (refusal !== undefined) {
+      options.log(`Refusing ${name}: ${refusal}`);
+      return { content: [{ type: "text", text: `Error: ${refusal}` }], isError: true };
+    }
     try {
       const { text, meta, images } = await options.dispatch(name, args);
       return {
@@ -20169,6 +20398,7 @@ function inspect(directory) {
   }
 }
 function hardenCredentialHolder(log) {
+  noteHardened();
   try {
     const { dlopen, FFIType } = __require("bun:ffi");
     const { symbols } = dlopen("libc.so.6", {
@@ -20192,7 +20422,10 @@ function hardenCredentialHolder(log) {
     return;
   const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
   if (after === "") {
-    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+    const reason = `nothing on PATH was safe to keep (${writable.length} world-writable, ${unreadable.length} ` + "that could not be inspected), so there was no narrowing left that gives this process a " + "directory to resolve `gh` or `git` from.";
+    log(reason);
+    report("warning", reason);
+    refuseHardening(reason);
     return;
   }
   process.env.PATH = after;
@@ -20269,9 +20502,17 @@ function handleLaunchSubAgent(args) {
   if (unrelated.length) {
     errors.push(`not a child of #${parentIssue ?? "(unknown)"}, so nothing was dispatched onto: ${unrelated.join(", ")}. ` + "A sub-agent runs on a sub-issue, and the aggregation that wakes this issue counts GitHub's " + "sub-issue links \u2014 an issue not linked under this one is never counted, so a dispatch onto " + "it would leave this issue waiting forever. `create_sub_issue` links a child under the issue its " + "run is on, so create it from a run on this issue.");
   }
+  const resolveAgent = agentResolver();
   for (const { issue, agent } of tasks) {
     try {
-      dispatchSubAgent(issue, agent, notify);
+      const resolution = resolveAgent(agent);
+      const refusal = unresolvedAddresseeRefusal(resolution);
+      if (refusal)
+        throw new Error(`${refusal} Pass one of those as \`agent\`.`);
+      const addressee = acceptedAddressee(resolution);
+      if (addressee === undefined)
+        throw new Error(`agent must be a valid lowercase agent name, got: ${agent}`);
+      dispatchSubAgent(issue, addressee, notify);
       dispatched.push(`#${issue}\u2192${agent}`);
     } catch (e) {
       const message = e.message ?? String(e);

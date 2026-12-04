@@ -17422,6 +17422,27 @@ function attachReportChannel(next) {
     deliver(next, level, message);
 }
 
+// src/adapters/mcp/hardening.ts
+var state = { kind: "not-run" };
+function noteHardened() {
+  state = { kind: "ran" };
+}
+function refuseHardening(reason) {
+  state = { kind: "refused", reason };
+}
+function hardeningState() {
+  return state;
+}
+function hardeningRefusal() {
+  const current = hardeningState();
+  if (current.kind === "ran")
+    return;
+  if (current.kind === "refused") {
+    return `${current.reason} No tool call is answered from this process.`;
+  }
+  return "this server did not call hardenCredentialHolder at startup, so it never made itself " + "unreadable to its peers: `tools/lib/harden.ts` must be called before the server serves. " + "No tool call is answered from here until it is.";
+}
+
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -17600,6 +17621,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -17765,6 +17794,11 @@ async function serveMcpServer(options) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {} } = request.params;
+    const refusal = options.hardening === "exempt" ? undefined : hardeningRefusal();
+    if (refusal !== undefined) {
+      options.log(`Refusing ${name}: ${refusal}`);
+      return { content: [{ type: "text", text: `Error: ${refusal}` }], isError: true };
+    }
     try {
       const { text, meta, images } = await options.dispatch(name, args);
       return {
@@ -17823,6 +17857,7 @@ function inspect(directory) {
   }
 }
 function hardenCredentialHolder(log) {
+  noteHardened();
   try {
     const { dlopen, FFIType } = __require("bun:ffi");
     const { symbols } = dlopen("libc.so.6", {
@@ -17846,7 +17881,10 @@ function hardenCredentialHolder(log) {
     return;
   const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
   if (after === "") {
-    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+    const reason = `nothing on PATH was safe to keep (${writable.length} world-writable, ${unreadable.length} ` + "that could not be inspected), so there was no narrowing left that gives this process a " + "directory to resolve `gh` or `git` from.";
+    log(reason);
+    report("warning", reason);
+    refuseHardening(reason);
     return;
   }
   process.env.PATH = after;
@@ -17865,11 +17903,12 @@ import { mkdirSync, writeFileSync } from "fs";
 import { dirname, join, resolve, sep } from "path";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -18429,6 +18468,12 @@ function pathPatternProblem(pattern) {
   return "";
 }
 
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
+
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([
   "not-open",
@@ -18888,11 +18933,25 @@ var NEW_RELEASE_SCOPES = ["all", "marked"];
 function isNewReleaseScope(value) {
   return typeof value === "string" && NEW_RELEASE_SCOPES.includes(value);
 }
-var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+var MERGE_POLICIES = ["auto", "manual"];
+function isMergePolicy(value) {
+  return typeof value === "string" && MERGE_POLICIES.includes(value);
+}
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
-var DEFAULT_CI_WORKFLOW = "atomaton-check.yml";
-var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
 var REQUIRED_AGENT_KEYS = [
@@ -19014,6 +19073,10 @@ function configProblems(facts) {
   const scope = update.detection_scope;
   if (scope !== undefined && !isNewReleaseScope(scope)) {
     problems.push(`\`update.detection_scope\` is '${String(scope)}', which is not a scope. ` + `Set ${NEW_RELEASE_SCOPES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const policy = merge.policy;
+  if (policy !== undefined && !isMergePolicy(policy)) {
+    problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {

@@ -5,11 +5,12 @@
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -22,16 +23,36 @@ function ghCommand() {
   return fake ? [process.execPath, fake] : ["gh"];
 }
 function gh(...args) {
-  return run([...ghCommand(), ...args]);
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
+}
+function runDispatch(argv) {
+  return run([...ghCommand(), ...argv]);
 }
 function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
     if (result.code === 0 || !looksTransient(result))
       return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
     Bun.sleepSync(delay);
-    result = gh(...args);
+    result = attempt();
   }
   return result;
 }
@@ -84,14 +105,18 @@ function splitConcatenatedJson(text) {
   return results;
 }
 function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+  return dispatchWorkflowAttempt(context, workflow, args, log).ok;
+}
+function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
-  const { code, stdout, stderr } = gh(...argv);
+  const { code, stdout, stderr } = runDispatch(argv);
   if (code) {
-    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
-    return false;
+    const error = stderr || stdout;
+    log(`${context}: WARN failed to dispatch ${workflow}: ${error}`);
+    return { ok: false, error };
   }
   log(`${context}: dispatched ${workflow}`);
-  return true;
+  return { ok: true, error: "" };
 }
 
 // src/domain/work/agent-name.ts
@@ -276,6 +301,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -312,6 +345,12 @@ function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
   return { ...result, ok: result.code === 0 };
 }
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
 
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([
@@ -470,7 +509,21 @@ var DEPLOY_ARMS = {
 var TRIGGERS = Object.keys(DEPLOY_ARMS);
 
 // src/domain/delivery/declared-config.ts
-var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
+
+// src/domain/delivery/shipped-workflows.ts
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
 var CONFIG_SCHEMA = {
@@ -593,13 +646,15 @@ var readers = {
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
   claim: (body) => TOOK_TAG.readProse(body),
-  ended: (body) => ENDED_TAG.readProse(body)
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
 };
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
@@ -699,7 +754,7 @@ function log3(message) {
 }
 function dispatchPrValidation(repo, prNumber, branch, options = {}) {
   notifyWorkflowChanges(repo, prNumber);
-  return dispatchWorkflow(`dispatchPrValidation: validating PR #${prNumber}`, "atomaton-validate-pr.yml", [
+  return dispatchWorkflow(`dispatchPrValidation: validating PR #${prNumber}`, PR_VALIDATION_WORKFLOW, [
     "--repo",
     repo,
     "-f",
@@ -779,6 +834,8 @@ function readPullRequest(repo, number, fields) {
     return { known: false, why: `${what}: the answer was not JSON` };
   }
 }
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 
 // src/entrypoints/machinery/lib/pr-head-branch.ts
 var PR_HEAD_FIELDS = "headRefName,isCrossRepository";

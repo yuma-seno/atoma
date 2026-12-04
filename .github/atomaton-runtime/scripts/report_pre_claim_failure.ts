@@ -5,11 +5,12 @@
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -22,16 +23,33 @@ function ghCommand() {
   return fake ? [process.execPath, fake] : ["gh"];
 }
 function gh(...args) {
-  return run([...ghCommand(), ...args]);
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
 }
 function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
     if (result.code === 0 || !looksTransient(result))
       return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
     Bun.sleepSync(delay);
-    result = gh(...args);
+    result = attempt();
   }
   return result;
 }
@@ -60,6 +78,45 @@ function graphqlResult({ code, stdout, stderr }) {
 }
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+function splitConcatenatedJson(text) {
+  const results = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0;i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped)
+        escaped = false;
+      else if (c === "\\")
+        escaped = true;
+      else if (c === '"')
+        inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 0)
+        start = i;
+      depth++;
+    } else if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        results.push(JSON.parse(text.slice(start, i + 1)));
+        start = -1;
+      }
+    }
+  }
+  return results;
 }
 
 // src/adapters/github/comments.ts
@@ -250,6 +307,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -269,9 +334,18 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
+function isQuotation(body) {
+  return QUOTES_TAG.has(body);
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
+}
+
+// src/adapters/github/handover-record.ts
+function handoverRecordBody(record, body) {
+  return [LLM_CONTEXT_TAG.write("exclude"), HANDOVER_TAG.write(record), body].join(`
+`);
 }
 
 // src/adapters/github/parent-issue.ts
@@ -368,23 +442,21 @@ function resolveNotify(repo, number) {
   return owner;
 }
 
-// src/adapters/github/turn-comment.ts
-function turnHeader(h) {
-  const context = h.audience === "model" ? "include" : "exclude";
-  const agent = (h.agent ?? "").trim();
-  return [
-    LLM_CONTEXT_TAG.write(context),
-    ...agent === "" ? [] : [AGENT_TAG.write(agent)],
-    ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
-  ];
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/control-commands.ts
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+function isControlCommand(name) {
+  return CONTROL_COMMAND_NAMES.includes(name);
 }
-function turnCommentBody(h) {
-  return [...turnHeader(h), h.body].join(`
-`);
+function controlLabel(name) {
+  return name ? `!${name}` : "";
 }
 
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
 function recoveryLines(agent) {
   return [
@@ -392,6 +464,154 @@ function recoveryLines(agent) {
     `- Start clean: comment \`/${agent} recover\`, which archives this session and rebuilds`,
     "  it from the issue."
   ];
+}
+var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+function parseCommentCommand(body) {
+  if (!body)
+    return NOTHING;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      return parsed;
+  }
+  return NOTHING;
+}
+function parseCommandLine(rawLine) {
+  const line = rawLine.trim();
+  const bangMatch = CONTROL_RE.exec(line);
+  if (bangMatch && isControlCommand(bangMatch[1])) {
+    return readControl(bangMatch[1], bangMatch[2]);
+  }
+  const commandMatch = COMMAND_RE.exec(line);
+  if (commandMatch) {
+    const name = commandMatch[1];
+    const modifier = commandMatch[2]?.trim() ?? "";
+    if (!modifier)
+      return { ...NOTHING, agent: name };
+    if (modifier === "recover")
+      return { ...NOTHING, agent: name, sessionMode: "recover" };
+    return {
+      ...NOTHING,
+      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
+    };
+  }
+  const dispatchMatch = DISPATCH_RE.exec(line);
+  if (dispatchMatch)
+    return { ...NOTHING, agent: dispatchMatch[1] };
+  return;
+}
+function readControl(name, modifier) {
+  if (!modifier)
+    return { ...NOTHING, control: name };
+  return {
+    ...NOTHING,
+    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+  };
+}
+
+// src/domain/work/handover.ts
+function handoverOf(bodies, readers, ask) {
+  if (ask <= 0)
+    return { state: "unclaimed", ask: 0, run: 0 };
+  let settled = { state: "unclaimed", ask, run: 0 };
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const claim = readers.claim(body);
+    if (claim !== undefined && claim.ask === ask) {
+      settled = { state: "claimed", ask, run: claim.run };
+      continue;
+    }
+    const record = readers.handover(body);
+    if (record !== undefined && record.ask === ask) {
+      settled = { state: "wrapped-up", ask, run: record.run };
+    }
+  }
+  return settled;
+}
+function handoverOfRun(bodies, readers, run) {
+  if (run <= 0)
+    return;
+  let settled;
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const record = readers.handover(body);
+    if (record !== undefined && record.run === run)
+      settled = record;
+  }
+  return settled;
+}
+function wrapUpHandover(args) {
+  const { ask, run, readers } = args;
+  const asked = ask > 0 ? handoverOf(args.bodies, readers, ask) : undefined;
+  const recorded = asked?.state === "wrapped-up" || handoverOfRun(args.bodies, readers, run) !== undefined;
+  const answered = ask > 0 && args.bodies.some((body) => !readers.quoted(body) && readers.ended(body)?.answers === ask);
+  if (recorded)
+    return { write: false, why: "already-recorded" };
+  if (asked?.state === "claimed")
+    return { write: false, why: "taken" };
+  if (answered)
+    return { write: false, why: "answered" };
+  if (!args.taker.read)
+    return { write: false, why: "unreadable" };
+  if (!args.taker.finished)
+    return { write: false, why: "taker-still-live" };
+  return { write: true, record: { state: "wrapped-up", ask, run } };
+}
+function handoverFailureNotice(agent, runUrl, notify = "") {
+  return [
+    `${mentionPrefix(notify)}this run stopped before it took the turn \u2014 no further run is coming for it.`,
+    "",
+    "No agent ran for it, so it decided nothing and nothing of its own was committed or",
+    "merged. Its log names what stopped it:",
+    runUrl,
+    "",
+    ...recoveryLines(agent)
+  ];
+}
+
+// src/adapters/github/thread.ts
+var readers = {
+  ending: (body) => {
+    const ended = ENDED_TAG.readProse(body)?.verb;
+    if (ended === "handoff")
+      return "handed-off";
+    if (ended === "waiting")
+      return "waiting";
+    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
+      return "returned";
+    return "";
+  },
+  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
+  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
+  claim: (body) => TOOK_TAG.readProse(body),
+  answeredAsk: (body) => {
+    const answers = ENDED_TAG.readProse(body)?.answers;
+    return answers !== undefined && answers > 0 ? answers : undefined;
+  },
+  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
+};
+var endingWalkReaders = {
+  ending: readers.ending,
+  quoted: isQuotation,
+  claim: (body) => TOOK_TAG.readProse(body),
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
+};
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -421,17 +641,6 @@ function defineScript(importMetaUrl) {
 
 // src/entrypoints/machinery/report_pre_claim_failure.ts
 var ref = defineScript(import.meta.url);
-function preClaimFailureNotice(agent, runUrl, notify = "") {
-  return [
-    `${mentionPrefix(notify)}this run failed before it took the turn \u2014 no further run is coming for it.`,
-    "",
-    "No agent ran for it, so it decided nothing and nothing of its own was committed or",
-    "merged. The step that failed is the one named in its log:",
-    runUrl,
-    "",
-    ...recoveryLines(agent)
-  ];
-}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
@@ -439,40 +648,55 @@ function main() {
       number: { type: "string" },
       agent: { type: "string" },
       "run-id": { type: "string" },
+      ask: { type: "string" },
       "run-url": { type: "string" },
       notify: { type: "string" }
     }
   });
   if (!values.number || !values.agent) {
-    console.error("usage: report_pre_claim_failure.ts --number N --agent AGENT --run-id ID [--run-url URL] [--notify LOGIN]");
+    console.error("usage: report_pre_claim_failure.ts --number N --agent AGENT --run-id ID [--ask ID] [--run-url URL] [--notify LOGIN]");
     process.exit(2);
   }
   const repo = process.env.GITHUB_REPOSITORY ?? "";
+  const number = Number(values.number);
+  const agent = values.agent;
+  let comments;
+  try {
+    comments = listComments(repo, number);
+  } catch (error) {
+    console.error(`::error::could not read #${number}'s thread, so its handover was not settled: ${error.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const decision = wrapUpHandover({
+    bodies: comments.map((comment) => comment.body ?? ""),
+    readers: endingWalkReaders,
+    ask: Number(values.ask ?? 0) || 0,
+    run: Number(values["run-id"] ?? 0) || 0,
+    taker: { read: true, finished: true }
+  });
+  if (!decision.write) {
+    console.error(`report_pre_claim_failure: no handover to settle on #${number} (${decision.why}); nothing to do`);
+    return;
+  }
   let notify = (values.notify ?? "").trim();
   if (!notify) {
     try {
-      notify = resolveNotify(repo, Number(values.number));
+      notify = resolveNotify(repo, number);
     } catch (error) {
       console.error(`::warning::could not resolve who to notify: ${error.message}`);
     }
   }
-  const body = turnCommentBody({
-    ended: "done",
-    audience: "person",
-    agent: values.agent,
-    run: Number(values["run-id"] ?? 0) || 0,
-    body: preClaimFailureNotice(values.agent, values["run-url"] ?? "", notify).join(`
-`)
-  });
-  const posted = commentOnDetailed(repo, Number(values.number), body);
+  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, values["run-url"] ?? "", notify).join(`
+`));
+  const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
-    console.error(`::error::could not post the failed run's ending on #${values.number}: ${posted.stderr || posted.stdout}`);
+    console.error(`::error::could not post the failed run's handover record on #${number}: ${posted.stderr || posted.stdout}`);
     process.exitCode = 1;
   }
 }
 if (import.meta.main)
   main();
 export {
-  preClaimFailureNotice,
   ref
 };

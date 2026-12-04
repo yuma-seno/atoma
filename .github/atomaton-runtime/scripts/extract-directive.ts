@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/extract-directive.ts
-import { existsSync as existsSync2, readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/agent-name.ts
@@ -27,9 +27,31 @@ function lineForms(rawLine) {
   return variants;
 }
 
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeName(addressee) {
+  return addressee[resolvedAgainstRoster];
+}
+function addresseeOf(resolution) {
+  return resolution.kind === "resolved" ? resolution.addressee : undefined;
+}
+
 // src/adapters/runner/agent-definitions.ts
-import { existsSync, readdirSync } from "fs";
-import { join } from "path";
+import { readdirSync } from "fs";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -46,10 +68,30 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
 
 // src/adapters/runner/agent-definitions.ts
-function hasAgentDefinition(name, defDir) {
-  return name !== "" && existsSync(join(defDir, `${name}.md`));
+function agentDefinitionsDir() {
+  return machineryPath(AGENT_DEFINITIONS_DIR);
+}
+function agentResolver(defDir = agentDefinitionsDir()) {
+  return resolver(() => definedAgents(defDir));
+}
+function definedAgents(defDir = agentDefinitionsDir()) {
+  try {
+    return readdirSync(defDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).sort();
+  } catch {
+    return [];
+  }
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -90,15 +132,16 @@ ${body}${delimiter}
 var ref = defineScript(import.meta.url);
 var COMMAND_RE2 = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
 function extractDirective(output, defDir) {
+  const resolve = agentResolver(defDir);
   for (const rawLine of output.split(`
 `)) {
     for (const candidate of lineForms(rawLine)) {
       const match = COMMAND_RE2.exec(candidate);
-      if (match) {
-        const agent = match[1];
-        if (hasAgentDefinition(agent, defDir))
-          return agent;
-      }
+      if (!match)
+        continue;
+      const agent = addresseeOf(resolve(match[1]));
+      if (agent)
+        return addresseeName(agent);
     }
   }
   return "";
@@ -115,7 +158,7 @@ function main() {
     console.error("usage: extract-directive.ts --output-file FILE --def-dir DIR");
     process.exit(2);
   }
-  const output = existsSync2(values["output-file"]) ? readFileSync(values["output-file"], "utf8") : "";
+  const output = existsSync(values["output-file"]) ? readFileSync(values["output-file"], "utf8") : "";
   const directive = extractDirective(output, values["def-dir"]);
   writeStepOutput({ directive });
 }

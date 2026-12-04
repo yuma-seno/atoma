@@ -641,6 +641,24 @@ jobs:
           # Somewhere real for the caches, since $HOME is not writable by either tool user.
           sudo install -d -o "atomaton-tools" -m 0700 "${RUNNER_TEMP}/atomaton-tool-cache"
 
+          # gh's configuration tree, created here rather than by whichever process gets there
+          # first. The agent step points XDG_CONFIG_HOME at "${RUNNER_TEMP}/atomaton-tool-cache/config", and gh
+          # reads gh/config.yml under it -- so left alone the tree keeps whatever mode the
+          # creating process's umask gives it, and whether a tool server can read it depends
+          # on which user happened to create it. Created as the tool user here, the creator is
+          # the setup and no longer a race between the two users.
+          #
+          # One line per directory, not one line with a deeper path: install -d applies its
+          # mode to the LAST component only, so "${RUNNER_TEMP}/atomaton-tool-cache/config/gh" alone would leave
+          # config at 0755.
+          #
+          # Before the recursive setfacl below, deliberately: a default ACL on the parent plus
+          # a restrictive mode here leaves mask::---, so every named-user entry is present but
+          # ineffective. The ACL pass after this is what widens the mask; no setfacl is added
+          # here of its own.
+          sudo install -d -o "atomaton-tools" -m 0700 "${RUNNER_TEMP}/atomaton-tool-cache/config"
+          sudo install -d -o "atomaton-tools" -m 0700 "${RUNNER_TEMP}/atomaton-tool-cache/config/gh"
+
           # And both ways round, recursively, for the same reason the run directory below
           # needs it.
           #
@@ -1122,7 +1140,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/post-result-comment.ts" --number "${{ inputs.number }}" --agent "${{ inputs.agent }}" --type "${{ inputs.type }}" --notify "${{ steps.notify.outputs.notify }}" --directive "${{ steps.finish.outputs.directive }}" --chain-continues "${{ steps.finish.outputs.chain_continues }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --outcome "${{ steps.finish.outcome }}" --atoma-failed "${{ steps.finish.outputs.atoma_failed }}" --reported "${{ steps.finish.outputs.reported }}" --messages-before "${{ steps.context.outputs.messages_before }}" --changed "${{ steps.finish.outputs.changed }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json" --output "${RUNNER_TEMP}/atomaton-run/atomaton_output.txt" --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/post-result-comment.ts" --number "${{ inputs.number }}" --agent "${{ inputs.agent }}" --type "${{ inputs.type }}" --notify "${{ steps.notify.outputs.notify }}" --directive "${{ steps.finish.outputs.directive }}" --chain-continues "${{ steps.finish.outputs.chain_continues }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --outcome "${{ steps.finish.outcome }}" --atoma-failed "${{ steps.finish.outputs.atoma_failed }}" --reported "${{ steps.finish.outputs.reported }}" --readiness-blockers "${{ steps.finish.outputs.readiness_blockers }}" --readiness-unread "${{ steps.finish.outputs.readiness_unread }}" --merged "${{ steps.finish.outputs.merged }}" --messages-before "${{ steps.context.outputs.messages_before }}" --changed "${{ steps.finish.outputs.changed }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json" --output "${RUNNER_TEMP}/atomaton-run/atomaton_output.txt" --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
         if: always() && (steps.finish.outcome == 'success' || steps.finish.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0') && steps.claim.outputs.claimed == 'true'
       - name: Report a cancelled run
         shell: bash
@@ -1201,7 +1219,7 @@ jobs:
         id: turn-ending
         shell: bash
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/decide-turn-ending.ts" --outcome "${{ steps.finish.outcome }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --loop-limit-reached "${{ steps.loop-control.outputs.loop_limit_reached }}" --chain-continues "${{ steps.finish.outputs.chain_continues }}" --parked "${{ steps.finish.outputs.parked }}" --directive "${{ steps.finish.outputs.directive }}" --reported "${{ steps.finish.outputs.reported }}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/decide-turn-ending.ts" --outcome "${{ steps.finish.outcome }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --loop-limit-reached "${{ steps.loop-control.outputs.loop_limit_reached }}" --chain-continues "${{ steps.finish.outputs.chain_continues }}" --parked "${{ steps.finish.outputs.parked }}" --directive "${{ steps.finish.outputs.directive }}" --reported "${{ steps.finish.outputs.reported }}" --readiness-blockers "${{ steps.finish.outputs.readiness_blockers }}" --readiness-unread "${{ steps.finish.outputs.readiness_unread }}" --merged "${{ steps.finish.outputs.merged }}"
         if: always()
       - name: 'Move the turn labels: the work hands back to a person'
         shell: bash
@@ -1229,6 +1247,32 @@ jobs:
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/dispatch-agent.ts" --agent "${DIRECTIVE}" --number "${NUMBER}" --type "${TYPE}" --notify "${NOTIFY}" --context "the agent on ${TYPE} #${NUMBER} handed off to ${DIRECTIVE}" --ask "${{ steps.post-result.outputs.comment_id }}" --run-id "${{ github.run_id }}"
         if: steps.turn-ending.outputs.dispatch_to != ''
+      - name: Arm the wait for the required checks
+        id: arm-checks-wait
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATOMATON_OPS_LOG: ${{ runner.temp }}/atomaton-run/atomaton_ops.log
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          BRANCH: ${{ steps.pr-branch.outputs.branch }}
+          ASK: ${{ steps.post-result.outputs.comment_id }}
+        run: |
+          if [ -z "$ASK" ]; then
+            echo "::error::the result comment was not posted, so the wait has no ask to carry: handing the node back"
+            exit 1
+          fi
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts" --repo "${REPO}" --number "${NUMBER}" --branch "${BRANCH}" --ask "${ASK}"
+        if: steps.turn-ending.outputs.arm_checks == 'true'
+      - name: 'Hand the node back: the wait for the required checks could not be armed'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "not-armed"
+        if: always() && steps.arm-checks-wait.outcome == 'failure'
       - name: Comment on loop limit reached
         shell: bash
         env:
@@ -1267,20 +1311,21 @@ jobs:
             rm -f "$BD"
           fi
         if: steps.turn-ending.outputs.chain_over_to != ''
-      - name: Report a run that failed before it claimed the turn
+      - name: Report a run that stopped before it claimed the turn
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
           AGENT: ${{ inputs.agent }}
+          ASK: ${{ inputs.ask }}
           NOTIFY: ${{ steps.notify.outputs.notify }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report_pre_claim_failure.ts" --number "${NUMBER}" --agent "${AGENT}" --run-id "${{ github.run_id }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --notify "${NOTIFY}"
-        if: always() && failure() && steps.claim.outcome != 'success'
-      - name: 'Move the turn labels: a run that failed before claiming hands back'
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report_pre_claim_failure.ts" --number "${NUMBER}" --agent "${AGENT}" --run-id "${{ github.run_id }}" --ask "${ASK}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --notify "${NOTIFY}"
+        if: always() && (failure() || cancelled()) && steps.claim.outcome != 'success'
+      - name: 'Move the turn labels: a run that stopped before claiming hands back'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
         run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}"
-        if: always() && failure() && steps.claim.outcome != 'success'
+        if: always() && (failure() || cancelled()) && steps.claim.outcome != 'success'

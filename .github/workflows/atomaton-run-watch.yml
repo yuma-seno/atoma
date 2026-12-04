@@ -50,5 +50,6 @@ jobs:
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_URL: ${{ github.event.workflow_run.html_url }}
           CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/reconcile-run-ending.ts" --display-title "${DISPLAY_TITLE}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" --conclusion "${CONCLUSION}"
+          bun run "./.github/atomaton-runtime/scripts/reconcile-run-ending.ts" --display-title "${DISPLAY_TITLE}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" --conclusion "${CONCLUSION}" --started-at "${STARTED_AT}"

@@ -181,18 +181,22 @@ merge:
 # absent-key reading is older than the key is: a repository set up before this line
 # reached the template notices every release while its config lacks the key. When an
 # update merge brings the line in, the scope becomes `marked` and the repository
-# starts noticing only the releases whose notes carry `atomaton:adopt` -- to keep
-# noticing every release, set this to `all`.
+# starts noticing only the releases whose notes carry the mark
+# `<!-- atomaton:adopt -->` -- to keep noticing every release, set this to `all`.
 update:
   on_new_release: pr-agent
   detection_scope:
     # One of `marked` or `all`.
     #
-    #   marked  only the releases whose own notes carry `atomaton:adopt` -- the
-    #           release's own claim that it should be taken promptly. How far a
-    #           version number moves says what the change is compatible with, never
-    #           whether it matters: a patch can close a vulnerability, and a minor
-    #           can be a feature nobody is waiting for.
+    #   marked  only the releases whose own notes carry the mark
+    #           `<!-- atomaton:adopt -->` -- the release's own claim that it should
+    #           be taken promptly. The token `atomaton:adopt` is how prose names
+    #           it, and a body that only mentions the token is not marked: generated
+    #           notes that quote a pull request title or a commit subject carrying it
+    #           write no claim about adopting. How far a version number moves says
+    #           what the change is compatible with, never whether it matters: a
+    #           patch can close a vulnerability, and a minor can be a feature nobody
+    #           is waiting for.
     #   all     every release newer than yours. Also what an unset key means, and
     #           what every project noticed before this key existed.
     #
@@ -210,6 +214,7 @@ chain:
   # State one run leaves for the next. Change only on a name collision.
   labels:
     in_progress: atomaton/in-progress
+    waiting_for_person: atomaton/waiting-for-person
     sub_issue: atomaton/sub-issue
     launched: atomaton/launched
 

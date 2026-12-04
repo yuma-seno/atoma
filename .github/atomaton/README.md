@@ -26,7 +26,7 @@ Then the paths, because the path of each thing here is how you know what it is.
 | `agent-definitions/<name>.md` | One agent: which model, which tools, and the role prompt. `<name>` is what `/<name>` dispatches. |
 | `prompt-template.md` | The system prompt each role prompt is placed into. |
 | `skills/<category>/<skill-name>/SKILL.md` | One skill: instructions loaded on demand, beside the `scripts/` and `assets/` they reach for. `<skill-name>` is the name an agent asks for, and the directory is named after it. |
-| `rulesets/main.json` | Branch protection, in GitHub's import format rather than ours. |
+| `rulesets/main.json` | Branch protection, in GitHub's import format rather than ours. It ships already requiring the check the shipped workflow reports. |
 | `delegates/delegates.yaml` | Which server offers which delegate folders. Edit it to add one, or to change what they are called. |
 | `delegates/<name>/agent.md` | One delegate: the provider, the model, and the role prompt its sub-run is started with. **The model is the field you are most likely to want.** |
 | `delegates/<name>/tools.yaml` | What that sub-run may reach. Narrowing it here is what makes a delegate safe to give to an agent that must not write. |
@@ -202,9 +202,10 @@ redirected path breaks all three at once:
   a model, a tool list or a role prompt in a person's hands. Moving
   `agent-definitions/` elsewhere leaves that gate permanently, on a single
   approval that reads as tidying up.
-- Upgrades replace these directories **by position** — `unzip -o` over them, then
-  your `config.yaml` restored. A redirected tree is never upgraded again, and the
-  new upstream copy lands beside it unread.
+- Upgrades write to the paths a release names. Move `agent-definitions/` and every
+  release still ships `.github/atomaton/agent-definitions/`: the update lands its
+  copy there — a second copy beside the directory you are actually using — and the
+  directory you pointed the config at is never upgraded again.
 
 And one of them could never be a setting whatever was decided about the rest:
 `.github/atomaton-runtime/scripts/` holds the programs that open the configuration. A

@@ -5,11 +5,12 @@
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -22,31 +23,44 @@ function ghCommand() {
   return fake ? [process.execPath, fake] : ["gh"];
 }
 function gh(...args) {
-  return run([...ghCommand(), ...args]);
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
+}
+function runDispatch(argv) {
+  return run([...ghCommand(), ...argv]);
 }
 function ghAs(token, ...args) {
-  const proc = Bun.spawnSync({
-    cmd: [...ghCommand(), ...args],
-    stdout: "pipe",
-    stderr: "pipe",
-    env: { ...process.env, GH_TOKEN: token }
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
+  return runGh(args, { ...process.env, GH_TOKEN: token });
 }
 function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
     if (result.code === 0 || !looksTransient(result))
       return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
     Bun.sleepSync(delay);
-    result = gh(...args);
+    result = attempt();
   }
   return result;
+}
+function ghReadAs(token, ...args) {
+  return retryRead(args, () => ghAs(token, ...args));
 }
 function looksTransient(result) {
   const text = `${result.stderr} ${result.stdout}`;
@@ -55,14 +69,26 @@ function looksTransient(result) {
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
 function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+  return dispatchWorkflowAttempt(context, workflow, args, log).ok;
+}
+function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
-  const { code, stdout, stderr } = gh(...argv);
+  const { code, stdout, stderr } = runDispatch(argv);
   if (code) {
-    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
-    return false;
+    const error = stderr || stdout;
+    log(`${context}: WARN failed to dispatch ${workflow}: ${error}`);
+    return { ok: false, error };
   }
   log(`${context}: dispatched ${workflow}`);
-  return true;
+  return { ok: true, error: "" };
+}
+
+// src/adapters/github/update-token.ts
+function updateTokenFromEnv(env = process.env) {
+  const secret = (env.ATOMATON_UPDATE_TOKEN ?? "").trim();
+  if (secret === "")
+    return null;
+  return secret;
 }
 
 // src/domain/work/agent-name.ts
@@ -243,6 +269,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -287,6 +321,10 @@ var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
 var RELEASE_MANIFEST = ".github/atomaton-release.json";
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/domain/machinery/release-mark.ts
+var ADOPT_TOKEN = "atomaton:adopt";
+var ADOPT_MARK = `<!-- ${ADOPT_TOKEN} -->`;
 
 // src/domain/machinery/release-manifest.ts
 function noLongerShipped(manifest, tree) {
@@ -388,12 +426,9 @@ function log(message) {
 }
 
 // src/entrypoints/machinery/lib/open-pull-request.ts
-function listOpenForHead(token, repo, branch) {
+function openPrForHead(repo, branch, token) {
   const argv = ["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number"];
-  return token.trim() === "" ? ghRead(...argv) : ghAs(token.trim(), ...argv);
-}
-function openPrForHead(repo, branch, token = "") {
-  const result = listOpenForHead(token, repo, branch);
+  const result = ghReadAs(token, ...argv);
   if (result.code !== 0) {
     const why = (result.stderr || result.stdout).split(`
 `)[0] ?? "";
@@ -461,6 +496,12 @@ function pathPatternProblem(pattern) {
   }
   return "";
 }
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
 
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([
@@ -904,11 +945,25 @@ var NEW_RELEASE_SCOPES = ["all", "marked"];
 function isNewReleaseScope(value) {
   return typeof value === "string" && NEW_RELEASE_SCOPES.includes(value);
 }
-var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+var MERGE_POLICIES = ["auto", "manual"];
+function isMergePolicy(value) {
+  return typeof value === "string" && MERGE_POLICIES.includes(value);
+}
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
-var DEFAULT_CI_WORKFLOW = "atomaton-check.yml";
-var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
 var REQUIRED_AGENT_KEYS = [
@@ -1030,6 +1085,10 @@ function configProblems(facts) {
   const scope = update.detection_scope;
   if (scope !== undefined && !isNewReleaseScope(scope)) {
     problems.push(`\`update.detection_scope\` is '${String(scope)}', which is not a scope. ` + `Set ${NEW_RELEASE_SCOPES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const policy = merge.policy;
+  if (policy !== undefined && !isMergePolicy(policy)) {
+    problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
@@ -1230,13 +1289,15 @@ var readers = {
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
   claim: (body) => TOOK_TAG.readProse(body),
-  ended: (body) => ENDED_TAG.readProse(body)
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
 };
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
@@ -1246,7 +1307,7 @@ function log2(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchUpdate(repo, source) {
-  return dispatchWorkflow(`dispatchUpdate: taking a newer release onto ${repo}`, "atomaton-update.yml", ["--repo", repo, "-f", `source=${source > 0 ? String(source) : ""}`], log2);
+  return dispatchWorkflow(`dispatchUpdate: taking a newer release onto ${repo}`, UPDATE_WORKFLOW, ["--repo", repo, "-f", `source=${source > 0 ? String(source) : ""}`], log2);
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
@@ -1261,7 +1322,7 @@ var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
 var LOCAL_SIG = 67324752;
 var EOCD_MAX_SEARCH = 22 + 65535;
-function zipEntries(path) {
+function readFileEntries(path) {
   let buf;
   try {
     buf = readFileSync2(path);
@@ -1281,7 +1342,7 @@ function zipEntries(path) {
   }
   const entryCount = buf.readUInt16LE(eocd + 10);
   const centralOffset = buf.readUInt32LE(eocd + 16);
-  const raw = [];
+  const entries = [];
   let at = centralOffset;
   for (let index = 0;index < entryCount; index++) {
     if (at + 46 > buf.length || buf.readUInt32LE(at) !== CENTRAL_SIG) {
@@ -1306,23 +1367,33 @@ function zipEntries(path) {
     if (dataAt + compressedSize > buf.length) {
       return { why: `${path}'s entry ${name} claims more bytes than the archive holds` };
     }
-    raw.push({ name, method, compressed: buf.subarray(dataAt, dataAt + compressedSize) });
+    entries.push({ name, method, compressed: buf.subarray(dataAt, dataAt + compressedSize) });
     at += 46 + nameLength + extraLength + commentLength;
   }
-  const entries = new Map;
-  for (const entry of raw) {
-    if (entry.name.endsWith("/"))
-      continue;
-    let content;
+  return { entries: entries.filter((entry) => !entry.name.endsWith("/")) };
+}
+function expand(entry) {
+  return entry.method === 0 ? Buffer.from(entry.compressed) : inflateRawSync(entry.compressed);
+}
+function expanded(path, entries, convert) {
+  const out = new Map;
+  for (const entry of entries) {
+    let value;
     try {
-      content = entry.method === 0 ? Buffer.from(entry.compressed).toString("utf8") : inflateRawSync(entry.compressed).toString("utf8");
+      value = convert(expand(entry));
     } catch (error) {
       return { why: `${path}'s entry ${entry.name} could not be expanded: ${error.message}` };
     }
-    if (!entries.has(entry.name))
-      entries.set(entry.name, content);
+    if (!out.has(entry.name))
+      out.set(entry.name, value);
   }
-  return { entries };
+  return { entries: out };
+}
+function zipEntries(path) {
+  const read = readFileEntries(path);
+  if ("why" in read)
+    return read;
+  return expanded(path, read.entries, (bytes) => bytes.toString("utf8"));
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
@@ -1412,6 +1483,32 @@ function latestReleaseTag() {
 // src/entrypoints/machinery/notify-new-release.ts
 var ref = defineScript(import.meta.url);
 var UPGRADE_DOC = `https://github.com/${UPSTREAM_REPOSITORY}/blob/main/docs/runtime/tasks/move-to-a-newer-release.md`;
+function handProcedureCommands(tag) {
+  return [
+    "# The release this tree came from, read from the commit: the extract below replaces the file.",
+    "base=$(git show HEAD:.github/atomaton-release.json | jq -r .version)",
+    `gh release download "$base" -R ${UPSTREAM_REPOSITORY} -p ${ASSET_NAME} -O atomaton-base.zip`,
+    `gh release download ${tag} -R ${UPSTREAM_REPOSITORY} -p ${ASSET_NAME}`,
+    `unzip -o ${ASSET_NAME}   # an overwrite, not a merge: the archive holds .github/, so run this at the repository root`,
+    "",
+    "# Every path this release ships, merged three ways: your commit (ours), the",
+    "# release you were on (base), and this one (theirs).",
+    "d=$(mktemp -d)",
+    `jq -r '.files[]' .github/atomaton-release.json > "$d/shipped"`,
+    "while IFS= read -r p; do",
+    '  if ! git show "HEAD:$p" > "$d/ours" 2>/dev/null; then',
+    '    unzip -p atomaton-base.zip "$p" > /dev/null 2>&1 && rm -f "$p"   # you deleted it: a merge keeps it deleted',
+    '  elif ! unzip -p atomaton-base.zip "$p" > "$d/base" 2>/dev/null; then',
+    '    mv "$d/ours" "$p"   # upstream added it under a file of yours: yours stays',
+    "  else",
+    '    git merge-file -L "$p (ours)" -L "$p (base)" -L "$p (theirs)" "$d/ours" "$d/base" "$p"',
+    '    if [ $? -eq 255 ]; then echo "$p: git merge-file could not run, so nothing was written back" >&2; exit 1; fi',
+    '    mv "$d/ours" "$p"',
+    "  fi",
+    'done < "$d/shipped"',
+    `rm -rf "$d" atomaton-base.zip ${ASSET_NAME}`
+  ];
+}
 var MAX_RELEASES = 20;
 var MAX_NOTES_CHARS = 1200;
 function releaseWindow(notes, localVersion, max = MAX_RELEASES) {
@@ -1419,9 +1516,8 @@ function releaseWindow(notes, localVersion, max = MAX_RELEASES) {
   const newer = at === -1 ? [...notes] : notes.slice(0, at);
   return { newer: newer.slice(0, max), omitted: Math.max(0, newer.length - max), found: at !== -1 };
 }
-var ADOPT_MARKER = "atomaton:adopt";
 function isMarked(note) {
-  return note.body.includes(ADOPT_MARKER);
+  return note.body.includes(ADOPT_MARK);
 }
 function markedReleases(notes, localVersion) {
   return releaseWindow(notes, localVersion, notes.length).newer.filter(isMarked).map((note) => note.tag);
@@ -1440,7 +1536,7 @@ function autoUpdateWarningLines(failure) {
   return [
     "> [!WARNING]",
     `> \`update.on_new_release\` is \`${failure.mode}\` here, but nothing was started: ${failure.why}.`,
-    `> Take the release by hand with the steps below, or see [move to a newer release](${UPGRADE_DOC}).`,
+    `> Take the release by hand with the steps below \u2014 they run the merge the update would, without a pull request \u2014 or see [move to a newer release](${UPGRADE_DOC}).`,
     ""
   ];
 }
@@ -1454,7 +1550,7 @@ function noticeBody(input) {
   lines.push(`Upstream has published **${input.latestVersion}**. This repository's \`.github/\` came from **${input.localVersion}**.`, "", "| | |", "| --- | --- |", `| This repository's \`.github/\` is from | \`${input.localVersion}\` |`, `| The latest release is | \`${input.latestVersion}\` |`, "");
   if (input.markedReleases !== null) {
     const tags = input.markedReleases.map((tag) => `\`${tag}\``).join(", ");
-    lines.push(`\`update.detection_scope\` is \`marked\`: of the releases newer than ${input.localVersion}, ` + `${tags} ${input.markedReleases.length === 1 ? "carries" : "carry"} \`${ADOPT_MARKER}\`. ` + "That mark is the reason this notice exists, and taking the latest release takes it too.", "");
+    lines.push(`\`update.detection_scope\` is \`marked\`: of the releases newer than ${input.localVersion}, ` + `${tags} ${input.markedReleases.length === 1 ? "carries" : "carry"} the mark \`${ADOPT_MARK}\`. ` + "That mark is the reason this notice exists, and taking the latest release takes it too.", "", `It is an HTML comment, so the rendered release notes do not show it \u2014 and only the whole comment ` + `is the mark: a note that merely mentions the token \`${ADOPT_TOKEN}\` is not marked.`, "");
   }
   lines.push("## Taking it", "");
   if (input.plan === null) {
@@ -1470,7 +1566,7 @@ function noticeBody(input) {
       lines.push("The plan leaves these alone until a person says otherwise:", "", ...plan.kept.slice(0, 10).map((entry) => `- \`${entry.path}\``), ...plan.kept.length > 10 ? [`- \u2026and ${plan.kept.length - 10} more`] : [], "");
     }
   }
-  lines.push("Or by hand \u2014 the documented procedure, which is what the workflow automates:", "", "```bash", `gh release download ${input.latestVersion} -R ${UPSTREAM_REPOSITORY} -p ${ASSET_NAME}`, `unzip -o ${ASSET_NAME}   # the archive holds .github/, so run this at the repository root`, `rm ${ASSET_NAME}`, "git diff .github/                # every difference is now a decision", "```", "", `What to keep, and which files an upgrade replaces: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
+  lines.push("**Or by hand.** `unzip -o` on its own is an overwrite, not a merge: it replaces every", "path the release ships, including a file you edited and upstream never touched. The", "commands below add the merge back \u2014 the same `git merge-file` the update runs, with the", "labels it writes into the markers \u2014 so a file both sides changed is reconciled rather", "than overwritten. What they are still not is the update: no pull request, no checks run", "on it, no record of what was decided, and no deletion of a path upstream stopped", "shipping \u2014 the section below is that list:", "", "```bash", ...handProcedureCommands(input.latestVersion), "```", "", `What to keep, and which files an upgrade replaces: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
   if (input.removed === null) {
     lines.push(`Not computed: ${input.removedWhy}`, "", `Compare by hand \u2014 [the page](${UPGRADE_DOC}) has the command.`);
   } else if (input.removed.length === 0) {
@@ -1573,15 +1669,15 @@ ${LLM_CONTEXT_TAG.write("exclude")}
     }
     marked = markedReleases(scoped, local.manifest.version);
     if (marked.length === 0) {
-      log4(`nothing to announce: \`update.detection_scope\` is \`marked\`, and no release newer than ` + `${local.manifest.version} carries ${ADOPT_MARKER}`);
+      log4(`nothing to announce: \`update.detection_scope\` is \`marked\`, and no release newer than ` + `${local.manifest.version} carries the mark \`${ADOPT_MARK}\``);
       return;
     }
   }
   const mode = getNewReleaseMode();
-  const updateToken = (process.env.ATOMATON_UPDATE_TOKEN ?? "").trim();
+  const updateToken = updateTokenFromEnv();
   let autoUpdateFailure = null;
   if (mode !== "issue") {
-    if (updateToken === "") {
+    if (updateToken === null) {
       log4(`WARN update.on_new_release is ${mode}, but ATOMATON_UPDATE_TOKEN is not set \u2014 nothing was started`);
       autoUpdateFailure = {
         mode,
@@ -1657,12 +1753,12 @@ ${LLM_CONTEXT_TAG.write("exclude")}
 if (import.meta.main)
   main();
 export {
-  ADOPT_MARKER,
   ASSET_NAME,
   MAX_NOTES_CHARS,
   MAX_RELEASES,
   NOTICE_MARKER,
   UPSTREAM_REPOSITORY,
+  handProcedureCommands,
   isMarked,
   markedReleases,
   noticeBody,

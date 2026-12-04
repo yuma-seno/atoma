@@ -2,11 +2,12 @@
 // @bun
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -19,7 +20,20 @@ function ghCommand() {
   return fake ? [process.execPath, fake] : ["gh"];
 }
 function gh(...args) {
-  return run([...ghCommand(), ...args]);
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
 }
 function gitRun(...args) {
   return run(["git", ...args]);
@@ -72,6 +86,12 @@ function pathPatternProblem(pattern) {
   }
   return "";
 }
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
 
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([
@@ -536,11 +556,25 @@ var NEW_RELEASE_SCOPES = ["all", "marked"];
 function isNewReleaseScope(value) {
   return typeof value === "string" && NEW_RELEASE_SCOPES.includes(value);
 }
-var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+var MERGE_POLICIES = ["auto", "manual"];
+function isMergePolicy(value) {
+  return typeof value === "string" && MERGE_POLICIES.includes(value);
+}
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
-var DEFAULT_CI_WORKFLOW = "atomaton-check.yml";
-var DEFAULT_CD_WORKFLOW = "atomaton-deploy.yml";
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
 var REQUIRED_AGENT_KEYS = [
@@ -662,6 +696,10 @@ function configProblems(facts) {
   const scope = update.detection_scope;
   if (scope !== undefined && !isNewReleaseScope(scope)) {
     problems.push(`\`update.detection_scope\` is '${String(scope)}', which is not a scope. ` + `Set ${NEW_RELEASE_SCOPES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const policy = merge.policy;
+  if (policy !== undefined && !isMergePolicy(policy)) {
+    problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
@@ -820,64 +858,79 @@ function defineScript(importMetaUrl) {
 
 // src/entrypoints/machinery/scan_secrets.ts
 var ref = defineScript(import.meta.url);
-function log2(message) {
-  console.error(`[scan-secrets] ${message}`);
-}
-function baseBranch2() {
-  const fromEvent = (process.env.GITHUB_BASE_REF ?? "").trim();
+function baseBranch2(env, projectBase) {
+  const fromEvent = (env.GITHUB_BASE_REF ?? "").trim();
   if (fromEvent)
-    return fromEvent;
-  const base = baseBranch();
-  if (base.known)
-    return base.branch;
-  log2(`${base.why}; no base branch could be determined`);
-  return "";
+    return { known: true, branch: fromEvent };
+  return projectBase();
 }
-function branchRange() {
-  gitRun("fetch", "--quiet", "--unshallow", "origin");
-  const base = baseBranch2();
-  if (!base) {
-    log2("no base branch could be determined; scanning nothing rather than guessing at a range");
-    return;
+function branchRange(base, git) {
+  git("fetch", "--quiet", "--unshallow", "origin");
+  if (!base.known)
+    return { known: false, why: base.why };
+  if (git("fetch", "--quiet", "origin", base.branch).code !== 0) {
+    return { known: false, why: `could not fetch '${base.branch}' from origin, so there is no range to scan` };
   }
-  if (gitRun("fetch", "--quiet", "origin", base).code !== 0) {
-    log2(`could not fetch ${base}; scanning nothing rather than guessing at a range`);
-    return;
+  const mergeBase = git("merge-base", "FETCH_HEAD", "HEAD");
+  if (mergeBase.code !== 0 || !mergeBase.stdout.trim()) {
+    return { known: false, why: `git found no merge base with '${base.branch}', so there is no range to scan` };
   }
-  const mergeBase = gitRun("merge-base", "FETCH_HEAD", "HEAD");
-  if (mergeBase.code !== 0 || !mergeBase.stdout) {
-    log2(`no merge base with ${base}; scanning nothing rather than guessing at a range`);
-    return;
-  }
-  return `${mergeBase.stdout.trim()}..HEAD`;
+  return { known: true, range: `${mergeBase.stdout.trim()}..HEAD` };
 }
 function run2(cmd) {
   return Bun.spawnSync({ cmd, stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
 }
-function main() {
-  const range = branchRange();
-  if (range === undefined)
-    return;
-  console.log(`Scanning ${range}`);
-  const release = gh("api", "repos/gitleaks/gitleaks/releases/latest", "--jq", ".tag_name");
+function didNotRun(deps, cause) {
+  deps.err(`::error::${cause}; the scan did not run, so nothing was looked at and nothing was found \u2014 ` + "this is not a credential in this branch. Re-run this check to scan the branch.");
+  return 1;
+}
+function scanSecrets(deps) {
+  const range = branchRange(baseBranch2(deps.env, deps.projectBase), deps.git);
+  if (!range.known)
+    return didNotRun(deps, range.why);
+  deps.out(`Scanning ${range.range}`);
+  const counted = deps.git("rev-list", "--count", range.range);
+  const commits = counted.code === 0 ? Number.parseInt(counted.stdout, 10) : Number.NaN;
+  if (!Number.isInteger(commits))
+    return didNotRun(deps, "could not count the commits this branch adds");
+  if (commits === 0) {
+    deps.out("0 commits: nothing this branch adds");
+    return 0;
+  }
+  const release = deps.gh("api", "repos/gitleaks/gitleaks/releases/latest", "--jq", ".tag_name");
   if (release.code !== 0 || !release.stdout.trim()) {
-    console.log("::warning::could not resolve the latest gitleaks release, so this branch was not scanned for credentials");
-    return;
+    return didNotRun(deps, `could not resolve the latest gitleaks release (gh exited ${release.code})`);
   }
   const tag = release.stdout.trim();
   const url = `https://github.com/gitleaks/gitleaks/releases/download/${tag}/gitleaks_${tag.replace(/^v/, "")}_linux_x64.tar.gz`;
-  if (run2(["bash", "-c", `curl -sSfL "${url}" | tar -xz -C /tmp gitleaks`]) !== 0) {
-    console.log(`::warning::could not download gitleaks ${tag}, so this branch was not scanned for credentials`);
-    return;
+  if (deps.run(["bash", "-c", `set -o pipefail; curl -sSfL "${url}" | tar -xz -C /tmp gitleaks`]) !== 0) {
+    return didNotRun(deps, `could not download gitleaks ${tag}`);
   }
-  const found = run2(["/tmp/gitleaks", "git", `--log-opts=${range}`, "--redact", "--verbose", "--no-banner", "."]);
+  const found = deps.run(["/tmp/gitleaks", "git", `--log-opts=${range.range}`, "--redact", "--verbose", "--no-banner", "."]);
   if (found !== 0) {
-    console.error("::error::gitleaks found a credential in this branch's commits. The output above says where.");
-    process.exit(found);
+    deps.err("::error::gitleaks found a credential in this branch's commits. The output above says where.");
+    return found;
   }
+  return 0;
+}
+function main() {
+  const status = scanSecrets({
+    git: gitRun,
+    gh,
+    run: run2,
+    env: process.env,
+    projectBase: baseBranch,
+    out: (line) => console.log(line),
+    err: (line) => console.error(line)
+  });
+  if (status !== 0)
+    process.exit(status);
 }
 if (import.meta.main)
   main();
 export {
-  ref
+  baseBranch2 as baseBranch,
+  branchRange,
+  ref,
+  scanSecrets
 };

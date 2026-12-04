@@ -6601,8 +6601,18 @@ var require_dist = __commonJS(function(exports, module) {
 });
 
 // src/entrypoints/tools/mcp/files.ts
-import { readFileSync, writeFileSync, mkdirSync, readdirSync, statSync as statSync2, existsSync } from "fs";
-import { isAbsolute, resolve, relative, sep, dirname } from "path";
+import {
+  readFileSync,
+  writeFileSync,
+  mkdirSync,
+  readdirSync,
+  statSync as statSync2,
+  existsSync,
+  realpathSync,
+  lstatSync,
+  readlinkSync
+} from "fs";
+import { isAbsolute, resolve, relative, sep, dirname, basename } from "path";
 import { spawnSync } from "child_process";
 
 // node_modules/zod/v3/helpers/util.js
@@ -17427,6 +17437,27 @@ function attachReportChannel(next) {
     deliver(next, level, message);
 }
 
+// src/adapters/mcp/hardening.ts
+var state = { kind: "not-run" };
+function noteHardened() {
+  state = { kind: "ran" };
+}
+function refuseHardening(reason) {
+  state = { kind: "refused", reason };
+}
+function hardeningState() {
+  return state;
+}
+function hardeningRefusal() {
+  const current = hardeningState();
+  if (current.kind === "ran")
+    return;
+  if (current.kind === "refused") {
+    return `${current.reason} No tool call is answered from this process.`;
+  }
+  return "this server did not call hardenCredentialHolder at startup, so it never made itself " + "unreadable to its peers: `tools/lib/harden.ts` must be called before the server serves. " + "No tool call is answered from here until it is.";
+}
+
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -17605,6 +17636,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -17770,6 +17809,11 @@ async function serveMcpServer(options) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {} } = request.params;
+    const refusal = options.hardening === "exempt" ? undefined : hardeningRefusal();
+    if (refusal !== undefined) {
+      options.log(`Refusing ${name}: ${refusal}`);
+      return { content: [{ type: "text", text: `Error: ${refusal}` }], isError: true };
+    }
     try {
       const { text, meta, images } = await options.dispatch(name, args);
       return {
@@ -17852,6 +17896,7 @@ function inspect(directory) {
   }
 }
 function hardenCredentialHolder(log) {
+  noteHardened();
   try {
     const { dlopen, FFIType } = __require("bun:ffi");
     const { symbols } = dlopen("libc.so.6", {
@@ -17875,7 +17920,10 @@ function hardenCredentialHolder(log) {
     return;
   const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
   if (after === "") {
-    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+    const reason = `nothing on PATH was safe to keep (${writable.length} world-writable, ${unreadable.length} ` + "that could not be inspected), so there was no narrowing left that gives this process a " + "directory to resolve `gh` or `git` from.";
+    log(reason);
+    report("warning", reason);
+    refuseHardening(reason);
     return;
   }
   process.env.PATH = after;
@@ -17908,20 +17956,55 @@ function modeFrom(argv) {
 }
 var MODE = modeFrom(Bun.argv.slice(2));
 var READONLY_REFUSAL = "This server was started with `--mode readonly`, so it cannot change a file: `edit` and `write` " + "are not offered here and neither is performed. An agent that may change the tree, or one started " + "as `files`, is the one to make this change.";
-var ROOTS = [resolve(process.cwd()), WORKSPACE_PATH];
+var MAX_LINK_HOPS = 40;
+function canonize(path, hops = 0) {
+  const tail = [];
+  let at = path;
+  for (;; ) {
+    try {
+      return resolve(realpathSync(at), ...tail);
+    } catch {}
+    const link = linkTarget(at);
+    if (link !== null) {
+      if (hops >= MAX_LINK_HOPS) {
+        throw new Error(`'${path}' cannot be resolved: too many levels of symbolic links.`);
+      }
+      const target = isAbsolute(link) ? link : resolve(dirname(at), link);
+      return canonize(resolve(target, ...tail), hops + 1);
+    }
+    const above = dirname(at);
+    if (above === at)
+      return resolve(at, ...tail);
+    tail.unshift(basename(at));
+    at = above;
+  }
+}
+function linkTarget(path) {
+  try {
+    return lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null;
+  } catch {
+    return null;
+  }
+}
+var ROOTS = [resolve(process.cwd()), WORKSPACE_PATH].map(canonize);
 var DEFAULT_READ_LINES = 400;
 var DEFAULT_MAX_MATCHES = 60;
 function within(path) {
   const full = isAbsolute(path) ? resolve(path) : resolve(process.cwd(), path);
-  const inside = ROOTS.some((root) => full === root || full.startsWith(root.endsWith(sep) ? root : root + sep));
+  const real = canonize(full);
+  const inside = ROOTS.some((root) => real === root || real.startsWith(root.endsWith(sep) ? root : root + sep));
   if (!inside) {
     throw new Error(`'${path}' is outside the directories this tool can reach. They are: ${ROOTS.join(", ")}.`);
   }
-  return full;
+  return real;
 }
 function shown(full) {
   const rel = relative(process.cwd(), full);
   return rel && !rel.startsWith("..") ? rel.split(sep).join("/") : full;
+}
+function contains(one, other) {
+  const rel = relative(one, other);
+  return rel !== "" && !isAbsolute(rel) && !rel.split(sep).includes("..");
 }
 var READ_SCHEMA = objectType({
   path: stringType().describe("File to read. Relative to the working directory, or absolute. A line or a range may be written into it -- `src/x.ts:120-260`, both ends included -- and then no other argument is needed."),
@@ -18009,18 +18092,22 @@ var GREP_SCHEMA = objectType({
   glob: stringType().optional().describe("Only search files whose name matches this shell glob, such as `*.ts` -- matched against the file name. A glob with a `/` in it, e.g. `src/**/*.ts`, matches whole file paths below the search instead, like the `glob` tool: the files are resolved first, so an empty answer names the glob, never an untested pattern. Hidden directories participate the same way there, under the same skips."),
   exclude: arrayType(stringType()).optional().describe("Skip files and directories whose name matches any of these globs, such as `node_modules` or `*.min.js`. A list passed here replaces the defaults, so `exclude: []` skips nothing: it is how a search without path reaches node_modules and .git."),
   context: numberType().int().min(0).max(20).optional().describe("Lines of surrounding context to include with each match. Default 0."),
-  max_matches: numberType().int().min(1).optional().describe(`How many lines to return. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. The result says when it stopped early.`),
+  max_matches: numberType().int().min(1).optional().describe(`How many lines to show. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. The count line reports how many lines matched in total; the result says when showing stopped early, and why.`),
   case_sensitive: booleanType().optional().default(true).describe("Match case. Default true.")
 });
 var DEFAULT_SKIPS = ["node_modules", ".git"];
 function grepFiles(a) {
   const asked = a.path === undefined ? ["."] : Array.isArray(a.path) ? a.path : [a.path];
   const limit = a.max_matches ?? DEFAULT_MAX_MATCHES;
-  const targets = asked.map((one) => {
-    const full = within(one);
+  const fulls = asked.map((one) => within(one));
+  const places = fulls.map((full) => {
     const rel = relative(process.cwd(), full);
-    return rel === "" ? "." : rel.startsWith("..") ? full : rel.split(sep).join("/");
+    return {
+      full,
+      spelled: rel === "" ? "." : rel.startsWith("..") ? full : rel.split(sep).join("/")
+    };
   });
+  const targets = places.map((one) => one.spelled);
   const defaultsApply = a.exclude === undefined && a.path === undefined;
   const skips = a.exclude?.length ? a.exclude : defaultsApply ? DEFAULT_SKIPS : [];
   const skipNote = defaultsApply ? " (node_modules and .git skipped; pass exclude: [] to search everything)" : "";
@@ -18087,8 +18174,28 @@ function grepFiles(a) {
     }
   }
   args.push(`-m${limit + 1}`, "-e", a.pattern, "--");
+  let batches;
+  if (chunks) {
+    batches = chunks;
+  } else {
+    const skipGlobs = skips.map((skip) => new Bun.Glob(skip));
+    const reached = (holder, one) => {
+      const rel = relative(holder, one);
+      return rel !== "" && rel.split(sep).every((part) => !skipGlobs.some((skip) => skip.match(part)));
+    };
+    batches = [
+      places.filter((one, i) => {
+        const holder = places.find((other, j) => j !== i && contains(other.full, one.full));
+        if (!holder)
+          return true;
+        if (!existsSync(one.full))
+          return true;
+        return !reached(holder.full, one.full);
+      }).map((one) => one.spelled)
+    ];
+  }
   let found = [];
-  for (const operands of chunks ?? [targets]) {
+  for (const operands of batches) {
     const run = spawnSync("grep", [...args, ...operands], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
     if (run.error)
       throw new Error(`grep could not be run: ${run.error.message}`);
@@ -18105,9 +18212,17 @@ function grepFiles(a) {
   }
   const kept = [];
   let used = 0;
+  const firstLineCut = 2000;
   for (const line of found.slice(0, limit)) {
-    if (used + line.length + 1 > TOOL_OUTPUT_BUDGET)
+    if (used + line.length + 1 > TOOL_OUTPUT_BUDGET) {
+      if (kept.length === 0) {
+        const head = `${line.slice(0, firstLineCut)} ... [line truncated for display: showing first ${firstLineCut} of ${line.length} chars]`;
+        kept.push(head);
+        used += head.length + 1;
+        continue;
+      }
       break;
+    }
     kept.push(line);
     used += line.length + 1;
   }
@@ -18116,8 +18231,8 @@ function grepFiles(a) {
 
 [${dropped} or more further lines. Narrow the pattern, set glob, or raise max_matches.]` : "";
   const what = a.context ? "line(s), match and context," : "matching line(s)";
-  log(`grep ${a.pattern} -> ${kept.length} line(s)${dropped > 0 ? `, ${dropped} dropped` : ""}`);
-  return { text: `${kept.length} ${what} under ${targets.join(", ")}${skipNote}:
+  log(`grep ${a.pattern} -> ${found.length} matched, ${kept.length} shown${dropped > 0 ? `, ${dropped} dropped` : ""}`);
+  return { text: `${found.length} ${what} under ${targets.join(", ")}${skipNote}:
 
 ${kept.join(`
 `)}${note}` };

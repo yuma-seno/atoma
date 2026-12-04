@@ -65,12 +65,13 @@ If it is not engineer-ready, do not edit. Return `/atomaton` on the first line, 
    committed does not exist: the work tree is discarded when the run ends, so a
    run that edits files and then reports has produced nothing.
 6. Call `create_pr(title=..., body=..., reviewer="reviewer")`, with the
-   behaviour and the verification in the body. Name the reviewer: opening a pull
-   request starts nobody by itself, so omitting it leaves the work waiting with
-   nothing scheduled. Then read `validation_dispatched` in the result — when it is
-   true the session ends there and you are re-invoked later; when it is false
-   nothing was scheduled, the session is still open, and saying so is the last
-   useful thing this run can do.
+   behaviour and the verification in the body. `reviewer` is a choice, not a
+   requirement: an existing agent's name, or nobody at all — `""` or the argument
+   left out, which mean the same thing — and nobody means the pull request is a
+   person's, told so on it, whose turn it is once CI is green. Then read
+   `validation_dispatched` in the result — when it is true the session ends there
+   and you are re-invoked later; when it is false nothing was scheduled, the
+   session is still open, and saying so is the last useful thing this run can do.
 
 ## Outcome
 
