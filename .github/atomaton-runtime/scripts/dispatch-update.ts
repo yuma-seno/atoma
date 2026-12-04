@@ -5,11 +5,12 @@
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -21,18 +22,22 @@ function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
   return fake ? [process.execPath, fake] : ["gh"];
 }
-function gh(...args) {
-  return run([...ghCommand(), ...args]);
+function runDispatch(argv) {
+  return run([...ghCommand(), ...argv]);
 }
 function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+  return dispatchWorkflowAttempt(context, workflow, args, log).ok;
+}
+function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
-  const { code, stdout, stderr } = gh(...argv);
+  const { code, stdout, stderr } = runDispatch(argv);
   if (code) {
-    log(`${context}: WARN failed to dispatch ${workflow}: ${stderr || stdout}`);
-    return false;
+    const error = stderr || stdout;
+    log(`${context}: WARN failed to dispatch ${workflow}: ${error}`);
+    return { ok: false, error };
   }
   log(`${context}: dispatched ${workflow}`);
-  return true;
+  return { ok: true, error: "" };
 }
 
 // src/domain/work/agent-name.ts
@@ -213,6 +218,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -239,6 +252,12 @@ function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
 }
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
 
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([
@@ -397,7 +416,21 @@ var DEPLOY_ARMS = {
 var TRIGGERS = Object.keys(DEPLOY_ARMS);
 
 // src/domain/delivery/declared-config.ts
-var CHAIN_LABELS = ["in_progress", "sub_issue", "launched"];
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
+
+// src/domain/delivery/shipped-workflows.ts
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
 var CONFIG_SCHEMA = {
@@ -520,13 +553,15 @@ var readers = {
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? ""
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
   claim: (body) => TOOK_TAG.readProse(body),
-  ended: (body) => ENDED_TAG.readProse(body)
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
 };
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
@@ -536,7 +571,7 @@ function log(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchUpdate(repo, source) {
-  return dispatchWorkflow(`dispatchUpdate: taking a newer release onto ${repo}`, "atomaton-update.yml", ["--repo", repo, "-f", `source=${source > 0 ? String(source) : ""}`], log);
+  return dispatchWorkflow(`dispatchUpdate: taking a newer release onto ${repo}`, UPDATE_WORKFLOW, ["--repo", repo, "-f", `source=${source > 0 ? String(source) : ""}`], log);
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts

@@ -6603,7 +6603,7 @@ var require_dist = __commonJS(function(exports, module) {
 // src/entrypoints/tools/mcp/delegate.ts
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join as join2 } from "path";
+import { join as join3 } from "path";
 import { existsSync } from "fs";
 import { parseArgs } from "util";
 
@@ -17429,6 +17429,27 @@ function attachReportChannel(next) {
     deliver(next, level, message);
 }
 
+// src/adapters/mcp/hardening.ts
+var state = { kind: "not-run" };
+function noteHardened() {
+  state = { kind: "ran" };
+}
+function refuseHardening(reason) {
+  state = { kind: "refused", reason };
+}
+function hardeningState() {
+  return state;
+}
+function hardeningRefusal() {
+  const current = hardeningState();
+  if (current.kind === "ran")
+    return;
+  if (current.kind === "refused") {
+    return `${current.reason} No tool call is answered from this process.`;
+  }
+  return "this server did not call hardenCredentialHolder at startup, so it never made itself " + "unreadable to its peers: `tools/lib/harden.ts` must be called before the server serves. " + "No tool call is answered from here until it is.";
+}
+
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -17607,6 +17628,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -17772,6 +17801,11 @@ async function serveMcpServer(options) {
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.tools }));
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args = {} } = request.params;
+    const refusal = options.hardening === "exempt" ? undefined : hardeningRefusal();
+    if (refusal !== undefined) {
+      options.log(`Refusing ${name}: ${refusal}`);
+      return { content: [{ type: "text", text: `Error: ${refusal}` }], isError: true };
+    }
     try {
       const { text, meta, images } = await options.dispatch(name, args);
       return {
@@ -17830,6 +17864,7 @@ function inspect(directory) {
   }
 }
 function hardenCredentialHolder(log) {
+  noteHardened();
   try {
     const { dlopen, FFIType } = __require("bun:ffi");
     const { symbols } = dlopen("libc.so.6", {
@@ -17853,7 +17888,10 @@ function hardenCredentialHolder(log) {
     return;
   const after = pathWithoutWorldWritable(before, (entry) => inspect(entry) !== "safe");
   if (after === "") {
-    report("warning", "every PATH entry looked writable, which cannot be right; PATH was left alone");
+    const reason = `nothing on PATH was safe to keep (${writable.length} world-writable, ${unreadable.length} ` + "that could not be inspected), so there was no narrowing left that gives this process a " + "directory to resolve `gh` or `git` from.";
+    log(reason);
+    report("warning", reason);
+    refuseHardening(reason);
     return;
   }
   process.env.PATH = after;
@@ -17889,24 +17927,8 @@ function machineryPath(relative) {
   return root ? `${root}/${relative}` : relative;
 }
 
-// src/domain/machinery/untrusted-servers.ts
-import { isAbsolute, join, resolve } from "path";
-var RUN_AS_UNTRUSTED = "run_as_untrusted.sh";
-var SHIPPED_UNTRUSTED = new Set(["shell"]);
-function asUntrustedServer(server, toolsDir) {
-  if (typeof server.command !== "string")
-    return server;
-  const args = Array.isArray(server.args) ? server.args : [];
-  return {
-    ...server,
-    command: "bash",
-    args: [wrapperPath(toolsDir), server.command, ...args]
-  };
-}
-function wrapperPath(toolsDir) {
-  const from = isAbsolute(toolsDir) ? toolsDir : resolve(toolsDir);
-  return join(from, RUN_AS_UNTRUSTED).split("\\").join("/");
-}
+// src/domain/machinery/tools-file.ts
+import { isAbsolute as isAbsolute2, join as join2, resolve as resolve2 } from "path";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
@@ -17932,6 +17954,48 @@ function capText(text, budget = TOOL_OUTPUT_BUDGET, keep = "head") {
   const head = Math.floor(room / 4);
   const tail = room - head;
   return { text: text.slice(0, head) + note("dropped from the middle", dropped) + text.slice(-tail), dropped };
+}
+
+// src/domain/machinery/untrusted-servers.ts
+import { isAbsolute, join, resolve } from "path";
+var RUN_AS_UNTRUSTED = "run_as_untrusted.sh";
+var SHIPPED_UNTRUSTED = new Set(["shell"]);
+function asUntrustedServer(server, toolsDir) {
+  if (typeof server.command !== "string")
+    return server;
+  const args = Array.isArray(server.args) ? server.args : [];
+  return {
+    ...server,
+    command: "bash",
+    args: [wrapperPath(toolsDir), server.command, ...args]
+  };
+}
+function wrapperPath(toolsDir) {
+  const from = isAbsolute(toolsDir) ? toolsDir : resolve(toolsDir);
+  return join(from, RUN_AS_UNTRUSTED).split("\\").join("/");
+}
+
+// src/domain/machinery/tools-file.ts
+var HOOK_SCRIPT_KEYS = ["before_tool", "after_tool", "before_compaction"];
+function absoluteHooks(hooks, base) {
+  const out = { ...hooks };
+  for (const key of HOOK_SCRIPT_KEYS) {
+    const declared = out[key];
+    if (Array.isArray(declared)) {
+      out[key] = declared.map((script) => absolutePath(script, base));
+    } else if (typeof declared === "string") {
+      out[key] = absolutePath(declared, base);
+    }
+  }
+  return out;
+}
+function absolutePath(script, base) {
+  if (typeof script !== "string" || script.length === 0)
+    return script;
+  if (isAbsolute2(script))
+    return script;
+  const from = isAbsolute2(base) ? base : resolve2(base);
+  return join2(from, script).split("\\").join("/");
 }
 
 // src/domain/machinery/delegates.ts
@@ -18172,7 +18236,7 @@ function callerServers() {
   if (!agent) {
     throw new Error("Cannot delegate: this run does not know which agent it is \u2014 `AGENT` is unset \u2014 so the servers " + "a sub-run would be handed cannot be checked against the ones this run holds. A sub-run's " + "servers must be a subset of its caller's, so no sub-run was started. Call the delegate from " + "an agent run rather than from outside one.");
   }
-  const path = join2(machineryPath(AGENT_DEFINITIONS_DIR), `${agent}.md`);
+  const path = join3(machineryPath(AGENT_DEFINITIONS_DIR), `${agent}.md`);
   let text;
   try {
     text = readFileSync(path, "utf8");
@@ -18193,12 +18257,20 @@ function readToolsFile(path, toolsDir) {
   const out = {};
   const watch = parsed.watch ?? {};
   if (Object.keys(watch).length > 0)
-    out.hooks = watch;
+    out.hooks = absoluteHooks(watch, toolsDir);
   for (const [name, server] of Object.entries(parsed.servers ?? {})) {
-    const entry = { max_output_chars: TOOL_OUTPUT_BACKSTOP, ...server };
+    const entry = {
+      max_output_chars: TOOL_OUTPUT_BACKSTOP,
+      ...server
+    };
+    if (isRecord(entry.hooks))
+      entry.hooks = absoluteHooks(entry.hooks, toolsDir);
     out[name] = asUntrustedServer(entry, toolsDir);
   }
   return out;
+}
+function isRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 var { values } = parseArgs({
   args: Bun.argv.slice(2),
@@ -18213,7 +18285,7 @@ if (!ROSTER_KEY) {
   console.error("[atomaton-delegate] no --roster given. Pass the roster key this server should offer, " + "which is its own name in `tools/defaults.yaml`: `delegate` offers the writing folders " + "and `delegate_readonly` the read-only ones. There is no default, because which entry is " + "wanted is what tells the two apart.");
   process.exit(2);
 }
-var { defs, problems } = resolveRoster(join2(DELEGATES_ROOT, "delegates.yaml"), (path) => readFileSync(path, "utf8"), (path) => existsSync(path));
+var { defs, problems } = resolveRoster(join3(DELEGATES_ROOT, "delegates.yaml"), (path) => readFileSync(path, "utf8"), (path) => existsSync(path));
 if (problems.length > 0) {
   for (const problem of problems)
     console.error(`[atomaton-delegate] ${problem}`);
@@ -18279,9 +18351,9 @@ async function handleDelegateRun(def, args) {
   if (Object.keys(credentials).length === 0) {
     throw new Error("Cannot delegate: this run holds no provider credential, so the sub-run could not call a model. " + "Do the work here instead.");
   }
-  const dir = mkdtempSync(join2(tmpdir(), "atomaton-delegate-"));
-  const toolsFile = join2(dir, "tools.yaml");
-  const credentialsFile = join2(dir, "credentials.json");
+  const dir = mkdtempSync(join3(tmpdir(), "atomaton-delegate-"));
+  const toolsFile = join3(dir, "tools.yaml");
+  const credentialsFile = join3(dir, "credentials.json");
   try {
     writeFileSync(toolsFile, Bun.YAML.stringify(def.tools, null, 2));
     writeFileSync(credentialsFile, JSON.stringify(credentials), { mode: 384 });
@@ -18372,8 +18444,21 @@ function definitionTool(def) {
   });
 }
 var { tools, dispatch } = buildMcpTools(DEFAULTS.map(definitionTool));
+function hookSummary(tools) {
+  const found = [];
+  for (const [server, entry] of Object.entries(tools)) {
+    if (server === "hooks" || !isRecord(entry) || !isRecord(entry.hooks))
+      continue;
+    const declared = entry.hooks.before_tool;
+    for (const script of Array.isArray(declared) ? declared : [declared]) {
+      if (typeof script === "string")
+        found.push(`${server}:${script}`);
+    }
+  }
+  return found.length > 0 ? ` (before_tool ${found.join(", ")})` : "";
+}
 async function main() {
-  log(`Starting atomaton-delegate-mcp-server (stdio transport): ` + DEFAULTS.map((def) => `${def.name}=${def.servers.join("+")}`).join(", "));
+  log(`Starting atomaton-delegate-mcp-server (stdio transport): ` + DEFAULTS.map((def) => `${def.name}=${def.servers.join("+")}${hookSummary(def.tools)}`).join(", "));
   await serveMcpServer({ name: "atomaton-delegate-mcp", version: "1.0.0", tools, dispatch, log });
 }
 if (import.meta.main)

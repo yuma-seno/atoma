@@ -131,6 +131,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ATOMATON_OPS_LOG: ${{ runner.temp }}/atomaton-run/atomaton_ops.log
           AGENT: ${{ steps.validate.outputs.next_agent }}
           NUMBER: ${{ inputs.number }}
           SUMMARY: ${{ steps.validate.outputs.summary }}
@@ -138,5 +139,23 @@ jobs:
           REPO: ${{ github.repository }}
           ASK: ${{ inputs.ask }}
         run: |
+          mkdir -p "${{ runner.temp }}/atomaton-run"
           bun run "./.github/atomaton-runtime/scripts/dispatch-agent.ts" --agent "${AGENT}" --number "${NUMBER}" --type "pr" --repo "${REPO}" --ask "${ASK}" --run-id "${{ github.run_id }}" --answers-request "true" --verdict-passed "${VERDICT_PASSED}" --context "validation of #${NUMBER} finished: ${SUMMARY}"
         if: steps.validate.outputs.next_agent != ''
+      - name: 'Move the turn labels: a green verdict with nobody to start hands the pull request to a person'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ inputs.number }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}"
+        if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.hand_to_person == 'true'
+      - name: 'Hand the node back: the checks this wait was for never concluded'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion"
+        if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && ${{ inputs.asked_by_person }} != 'true'

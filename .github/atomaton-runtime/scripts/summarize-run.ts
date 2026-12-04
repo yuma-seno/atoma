@@ -84,6 +84,24 @@ ${body}${delimiter}
 
 // src/entrypoints/machinery/summarize-run.ts
 var ref = defineScript(import.meta.url);
+function lastReadiness(opsContent) {
+  let found;
+  for (const line of opsContent.split(`
+`)) {
+    if (!line.includes('"op":"merge-readiness"'))
+      continue;
+    try {
+      const entry = JSON.parse(line);
+      found = {
+        failed: entry.read === "failed",
+        blockers: Array.isArray(entry.blockers) ? entry.blockers.filter((b) => typeof b === "string") : []
+      };
+    } catch {
+      console.error(`summarize-run: ignoring an unreadable merge-readiness line: ${line.slice(0, 200)}`);
+    }
+  }
+  return found;
+}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
@@ -128,6 +146,10 @@ function main() {
   writeStepOutput({ chain_continues: chainContinues });
   const parked = opsContent.includes('"op":"dispatch-elsewhere"');
   writeStepOutput({ parked });
+  const readiness = lastReadiness(opsContent);
+  writeStepOutput({ readiness_blockers: readiness?.blockers.join(",") ?? "" });
+  writeStepOutput({ readiness_unread: readiness?.failed === true });
+  writeStepOutput({ merged: opsContent.includes('"op":"merge_pr"') });
   writeStepOutput({ changed: changedSoFar(opsLog) });
 }
 if (import.meta.main)

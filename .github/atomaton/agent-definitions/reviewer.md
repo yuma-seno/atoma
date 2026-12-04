@@ -56,6 +56,11 @@ you have not seen. Its comments, and any earlier rounds on it, are there too. Ca
 `get_pr_diff` when you see that marker, or to look at a different pull
 request — not to fetch what you already have.
 
+What `get_pr_diff` answers with is a saved path and a summary — the number of files,
+insertions and deletions, and `truncated` with the count of characters not in the
+file — not the diff. Read the part you want from that path with `read` and a line
+range, and `grep -n '^diff --git' <path>` to see where each file's section starts.
+
 So your reads are not for the diff. They are for everything the diff does not
 contain, which is where the defects a diff cannot show you live: the callers of
 something it deleted, the source of a file it regenerated, the other definitions
@@ -166,9 +171,10 @@ your report as it arrived and treat it as the last row.
 
 | Blocker | Meaning | Do |
 | --- | --- | --- |
-| `checks-missing`, `checks-pending` | a required check has not run or has not finished | report which one and end — you cannot wait for it |
+| `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. Write no directive line: the machinery holds this pull request and calls you back when the check lands, and a hand-off would take the turn off the thing that is going to deliver it |
+| `checks-pending` | a required check has not finished | the same: report which one and end, with no directive line. The machinery holds the pull request and calls you back when the check lands |
 | `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
-| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | it arrives beside `checks-failing` or `checks-pending`, and those rows say return the work; this one says do not, on its own account. `validation_dispatched` says whether the run that rewrites the mirror was started: if it was, report that and end, and do not retry the merge until a later turn sees it land |
+| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with no directive line, because a re-validation rewrites the mirror and the machinery calls you back on its verdict — the tool's own `validation_dispatched` dispatch names no ask, so the arm step is what makes the rewrite deliver. Beside `checks-failing`, that row's return still wins |
 | `conflicting`, `behind` | the branch is not current with its base | return to the agent `Opened by` names, to call `merge_base_into_branch` (which brings the base in; `sync_branch` only fast-forwards this branch from its own remote branch) |
 | `blocked` | protection refuses for a reason no required check explains | report it and end; do not loop the engineer |
 | `not-open`, `mergeability-unknown` | nothing to fix | report and end |

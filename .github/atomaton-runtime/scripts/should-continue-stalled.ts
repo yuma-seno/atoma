@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/should-continue-stalled.ts
-import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/record/closing-report.ts
@@ -21,6 +21,29 @@ function lastAssistantMessage(session) {
       return message;
   }
   return;
+}
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeName(addressee) {
+  return addressee[resolvedAgainstRoster];
+}
+function addresseeOf(resolution) {
+  return resolution.kind === "resolved" ? resolution.addressee : undefined;
 }
 
 // src/domain/work/agent-name.ts
@@ -232,10 +255,10 @@ function endingCalls(output, callable) {
       const match = DIRECTIVE.exec(candidate);
       if (!match)
         continue;
-      const agent = match[1];
-      if (!callable.knowsAgent(agent))
+      const agent = addresseeOf(callable.resolveAgent(match[1]));
+      if (!agent)
         continue;
-      if (!agents.includes(agent))
+      if (!agents.some((seen) => addresseeName(seen) === addresseeName(agent)))
         agents.push(agent);
     }
   }
@@ -260,8 +283,7 @@ function shouldAskToContinue(facts) {
 }
 
 // src/adapters/runner/agent-definitions.ts
-import { existsSync, readdirSync } from "fs";
-import { join } from "path";
+import { readdirSync } from "fs";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -278,17 +300,37 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
 
 // src/adapters/runner/agent-definitions.ts
-function hasAgentDefinition(name, defDir) {
-  return name !== "" && existsSync(join(defDir, `${name}.md`));
+function agentDefinitionsDir() {
+  return machineryPath(AGENT_DEFINITIONS_DIR);
+}
+function agentResolver(defDir = agentDefinitionsDir()) {
+  return resolver(() => definedAgents(defDir));
+}
+function definedAgents(defDir = agentDefinitionsDir()) {
+  try {
+    return readdirSync(defDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).sort();
+  } catch {
+    return [];
+  }
 }
 
 // src/entrypoints/machinery/lib/callees.ts
-import { existsSync as existsSync2, readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 var NO_CALLEES = { humans: [], participants: [], notify: "" };
 function readCalleesFile(path) {
-  if (!path || !existsSync2(path))
+  if (!path || !existsSync(path))
     return NO_CALLEES;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -351,11 +393,11 @@ function main() {
     console.error("usage: should-continue-stalled.ts --session FILE --output-file FILE --def-dir DIR --people-file FILE --changed true|false");
     process.exit(2);
   }
-  const session = parseSession(existsSync3(sessionPath) ? readFileSync2(sessionPath, "utf8") : undefined);
-  const output = existsSync3(outputFile) ? readFileSync2(outputFile, "utf8") : "";
+  const session = parseSession(existsSync2(sessionPath) ? readFileSync2(sessionPath, "utf8") : undefined);
+  const output = existsSync2(outputFile) ? readFileSync2(outputFile, "utf8") : "";
   const callees = readCalleesFile(values["people-file"]);
   const calls = endingCalls(output, {
-    knowsAgent: (name) => hasAgentDefinition(name, defDir),
+    resolveAgent: agentResolver(defDir),
     humans: callees.humans
   });
   const answer = shouldAskToContinue({

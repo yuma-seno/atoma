@@ -60,13 +60,24 @@ function writeStreak(file, streak) {
 }
 
 // src/entrypoints/tools/hooks/shell-guard.ts
-var ROUTING_RULES = {
-  gh: "gh CLI is disabled. Use the github tools -- create_pr, create_sub_issue, merge_pr and the rest -- for GitHub operations.",
-  curl: "curl is disabled. Use fetch, which returns the page as text.",
-  wget: "wget is disabled. Use fetch.",
+var OTHER_HOSTS = {
   ssh: "ssh is disabled: this run works on the checked-out repository, not on other hosts.",
   scp: "scp is disabled: this run works on the checked-out repository, not on other hosts.",
   rsync: "rsync is disabled: this run works on the checked-out repository, not on other hosts."
+};
+var ROUTING_RULES = {
+  agent: {
+    gh: "gh CLI is disabled. Use the github tools -- create_pr, create_sub_issue, merge_pr and the rest -- for GitHub operations.",
+    curl: "curl is disabled. Use fetch, which returns the page as text.",
+    wget: "wget is disabled. Use fetch.",
+    ...OTHER_HOSTS
+  },
+  delegate: {
+    gh: "gh is disabled here. A delegated run holds no GitHub tool and no GitHub credential. Report what you were looking for; the caller decides where it is read.",
+    curl: "curl is disabled here. A delegated run has no fetch tool: report the URL and what it should answer, and the caller fetches or decides otherwise.",
+    wget: "wget is disabled here. A delegated run has no fetch tool: report the URL and what it should answer, and the caller fetches or decides otherwise.",
+    ...OTHER_HOSTS
+  }
 };
 var COMMAND_WRAPPERS = new Set(["sudo", "env", "time", "nohup", "nice", "xargs", "command", "exec"]);
 var RESERVED_WORDS = new Set([
@@ -323,7 +334,14 @@ function outsideRepository(workingDirectory) {
     return;
   return `working_directory must stay inside the repository (${root}); '${workingDirectory}' is outside it.`;
 }
-function checkInvocation(invocation) {
+function gitRefusal(scope, subcommand) {
+  if (scope === "delegate") {
+    return `Raw 'git ${subcommand}' is disabled in a delegated run. Nothing here delivers git changes: ` + `change files with the files tools and report; the caller commits and pushes what you leave. ` + `Read-only inspection (status, diff, log) runs normally.`;
+  }
+  const routed = ROUTED_GIT_COMMANDS.has(subcommand);
+  return routed ? `Raw 'git ${subcommand}' is disabled. Use the github tools for Git mutations and branch synchronization.` + (ROUTED_GIT_ADVICE[subcommand] ?? "") : `Raw 'git ${subcommand}' is disabled, and there is no MCP tool for it: this run does not do that. ` + `Commit with commit_and_push; read-only inspection (status, diff, log) runs normally.`;
+}
+function checkInvocation(invocation, scope) {
   const cwd = invocation.workingDirectory?.trim();
   if (cwd) {
     const reason = outsideRepository(cwd);
@@ -331,18 +349,13 @@ function checkInvocation(invocation) {
       return { allow: false, reason };
   }
   const gitCommand = findMutatingGitCommand(invocation.command);
-  if (gitCommand) {
-    const routed = ROUTED_GIT_COMMANDS.has(gitCommand);
-    return {
-      allow: false,
-      reason: routed ? `Raw 'git ${gitCommand}' is disabled. Use the github tools for Git mutations and branch synchronization.` + (ROUTED_GIT_ADVICE[gitCommand] ?? "") : `Raw 'git ${gitCommand}' is disabled, and there is no MCP tool for it: this run does not do that. ` + `Commit with commit_and_push; read-only inspection (status, diff, log) runs normally.`
-    };
-  }
+  if (gitCommand)
+    return { allow: false, reason: gitRefusal(scope, gitCommand) };
   const [environPattern, environReason] = PROCESS_ENVIRONMENT_READ;
   if (environPattern.test(invocation.command))
     return { allow: false, reason: environReason };
   for (const program of invokedPrograms(invocation.command)) {
-    const reason = ROUTING_RULES[program];
+    const reason = ROUTING_RULES[scope][program];
     if (reason)
       return { allow: false, reason };
   }
@@ -355,7 +368,7 @@ function streakRefusal(command) {
   writeStreak(file, streak);
   return act === "search" ? refusalReason(streak) : undefined;
 }
-async function main() {
+async function main(scope = "agent") {
   let data;
   try {
     const raw = await new Response(Bun.stdin.stream()).text();
@@ -369,8 +382,8 @@ async function main() {
   const { allow, reason } = checkInvocation({
     command,
     workingDirectory: typeof args.working_directory === "string" ? args.working_directory : undefined
-  });
-  const refusal = allow ? streakRefusal(command) : undefined;
+  }, scope);
+  const refusal = allow && scope === "agent" ? streakRefusal(command) : undefined;
   if (refusal !== undefined) {
     console.log(JSON.stringify({ allow: false, reason: `shell-guard: ${refusal}` }));
     return;
@@ -386,3 +399,6 @@ async function main() {
 }
 if (import.meta.main)
   main();
+export {
+  main
+};

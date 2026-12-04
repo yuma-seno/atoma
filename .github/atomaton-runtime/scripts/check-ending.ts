@@ -2,8 +2,31 @@
 // @bun
 
 // src/entrypoints/machinery/check-ending.ts
-import { existsSync as existsSync3, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync } from "fs";
 import { parseArgs } from "util";
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeName(addressee) {
+  return addressee[resolvedAgainstRoster];
+}
+function addresseeOf(resolution) {
+  return resolution.kind === "resolved" ? resolution.addressee : undefined;
+}
 
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
@@ -214,10 +237,10 @@ function endingCalls(output, callable) {
       const match = DIRECTIVE.exec(candidate);
       if (!match)
         continue;
-      const agent = match[1];
-      if (!callable.knowsAgent(agent))
+      const agent = addresseeOf(callable.resolveAgent(match[1]));
+      if (!agent)
         continue;
-      if (!agents.includes(agent))
+      if (!agents.some((seen) => addresseeName(seen) === addresseeName(agent)))
         agents.push(agent);
     }
   }
@@ -240,7 +263,7 @@ function callCount(calls) {
 }
 function namedCalls(calls) {
   return [
-    ...calls.agents.map((agent) => `\`/${agent}\``),
+    ...calls.agents.map((agent) => `\`/${addresseeName(agent)}\``),
     ...calls.humans.map((login) => `\`@${login}\``)
   ].join(", ");
 }
@@ -252,8 +275,7 @@ function endingCallProblem(calls) {
 }
 
 // src/adapters/runner/agent-definitions.ts
-import { existsSync, readdirSync } from "fs";
-import { join } from "path";
+import { readdirSync } from "fs";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -270,17 +292,37 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
 
 // src/adapters/runner/agent-definitions.ts
-function hasAgentDefinition(name, defDir) {
-  return name !== "" && existsSync(join(defDir, `${name}.md`));
+function agentDefinitionsDir() {
+  return machineryPath(AGENT_DEFINITIONS_DIR);
+}
+function agentResolver(defDir = agentDefinitionsDir()) {
+  return resolver(() => definedAgents(defDir));
+}
+function definedAgents(defDir = agentDefinitionsDir()) {
+  try {
+    return readdirSync(defDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).sort();
+  } catch {
+    return [];
+  }
 }
 
 // src/entrypoints/machinery/lib/callees.ts
-import { existsSync as existsSync2, readFileSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 var NO_CALLEES = { humans: [], participants: [], notify: "" };
 function readCalleesFile(path) {
-  if (!path || !existsSync2(path))
+  if (!path || !existsSync(path))
     return NO_CALLEES;
   try {
     const parsed = JSON.parse(readFileSync(path, "utf8"));
@@ -321,15 +363,18 @@ function main() {
     console.error("usage: check-ending.ts --output-file FILE --def-dir DIR --problem-file FILE --people-file FILE");
     process.exit(2);
   }
-  const output = existsSync3(outputFile) ? readFileSync2(outputFile, "utf8") : "";
+  const output = existsSync2(outputFile) ? readFileSync2(outputFile, "utf8") : "";
   const callees = readCalleesFile(values["people-file"]);
   const calls = endingCalls(output, {
-    knowsAgent: (name) => hasAgentDefinition(name, defDir),
+    resolveAgent: agentResolver(defDir),
     humans: callees.humans
   });
   const problem = endingCallProblem(calls);
   writeFileSync(problemFile, problem ?? "", "utf8");
-  const named = [...calls.agents.map((agent) => `/${agent}`), ...calls.humans.map((login) => `@${login}`)];
+  const named = [
+    ...calls.agents.map((agent) => `/${addresseeName(agent)}`),
+    ...calls.humans.map((login) => `@${login}`)
+  ];
   console.error(named.length === 0 ? "closing message calls nobody" : `closing message calls ${named.join(", ")}${problem ? " -- more than one" : ""}`);
 }
 if (import.meta.main)

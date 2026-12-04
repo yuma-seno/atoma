@@ -6,11 +6,12 @@ import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh.ts
-function run(cmd) {
+function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
   });
   return {
     code: proc.exitCode ?? 1,
@@ -23,16 +24,33 @@ function ghCommand() {
   return fake ? [process.execPath, fake] : ["gh"];
 }
 function gh(...args) {
-  return run([...ghCommand(), ...args]);
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
 }
 function ghRead(...args) {
-  let result = gh(...args);
-  for (const delay of [2000, 6000]) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
     if (result.code === 0 || !looksTransient(result))
       return result;
-    console.error(`::warning::gh ${args.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
     Bun.sleepSync(delay);
-    result = gh(...args);
+    result = attempt();
   }
   return result;
 }
@@ -76,6 +94,26 @@ function readEndingComment(path) {
   } catch {
     return;
   }
+}
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeOf(resolution) {
+  return resolution.kind === "resolved" ? resolution.addressee : undefined;
 }
 
 // src/domain/work/loop-continuation.ts
@@ -485,6 +523,50 @@ function redact(text, literals = []) {
   return out;
 }
 
+// src/adapters/runner/agent-definitions.ts
+import { readdirSync } from "fs";
+
+// src/domain/machinery/machinery-layout.ts
+var USER_ROOT = ".github/atomaton";
+var RUNTIME_ROOT = ".github/atomaton-runtime";
+var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+var SKILLS_DIR = `${USER_ROOT}/skills`;
+var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+var TOOL_DEFAULTS_FILE = `${TOOLS_DIR}/defaults.yaml`;
+var DELEGATES_DIR = `${USER_ROOT}/delegates`;
+var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+var RULESETS_DIR = `${USER_ROOT}/rulesets`;
+var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
+
+// src/adapters/runner/agent-definitions.ts
+function agentDefinitionsDir() {
+  return machineryPath(AGENT_DEFINITIONS_DIR);
+}
+function agentResolver(defDir = agentDefinitionsDir()) {
+  return resolver(() => definedAgents(defDir));
+}
+function definedAgents(defDir = agentDefinitionsDir()) {
+  try {
+    return readdirSync(defDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).sort();
+  } catch {
+    return [];
+  }
+}
+
 // src/entrypoints/machinery/lib/callees.ts
 import { existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
 var NO_CALLEES = { humans: [], participants: [], notify: "" };
@@ -546,24 +628,6 @@ function isTrue(value) {
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
 import { fileURLToPath } from "url";
-
-// src/domain/machinery/machinery-layout.ts
-var USER_ROOT = ".github/atomaton";
-var RUNTIME_ROOT = ".github/atomaton-runtime";
-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
-var SKILLS_DIR = `${USER_ROOT}/skills`;
-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
-var TOOL_DEFAULTS_FILE = `${TOOLS_DIR}/defaults.yaml`;
-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
-
-// src/entrypoints/machinery/lib/script-ref.ts
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
@@ -606,6 +670,8 @@ function endedTag(ending) {
     case "handed-off":
       return "handoff";
     case "parked":
+      return "waiting";
+    case "awaiting-checks":
       return "waiting";
     case "failed":
     case "chain-over":
@@ -693,6 +759,14 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
     return;
   return { ask: Number(ask), run: Number(run) };
 }, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
 var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
   const supersede = match[1];
   const by = match[2];
@@ -732,6 +806,8 @@ function shouldMentionOnCompletion(signals) {
     return true;
   if (signals.ending.next)
     return false;
+  if (signals.ending.ended === "awaiting-checks")
+    return false;
   if (signals.agentCalledHuman && signals.ending.ended === "finished")
     return false;
   if (signals.isSubIssue && signals.issueClosed)
@@ -741,8 +817,7 @@ function shouldMentionOnCompletion(signals) {
 
 // src/domain/work/turn.ts
 function endingOf(signals) {
-  const named = signals.directive.trim();
-  const next = named === "" ? undefined : { agent: named };
+  const next = signals.directive === undefined ? undefined : { agent: signals.directive };
   if (!signals.succeeded || signals.endedBecause === "failed")
     return { ended: "failed" };
   if (signals.endedBecause === "loop")
@@ -758,9 +833,17 @@ function endingOf(signals) {
   if (next)
     return { ended: "handed-off", next, ...signals.chainContinues ? { continues: true } : {} };
   const continues = signals.chainContinues ? { continues: true } : {};
+  if (!signals.merged && (signals.readinessUnread === true || waitingOnChecks(signals.readinessBlockers)))
+    return { ended: "awaiting-checks", ...continues };
   if (!signals.reported)
     return { ended: "no-report", ...continues };
   return { ended: "finished", ...continues };
+}
+var CHECKS_NOT_YET_LANDED = ["checks-missing", "checks-pending", "checks-stale"];
+function waitingOnChecks(blockers) {
+  if (blockers === undefined || blockers.length === 0)
+    return false;
+  return blockers.every((kind) => CHECKS_NOT_YET_LANDED.includes(kind));
 }
 
 // src/entrypoints/machinery/lib/post-result/footer.ts
@@ -843,8 +926,11 @@ function endingHere(args) {
     endedBecause: args.endedBecause ?? "",
     loopLimitReached: false,
     chainContinues: isTrue(args.chainContinues),
-    directive: args.directive ?? "",
-    reported: args.reported === true
+    directive: args.directive,
+    reported: args.reported === true,
+    readinessBlockers: args.readinessBlockers,
+    readinessUnread: args.readinessUnread === true,
+    merged: args.merged === true
   });
 }
 function makesCompletionMention(signals) {
@@ -945,6 +1031,8 @@ function readPullRequestObject(repo, number) {
     return { known: false, why: `${what}: the answer was not JSON` };
   }
 }
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
@@ -1081,6 +1169,9 @@ function main() {
       "chain-continues": { type: "string" },
       "ended-because": { type: "string" },
       reported: { type: "string" },
+      "readiness-blockers": { type: "string" },
+      "readiness-unread": { type: "string" },
+      merged: { type: "string" },
       "messages-before": { type: "string" },
       "run-url": { type: "string" },
       changed: { type: "string" },
@@ -1160,12 +1251,16 @@ function main() {
   }
   const called = calledHumans(output, callable);
   const facts = nodeFacts(values.number, values.type, cutShort(values["ended-because"]));
+  const directive = addresseeOf(agentResolver()(values.directive ?? ""));
   const mentionSignals = {
     notify: values.notify,
-    directive: values.directive,
+    directive,
     chainContinues: values["chain-continues"],
     endedBecause,
     reported: isTrue(values.reported),
+    readinessBlockers: (values["readiness-blockers"] ?? "").split(",").map((kind) => kind.trim()).filter(Boolean),
+    readinessUnread: isTrue(values["readiness-unread"]),
+    merged: isTrue(values.merged),
     agentCalledHuman: called.length === 1,
     isSubIssue: facts.isSubIssue,
     issueClosed: facts.issueClosed
