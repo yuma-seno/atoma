@@ -143,7 +143,9 @@ System message behavior:
 Prompt source behavior:
 
 - `--prompt-file` has priority
-- otherwise stdin is read when piped
+- otherwise stdin is read when piped, and that read is bounded: a writer that keeps the
+  pipe open fails the run after 60 seconds, with the session left as it was read, instead
+  of waiting for a close that never comes
 - otherwise run continues with existing session only
 
 ## Output modes and exit behavior
