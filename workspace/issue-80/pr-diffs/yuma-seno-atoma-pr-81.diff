@@ -1,0 +1,192 @@
+diff --git a/docs/runtime.md b/docs/runtime.md
+index bb54b12..09d1007 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -143,7 +143,9 @@ System message behavior:
+ Prompt source behavior:
+ 
+ - `--prompt-file` has priority
+-- otherwise stdin is read when piped
++- otherwise stdin is read when piped, and that read is bounded: a writer that keeps the
++  pipe open fails the run after 60 seconds, with the session left as it was read, instead
++  of waiting for a close that never comes
+ - otherwise run continues with existing session only
+ 
+ ## Output modes and exit behavior
+diff --git a/src/application/runner/mod.rs b/src/application/runner/mod.rs
+index 3889dcc..0d24eae 100644
+--- a/src/application/runner/mod.rs
++++ b/src/application/runner/mod.rs
+@@ -6,7 +6,7 @@ mod report;
+ 
+ use anyhow::{Context, Result};
+ use std::collections::BTreeMap;
+-use std::io::IsTerminal;
++use std::io::{IsTerminal, Read};
+ use std::path::PathBuf;
+ use std::time::Duration;
+ 
+@@ -277,6 +277,59 @@ fn save_whatever_was_reached(
+     }
+ }
+ 
++/// How long a piped prompt is given to arrive before the run fails instead of waiting.
++///
++/// Long, because the ordinary case never reaches it: a caller that pipes a prompt writes
++/// it and closes the pipe at start-up, so the read returns in milliseconds. The wait is
++/// for the case that is not ordinary -- a writer that inherited the descriptor and keeps
++/// it open -- where `read_to_string` never returns and the run hangs before its first
++/// turn with nothing said about why (#80). Sixty seconds is far longer than delivering a
++/// prompt needs and far shorter than a job anyone is waiting on.
++///
++/// A constant, not a setting: `--prompt-file` already exists for a caller that would
++/// rather not use a pipe at all, and a knob here would only be turned by somebody
++/// guessing at how long their own pipe takes to close.
++const STDIN_PROMPT_TIMEOUT: Duration = Duration::from_secs(60);
++
++/// Read a prompt from `reader` -- stdin, in the one caller -- giving up after `timeout`.
++///
++/// The read runs on its own thread because `Read` has no deadline of its own:
++/// `read_to_string` returns when the source closes, and a source that never closes never
++/// returns, so there is nothing for a `?` or a wrapper to interrupt. When the deadline
++/// fires the thread is left behind, still blocked on the read it cannot be told to
++/// abandon; the run ends with the error immediately afterwards, and process exit takes
++/// the thread with it.
++///
++/// Generic over the reader only so the tests can hand it a pipe instead of this
++/// process's own stdin, which a test cannot arrange.
++fn read_stdin_prompt<R: Read + Send + 'static>(mut reader: R, timeout: Duration) -> Result<String> {
++    let (sender, receiver) = std::sync::mpsc::channel();
++    std::thread::spawn(move || {
++        let mut text = String::new();
++        // Nobody may be listening by the time this finishes -- the deadline fired and the
++        // run is already ending -- and a panic in a thread nobody joins is not how that
++        // should be reported.
++        let _ = sender.send(reader.read_to_string(&mut text).map(|_| text));
++    });
++
++    match receiver.recv_timeout(timeout) {
++        Ok(read) => read.context("Failed to read prompt from stdin"),
++        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => anyhow::bail!(
++            "stdin did not close within {:?} -- a writer is probably holding the pipe \
++             open. Failing the run rather than hanging before its first turn; pass the \
++             prompt with --prompt-file to avoid the pipe entirely.",
++            timeout
++        ),
++        // A thread this function spawns always sends exactly once, so this is a statement
++        // about that thread and not a second kind of timeout: reporting it as one would
++        // hide a panic behind a setting the caller could not have changed.
++        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => anyhow::bail!(
++            "the thread reading the stdin prompt ended without returning; the prompt was \
++             not read"
++        ),
++    }
++}
++
+ /// Run the agent: parse agent def, load session, connect MCP, run inference loop, save session.
+ ///
+ /// `facts` is filled in as the run goes, and is the caller's channel for everything that
+@@ -351,6 +404,15 @@ async fn run_inner(
+ 
+     tracing::info!("Session has {} messages", session.messages.len());
+ 
++    // Where this run's session goes, known from the settings alone and recorded here --
++    // before the first step that can fail with nothing to show for it. The prompt read
++    // below is one of those now: a writer that holds the pipe open fails the run before
++    // its first turn (see `STDIN_PROMPT_TIMEOUT`), and that failure's report has to say
++    // where the session is, because the path is the first thing a caller needs to resume
++    // it.
++    let out_path = out_session.or(in_session);
++    facts.session_path = out_path.clone();
++
+     // 3. Connect to MCP servers and discover tools
+     //
+     // The compaction hooks (#12) live in the tools file, so they are gathered here,
+@@ -467,11 +529,11 @@ async fn run_inner(
+         tracing::info!("Read prompt from file: {:?}", prompt_path);
+         Some(text)
+     } else if !std::io::stdin().is_terminal() {
+-        use std::io::Read;
+-        let mut text = String::new();
+-        std::io::stdin()
+-            .read_to_string(&mut text)
+-            .context("Failed to read prompt from stdin")?;
++        // Bounded (#80). Nothing said so when this read never returned: the run sat
++        // before its first turn, wrote nothing, and reported nothing. The session file is
++        // left exactly as it was read, since nothing has been said yet, so the caller
++        // still has it -- and this error, through the ordinary failure path, says why.
++        let text = read_stdin_prompt(std::io::stdin(), STDIN_PROMPT_TIMEOUT)?;
+         if text.trim().is_empty() {
+             None
+         } else {
+@@ -494,12 +556,6 @@ async fn run_inner(
+         Some(tool_definitions)
+     };
+ 
+-    let out_path = out_session.or(in_session);
+-    // Recorded whether or not the save below succeeds, and recorded here rather than on
+-    // the one path that returns an outcome: a run that was interrupted still wrote its
+-    // session, and where it went is the first thing its caller needs to resume it.
+-    facts.session_path = out_path.clone();
+-
+     // The count and the token totals are written by the loop as it goes, so that they
+     // are still right on the paths that never return an `InferenceResult`: a ceiling
+     // reached, a stop file, a provider hanging up. Zero is the honest starting value --
+@@ -787,4 +843,57 @@ mod tests {
+             "failed"
+         );
+     }
++
++    /// The ordinary case, and the one that must not change: the write end is closed, so
++    /// the read returns what was written and the deadline is never reached.
++    #[test]
++    fn a_closed_pipe_is_read_without_waiting_for_the_deadline() {
++        use std::io::Write;
++
++        let (reader, mut writer) = std::io::pipe().expect("pipe");
++        writer.write_all(b"do the thing").expect("write");
++        drop(writer);
++
++        let text = read_stdin_prompt(reader, Duration::from_secs(60)).expect("a closed pipe reads");
++
++        assert_eq!(text, "do the thing");
++    }
++
++    /// #80 itself: the read that never returns. A writer still holding the pipe must be a
++    /// failure the caller is told about, and promptly -- the real deadline is only
++    /// honoured through the argument, so a test can prove the wait is bounded without
++    /// spending the minute.
++    #[test]
++    fn a_writer_that_holds_the_pipe_open_fails_the_run_instead_of_hanging_it() {
++        let (reader, _held_open) = std::io::pipe().expect("pipe");
++        let started = std::time::Instant::now();
++
++        let error = read_stdin_prompt(reader, Duration::from_millis(50))
++            .expect_err("a writer still holding the pipe must not produce a prompt");
++        let message = format!("{:#}", error);
++
++        assert!(message.contains("stdin did not close"), "{message}");
++        assert!(
++            message.contains("--prompt-file"),
++            "the error has to say what to do instead: {message}"
++        );
++        assert!(
++            started.elapsed() < Duration::from_secs(5),
++            "the deadline must decide, not the writer: {:?}",
++            started.elapsed()
++        );
++    }
++
++    /// A pipe that closes with nothing in it is no prompt rather than a failure -- what
++    /// `run_inner` turns into `None`.
++    #[test]
++    fn a_pipe_that_closes_empty_is_read_as_no_prompt() {
++        let (reader, writer) = std::io::pipe().expect("pipe");
++        drop(writer);
++
++        assert_eq!(
++            read_stdin_prompt(reader, Duration::from_secs(60)).expect("empty pipe"),
++            ""
++        );
++    }
+ }
