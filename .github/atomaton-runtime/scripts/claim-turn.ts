@@ -342,6 +342,9 @@ function proseOnly(text) {
 
 // src/adapters/github/run-status.ts
 var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
 function readRunStatus(repo, runId) {
   const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`, "--jq", ".status");
   if (read.code !== 0) {
@@ -351,7 +354,7 @@ function readRunStatus(repo, runId) {
   const status = (read.stdout ?? "").trim();
   if (status === "")
     return { read: false, why: "the run read returned no status" };
-  return { read: true, finished: status === FINISHED_STATUS };
+  return { read: true, finished: runFinished(status) };
 }
 
 // src/domain/work/addressee.ts
@@ -473,6 +476,9 @@ function whoseTurn(events) {
     return "person";
   return holderOf(handover) === "person" ? "person" : "agent";
 }
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
 function askStanding(comments, readers, askId) {
   const claimedAsks = new Set;
   const answeredAsks = new Set;
@@ -501,7 +507,7 @@ function askStanding(comments, readers, askId) {
   for (const entry of comments) {
     if (entry.quoted || entry.id <= askId)
       continue;
-    if (readers.requestedAgent(entry.body) !== "" || readers.isDispatchMarker(entry.body)) {
+    if (isRequest(entry.body, readers)) {
       newerAsk = true;
       continue;
     }
@@ -612,6 +618,7 @@ function readAskState(repo, number, probeId) {
   const probe = probeId === undefined ? undefined : String(probeId);
   const entries = comments.map((comment) => ({
     id: comment.id,
+    createdAt: comment.created_at ?? "",
     ...entryOf(comment)
   }));
   return {

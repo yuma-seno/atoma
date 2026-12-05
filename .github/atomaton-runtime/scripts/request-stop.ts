@@ -490,6 +490,12 @@ function stopReachedNotice(root) {
 `);
 }
 
+// src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
+
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
   const said = (reason ?? "").toLowerCase();
@@ -590,6 +596,28 @@ function issueLinks(repo, number) {
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
+// src/domain/work/stale-lock.ts
+var AWAITING_CHECKS_GRACE_MINUTES = 50;
+var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
+function ageMinutes(at, nowMs) {
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed))
+    return;
+  return (nowMs - parsed) / 60000;
+}
+function askFreshness(ask, nowMs) {
+  if (ask.claimed || ask.answered || ask.settled)
+    return "fresh";
+  if (!ask.run.read)
+    return "unknown";
+  if (ask.run.live)
+    return "fresh";
+  const age = ageMinutes(ask.at, nowMs);
+  if (age === undefined)
+    return "unknown";
+  return age >= ASK_RUN_GRACE_MINUTES ? "stale" : "fresh";
+}
+
 // src/domain/work/actor.ts
 function actorFrom(declaresMachinery) {
   return declaresMachinery ? "machinery" : "person";
@@ -608,6 +636,25 @@ function holderOf(state) {
     return "person";
   return "machine";
 }
+function handoverOf(bodies, readers, ask) {
+  if (ask <= 0)
+    return { state: "unclaimed", ask: 0, run: 0 };
+  let settled = { state: "unclaimed", ask, run: 0 };
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const claim = readers.claim(body);
+    if (claim !== undefined && claim.ask === ask) {
+      settled = { state: "claimed", ask, run: claim.run };
+      continue;
+    }
+    const record = readers.handover(body);
+    if (record !== undefined && record.ask === ask) {
+      settled = { state: "wrapped-up", ask, run: record.run };
+    }
+  }
+  return settled;
+}
 
 // src/domain/work/thread.ts
 function eventOf(entry, readers) {
@@ -622,6 +669,16 @@ function eventOf(entry, readers) {
     return "asked";
   if (readers.isMachineryHold(entry.body))
     return "asked";
+  return;
+}
+function newestEventEntry(entries, readers) {
+  for (let i = entries.length - 1;i >= 0; i--) {
+    const entry = entries[i];
+    if (entry === undefined)
+      break;
+    if (eventOf(entry, readers) !== undefined)
+      return entry;
+  }
   return;
 }
 function handoverAfter(event) {
@@ -642,6 +699,49 @@ function whoseTurn(events) {
   if (handover === undefined)
     return "person";
   return holderOf(handover) === "person" ? "person" : "agent";
+}
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
+function askStanding(comments, readers, askId) {
+  const claimedAsks = new Set;
+  const answeredAsks = new Set;
+  const supersededAsks = new Set;
+  for (const entry of comments) {
+    const superseded = readers.supersededAsk(entry.body);
+    if (superseded !== undefined)
+      supersededAsks.add(superseded);
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0)
+      answeredAsks.add(answer);
+  }
+  if (claimedAsks.has(askId))
+    return "claimed";
+  if (answeredAsks.has(askId))
+    return "answered";
+  if (supersededAsks.has(askId))
+    return "superseded";
+  let newerAsk = false;
+  let actedOnSomethingElse = false;
+  for (const entry of comments) {
+    if (entry.quoted || entry.id <= askId)
+      continue;
+    if (isRequest(entry.body, readers)) {
+      newerAsk = true;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
+      actedOnSomethingElse = true;
+    }
+  }
+  if (newerAsk)
+    return "newer-ask";
+  return actedOnSomethingElse ? "moved-past" : "newest";
 }
 function shapedThread(comments, readers) {
   const kept = [];
@@ -758,6 +858,103 @@ function runInFlight(repo, number, options = {}) {
   if (options.merged === true)
     return shaped.holder === "agent";
   return shaped.holder === "agent" || whoseTurn(shaped.events) === "agent";
+}
+function readAskState(repo, number, probeId) {
+  const comments = listComments(repo, number);
+  const probe = probeId === undefined ? undefined : String(probeId);
+  const entries = comments.map((comment) => ({
+    id: comment.id,
+    createdAt: comment.created_at ?? "",
+    ...entryOf(comment)
+  }));
+  return {
+    probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
+    comments: shapedThread(entries, readers).comments
+  };
+}
+
+// src/domain/work/run-report.ts
+function parseRunTitle(displayTitle) {
+  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  if (!match)
+    return;
+  const number = Number(match[2]);
+  if (!Number.isInteger(number) || number <= 0)
+    return;
+  return { agent: match[1], number };
+}
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
+// src/adapters/github/node-lock.ts
+var TURN_WORKFLOWS = ["atomaton-runner.yml", "atomaton-entry.yml", "atomaton-manual-comment.yml"];
+function liveRunForNode(repo, number, ownRunId) {
+  for (const workflow of TURN_WORKFLOWS) {
+    const read = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--limit", "50", "--json", "databaseId,displayTitle,status");
+    if (read.code !== 0) {
+      return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "" };
+    }
+    let runs;
+    try {
+      runs = JSON.parse(read.stdout || "[]");
+    } catch {
+      return { read: false, why: "the run listing was not JSON" };
+    }
+    if (!Array.isArray(runs))
+      return { read: false, why: "the run listing was not a list" };
+    for (const raw of runs) {
+      if (typeof raw !== "object" || raw === null)
+        continue;
+      const run = raw;
+      if (typeof run.displayTitle !== "string" || typeof run.status !== "string")
+        continue;
+      if (typeof run.databaseId === "number" && run.databaseId === ownRunId)
+        continue;
+      if (parseRunTitle(run.displayTitle)?.number !== number)
+        continue;
+      if (!runFinished(run.status))
+        return { read: true, live: true };
+    }
+  }
+  return { read: true, live: false };
+}
+function standingAskOn(repo, number, ownRunId, excludeCommentId) {
+  const comments = readAskState(repo, number).comments;
+  const newestEvent = newestEventEntry(comments, readers);
+  if (newestEvent !== undefined && readers.isMachineryHold(newestEvent.body))
+    return;
+  const ask = newestRequest(comments, excludeCommentId);
+  if (ask === undefined)
+    return;
+  const status = askStanding(comments, readers, ask.id);
+  const bodies = comments.map((comment) => comment.body);
+  return {
+    ask: ask.id,
+    at: ask.createdAt,
+    claimed: status === "claimed",
+    answered: status === "answered",
+    settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
+    run: liveRunForNode(repo, Number(number), ownRunId)
+  };
+}
+function newestRequest(comments, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (excluded !== "" && String(entry.id) === excluded)
+      continue;
+    if (entry.quoted === true)
+      continue;
+    if (isRequest(entry.body, readers))
+      return entry;
+  }
+  return;
+}
+
+// src/adapters/github/handover-record.ts
+function handoverRecordBody(record, body) {
+  return [LLM_CONTEXT_TAG.write("exclude"), HANDOVER_TAG.write(record), body].join(`
+`);
 }
 
 // src/adapters/github/comments.ts
@@ -2128,6 +2325,16 @@ function parkEndedNotice(park) {
   ].join(`
 `);
 }
+function strandedAskExit(standing, nowMs) {
+  if (standing === undefined)
+    return;
+  if (askFreshness(standing, nowMs) !== "stale")
+    return;
+  return { state: "wrapped-up", ask: standing.ask, run: 0 };
+}
+function strandedAskNotice(record) {
+  return handoverRecordBody(record, "Atomaton: the request this node was waiting on never reached a run \u2014 your stop ended the wait. " + "Nothing is running on this node. Comment again to start new work.");
+}
 function stopRequestedNotice(commenter, deleted, alsoReached, extra) {
   const whose = commenter ? `${commenter}'s` : "The";
   const quoted = extra !== undefined && deleted && extra.original !== "";
@@ -2152,6 +2359,10 @@ function stopRequestedNotice(commenter, deleted, alsoReached, extra) {
   }
   return lines.join(`
 `);
+}
+function ownRunId() {
+  const id = Number(process.env.GITHUB_RUN_ID ?? "");
+  return Number.isFinite(id) && id > 0 ? id : undefined;
 }
 function main() {
   const { values } = parseArgs({
@@ -2186,6 +2397,15 @@ function main() {
     console.error(`::warning::could not read the thread on #${number}, so a parked turn could not be ended by this stop: ${e}`);
     park = undefined;
   }
+  let stranded;
+  if (park === undefined) {
+    try {
+      stranded = strandedAskExit(standingAskOn(repo, number, ownRunId()), Date.now());
+    } catch (e) {
+      console.error(`::warning::could not read the standing request on #${number}, so this stop could not end a wait no run was coming for: ${e}`);
+      stranded = undefined;
+    }
+  }
   const result = requestStopAcross(repo, root, stopRequestedNotice(values.commenter ?? "", deleted, under, extra));
   for (const problem of result.problems)
     console.error(`::warning::${problem}`);
@@ -2195,6 +2415,10 @@ function main() {
     gh("issue", "comment", String(number), "--body", parkEndedNotice(park));
     applyTurnLabels("with-person", repo, String(number));
     console.error(`#${number} was parked; the stop ended the park and returned the turn.`);
+  } else if (stranded !== undefined) {
+    gh("issue", "comment", String(number), "--body", strandedAskNotice(stranded));
+    applyTurnLabels("with-person", repo, String(number));
+    console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
   }
   console.error(`Stop requested across #${root}: ${result.stopped.length ? result.stopped.map((n) => `#${n}`).join(", ") : "no run was holding anything"}`);
 }
@@ -2205,5 +2429,7 @@ export {
   parkEndedNotice,
   parkExit,
   ref,
-  stopRequestedNotice
+  stopRequestedNotice,
+  strandedAskExit,
+  strandedAskNotice
 };

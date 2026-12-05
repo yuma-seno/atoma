@@ -1174,6 +1174,9 @@ var endingWalkReaders = {
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
 
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
 // src/adapters/github/branch-names.ts
 var BRANCH_PREFIX = "atomaton/issue-";
 function isIssueBranch(name) {

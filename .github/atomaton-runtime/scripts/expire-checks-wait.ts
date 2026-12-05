@@ -1609,6 +1609,9 @@ function readTargetState(number, repo) {
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
 // src/adapters/actions/workflow-change-notice.ts
 function log3(message) {
   console.error(`[atomaton-github] ${message}`);

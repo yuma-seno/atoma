@@ -361,6 +361,9 @@ function proseOnly(text) {
 
 // src/adapters/github/run-status.ts
 var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
 function readRunStatus(repo, runId) {
   const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`, "--jq", ".status");
   if (read.code !== 0) {
@@ -370,7 +373,7 @@ function readRunStatus(repo, runId) {
   const status = (read.stdout ?? "").trim();
   if (status === "")
     return { read: false, why: "the run read returned no status" };
-  return { read: true, finished: status === FINISHED_STATUS };
+  return { read: true, finished: runFinished(status) };
 }
 
 // src/adapters/github/outcome.ts
@@ -484,6 +487,7 @@ var resolvedAgainstRoster = Symbol("atomaton.addressee");
 var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
 var AWAITING_CHECKS_GRACE_MINUTES = 50;
+var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
 function ageMinutes(at, nowMs) {
   const parsed = Date.parse(at);
   if (!Number.isFinite(parsed))
@@ -500,6 +504,18 @@ function claimFreshness(claim, run, nowMs) {
   if (age === undefined)
     return "unknown";
   return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
+}
+function askFreshness(ask, nowMs) {
+  if (ask.claimed || ask.answered || ask.settled)
+    return "fresh";
+  if (!ask.run.read)
+    return "unknown";
+  if (ask.run.live)
+    return "fresh";
+  const age = ageMinutes(ask.at, nowMs);
+  if (age === undefined)
+    return "unknown";
+  return age >= ASK_RUN_GRACE_MINUTES ? "stale" : "fresh";
 }
 function parkOverdue(parkedSince, nowMs, graceMinutes = PARK_COLLECTION_MINUTES) {
   const age = ageMinutes(parkedSince, nowMs);
@@ -519,8 +535,12 @@ function lockVerdict(args) {
     const parkedClaim = claimFreshness(args.claim, args.run, args.nowMs);
     return parkedClaim === "fresh" ? "hold" : parkedClaim === "unknown" ? "undetermined" : "release";
   }
-  if (args.claim === undefined)
-    return "hold";
+  if (args.claim === undefined) {
+    if (args.standing === undefined)
+      return "hold";
+    const freshness = askFreshness(args.standing, args.nowMs);
+    return freshness === "fresh" ? "hold" : freshness === "unknown" ? "undetermined" : "release";
+  }
   const freshness = claimFreshness(args.claim, args.run, args.nowMs);
   if (freshness === "unknown")
     return "undetermined";
@@ -618,6 +638,25 @@ function holderOf(state) {
     return "person";
   return "machine";
 }
+function handoverOf(bodies, readers, ask) {
+  if (ask <= 0)
+    return { state: "unclaimed", ask: 0, run: 0 };
+  let settled = { state: "unclaimed", ask, run: 0 };
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const claim = readers.claim(body);
+    if (claim !== undefined && claim.ask === ask) {
+      settled = { state: "claimed", ask, run: claim.run };
+      continue;
+    }
+    const record = readers.handover(body);
+    if (record !== undefined && record.ask === ask) {
+      settled = { state: "wrapped-up", ask, run: record.run };
+    }
+  }
+  return settled;
+}
 
 // src/domain/work/thread.ts
 function eventOf(entry, readers) {
@@ -632,6 +671,16 @@ function eventOf(entry, readers) {
     return "asked";
   if (readers.isMachineryHold(entry.body))
     return "asked";
+  return;
+}
+function newestEventEntry(entries, readers) {
+  for (let i = entries.length - 1;i >= 0; i--) {
+    const entry = entries[i];
+    if (entry === undefined)
+      break;
+    if (eventOf(entry, readers) !== undefined)
+      return entry;
+  }
   return;
 }
 function handoverAfter(event) {
@@ -652,6 +701,49 @@ function whoseTurn(events) {
   if (handover === undefined)
     return "person";
   return holderOf(handover) === "person" ? "person" : "agent";
+}
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
+function askStanding(comments, readers, askId) {
+  const claimedAsks = new Set;
+  const answeredAsks = new Set;
+  const supersededAsks = new Set;
+  for (const entry of comments) {
+    const superseded = readers.supersededAsk(entry.body);
+    if (superseded !== undefined)
+      supersededAsks.add(superseded);
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0)
+      answeredAsks.add(answer);
+  }
+  if (claimedAsks.has(askId))
+    return "claimed";
+  if (answeredAsks.has(askId))
+    return "answered";
+  if (supersededAsks.has(askId))
+    return "superseded";
+  let newerAsk = false;
+  let actedOnSomethingElse = false;
+  for (const entry of comments) {
+    if (entry.quoted || entry.id <= askId)
+      continue;
+    if (isRequest(entry.body, readers)) {
+      newerAsk = true;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
+      actedOnSomethingElse = true;
+    }
+  }
+  if (newerAsk)
+    return "newer-ask";
+  return actedOnSomethingElse ? "moved-past" : "newest";
 }
 function shapedThread(comments, readers) {
   const kept = [];
@@ -791,9 +883,37 @@ function commentWouldBeRemoved(repo, number, commentId) {
     return { removed: shaped.holder !== "person", parked, awaitingChecks, holder: shaped.holder, lock };
   return { removed: !shaped.comments.includes(listed), parked, awaitingChecks, holder: shaped.holder, lock };
 }
+function readAskState(repo, number, probeId) {
+  const comments = listComments(repo, number);
+  const probe = probeId === undefined ? undefined : String(probeId);
+  const entries = comments.map((comment) => ({
+    id: comment.id,
+    createdAt: comment.created_at ?? "",
+    ...entryOf(comment)
+  }));
+  return {
+    probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
+    comments: shapedThread(entries, readers).comments
+  };
+}
+
+// src/domain/work/run-report.ts
+function parseRunTitle(displayTitle) {
+  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  if (!match)
+    return;
+  const number = Number(match[2]);
+  if (!Number.isInteger(number) || number <= 0)
+    return;
+  return { agent: match[1], number };
+}
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
 
 // src/adapters/github/node-lock.ts
-function lockAbandoned(repo, number, lock, nowMs) {
+function lockAbandoned(repo, number, lock, nowMs, ownRunId, excludeCommentId) {
+  if (lock.claim === undefined && lock.park === undefined) {
+    return standingAskVerdict(repo, number, ownRunId, excludeCommentId).verdict === "release";
+  }
   return lockVerdict({
     claim: lock.claim,
     parked: lock.park !== undefined,
@@ -803,6 +923,89 @@ function lockAbandoned(repo, number, lock, nowMs) {
     run: lock.claim !== undefined && lock.claim.run > 0 ? readRunStatus(repo, lock.claim.run) : { read: false, why: "the claim names no run" },
     nowMs
   }) === "release";
+}
+function askingRunId() {
+  const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+var TURN_WORKFLOWS = ["atomaton-runner.yml", "atomaton-entry.yml", "atomaton-manual-comment.yml"];
+function liveRunForNode(repo, number, ownRunId) {
+  for (const workflow of TURN_WORKFLOWS) {
+    const read = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--limit", "50", "--json", "databaseId,displayTitle,status");
+    if (read.code !== 0) {
+      return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "" };
+    }
+    let runs;
+    try {
+      runs = JSON.parse(read.stdout || "[]");
+    } catch {
+      return { read: false, why: "the run listing was not JSON" };
+    }
+    if (!Array.isArray(runs))
+      return { read: false, why: "the run listing was not a list" };
+    for (const raw of runs) {
+      if (typeof raw !== "object" || raw === null)
+        continue;
+      const run = raw;
+      if (typeof run.displayTitle !== "string" || typeof run.status !== "string")
+        continue;
+      if (typeof run.databaseId === "number" && run.databaseId === ownRunId)
+        continue;
+      if (parseRunTitle(run.displayTitle)?.number !== number)
+        continue;
+      if (!runFinished(run.status))
+        return { read: true, live: true };
+    }
+  }
+  return { read: true, live: false };
+}
+function standingAskOn(repo, number, ownRunId, excludeCommentId) {
+  const comments = readAskState(repo, number).comments;
+  const newestEvent = newestEventEntry(comments, readers);
+  if (newestEvent !== undefined && readers.isMachineryHold(newestEvent.body))
+    return;
+  const ask = newestRequest(comments, excludeCommentId);
+  if (ask === undefined)
+    return;
+  const status = askStanding(comments, readers, ask.id);
+  const bodies = comments.map((comment) => comment.body);
+  return {
+    ask: ask.id,
+    at: ask.createdAt,
+    claimed: status === "claimed",
+    answered: status === "answered",
+    settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
+    run: liveRunForNode(repo, Number(number), ownRunId)
+  };
+}
+function standingAskVerdict(repo, number, ownRunId, excludeCommentId) {
+  const standing = standingAskOn(repo, number, ownRunId, excludeCommentId);
+  return {
+    standing,
+    verdict: lockVerdict({
+      claim: undefined,
+      parked: false,
+      parkedSince: "",
+      openUnder: 0,
+      ...standing === undefined ? {} : { standing },
+      run: { read: false, why: "there is no claim, so there is no run of one to ask about" },
+      nowMs: Date.now()
+    })
+  };
+}
+function newestRequest(comments, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (excluded !== "" && String(entry.id) === excluded)
+      continue;
+    if (entry.quoted === true)
+      continue;
+    if (isRequest(entry.body, readers))
+      return entry;
+  }
+  return;
 }
 
 // src/adapters/github/removed-comment.ts
@@ -944,14 +1147,15 @@ function main() {
   let abandoned = false;
   if (hold.removed && hold.lock !== undefined) {
     try {
-      abandoned = lockAbandoned(repo, values.number, hold.lock, Date.now());
+      abandoned = lockAbandoned(repo, values.number, hold.lock, Date.now(), askingRunId());
     } catch (e) {
       console.error(`Could not check whether the run holding #${values.number} is still going; keeping the comment: ${e}`);
     }
   }
   const removed = hold.removed && !abandoned;
   if (hold.removed && abandoned && !several) {
-    console.error(`The run that claimed #${values.number}'s turn has finished with its claim still standing, ` + "so the lock is stale and this comment is kept \u2014 the next dispatch heals the thread on read");
+    const stale = hold.holder === "machine" ? "the request standing on the node has no run behind it" : "the run that claimed the node's turn has finished with its claim still standing";
+    console.error(`#${values.number}'s lock is stale \u2014 ${stale} \u2014 so the lock is abandoned and this ` + "comment is kept; the next dispatch heals the thread on read");
   }
   const parked = hold.parked;
   if (!removed && !several) {

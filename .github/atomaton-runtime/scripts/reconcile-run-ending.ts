@@ -1644,6 +1644,75 @@ function readTargetState(number, repo) {
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
+// src/domain/work/run-report.ts
+function parseRunTitle(displayTitle) {
+  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  if (!match)
+    return;
+  const number = Number(match[2]);
+  if (!Number.isInteger(number) || number <= 0)
+    return;
+  return { agent: match[1], number };
+}
+function lastEndingComment(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const comment = comments[index];
+    if (readers.quoted(comment.body))
+      continue;
+    if (readers.ending(comment.body) !== "")
+      return comment;
+  }
+  return;
+}
+function turnClaimedBy(comments, runId, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const comment = comments[index];
+    if (readers.quoted(comment.body))
+      continue;
+    const claim = readers.claim(comment.body);
+    if (claim !== undefined && claim.run === runId)
+      return claim.ask;
+  }
+  return;
+}
+function endingLeftBy(comments, runId, readers) {
+  const ended = comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.run === runId);
+  return ended || handoverOfRun(comments.map((comment) => comment.body), readers, runId) !== undefined;
+}
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+function runDied(conclusion) {
+  return DIED.has((conclusion ?? "").trim());
+}
+function askAwaitingRun(entries, readers, startedAt) {
+  const started = Date.parse((startedAt ?? "").trim());
+  if (Number.isNaN(started))
+    return;
+  let newest;
+  for (const entry of entries) {
+    if (entry.quoted === true)
+      continue;
+    const placed = Date.parse(entry.createdAt.trim());
+    if (Number.isNaN(placed) || placed > started)
+      continue;
+    const marker = readers.isDispatchMarker(entry.body);
+    if (!marker && readers.requestedAgent(entry.body) === "")
+      continue;
+    newest = { id: entry.id, marker };
+  }
+  return newest;
+}
+function askUnanswered(comments, askId, readers) {
+  return !comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.answers === askId);
+}
+function releasesLabel(lastEnding, readers) {
+  if (lastEnding === undefined)
+    return false;
+  const event = readers.ending(lastEnding.body);
+  if (event === "")
+    return false;
+  return event !== "handed-off";
+}
+
 // src/adapters/actions/workflow-change-notice.ts
 function log3(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -1956,75 +2025,6 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     console.error(`::warning::could not add '${waitingForPerson}' to #${number}`);
   if (state.known && options.handoffCheck !== false)
     ensureMergeableAtHandoff(state.kind, repo, number);
-}
-
-// src/domain/work/run-report.ts
-function parseRunTitle(displayTitle) {
-  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
-  if (!match)
-    return;
-  const number = Number(match[2]);
-  if (!Number.isInteger(number) || number <= 0)
-    return;
-  return { agent: match[1], number };
-}
-function lastEndingComment(comments, readers) {
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const comment = comments[index];
-    if (readers.quoted(comment.body))
-      continue;
-    if (readers.ending(comment.body) !== "")
-      return comment;
-  }
-  return;
-}
-function turnClaimedBy(comments, runId, readers) {
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const comment = comments[index];
-    if (readers.quoted(comment.body))
-      continue;
-    const claim = readers.claim(comment.body);
-    if (claim !== undefined && claim.run === runId)
-      return claim.ask;
-  }
-  return;
-}
-function endingLeftBy(comments, runId, readers) {
-  const ended = comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.run === runId);
-  return ended || handoverOfRun(comments.map((comment) => comment.body), readers, runId) !== undefined;
-}
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-function runDied(conclusion) {
-  return DIED.has((conclusion ?? "").trim());
-}
-function askAwaitingRun(entries, readers, startedAt) {
-  const started = Date.parse((startedAt ?? "").trim());
-  if (Number.isNaN(started))
-    return;
-  let newest;
-  for (const entry of entries) {
-    if (entry.quoted === true)
-      continue;
-    const placed = Date.parse(entry.createdAt.trim());
-    if (Number.isNaN(placed) || placed > started)
-      continue;
-    const marker = readers.isDispatchMarker(entry.body);
-    if (!marker && readers.requestedAgent(entry.body) === "")
-      continue;
-    newest = { id: entry.id, marker };
-  }
-  return newest;
-}
-function askUnanswered(comments, askId, readers) {
-  return !comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.answers === askId);
-}
-function releasesLabel(lastEnding, readers) {
-  if (lastEnding === undefined)
-    return false;
-  const event = readers.ending(lastEnding.body);
-  if (event === "")
-    return false;
-  return event !== "handed-off";
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
