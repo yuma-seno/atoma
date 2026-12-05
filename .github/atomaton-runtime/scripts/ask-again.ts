@@ -3,7 +3,7 @@
 
 // src/entrypoints/machinery/ask-again.ts
 import { spawnSync as spawnSync2 } from "child_process";
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync as writeFileSync2 } from "fs";
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join as join2 } from "path";
 import { parseArgs } from "util";
 
@@ -67,10 +67,16 @@ function buildAgentEnv(source, paths) {
 }
 
 // src/entrypoints/machinery/lib/atoma-launch.ts
-import { spawnSync } from "child_process";
-import { appendFileSync, writeFileSync } from "fs";
+import { spawn, spawnSync } from "child_process";
+import { closeSync, openSync, writeSync } from "fs";
 import { join } from "path";
-function launchAtoma(opts) {
+var LAUNCH_HEADROOM_SECS = 180;
+var TIMED_OUT = 124;
+var KILL_GRACE_SECS = 10;
+function launchCeilingSecs(budgetSecs) {
+  return budgetSecs + LAUNCH_HEADROOM_SECS;
+}
+async function launchAtoma(opts) {
   const argv = [
     "sudo",
     "-n",
@@ -100,29 +106,106 @@ function launchAtoma(opts) {
     "--tools-file",
     opts.toolsFile
   ];
-  const run = spawnSync(argv[0], argv.slice(1), {
-    encoding: "buffer"
+  return runBounded(argv, {
+    ceilingSecs: launchCeilingSecs(opts.budgetSecs),
+    killGraceSecs: KILL_GRACE_SECS,
+    outFile: opts.outFile,
+    logsFile: opts.logsFile,
+    appendLogs: opts.appendLogs,
+    mirror: (chunk) => {
+      process.stderr.write(chunk);
+    },
+    stop: stopProcess
   });
-  let status = run.status;
-  if (run.error) {
-    const code = run.error.code === "ENOENT" ? 127 : run.error.code === "EACCES" ? 126 : 1;
-    const line = `${argv[0]}: ${run.error.message}`;
-    if (opts.appendLogs)
-      appendFileSync(opts.logsFile, `${line}
-`);
-    else
-      writeFileSync(opts.logsFile, `${line}
-`);
-    status = code;
-  } else if (status === null && run.signal === "SIGTERM") {
-    status = 143;
+}
+async function runBounded(argv, bounds) {
+  const outFd = openSync(bounds.outFile, "w");
+  const logsFd = openSync(bounds.logsFile, bounds.appendLogs ? "a" : "w");
+  try {
+    return await watchChild(argv, bounds, outFd, logsFd);
+  } finally {
+    closeSync(outFd);
+    closeSync(logsFd);
   }
-  writeFileSync(opts.outFile, run.stdout?.toString() ?? "");
-  if (opts.appendLogs)
-    appendFileSync(opts.logsFile, run.stderr?.toString() ?? "");
-  else
-    writeFileSync(opts.logsFile, run.stderr?.toString() ?? "");
-  return status ?? 1;
+}
+function watchChild(argv, bounds, outFd, logsFd) {
+  const child = spawn(argv[0], argv.slice(1), {
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true
+  });
+  const relay = (fd) => (chunk) => {
+    writeSync(fd, chunk);
+    bounds.mirror(chunk);
+  };
+  child.stdout?.on("data", relay(outFd));
+  child.stderr?.on("data", relay(logsFd));
+  return new Promise((resolve) => {
+    const timers = [];
+    let settled = false;
+    let timedOut = false;
+    let spawnError;
+    const note = (line) => {
+      const chunk = Buffer.from(`${line}
+`);
+      writeSync(logsFd, chunk);
+      bounds.mirror(chunk);
+    };
+    const settle = (status) => {
+      if (settled)
+        return;
+      settled = true;
+      for (const timer of timers)
+        clearTimeout(timer);
+      resolve(status);
+    };
+    child.on("error", (error) => {
+      spawnError = error;
+      note(`${argv[0]}: ${error.message}`);
+      settle(execFailureStatus(spawnError));
+    });
+    child.on("close", (code, signal) => {
+      if (timedOut)
+        return settle(TIMED_OUT);
+      if (spawnError)
+        return settle(execFailureStatus(spawnError));
+      if (code === null && signal === "SIGTERM") {
+        return settle(143);
+      }
+      settle(code ?? 1);
+    });
+    timers.push(setTimeout(() => {
+      timedOut = true;
+      note(`atoma-launch: no exit within ${bounds.ceilingSecs}s, the ceiling above its own ` + `budget; stopping it here so the step ends with what it wrote rather than with nothing`);
+      bounds.stop(child, "SIGTERM");
+      timers.push(setTimeout(() => {
+        bounds.stop(child, "SIGKILL");
+        timers.push(setTimeout(() => {
+          note("atoma-launch: still running after SIGKILL; ending the step here and leaving it");
+          child.stdout?.destroy();
+          child.stderr?.destroy();
+          child.unref();
+          settle(TIMED_OUT);
+        }, 5000));
+      }, bounds.killGraceSecs * 1000));
+    }, bounds.ceilingSecs * 1000));
+  });
+}
+function execFailureStatus(error) {
+  if (error.code === "ENOENT")
+    return 127;
+  if (error.code === "EACCES")
+    return 126;
+  return 1;
+}
+function stopProcess(child, signal) {
+  if (child.pid === undefined)
+    return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {}
+  spawnSync("sudo", ["-n", "-u", TOOL_USER, "kill", "-s", signal, "--", `-${child.pid}`], {
+    stdio: "ignore"
+  });
 }
 
 // src/entrypoints/machinery/lib/flags.ts
@@ -151,7 +234,7 @@ function sibling(script, args) {
     throw new Error(`ask-again: ${script} exited ${run.status}`);
   }
 }
-function main() {
+async function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
@@ -184,7 +267,7 @@ function main() {
   }
   let exitCode = values["exit-code"];
   let endingInvalid = false;
-  const secondExit = launchAtoma({
+  const secondExit = await launchAtoma({
     agent,
     machineryRoot: root,
     toolsFile: values["tools-file"],
@@ -216,7 +299,7 @@ function main() {
       rmSync(output, { force: true });
       copyFileSync(outputAgain, output);
     } else {
-      writeFileSync2(output, "");
+      writeFileSync(output, "");
     }
     rmSync(outputAgain, { force: true });
   } else {
@@ -231,7 +314,7 @@ ending_invalid=${endingInvalid}
 `);
 }
 if (import.meta.main)
-  main();
+  await main();
 export {
   ref
 };
