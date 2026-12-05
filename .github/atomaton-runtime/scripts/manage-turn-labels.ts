@@ -1305,6 +1305,9 @@ function listComments(repo, number) {
   return flat;
 }
 
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
 // src/adapters/actions/workflow-change-notice.ts
 function log(message) {
   console.error(`[atomaton-github] ${message}`);

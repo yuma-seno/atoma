@@ -1280,6 +1280,9 @@ function saysOpen(state) {
 
 // src/adapters/github/run-status.ts
 var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
 function readRunStatus(repo, runId) {
   const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`, "--jq", ".status");
   if (read.code !== 0) {
@@ -1289,7 +1292,7 @@ function readRunStatus(repo, runId) {
   const status = (read.stdout ?? "").trim();
   if (status === "")
     return { read: false, why: "the run read returned no status" };
-  return { read: true, finished: status === FINISHED_STATUS };
+  return { read: true, finished: runFinished(status) };
 }
 
 // src/domain/work/issue-links.ts
@@ -1388,6 +1391,7 @@ function issueLinks(repo, number) {
 var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
 var AWAITING_CHECKS_GRACE_MINUTES = 50;
+var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
 function ageMinutes(at, nowMs) {
   const parsed = Date.parse(at);
   if (!Number.isFinite(parsed))
@@ -1404,6 +1408,18 @@ function claimFreshness(claim, run, nowMs) {
   if (age === undefined)
     return "unknown";
   return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
+}
+function askFreshness(ask, nowMs) {
+  if (ask.claimed || ask.answered || ask.settled)
+    return "fresh";
+  if (!ask.run.read)
+    return "unknown";
+  if (ask.run.live)
+    return "fresh";
+  const age = ageMinutes(ask.at, nowMs);
+  if (age === undefined)
+    return "unknown";
+  return age >= ASK_RUN_GRACE_MINUTES ? "stale" : "fresh";
 }
 function parkOverdue(parkedSince, nowMs, graceMinutes = PARK_COLLECTION_MINUTES) {
   const age = ageMinutes(parkedSince, nowMs);
@@ -1423,8 +1439,12 @@ function lockVerdict(args) {
     const parkedClaim = claimFreshness(args.claim, args.run, args.nowMs);
     return parkedClaim === "fresh" ? "hold" : parkedClaim === "unknown" ? "undetermined" : "release";
   }
-  if (args.claim === undefined)
-    return "hold";
+  if (args.claim === undefined) {
+    if (args.standing === undefined)
+      return "hold";
+    const freshness = askFreshness(args.standing, args.nowMs);
+    return freshness === "fresh" ? "hold" : freshness === "unknown" ? "undetermined" : "release";
+  }
   const freshness = claimFreshness(args.claim, args.run, args.nowMs);
   if (freshness === "unknown")
     return "undetermined";
@@ -1557,6 +1577,9 @@ function whoseTurn(events) {
     return "person";
   return holderOf(handover) === "person" ? "person" : "agent";
 }
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
 function askStanding(comments, readers, askId) {
   const claimedAsks = new Set;
   const answeredAsks = new Set;
@@ -1585,7 +1608,7 @@ function askStanding(comments, readers, askId) {
   for (const entry of comments) {
     if (entry.quoted || entry.id <= askId)
       continue;
-    if (readers.requestedAgent(entry.body) !== "" || readers.isDispatchMarker(entry.body)) {
+    if (isRequest(entry.body, readers)) {
       newerAsk = true;
       continue;
     }
@@ -1764,6 +1787,7 @@ function readAskState(repo, number, probeId) {
   const probe = probeId === undefined ? undefined : String(probeId);
   const entries = comments.map((comment) => ({
     id: comment.id,
+    createdAt: comment.created_at ?? "",
     ...entryOf(comment)
   }));
   return {
@@ -1802,6 +1826,9 @@ function holdHealed(repo, number, shaped) {
   });
   return verdict === "release" ? { kind: "free" } : hold;
 }
+
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
 
 // src/adapters/github/removed-comment.ts
 var MAX_PRESERVED_CHARS = 30000;
