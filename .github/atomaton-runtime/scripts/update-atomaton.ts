@@ -455,10 +455,12 @@ var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
@@ -467,6 +469,14 @@ function isQuotation(body) {
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
+}
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
 }
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -1445,7 +1455,7 @@ function agentNamesIn(agentDir) {
   return entriesIn(agentDir, "agent definitions cannot be read").filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -".md".length)).sort();
 }
 function workflowFilesIn(workflowDir) {
-  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml")).sort();
 }
 
 // src/adapters/runner/machinery.ts
@@ -1956,7 +1966,28 @@ function eventOf(entry, readers) {
     return "wrapped-up";
   if (readers.requestedAgent(entry.body) !== "")
     return "asked";
+  if (readers.isMachineryHold(entry.body))
+    return "asked";
   return;
+}
+function handoverAfter(event) {
+  switch (event) {
+    case "asked":
+    case "handed-off":
+      return "unclaimed";
+    case "waiting":
+      return "claimed";
+    case "wrapped-up":
+      return "wrapped-up";
+    default:
+      return;
+  }
+}
+function whoseTurn(events) {
+  const handover = handoverAfter(events[events.length - 1]);
+  if (handover === undefined)
+    return "person";
+  return holderOf(handover) === "person" ? "person" : "agent";
 }
 function requestOutstanding(events) {
   return events[events.length - 1] === "asked";
@@ -2052,7 +2083,7 @@ function shapedThread(comments, readers) {
   let openClaim;
   let openClaimRun;
   for (const entry of comments) {
-    if (entry.isHuman && openClaim !== undefined)
+    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
       continue;
     kept.push(entry);
     if (!entry.quoted) {
@@ -2071,15 +2102,21 @@ function shapedThread(comments, readers) {
     }
   }
   const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
+  const holding = holderOf(handover);
   return {
     comments: kept,
     events,
-    holder: holderOf(handover) === "agent" ? "agent" : "person",
+    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
 
 // src/adapters/github/thread.ts
+function claimOf(body) {
+  if (ENDED_TAG.readProse(body) !== undefined)
+    return;
+  return TOOK_TAG.readProse(body);
+}
 var readers = {
   ending: (body) => {
     const ended = ENDED_TAG.readProse(body)?.verb;
@@ -2093,19 +2130,20 @@ var readers = {
   },
   requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
   isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   answeredAsk: (body) => {
     const answers = ENDED_TAG.readProse(body)?.answers;
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
   endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
@@ -2116,7 +2154,7 @@ function entryOf(comment) {
   const isHuman = isHumanComment(comment);
   const body = comment.body ?? "";
   return {
-    body,
+    body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
     at: comment.created_at

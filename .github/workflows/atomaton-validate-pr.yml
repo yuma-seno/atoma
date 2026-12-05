@@ -156,6 +156,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ inputs.number }}
+          ASK: ${{ inputs.ask }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion"
+          bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion" --ask "${ASK}"
         if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && ${{ inputs.asked_by_person }} != 'true'

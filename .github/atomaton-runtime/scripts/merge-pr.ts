@@ -401,10 +401,12 @@ var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
@@ -1385,7 +1387,7 @@ function agentNamesIn(agentDir) {
   return entriesIn(agentDir, "agent definitions cannot be read").filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -".md".length)).sort();
 }
 function workflowFilesIn(workflowDir) {
-  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml")).sort();
 }
 
 // src/adapters/runner/machinery.ts
@@ -1722,6 +1724,11 @@ function readControl(name, modifier) {
 }
 
 // src/adapters/github/thread.ts
+function claimOf(body) {
+  if (ENDED_TAG.readProse(body) !== undefined)
+    return;
+  return TOOK_TAG.readProse(body);
+}
 var readers = {
   ending: (body) => {
     const ended = ENDED_TAG.readProse(body)?.verb;
@@ -1735,19 +1742,20 @@ var readers = {
   },
   requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
   isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   answeredAsk: (body) => {
     const answers = ENDED_TAG.readProse(body)?.answers;
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
   endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };

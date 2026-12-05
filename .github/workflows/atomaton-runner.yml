@@ -1270,8 +1270,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           NUMBER: ${{ inputs.number }}
+          ASK: ${{ steps.post-result.outputs.comment_id }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "not-armed"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "not-armed" --ask "${ASK}"
         if: always() && steps.arm-checks-wait.outcome == 'failure'
       - name: Comment on loop limit reached
         shell: bash

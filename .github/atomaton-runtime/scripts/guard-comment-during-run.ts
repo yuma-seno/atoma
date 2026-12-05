@@ -327,14 +327,32 @@ var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
+}
+function isResultComment(body) {
+  if (isQuotation(body))
+    return false;
+  if (!AGENT_TAG.hasProse(body))
+    return false;
+  const verb = ENDED_TAG.readProse(body)?.verb;
+  return verb !== "waiting" || CHANGED_TAG.hasProse(body);
+}
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
 }
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -465,6 +483,7 @@ var resolvedAgainstRoster = Symbol("atomaton.addressee");
 // src/domain/work/stale-lock.ts
 var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
+var AWAITING_CHECKS_GRACE_MINUTES = 50;
 function ageMinutes(at, nowMs) {
   const parsed = Date.parse(at);
   if (!Number.isFinite(parsed))
@@ -482,9 +501,9 @@ function claimFreshness(claim, run, nowMs) {
     return "unknown";
   return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
 }
-function parkOverdue(parkedSince, nowMs) {
+function parkOverdue(parkedSince, nowMs, graceMinutes = PARK_COLLECTION_MINUTES) {
   const age = ageMinutes(parkedSince, nowMs);
-  return age !== undefined && age >= PARK_COLLECTION_MINUTES;
+  return age !== undefined && age >= graceMinutes;
 }
 function lockVerdict(args) {
   if (args.parked) {
@@ -492,7 +511,8 @@ function lockVerdict(args) {
       return "undetermined";
     if (args.openUnder > 0)
       return "hold";
-    if (!parkOverdue(args.parkedSince, args.nowMs))
+    const grace = args.awaitingChecks === true ? AWAITING_CHECKS_GRACE_MINUTES : PARK_COLLECTION_MINUTES;
+    if (!parkOverdue(args.parkedSince, args.nowMs, grace))
       return "hold";
     if (args.claim === undefined)
       return "release";
@@ -610,7 +630,28 @@ function eventOf(entry, readers) {
     return "wrapped-up";
   if (readers.requestedAgent(entry.body) !== "")
     return "asked";
+  if (readers.isMachineryHold(entry.body))
+    return "asked";
   return;
+}
+function handoverAfter(event) {
+  switch (event) {
+    case "asked":
+    case "handed-off":
+      return "unclaimed";
+    case "waiting":
+      return "claimed";
+    case "wrapped-up":
+      return "wrapped-up";
+    default:
+      return;
+  }
+}
+function whoseTurn(events) {
+  const handover = handoverAfter(events[events.length - 1]);
+  if (handover === undefined)
+    return "person";
+  return holderOf(handover) === "person" ? "person" : "agent";
 }
 function shapedThread(comments, readers) {
   const kept = [];
@@ -618,7 +659,7 @@ function shapedThread(comments, readers) {
   let openClaim;
   let openClaimRun;
   for (const entry of comments) {
-    if (entry.isHuman && openClaim !== undefined)
+    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
       continue;
     kept.push(entry);
     if (!entry.quoted) {
@@ -637,15 +678,21 @@ function shapedThread(comments, readers) {
     }
   }
   const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
+  const holding = holderOf(handover);
   return {
     comments: kept,
     events,
-    holder: holderOf(handover) === "agent" ? "agent" : "person",
+    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
 
 // src/adapters/github/thread.ts
+function claimOf(body) {
+  if (ENDED_TAG.readProse(body) !== undefined)
+    return;
+  return TOOK_TAG.readProse(body);
+}
 var readers = {
   ending: (body) => {
     const ended = ENDED_TAG.readProse(body)?.verb;
@@ -659,19 +706,20 @@ var readers = {
   },
   requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
   isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   answeredAsk: (body) => {
     const answers = ENDED_TAG.readProse(body)?.answers;
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
   endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
@@ -682,7 +730,7 @@ function entryOf(comment) {
   const isHuman = isHumanComment(comment);
   const body = comment.body ?? "";
   return {
-    body,
+    body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
     at: comment.created_at
@@ -728,7 +776,7 @@ function newestWaiting(entries) {
       continue;
     const ended = ENDED_TAG.readProse(entry.body);
     if (ended?.verb === "waiting")
-      return { at: entry.at ?? "", answers: ended.answers };
+      return { at: entry.at ?? "", answers: ended.answers, awaitingChecks: isResultComment(entry.body) };
   }
   return;
 }
@@ -737,9 +785,11 @@ function commentWouldBeRemoved(repo, number, commentId) {
   const shaped = shapedThread(entries, readers);
   const lock = lockOf(entries, shaped);
   const listed = entries.find((entry) => String(entry.id) === String(commentId));
+  const awaitingChecks = lock.park?.awaitingChecks === true;
+  const parked = lock.park !== undefined && !awaitingChecks;
   if (listed === undefined)
-    return { removed: shaped.holder === "agent", parked: lock.park !== undefined, lock };
-  return { removed: !shaped.comments.includes(listed), parked: lock.park !== undefined, lock };
+    return { removed: shaped.holder !== "person", parked, awaitingChecks, holder: shaped.holder, lock };
+  return { removed: !shaped.comments.includes(listed), parked, awaitingChecks, holder: shaped.holder, lock };
 }
 
 // src/adapters/github/node-lock.ts
@@ -748,6 +798,7 @@ function lockAbandoned(repo, number, lock, nowMs) {
     claim: lock.claim,
     parked: lock.park !== undefined,
     parkedSince: lock.park?.at ?? "",
+    awaitingChecks: lock.park?.awaitingChecks === true,
     openUnder: lock.park !== undefined ? openUnderOf(repo, number) : 0,
     run: lock.claim !== undefined && lock.claim.run > 0 ? readRunStatus(repo, lock.claim.run) : { read: false, why: "the claim names no run" },
     nowMs
@@ -835,7 +886,7 @@ var ref = defineScript(import.meta.url);
 function noticeBody(opts) {
   const quote = opts.deleted && !opts.couldNotRead && opts.original !== "";
   const what = opts.deleted ? "Your comment was removed because" : "Your comment could not be removed, and will not be acted on, because";
-  const reason = opts.several ? `it carries more than one command (${opts.commands.join(", ")}). Atomaton acts on one command per ` + "comment: it acts on the first and drops the rest, and which one won is not visible on the page. " + "Comment each command on its own, with what you want done on the lines under it." : opts.parked ? "this node's agent parked the turn on the agents working under it, and the ball comes back when " + "they finish and the parent resumes. Nothing here reaches anyone before then, so please comment " + "again once the parent has picked the work back up." : "the ball is with an agent on this issue/PR: a run has claimed the turn and has not handed it back yet. " + "Please wait for that to finish, then comment again.";
+  const reason = opts.several ? `it carries more than one command (${opts.commands.join(", ")}). Atomaton acts on one command per ` + "comment: it acts on the first and drops the rest, and which one won is not visible on the page. " + "Comment each command on its own, with what you want done on the lines under it." : opts.parked ? "this node's agent parked the turn on the agents working under it, and the ball comes back when " + "they finish and the parent resumes. Nothing here reaches anyone before then, so please comment " + "again once the parent has picked the work back up." : opts.awaitingChecks ? "the machinery is holding the turn on this issue/PR for the checks a validation is waiting on, " + "and what happens next is their verdict. Please comment again once the turn is back with a person." : opts.holder === "machine" ? "the machinery holds the turn on this issue/PR: a run has been asked for here and has not taken " + "it up yet. Please wait until the turn is back with a person, then comment again." : "the ball is with an agent on this issue/PR: a run has claimed the turn and has not handed it back yet. " + "Please wait for that to finish, then comment again.";
   const lines = [
     LLM_CONTEXT_TAG.write("exclude"),
     ...quote ? [QUOTES_TAG.write(Number(opts.commentId))] : [],
@@ -875,7 +926,12 @@ function main() {
   const parsed = values.parsed === "true";
   const closed = values.state === "closed";
   const several = parsed && !closed && commands.length > 1;
-  let hold = { removed: false, parked: false };
+  let hold = {
+    removed: false,
+    parked: false,
+    awaitingChecks: false,
+    holder: "person"
+  };
   try {
     hold = commentWouldBeRemoved(repo, values.number, values["comment-id"]);
   } catch (e) {
@@ -914,6 +970,8 @@ function main() {
     commands,
     removed,
     parked,
+    awaitingChecks: hold.awaitingChecks,
+    holder: hold.holder,
     deleted,
     couldNotRead,
     original,

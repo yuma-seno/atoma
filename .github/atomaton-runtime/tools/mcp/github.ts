@@ -17739,10 +17739,12 @@ var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
+var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
@@ -18333,7 +18335,7 @@ function prContextNumber(args) {
 }
 var ISSUE_ARGS_SCHEMA = objectType({
   title: stringType().min(1).describe("Concise issue title."),
-  body: stringType().optional().describe("Issue body in GitHub-flavored Markdown. Defaults to an empty body."),
+  body: stringType().optional().describe("Issue body in GitHub-flavored Markdown. Required in substance: an issue with no body -- omitted, " + "empty, or whitespace only -- is refused rather than created, because the body is the work the " + "issue exists to carry."),
   labels: stringArray("Existing repository label names to apply. Defaults to no extra labels.").optional()
 });
 var LIST_ISSUES_SCHEMA = objectType({
@@ -19420,7 +19422,7 @@ function agentNamesIn(agentDir) {
   return entriesIn(agentDir, "agent definitions cannot be read").filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -".md".length)).sort();
 }
 function workflowFilesIn(workflowDir) {
-  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml"));
+  return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml")).sort();
 }
 
 // src/adapters/runner/machinery.ts
@@ -19921,7 +19923,28 @@ function eventOf(entry, readers) {
     return "wrapped-up";
   if (readers.requestedAgent(entry.body) !== "")
     return "asked";
+  if (readers.isMachineryHold(entry.body))
+    return "asked";
   return;
+}
+function handoverAfter(event) {
+  switch (event) {
+    case "asked":
+    case "handed-off":
+      return "unclaimed";
+    case "waiting":
+      return "claimed";
+    case "wrapped-up":
+      return "wrapped-up";
+    default:
+      return;
+  }
+}
+function whoseTurn(events) {
+  const handover = handoverAfter(events[events.length - 1]);
+  if (handover === undefined)
+    return "person";
+  return holderOf(handover) === "person" ? "person" : "agent";
 }
 function requestOutstanding(events) {
   return events[events.length - 1] === "asked";
@@ -20017,7 +20040,7 @@ function shapedThread(comments, readers) {
   let openClaim;
   let openClaimRun;
   for (const entry of comments) {
-    if (entry.isHuman && openClaim !== undefined)
+    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
       continue;
     kept.push(entry);
     if (!entry.quoted) {
@@ -20036,10 +20059,11 @@ function shapedThread(comments, readers) {
     }
   }
   const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
+  const holding = holderOf(handover);
   return {
     comments: kept,
     events,
-    holder: holderOf(handover) === "agent" ? "agent" : "person",
+    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
@@ -20048,6 +20072,11 @@ function wasLaunched(comments, readers) {
 }
 
 // src/adapters/github/thread.ts
+function claimOf(body) {
+  if (ENDED_TAG.readProse(body) !== undefined)
+    return;
+  return TOOK_TAG.readProse(body);
+}
 var readers = {
   ending: (body) => {
     const ended = ENDED_TAG.readProse(body)?.verb;
@@ -20061,19 +20090,20 @@ var readers = {
   },
   requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
   isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   answeredAsk: (body) => {
     const answers = ENDED_TAG.readProse(body)?.answers;
     return answers !== undefined && answers > 0 ? answers : undefined;
   },
   supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
   endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
 };
 var endingWalkReaders = {
   ending: readers.ending,
   quoted: isQuotation,
-  claim: (body) => TOOK_TAG.readProse(body),
+  claim: claimOf,
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
@@ -20084,7 +20114,7 @@ function entryOf(comment) {
   const isHuman = isHumanComment(comment);
   const body = comment.body ?? "";
   return {
-    body,
+    body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
     at: comment.created_at
@@ -20970,7 +21000,7 @@ function turnHeader(h) {
   ];
 }
 function turnCommentBody(h) {
-  return [...turnHeader(h), h.body].join(`
+  return [...turnHeader(h), withoutTags(h.body)].join(`
 `);
 }
 
@@ -21590,7 +21620,10 @@ ${notice}`;
 }
 
 // src/entrypoints/tools/mcp/lib/github/issues.ts
-function checkedIssueBody(body, instead) {
+function checkedIssueBody(body, instead, why) {
+  if (body.trim() === "") {
+    mcpFail("An issue needs a body, and nothing was created: " + why + " Write the work into `body` and make the call again with the complete issue.");
+  }
   refuseCommandLines(body, "issue body", instead);
   return notifyTagPrefix(body, "Issue") + withCheckedMentions(body);
 }
@@ -21610,7 +21643,7 @@ async function createSubIssue(a) {
   if (parentNum === undefined) {
     mcpFail("create_sub_issue links its issue under the node this run sits on, and this run " + "has no node number in its environment. Use create_root_issue to file an issue that is " + "nobody's child.");
   }
-  const body = checkedIssueBody(a.body ?? "", "Use `launch_sub_agent` to start an agent on a sub-issue.");
+  const body = checkedIssueBody(a.body ?? "", "Use `launch_sub_agent` to start an agent on a sub-issue.", "A sub-issue's body is the work order the agent started on it is given, so a child " + "created without one is a task nobody can pick up.");
   let labels = a.labels ?? [];
   refuseTurnLabels(labels, "A sub-issue");
   const subIssueLabel = getLabel("sub_issue");
@@ -21619,9 +21652,7 @@ async function createSubIssue(a) {
     mcpFail(`Failed to ensure sub-issue label '${subIssueLabel}': ${ensured.stderr || ensured.stdout}`);
   if (!labels.includes(subIssueLabel))
     labels = [...labels, subIssueLabel];
-  const cmd = ["issue", "create", "--repo", REPO, "--title", title];
-  if (body)
-    cmd.push("--body", body);
+  const cmd = ["issue", "create", "--repo", REPO, "--title", title, "--body", body];
   for (const l of labels)
     cmd.push("--label", l);
   const { code, stdout, stderr } = gh(...cmd);
@@ -21648,7 +21679,7 @@ async function createSubIssue(a) {
 async function createRootIssue(a) {
   const title = a.title;
   const labels = a.labels ?? [];
-  const body = checkedIssueBody(a.body ?? "", "A root issue is filed for a person to triage rather than dispatched from here, " + "so describe the work in prose.");
+  const body = checkedIssueBody(a.body ?? "", "A root issue is filed for a person to triage rather than dispatched from here, " + "so describe the work in prose.", "A root issue's body is what the person triaging it reads, and what an agent started " + "on it is given.");
   const subIssueLabel = getLabel("sub_issue");
   if (labels.includes(subIssueLabel)) {
     mcpFail(`create_root_issue creates an issue with no parent, so \`${subIssueLabel}\` -- the label a ` + "parent's aggregation counts its children by -- may not be applied to it. Call " + "create_sub_issue to file a child under this run's issue, or drop the label.");
@@ -21658,9 +21689,7 @@ async function createRootIssue(a) {
   if (duplicate !== null && duplicate > 0) {
     return linkToExisting(duplicate, title, body);
   }
-  const cmd = ["issue", "create", "--repo", REPO, "--title", title];
-  if (body)
-    cmd.push("--body", body);
+  const cmd = ["issue", "create", "--repo", REPO, "--title", title, "--body", body];
   for (const l of labels)
     cmd.push("--label", l);
   const { code, stdout, stderr } = gh(...cmd);
@@ -21693,7 +21722,7 @@ function linkToExisting(number, title, body) {
     "`create_root_issue` searched the open issues for this title, found this one, and opened",
     "nothing new \u2014 a second issue would have been a second run on one report. The body the",
     "second filing would have carried is below, and the run on this issue will read it.",
-    ...body ? ["", "---", "", body] : []
+    ...body ? ["", "---", "", withoutTags(body)] : []
   ].join(`
 `);
   const posted = commentOnWithId(REPO, number, comment);
@@ -22342,6 +22371,11 @@ function createPr(a) {
   }
   const validationDispatched = dispatchPrValidation(REPO, num, branch, { ask: waitingCommentId });
   if (validationDispatched) {
+    const holdBody = withLLMContext("exclude", `${HOLD_TAG.write("validation")}
+Atomaton: CI is running on this pull request; the result routes what happens next.`);
+    if (gh("pr", "comment", String(num), "--repo", REPO, "--body", holdBody).code !== 0) {
+      log(`createPr: could not post the validation hold on PR #${num}; a comment made there while CI runs is kept`);
+    }
     logDispatch("pr", reviewer, { number: num, elsewhere: true });
   }
   if (node !== undefined) {
@@ -22555,18 +22589,24 @@ function pushBranch(branch, undo) {
     try {
       const [pr] = JSON.parse(open.stdout || "[]");
       let pushAsk;
+      let pushBody;
       if (pr) {
         const sha = gitRun("rev-parse", "--short", "HEAD");
         const head = sha.code === 0 ? sha.stdout.trim() : "";
-        const posted = gh("api", `repos/${REPO}/issues/${pr.number}/comments`, "--method", "POST", "-f", `body=${withLLMContext("exclude", `Atomaton: pushed ${head} to this pull request. Running CI; the result routes what happens next.`)}`, "--jq", ".id");
+        pushBody = withLLMContext("exclude", `${HOLD_TAG.write("validation")}
+Atomaton: pushed ${head} to this pull request. Running CI; the result routes what happens next.`);
+        const posted = gh("api", `repos/${REPO}/issues/${pr.number}/comments`, "--method", "POST", "-f", `body=${pushBody}`, "--jq", ".id");
         if (posted.code === 0)
           pushAsk = posted.stdout.trim() || undefined;
         else
           report("warning", "could not post the push comment, so the dispatched run would have no ask to claim; validation was NOT dispatched");
       }
-      if (pr && pushAsk !== undefined) {
-        if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk }))
-          report("warning", `CI validation for PR #${pr.number} was NOT dispatched after this push: the push is out on ${branch}, ` + `but nothing validates it and no agent is scheduled. The required check this run can start itself: ` + `call check_merge_readiness(pull_number: ${pr.number}) \u2014 omit the argument when this run is already ` + `on that pull request \u2014 and call it again when it answers mergeability-unknown or checks-pending, ` + `which is GitHub still computing the newly pushed head. That tool dispatches no ask, so it does ` + `not restart the agent hand-off this push was meant to start: a run that claims the push comment ` + `is what does, and no tool here dispatches one \u2014 ask the person this work belongs to to run ` + `gh workflow run atomaton-validate-pr.yml -f number=${pr.number} -f branch=${branch} -f ask=${pushAsk}.`);
+      if (pr && pushAsk !== undefined && pushBody !== undefined) {
+        if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk })) {
+          const cleared = gh("api", `repos/${REPO}/issues/comments/${pushAsk}`, "--method", "PATCH", "-f", `body=${pushBody.replace(`${HOLD_TAG.write("validation")}
+`, "")}`).code === 0;
+          report("warning", `CI validation for PR #${pr.number} was NOT dispatched after this push: the push is out on ${branch}, ` + `but nothing validates it and no agent is scheduled. The required check this run can start itself: ` + `call check_merge_readiness(pull_number: ${pr.number}) \u2014 omit the argument when this run is already ` + `on that pull request \u2014 and call it again when it answers mergeability-unknown or checks-pending, ` + `which is GitHub still computing the newly pushed head. That tool dispatches no ask, so it does ` + `not restart the agent hand-off this push was meant to start: a run that claims the push comment ` + `is what does, and no tool here dispatches one \u2014 ask the person this work belongs to to run ` + `gh workflow run atomaton-validate-pr.yml -f number=${pr.number} -f branch=${branch} -f ask=${pushAsk}.` + (cleared ? "" : " The push comment still says this pull request is held for a validation, and it could not be " + "edited: until a validation runs, a comment a person posts there is removed with a notice " + `to wait. Removing comment #${pushAsk} clears it.`));
+        }
       }
     } catch {
       report("warning", "could not read the open pull request list, so CI validation was NOT dispatched for this push");
@@ -23162,6 +23202,13 @@ function checkMergeReadiness(a) {
   const headRefName = refs.headRefName;
   const readiness = decideMergeReadiness(signals, "agent");
   const dispatched = (readiness.needsCiDispatch || readiness.needsValidationDispatch) && headRefName ? dispatchPrValidation(REPO, num, headRefName, { askedByPerson: false }) : false;
+  if (dispatched) {
+    const holdBody = withLLMContext("exclude", `${HOLD_TAG.write("validation")}
+Atomaton: CI is running on this pull request; the result routes what happens next.`);
+    if (gh("pr", "comment", String(num), "--repo", REPO, "--body", holdBody).code !== 0) {
+      log(`checkMergeReadiness: could not post the validation hold on PR #${num}; a comment made there while CI runs is kept`);
+    }
+  }
   logOp("merge-readiness", { number: num, blockers: readiness.blockers.map((b) => b.kind), dispatched });
   return JSON.stringify({
     number: num,
@@ -23355,13 +23402,13 @@ ${formatBlockers(readiness.blockers)}`
 var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({
     name: "create_sub_issue",
-    description: "Create a GitHub issue and link it under the issue THIS RUN is working on, as a child of it. Use this for durable work items and for the sub-issues a decomposition is made of; the new issue is always linked under the current issue and always carries the sub-issue label, and the call is refused on a pull request run and on a run with no current issue. To file an issue that is nobody's child -- a defect in the tools, or a decision somebody has to make -- use create_root_issue. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. This mutates GitHub and records the operation in Atomaton's audit log.",
+    description: "Create a GitHub issue and link it under the issue THIS RUN is working on, as a child of it. Use this for durable work items and for the sub-issues a decomposition is made of; the new issue is always linked under the current issue and always carries the sub-issue label, and the call is refused on a pull request run and on a run with no current issue. To file an issue that is nobody's child -- a defect in the tools, or a decision somebody has to make -- use create_root_issue. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: a child's body is the work order the agent started on it is given. This mutates GitHub and records the operation in Atomaton's audit log.",
     schema: ISSUE_ARGS_SCHEMA,
     handler: createSubIssue
   }),
   defineMcpTool({
     name: "create_root_issue",
-    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. An open issue that already carries the same title is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away \u2014 the machinery's own filing produces no event any workflow would react to. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the title.",
+    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. An open issue that already carries the same title is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away \u2014 the machinery's own filing produces no event any workflow would react to. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the title.",
     schema: ISSUE_ARGS_SCHEMA,
     handler: createRootIssue
   }),
