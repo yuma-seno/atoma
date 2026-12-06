@@ -51,7 +51,7 @@ themselves.
 | `reviewer` | Reviews one pull request for concrete merge-blocking defects and applies the configured merge policy. |
 | `architect` | Decides how to build something when it cannot be worked out from where the question was asked, and writes the decision down. Builds nothing. |
 | `auditor` | Audits one area of the repository for security weaknesses when asked, and reports evidence-backed findings. Changes nothing. |
-| `designer` | Designs one visual deliverable — a mascot, a logo, an icon, a palette — builds it as SVG, and attaches the marks for review. |
+| `designer` | Designs one visual deliverable — a mascot, a logo, an icon, a palette — builds it as SVG, and publishes the marks for review. |
 
 | Skill | Where it lives | When an agent loads it |
 | --- | --- | --- |

@@ -830,6 +830,19 @@ function entryOf(comment) {
     at: comment.created_at
   };
 }
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -953,6 +966,97 @@ function newestRequest(comments, excludeCommentId) {
       return entry;
   }
   return;
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/domain/work/handback.ts
+var NEWER_CLAIM = "a newer claim holds the turn";
+function handbackStands(state) {
+  if (state.thread === undefined) {
+    return {
+      stands: false,
+      why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
+    };
+  }
+  if (state.nodeClosed) {
+    return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
+  }
+  const shaped = shapedThread(state.thread, state.readers);
+  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
+    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+    if (owned) {
+      return {
+        stands: false,
+        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+      };
+    }
+  }
+  if (state.anchor.newest === undefined) {
+    if (state.justWritten)
+      return { stands: true };
+    return {
+      stands: false,
+      why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
+    };
+  }
+  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  if (anchorIndex < 0) {
+    return { stands: true };
+  }
+  const newest = newestEventEntry(shaped.comments, state.readers);
+  if (newest === undefined || newest.id !== state.anchor.newest) {
+    return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
+  }
+  if (state.anchor.ask !== undefined) {
+    if (state.anchor.run !== undefined) {
+      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+      if (askEntry !== undefined && !askEntry.quoted) {
+        const claim = state.readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== state.anchor.run)
+          return { stands: false, why: NEWER_CLAIM };
+      }
+    }
+    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+      return { stands: false, why: NEWER_CLAIM };
+    }
+  }
+  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+    if (entry.quoted)
+      continue;
+    const claim = state.readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== state.anchor.run)
+      return { stands: false, why: NEWER_CLAIM };
+  }
+  return { stands: true };
 }
 
 // src/adapters/github/handover-record.ts
@@ -2083,36 +2187,6 @@ function getLabel(key) {
   return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
 }
 
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
@@ -2575,9 +2649,36 @@ function main() {
     applyTurnLabels("with-person", repo, String(number));
     console.error(`#${number} was parked; the stop ended the park and returned the turn.`);
   } else if (stranded !== undefined) {
-    gh("issue", "comment", String(number), "--body", strandedAskNotice(stranded));
-    applyTurnLabels("with-person", repo, String(number));
-    console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
+    let thread;
+    try {
+      thread = readRunWatchThread(repo, number).entries;
+    } catch (e) {
+      console.error(`::warning::could not read the thread on #${number}: ${e}`);
+    }
+    let nodeClosed = false;
+    try {
+      const state = readTargetState(number, repo);
+      if (state.known && state.state !== "open")
+        nodeClosed = true;
+    } catch (e) {
+      console.error(`::warning::could not read #${number}'s state: ${e}`);
+    }
+    const verdict = handbackStands({
+      thread,
+      readers,
+      checks: undefined,
+      checksScope: "none",
+      nodeClosed,
+      anchor: { newest: stranded.ask, ask: stranded.ask, run: 0 },
+      justWritten: false
+    });
+    if (verdict.stands) {
+      gh("issue", "comment", String(number), "--body", strandedAskNotice(stranded));
+      applyTurnLabels("with-person", repo, String(number));
+      console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
+    } else {
+      console.error(`#${number}'s stranded-ask handback stands down: ${verdict.why}`);
+    }
   }
   console.error(`Stop requested across #${root}: ${result.stopped.length ? result.stopped.map((n) => `#${n}`).join(", ") : "no run was holding anything"}` + (result.suppressed.length > 0 ? `. Receipt left off on ${result.suppressed.map((n) => `#${n}`).join(", ")}: the run's own report reaches the same person.` : ""));
 }
