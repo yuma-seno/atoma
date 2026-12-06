@@ -51,6 +51,7 @@ themselves.
 | `reviewer` | Reviews one pull request for concrete merge-blocking defects and applies the configured merge policy. |
 | `architect` | Decides how to build something when it cannot be worked out from where the question was asked, and writes the decision down. Builds nothing. |
 | `auditor` | Audits one area of the repository for security weaknesses when asked, and reports evidence-backed findings. Changes nothing. |
+| `designer` | Designs one visual deliverable — a mascot, a logo, an icon, a palette — builds it as SVG, and attaches the marks for review. |
 
 | Skill | Where it lives | When an agent loads it |
 | --- | --- | --- |
@@ -63,6 +64,8 @@ themselves.
 | `on-demand-audit` | `security/` | Asked to run a security audit, or dispatching one — the procedure both ends follow. |
 | `pipeline-setup` | `delivery/` | `checks` is empty, a pull request comes back with no required check, or nothing deploys on merge. |
 | `secrets-in-a-check` | `engineering/` | A check you were asked for needs a real credential to mean anything. |
+| `vector-design` | `design/` | A run makes a mark as vector art — a logo, an icon, a mascot, an illustration — written by hand and rendered to be looked at. |
+| `visual-design` | `design/` | A run designs visual work for a product or a document: the brief, judging candidates, and what a handover names. |
 | `web-search` | `research/` | The answer is not in this repository. |
 
 `skills/project/` is yours outright — the template ships nothing there and an

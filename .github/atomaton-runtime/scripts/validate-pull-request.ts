@@ -145,6 +145,10 @@ function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
   return { ...result, ok: result.code === 0 };
 }
+function updateCommentDetailed(repo, commentId, body) {
+  const result = gh("api", `repos/${repo}/issues/comments/${commentId}`, "--method", "PATCH", "-f", `body=${body}`);
+  return { ...result, ok: result.code === 0 };
+}
 
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
@@ -447,6 +451,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -2220,23 +2225,45 @@ function findReusableCiRun(runs, workflow, headSha) {
   const run = newest(onThisCommit.filter(reusableVerdict)) ?? newest(onThisCommit.filter(waitable));
   return run ? { id: run.id, status: run.status, conclusion: run.conclusion } : undefined;
 }
-function reportFailure(repo, number, runUrl, summary, details = [], runLabel = "Failing run") {
-  const body = withLLMContext("include", [
+function reportCommentFor(repo, number, headSha) {
+  let comments;
+  try {
+    comments = listComments(repo, number);
+  } catch (error) {
+    log2("WARN could not read this pull request's thread, so the report is posted as a new comment: " + error.message);
+    return;
+  }
+  const standing = comments.filter((comment) => actorOfUserType(comment.user?.type) !== "person" && REPORT_HEAD_TAG.readProse(comment.body ?? "") === headSha);
+  return standing[standing.length - 1]?.id;
+}
+function postReport(repo, number, headSha, text, what) {
+  const body = withLLMContext("include", [REPORT_HEAD_TAG.write(headSha), text].join(`
+`));
+  const standing = reportCommentFor(repo, number, headSha);
+  if (standing !== undefined) {
+    const updated = updateCommentDetailed(repo, standing, body);
+    if (updated.ok)
+      return;
+    log2(`WARN could not update this head's ${what} comment ${standing}, so a new one is posted: ` + `${updated.stderr || updated.stdout}`);
+  }
+  const posted = commentOnDetailed(repo, number, body);
+  if (!posted.ok)
+    log2(`WARN could not post the ${what} comment: ${posted.stderr}`);
+}
+function reportFailure(repo, number, headSha, runUrl, summary, details = [], runLabel = "Failing run") {
+  postReport(repo, number, headSha, [
     `Atomaton: ${summary}`,
     ...details.length > 0 ? ["", ...details.map((detail) => `- ${detail}`)] : [],
     "",
     runUrl ? `${runLabel}: ${runUrl}` : ""
   ].filter(Boolean).join(`
-`));
-  const posted = commentOnDetailed(repo, number, body);
-  if (!posted.ok)
-    log2(`WARN could not post the failure comment: ${posted.stderr}`);
+`), "failure");
 }
 var LISTED_MARKERS = 20;
-function reportConflictMarkers(repo, number, markers, failingRunUrl, runLabel = "Failing run") {
+function reportConflictMarkers(repo, number, headSha, markers, failingRunUrl, runLabel = "Failing run") {
   const shown = markers.slice(0, LISTED_MARKERS);
   const rest = markers.length - shown.length;
-  const body = withLLMContext("include", [
+  postReport(repo, number, headSha, [
     "Atomaton: this pull request is waiting for its conflict markers to be resolved, so the checks on this tree are not a verdict on the work. Resolve them and push \u2014 the checks run their real judgement on the resolved tree.",
     "",
     "Files still carrying markers:",
@@ -2244,10 +2271,7 @@ function reportConflictMarkers(repo, number, markers, failingRunUrl, runLabel = 
     ...rest > 0 ? [`- ...and ${rest} more`] : [],
     ...failingRunUrl ? ["", `${runLabel}: ${failingRunUrl}`] : []
   ].join(`
-`));
-  const posted = commentOnDetailed(repo, number, body);
-  if (!posted.ok)
-    log2(`WARN could not post the conflict-marker comment: ${posted.stderr}`);
+`), "conflict-marker");
 }
 function listCheckRuns(repo, headSha, name) {
   const path = `repos/${repo}/commits/${headSha}/check-runs` + `?check_name=${encodeURIComponent(name)}&filter=all&per_page=100`;
@@ -2462,9 +2486,9 @@ function main() {
     takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log2 });
   }
   if (conflictMarkers.length > 0) {
-    reportConflictMarkers(repo, values.number ?? "", conflictMarkers, outcome.verdict !== "passed" ? runUrl : "", outcome.verdict !== "passed" ? runLabel : "");
+    reportConflictMarkers(repo, values.number ?? "", headSha, conflictMarkers, outcome.verdict !== "passed" ? runUrl : "", outcome.verdict !== "passed" ? runLabel : "");
   } else if (outcome.verdict !== "passed") {
-    reportFailure(repo, values.number ?? "", runUrl, outcome.summary, deliverableProblems, runLabel);
+    reportFailure(repo, values.number ?? "", headSha, runUrl, outcome.summary, deliverableProblems, runLabel);
   }
   const askId = Number((values.ask ?? "").trim());
   if (outcome.next === undefined && isTrue(values["asked-by-person"]) && Number.isInteger(askId) && askId > 0) {

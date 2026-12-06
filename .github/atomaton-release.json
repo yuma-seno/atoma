@@ -1,5 +1,5 @@
 {
-  "version": "v0.35.3",
+  "version": "v0.36.0",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/scripts/aggregate-sub-issues.ts",
@@ -102,6 +102,7 @@
     ".github/atomaton/agent-definitions/architect.md",
     ".github/atomaton/agent-definitions/atomaton.md",
     ".github/atomaton/agent-definitions/auditor.md",
+    ".github/atomaton/agent-definitions/designer.md",
     ".github/atomaton/agent-definitions/engineer.md",
     ".github/atomaton/agent-definitions/reviewer.md",
     ".github/atomaton/config.yaml",
@@ -117,6 +118,8 @@
     ".github/atomaton/prompt-template.md",
     ".github/atomaton/rulesets/main.json",
     ".github/atomaton/skills/delivery/pipeline-setup/SKILL.md",
+    ".github/atomaton/skills/design/vector-design/SKILL.md",
+    ".github/atomaton/skills/design/visual-design/SKILL.md",
     ".github/atomaton/skills/docs/customer-doc/SKILL.md",
     ".github/atomaton/skills/docs/customer-doc/assets/templates/book.fods",
     ".github/atomaton/skills/docs/customer-doc/assets/templates/deck.fodp",

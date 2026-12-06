@@ -339,6 +339,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -352,6 +353,9 @@ function isQuotation(body) {
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
+}
+function stopRequestTagsOnly() {
+  return withLLMContext("exclude", STOP_TAG.write("requested"));
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -966,6 +970,118 @@ function commentOnDetailed(repo, number, body) {
   return { ...result, ok: result.code === 0 };
 }
 
+// src/adapters/github/parent-issue.ts
+function log(message) {
+  console.error(`[atomaton-parent] ${message}`);
+}
+function parentIssueOf(repo, issue) {
+  const [owner, name] = repo.split("/", 2);
+  if (!owner || !name) {
+    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+  try {
+    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
+    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+}
+var MAX_PARENT_HOPS = 6;
+function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
+  const visited = new Set;
+  let current = start;
+  for (let hop = 0;hop < maxHops; hop++) {
+    if (visited.has(current))
+      return;
+    visited.add(current);
+    const { data, parent } = read(current);
+    yield { number: current, data, parent };
+    if (!parent.known || parent.parent === 0)
+      return;
+    current = parent.parent;
+  }
+}
+
+// src/adapters/github/notify.ts
+function log2(message) {
+  console.error(`[atomaton-notify] ${message}`);
+}
+function repositoryOwner(repo) {
+  const owner = repo.split("/")[0]?.trim() ?? "";
+  if (!owner)
+    log2(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
+  return owner;
+}
+function fetchIssueLookup(repo, number) {
+  const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
+  if (code !== 0 || !stdout.trim()) {
+    log2(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
+    return {};
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    log2(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
+    return {};
+  }
+}
+function nativeParentOf(repo, issue) {
+  const found = parentIssueOf(repo, issue);
+  return found.known && found.parent ? found.parent : undefined;
+}
+function resolveNotify(repo, number) {
+  const read = (current) => {
+    const d = fetchIssueLookup(repo, current);
+    const body = d.body ?? "";
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
+  };
+  for (const hop of parentChain(number, read)) {
+    const body = hop.data.body ?? "";
+    const tagged = NOTIFY_TAG.readProse(body);
+    if (tagged)
+      return tagged;
+    if (actorOfUserType(hop.data.type) === "person" && hop.data.login)
+      return hop.data.login;
+  }
+  const owner = repositoryOwner(repo);
+  if (owner)
+    log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
+  return owner;
+}
+function requesterLookup(repo, actor) {
+  if (actor.trim() === "")
+    return () => "";
+  const found = new Map;
+  return (node) => {
+    const had = found.get(node);
+    if (had !== undefined)
+      return had;
+    let requester = "";
+    try {
+      requester = resolveNotify(repo, node);
+    } catch {
+      requester = "";
+    }
+    found.set(node, requester);
+    return requester;
+  };
+}
+
+// src/domain/work/stop-receipt.ts
+function sameLogin(a, b) {
+  const left = a.trim().toLowerCase();
+  const right = b.trim().toLowerCase();
+  return left !== "" && right !== "" && left === right;
+}
+function receiptRepeatsRunReport(subject) {
+  return subject.aRunReports && sameLogin(subject.actor, subject.requester);
+}
+
 // src/adapters/github/work-tree.ts
 function parseListed(stdout) {
   try {
@@ -1099,24 +1215,62 @@ function readWorkTree(repo, root) {
   }
   return { nodes, problems };
 }
-function requestStopAcross(repo, root, rootBody) {
-  const { nodes, problems } = readWorkTree(repo, root);
-  const all = subtree(nodes, root);
+function stopAcross(args) {
+  const { repo, root, all, request, problems } = args;
   const stopped = [];
-  const rootNotified = commentOn(repo, root, rootBody);
-  if (!rootNotified)
+  const suppressed = [];
+  const requester = requesterLookup(repo, request.actor);
+  const rootRunning = all.find((node) => node.number === root)?.running === true;
+  const anyRunning = all.some((node) => node.running);
+  const rootRequester = anyRunning ? requester(root) : "";
+  const rootRepeats = request.rootReceiptOnlyRepeats !== false && receiptRepeatsRunReport({
+    actor: request.actor,
+    requester: rootRequester,
+    aRunReports: rootRequester !== "" && all.some((node) => node.running && sameLogin(rootRequester, requester(node.number)))
+  });
+  const rootBody = rootRepeats ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt;
+  let rootOutcome;
+  if (rootBody === "") {
+    suppressed.push(root);
+    rootOutcome = "suppressed";
+  } else if (!commentOn(repo, root, rootBody)) {
     problems.push(`could not post the stop request on #${root}`);
-  else if (all.find((node) => node.number === root)?.running)
-    stopped.push(root);
-  for (const node of nodesToStop(descendants(all, root))) {
-    const body = withLLMContext("exclude", [STOP_TAG.write("requested"), stopReachedNotice(root)].join(`
-`));
-    if (commentOn(repo, node.number, body))
-      stopped.push(node.number);
-    else
-      problems.push(`could not post the stop request on #${node.number}`);
+    rootOutcome = "failed";
+  } else {
+    if (rootRepeats)
+      suppressed.push(root);
+    if (rootRunning)
+      stopped.push(root);
+    rootOutcome = rootRepeats ? "suppressed" : "posted";
   }
-  return { stopped, rootNotified, problems };
+  for (const node of nodesToStop(descendants(all, root))) {
+    const quiet = receiptRepeatsRunReport({
+      actor: request.actor,
+      requester: requester(node.number),
+      aRunReports: true
+    });
+    const body = quiet ? stopRequestTagsOnly() : withLLMContext("exclude", [STOP_TAG.write("requested"), args.reached(root)].join(`
+`));
+    if (commentOn(repo, node.number, body)) {
+      stopped.push(node.number);
+      if (quiet)
+        suppressed.push(node.number);
+    } else {
+      problems.push(`could not post the stop request on #${node.number}`);
+    }
+  }
+  return { stopped, suppressed, root: rootOutcome, problems };
+}
+function requestStopAcross(repo, root, request) {
+  const { nodes, problems } = readWorkTree(repo, root);
+  return stopAcross({
+    repo,
+    root,
+    all: subtree(nodes, root),
+    request,
+    reached: stopReachedNotice,
+    problems
+  });
 }
 
 // src/adapters/runner/config.ts
@@ -1987,7 +2141,7 @@ function preservedCommentBlock(original) {
 }
 
 // src/adapters/actions/workflow-change-notice.ts
-function log(message) {
+function log3(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 var WORKFLOWS_DIR2 = ".github/workflows/";
@@ -2008,13 +2162,13 @@ function notifyWorkflowChanges(repo, prNumber) {
     return;
   const posted = commentOnDetailed(repo, prNumber, noticeBody());
   if (!posted.ok) {
-    log(`WARN could not post the workflow-change notice on #${prNumber}: ${posted.stderr || posted.stdout}`);
+    log3(`WARN could not post the workflow-change notice on #${prNumber}: ${posted.stderr || posted.stdout}`);
   }
 }
 function changesWorkflows(repo, prNumber) {
   const { code, stdout } = ghRead("api", `repos/${repo}/pulls/${prNumber}/files?per_page=100`, "--paginate", "--jq", '.[] | [.filename, (.previous_filename // "")] | @json');
   if (code) {
-    log(`WARN could not read the changed files of #${prNumber}; not asking whether they touch a workflow`);
+    log3(`WARN could not read the changed files of #${prNumber}; not asking whether they touch a workflow`);
     return false;
   }
   for (const line of stdout.split(`
@@ -2025,7 +2179,7 @@ function changesWorkflows(repo, prNumber) {
     try {
       paths = JSON.parse(line);
     } catch {
-      log(`WARN the changed-file list of #${prNumber} could not be parsed; not asking whether it touches a workflow`);
+      log3(`WARN the changed-file list of #${prNumber} could not be parsed; not asking whether it touches a workflow`);
       return false;
     }
     if (Array.isArray(paths) && paths.some((path) => typeof path === "string" && path.startsWith(WORKFLOWS_DIR2))) {
@@ -2038,7 +2192,7 @@ function noticeAlreadyPosted(repo, prNumber) {
   try {
     return listComments(repo, prNumber).some((comment) => WORKFLOW_NOTICE_TAG.hasProse(comment.body ?? ""));
   } catch (error) {
-    log(`WARN could not read the thread of #${prNumber}; leaving the workflow-change notice for a later entry: ${String(error)}`);
+    log3(`WARN could not read the thread of #${prNumber}; leaving the workflow-change notice for a later entry: ${String(error)}`);
     return;
   }
 }
@@ -2046,7 +2200,7 @@ function noticeAlreadyPosted(repo, prNumber) {
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 
 // src/adapters/actions/dispatch-targets.ts
-function log2(message) {
+function log4(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchPrValidation(repo, prNumber, branch, options = {}) {
@@ -2062,7 +2216,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     `asked_by_person=${options.askedByPerson === true ? "true" : "false"}`,
     "-f",
     `ask=${options.ask ?? ""}`
-  ], log2);
+  ], log4);
 }
 
 // src/adapters/github/branch-rules.ts
@@ -2170,14 +2324,14 @@ function handoffValidationNeeded(signals) {
     why: `required context${unsatisfied.length === 1 ? "" : "s"} not satisfied on the head commit: ` + unsatisfied.join(", ")
   };
 }
-function log3(message) {
+function log5(message) {
   console.error(`[atomaton-handoff] ${message}`);
 }
 function ensureMergeableAtHandoff(kind, repoArg, number) {
   try {
     ensure(kind, (repoArg ?? "").trim(), number);
   } catch (e) {
-    log3(`WARN could not check the head commit before the handoff: ${e.message}`);
+    log5(`WARN could not check the head commit before the handoff: ${e.message}`);
   }
 }
 function ensure(kind, repoArg, number) {
@@ -2185,7 +2339,7 @@ function ensure(kind, repoArg, number) {
     return;
   const repo = repoArg || (process.env.GITHUB_REPOSITORY ?? "").trim();
   if (!repo) {
-    log3("WARN cannot check the head commit before the handoff: no repository is named");
+    log5("WARN cannot check the head commit before the handoff: no repository is named");
     return;
   }
   const read = readPullRequest(repo, Number(number), [
@@ -2198,13 +2352,13 @@ function ensure(kind, repoArg, number) {
     "mergeStateStatus"
   ]);
   if (!read.known) {
-    log3(`WARN could not read the pull request before the handoff: ${read.why}`);
+    log5(`WARN could not read the pull request before the handoff: ${read.why}`);
     return;
   }
   const view = read.value;
   const headSha = (view.headRefOid ?? "").trim();
   if (!headSha) {
-    log3("WARN could not check the head commit before the handoff: the pull request reports no head commit");
+    log5("WARN could not check the head commit before the handoff: the pull request reports no head commit");
     return;
   }
   const decision = handoffValidationNeeded({
@@ -2216,27 +2370,27 @@ function ensure(kind, repoArg, number) {
     checks: readChecks(repo, headSha)
   });
   if (!decision.dispatch) {
-    log3(decision.why);
+    log5(decision.why);
     return;
   }
-  log3(`${decision.why}; dispatching a validation so the mirror lands on ${headSha.slice(0, 7)}`);
+  log5(`${decision.why}; dispatching a validation so the mirror lands on ${headSha.slice(0, 7)}`);
   const head = prHead({ headRefName: view.headRefName, isCrossRepository: view.isCrossRepository });
   if (head.crossRepository) {
-    log3("WARN the head is a fork's branch, not a branch of this repository; nothing was dispatched");
+    log5("WARN the head is a fork's branch, not a branch of this repository; nothing was dispatched");
     return;
   }
   if (!isBranchName(head.branch)) {
-    log3(`WARN '${head.branch}' is not a branch name this repository can use; nothing was dispatched`);
+    log5(`WARN '${head.branch}' is not a branch name this repository can use; nothing was dispatched`);
     return;
   }
   if (dispatchPrValidation(repo, Number(number), head.branch)) {
-    log3(`dispatched validation for #${number} at the handoff, so the required check reaches ${headSha.slice(0, 7)}`);
+    log5(`dispatched validation for #${number} at the handoff, so the required check reaches ${headSha.slice(0, 7)}`);
   }
 }
 function readChecks(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
-    log3(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    log5(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
   }
   try {
@@ -2248,7 +2402,7 @@ function readChecks(repo, sha) {
       external_id: run.external_id ?? null
     }));
   } catch {
-    log3(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    log5(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
     return [];
   }
 }
@@ -2406,10 +2560,15 @@ function main() {
       stranded = undefined;
     }
   }
-  const result = requestStopAcross(repo, root, stopRequestedNotice(values.commenter ?? "", deleted, under, extra));
+  const commenter = values.commenter ?? "";
+  const result = requestStopAcross(repo, root, {
+    receipt: stopRequestedNotice(commenter, deleted, under, extra),
+    actor: commenter,
+    rootReceiptOnlyRepeats: extra === undefined
+  });
   for (const problem of result.problems)
     console.error(`::warning::${problem}`);
-  if (!result.rootNotified)
+  if (result.root === "failed")
     process.exit(1);
   if (park !== undefined) {
     gh("issue", "comment", String(number), "--body", parkEndedNotice(park));
@@ -2420,7 +2579,7 @@ function main() {
     applyTurnLabels("with-person", repo, String(number));
     console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
   }
-  console.error(`Stop requested across #${root}: ${result.stopped.length ? result.stopped.map((n) => `#${n}`).join(", ") : "no run was holding anything"}`);
+  console.error(`Stop requested across #${root}: ${result.stopped.length ? result.stopped.map((n) => `#${n}`).join(", ") : "no run was holding anything"}` + (result.suppressed.length > 0 ? `. Receipt left off on ${result.suppressed.map((n) => `#${n}`).join(", ")}: the run's own report reaches the same person.` : ""));
 }
 if (import.meta.main)
   main();

@@ -17643,6 +17643,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -17909,6 +17910,28 @@ function sniffMimeType(bytes) {
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
+function capText(text, budget = TOOL_OUTPUT_BUDGET, keep = "head") {
+  if (text.length <= budget)
+    return { text, dropped: 0 };
+  const note = (where, howMany) => `
+
+[${howMany} characters ${where}; ${budget} shown]
+
+`;
+  const room = budget - note("dropped from the middle", text.length).length;
+  const dropped = text.length - room;
+  if (room <= 0)
+    return { text: keep === "tail" ? text.slice(-budget) : text.slice(0, budget), dropped: text.length - budget };
+  if (keep === "tail") {
+    return { text: note("dropped from the start", dropped).trimStart() + text.slice(-room), dropped };
+  }
+  if (keep === "head") {
+    return { text: text.slice(0, room) + note("dropped from the end", dropped).trimEnd(), dropped };
+  }
+  const head = Math.floor(room / 4);
+  const tail = room - head;
+  return { text: text.slice(0, head) + note("dropped from the middle", dropped) + text.slice(-tail), dropped };
+}
 
 // src/entrypoints/tools/lib/harden.ts
 import { statSync } from "fs";
@@ -17982,6 +18005,81 @@ function hardenCredentialHolder(log) {
     log(`also removed ${unreadable.length} PATH entries this process cannot inspect`);
 }
 
+// src/entrypoints/tools/mcp/lib/fetch-body.ts
+import { createHash } from "crypto";
+import { mkdirSync, writeFileSync } from "fs";
+
+// src/domain/work/workspace.ts
+var WORKSPACE_PATH = "/tmp/atomaton-workspace";
+var WORKSPACE_SENTENCE = `Anything under ${WORKSPACE_PATH} survives into the next run on this issue and is shared with the other ` + `agents working on it. Nothing else outside the repository survives. Put notes, scratch scripts and ` + `intermediate output there rather than in the repository, where they would be committed as part of the work.`;
+
+// src/domain/work/workspace-size.ts
+var MAX_TOTAL_BYTES = 5 * 1024 * 1024;
+var MAX_FILE_BYTES = 1024 * 1024;
+
+// src/entrypoints/tools/mcp/lib/fetch-body.ts
+var FETCH_BODY_DIR = `${WORKSPACE_PATH}/fetch`;
+var FETCH_BODY_FILE_BUDGET = Math.floor(MAX_FILE_BYTES / 3);
+var FETCH_BODY_LINE_WIDTH = 500;
+function isHighSurrogate(code) {
+  return code >= 55296 && code <= 56319;
+}
+function wrap(text, width) {
+  const lines = [];
+  let at = 0;
+  for (const paragraph of text.split(`
+`)) {
+    let from = 0;
+    do {
+      let to = Math.min(from + width, paragraph.length);
+      if (to < paragraph.length && isHighSurrogate(paragraph.charCodeAt(to - 1)))
+        to -= 1;
+      lines.push({ text: paragraph.slice(from, to), start: at + from });
+      from = to;
+    } while (from < paragraph.length);
+    at += paragraph.length + 1;
+  }
+  return lines;
+}
+function fetchBodyPath(request) {
+  const url = new URL(request.url);
+  const slug = `${url.host}${url.pathname}`.toLowerCase().replace(/[^a-z0-9.]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 60).replace(/[-.]+$/, "");
+  const digest = createHash("sha256").update(`${request.method} ${request.url}
+${request.body ?? ""}`).digest("hex").slice(0, 12);
+  return `${FETCH_BODY_DIR}/${slug === "" ? "" : `${slug}-`}${digest}.txt`;
+}
+function saveFetchBody(request, text, budget = TOOL_OUTPUT_BUDGET) {
+  const wrapped = wrap(text, FETCH_BODY_LINE_WIDTH);
+  let boundary = 0;
+  for (let i = 1;i < wrapped.length; i += 1) {
+    if (wrapped[i].start > budget)
+      break;
+    boundary = i;
+  }
+  const shown = boundary === 0 ? Math.min(budget, text.length) : wrapped[boundary].start;
+  const saved_to = fetchBodyPath(request);
+  const kept = capText(wrapped.map((line) => line.text).join(`
+`), FETCH_BODY_FILE_BUDGET, "head");
+  try {
+    mkdirSync(FETCH_BODY_DIR, { recursive: true });
+    writeFileSync(saved_to, kept.text);
+  } catch (error) {
+    throw new Error(`the response from ${request.url} could not be saved to ${saved_to}: ${error.message}`);
+  }
+  const fileLines = kept.text.split(`
+`);
+  if (fileLines.length > 0 && fileLines[fileLines.length - 1] === "")
+    fileLines.pop();
+  return {
+    saved_to,
+    chars: text.length,
+    lines: fileLines.length,
+    shown,
+    continue_at: boundary + 1,
+    dropped: kept.dropped
+  };
+}
+
 // src/entrypoints/tools/mcp/web.ts
 var MAX_TEXT_CHARS = TOOL_OUTPUT_BUDGET;
 var REQUEST_TIMEOUT_MS = 30000;
@@ -18042,18 +18140,22 @@ async function fetchUrl(a) {
   const body = await response.text();
   const isHtml = declared.includes("html") || /^\s*<(!doctype|html)\b/i.test(body);
   const text = a.raw || !isHtml ? body : htmlToMarkdown(body);
-  const clipped = text.length > MAX_TEXT_CHARS;
-  log(`fetch: ${response.status}, ${body.length}B in -> ${text.length} chars out` + `${clipped ? " (clipped)" : ""}, ${Date.now() - started}ms`);
+  const over = text.length > MAX_TEXT_CHARS;
+  log(`fetch: ${response.status}, ${body.length}B in -> ${text.length} chars out` + `${over ? " (over budget, saved)" : ""}, ${Date.now() - started}ms`);
+  if (!over)
+    return { text };
+  const saved = saveFetchBody({ url: a.url, method: a.method, body: a.body }, text, MAX_TEXT_CHARS);
+  log(`fetch: saved ${saved.chars} chars to ${saved.saved_to}, ${saved.lines} lines`);
   return {
-    text: text.slice(0, MAX_TEXT_CHARS) + (clipped ? `
+    text: text.slice(0, saved.shown) + `
 
-[truncated at ${MAX_TEXT_CHARS} characters]` : "")
+[Showing the first ${saved.shown} of ${saved.chars} characters. The whole response is saved at ` + `${saved.saved_to}, ${saved.lines} lines: continue with read(path: "${saved.saved_to}:${saved.continue_at}"), ` + `or read from near the end of the file when the end is what you want.` + (saved.dropped > 0 ? ` The response is past what one workspace file may hold, so the file itself stops at ` + `${FETCH_BODY_FILE_BUDGET} characters and says so.` : "") + "]"
   };
 }
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "fetch",
-    description: "Fetch a URL and return its content. HTML is converted to Markdown so the result is readable prose rather than markup; pass raw: true to get the body unchanged. A URL that resolves to an image is returned as an image for models that can read one. Supports POST with a form-encoded body for endpoints that require it. An unreachable host, or a status outside 2xx, is an error rather than a result. A successful call is not an answer: a login wall, a consent page, a bot check and a service's front page each arrive as a 200 with an ordinary content-type. Read what came back and check that it is what the URL promised \u2014 a result list with no links in it, a documentation page with no documentation, an image announcement whose bytes are not an image are all a fetch that failed without saying so. Report such a response as the answer you did not get, never as the answer.",
+    description: "Fetch a URL and return its content. HTML is converted to Markdown so the result is readable prose rather than markup; pass raw: true to get the body unchanged. A URL that resolves to an image is returned as an image for models that can read one. Supports POST with a form-encoded body for endpoints that require it. A response longer than the tool budget is saved in full under the workspace: the result carries its beginning and the file's path, and the rest is read from that path with the read tool, either from the line the result names or from near the end of the file \u2014 so a listing whose tail matters costs one read, never another fetch. An unreachable host, or a status outside 2xx, is an error rather than a result. A successful call is not an answer: a login wall, a consent page, a bot check and a service's front page each arrive as a 200 with an ordinary content-type. Read what came back and check that it is what the URL promised \u2014 a result list with no links in it, a documentation page with no documentation, an image announcement whose bytes are not an image are all a fetch that failed without saying so. Report such a response as the answer you did not get, never as the answer.",
     schema: FETCH_SCHEMA,
     handler: fetchUrl
   })

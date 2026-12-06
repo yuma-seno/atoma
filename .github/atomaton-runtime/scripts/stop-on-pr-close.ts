@@ -204,6 +204,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -217,6 +218,9 @@ function isQuotation(body) {
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
+}
+function stopRequestTagsOnly() {
+  return withLLMContext("exclude", STOP_TAG.write("requested"));
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -285,6 +289,26 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function graphqlArgs(query, variables) {
+  const args = ["api", "graphql", "-f", `query=${query}`];
+  for (const [key, value] of Object.entries(variables)) {
+    args.push("-F", `${key}=${value}`);
+  }
+  return args;
+}
+function graphqlResult({ code, stdout, stderr }) {
+  if (code !== 0) {
+    throw new Error(`GraphQL query failed: ${stderr || stdout.slice(0, 200)}`);
+  }
+  const result = JSON.parse(stdout);
+  if (result.errors) {
+    throw new Error(`GraphQL errors: ${JSON.stringify(result.errors)}`);
+  }
+  return result.data;
+}
+function ghGraphqlRead(query, variables = {}) {
+  return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
 function mustSucceed(result, what) {
   if (result.code !== 0)
@@ -557,6 +581,108 @@ function commentOnDetailed(repo, number, body) {
   return { ...result, ok: result.code === 0 };
 }
 
+// src/adapters/github/parent-issue.ts
+function log(message) {
+  console.error(`[atomaton-parent] ${message}`);
+}
+function parentIssueOf(repo, issue) {
+  const [owner, name] = repo.split("/", 2);
+  if (!owner || !name) {
+    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+  try {
+    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
+    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+}
+var MAX_PARENT_HOPS = 6;
+function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
+  const visited = new Set;
+  let current = start;
+  for (let hop = 0;hop < maxHops; hop++) {
+    if (visited.has(current))
+      return;
+    visited.add(current);
+    const { data, parent } = read(current);
+    yield { number: current, data, parent };
+    if (!parent.known || parent.parent === 0)
+      return;
+    current = parent.parent;
+  }
+}
+
+// src/adapters/github/notify.ts
+function log2(message) {
+  console.error(`[atomaton-notify] ${message}`);
+}
+function repositoryOwner(repo) {
+  const owner = repo.split("/")[0]?.trim() ?? "";
+  if (!owner)
+    log2(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
+  return owner;
+}
+function fetchIssueLookup(repo, number) {
+  const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
+  if (code !== 0 || !stdout.trim()) {
+    log2(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
+    return {};
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    log2(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
+    return {};
+  }
+}
+function nativeParentOf(repo, issue) {
+  const found = parentIssueOf(repo, issue);
+  return found.known && found.parent ? found.parent : undefined;
+}
+function resolveNotify(repo, number) {
+  const read = (current) => {
+    const d = fetchIssueLookup(repo, current);
+    const body = d.body ?? "";
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
+  };
+  for (const hop of parentChain(number, read)) {
+    const body = hop.data.body ?? "";
+    const tagged = NOTIFY_TAG.readProse(body);
+    if (tagged)
+      return tagged;
+    if (actorOfUserType(hop.data.type) === "person" && hop.data.login)
+      return hop.data.login;
+  }
+  const owner = repositoryOwner(repo);
+  if (owner)
+    log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
+  return owner;
+}
+function requesterLookup(repo, actor) {
+  if (actor.trim() === "")
+    return () => "";
+  const found = new Map;
+  return (node) => {
+    const had = found.get(node);
+    if (had !== undefined)
+      return had;
+    let requester = "";
+    try {
+      requester = resolveNotify(repo, node);
+    } catch {
+      requester = "";
+    }
+    found.set(node, requester);
+    return requester;
+  };
+}
+
 // src/domain/work/closed-target.ts
 function stopOnPullRequestCloseNotice(number, merged) {
   if (merged) {
@@ -577,6 +703,16 @@ function stopOnPullRequestCloseNotice(number, merged) {
     "The run will report on this thread when it has stopped."
   ].join(`
 `);
+}
+
+// src/domain/work/stop-receipt.ts
+function sameLogin(a, b) {
+  const left = a.trim().toLowerCase();
+  const right = b.trim().toLowerCase();
+  return left !== "" && right !== "" && left === right;
+}
+function receiptRepeatsRunReport(subject) {
+  return subject.aRunReports && sameLogin(subject.actor, subject.requester);
 }
 
 // src/entrypoints/machinery/lib/flags.ts
@@ -612,6 +748,8 @@ function defineScript(importMetaUrl) {
 // src/entrypoints/machinery/stop-on-pr-close.ts
 var ref = defineScript(import.meta.url);
 function stopOnPrCloseBody(args) {
+  if (!args.receipt)
+    return stopRequestTagsOnly();
   return withLLMContext("exclude", [STOP_TAG.write("requested"), stopOnPullRequestCloseNotice(args.number, args.merged)].join(`
 `));
 }
@@ -645,7 +783,11 @@ function main() {
     console.error(`#${number} has already been asked to stop since the run claimed it. Nothing to add.`);
     return;
   }
-  let posted = commentOnDetailed(repo, number, stopOnPrCloseBody({ number, merged }));
+  const actor = (process.env.GITHUB_ACTOR ?? "").trim();
+  const requester = requesterLookup(repo, actor);
+  const receipt = !receiptRepeatsRunReport({ actor, requester: requester(number), aRunReports: true });
+  const body = stopOnPrCloseBody({ number, merged, receipt });
+  let posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
     let state2;
     try {
@@ -660,7 +802,7 @@ function main() {
     }
     if (looksTransient({ code: 1, stdout: posted.stdout, stderr: posted.stderr })) {
       console.error(`::warning::the stop post failed transiently, retrying once: ${posted.stderr || posted.stdout}`);
-      posted = commentOnDetailed(repo, number, stopOnPrCloseBody({ number, merged }));
+      posted = commentOnDetailed(repo, number, body);
     }
   }
   if (!posted.ok) {
