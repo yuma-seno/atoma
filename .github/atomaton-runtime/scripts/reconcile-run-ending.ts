@@ -548,6 +548,16 @@ function eventOf(entry, readers) {
     return "asked";
   return;
 }
+function newestEventEntry(entries, readers) {
+  for (let i = entries.length - 1;i >= 0; i--) {
+    const entry = entries[i];
+    if (entry === undefined)
+      break;
+    if (eventOf(entry, readers) !== undefined)
+      return entry;
+  }
+  return;
+}
 function handoverAfter(event) {
   switch (event) {
     case "asked":
@@ -800,6 +810,67 @@ function turnHeader(h) {
     ...agent === "" ? [] : [AGENT_TAG.write(agent)],
     ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
   ];
+}
+
+// src/domain/work/handback.ts
+var NEWER_CLAIM = "a newer claim holds the turn";
+function handbackStands(state) {
+  if (state.thread === undefined) {
+    return {
+      stands: false,
+      why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
+    };
+  }
+  if (state.nodeClosed) {
+    return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
+  }
+  const shaped = shapedThread(state.thread, state.readers);
+  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
+    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+    if (owned) {
+      return {
+        stands: false,
+        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+      };
+    }
+  }
+  if (state.anchor.newest === undefined) {
+    if (state.justWritten)
+      return { stands: true };
+    return {
+      stands: false,
+      why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
+    };
+  }
+  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  if (anchorIndex < 0) {
+    return { stands: true };
+  }
+  const newest = newestEventEntry(shaped.comments, state.readers);
+  if (newest === undefined || newest.id !== state.anchor.newest) {
+    return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
+  }
+  if (state.anchor.ask !== undefined) {
+    if (state.anchor.run !== undefined) {
+      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+      if (askEntry !== undefined && !askEntry.quoted) {
+        const claim = state.readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== state.anchor.run)
+          return { stands: false, why: NEWER_CLAIM };
+      }
+    }
+    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+      return { stands: false, why: NEWER_CLAIM };
+    }
+  }
+  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+    if (entry.quoted)
+      continue;
+    const claim = state.readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== state.anchor.run)
+      return { stands: false, why: NEWER_CLAIM };
+  }
+  return { stands: true };
 }
 
 // src/adapters/runner/config.ts
@@ -2154,6 +2225,19 @@ function main() {
   }
   if (!askUnanswered(thread.dated, claimedAsk, endingWalkReaders)) {
     console.error(`reconcile-run-ending: the ask run ${watchRunId} claimed on #${number} is already answered; nothing to do`);
+    return;
+  }
+  const verdict = handbackStands({
+    thread: thread.entries,
+    readers,
+    checks: undefined,
+    checksScope: "none",
+    nodeClosed: false,
+    anchor: { newest: claimedAsk, ask: claimedAsk, run: watchRunId },
+    justWritten: false
+  });
+  if (!verdict.stands) {
+    console.error(`reconcile-run-ending: the missing-ending notice on #${number} stands down: ${verdict.why}`);
     return;
   }
   const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");

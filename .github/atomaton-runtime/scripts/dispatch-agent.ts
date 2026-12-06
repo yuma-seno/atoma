@@ -867,6 +867,19 @@ function entryOf(comment) {
     at: comment.created_at
   };
 }
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -1557,6 +1570,67 @@ function dispatchRunner(d) {
   const elsewhere = d.continuesChain !== true && here !== undefined && String(d.number) !== String(here);
   logDispatch(d.type, d.agent, { number: Number(d.number), ...elsewhere ? { elsewhere: true } : {} });
   return "dispatched";
+}
+
+// src/domain/work/handback.ts
+var NEWER_CLAIM = "a newer claim holds the turn";
+function handbackStands(state) {
+  if (state.thread === undefined) {
+    return {
+      stands: false,
+      why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
+    };
+  }
+  if (state.nodeClosed) {
+    return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
+  }
+  const shaped = shapedThread(state.thread, state.readers);
+  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
+    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+    if (owned) {
+      return {
+        stands: false,
+        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+      };
+    }
+  }
+  if (state.anchor.newest === undefined) {
+    if (state.justWritten)
+      return { stands: true };
+    return {
+      stands: false,
+      why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
+    };
+  }
+  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  if (anchorIndex < 0) {
+    return { stands: true };
+  }
+  const newest = newestEventEntry(shaped.comments, state.readers);
+  if (newest === undefined || newest.id !== state.anchor.newest) {
+    return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
+  }
+  if (state.anchor.ask !== undefined) {
+    if (state.anchor.run !== undefined) {
+      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+      if (askEntry !== undefined && !askEntry.quoted) {
+        const claim = state.readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== state.anchor.run)
+          return { stands: false, why: NEWER_CLAIM };
+      }
+    }
+    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+      return { stands: false, why: NEWER_CLAIM };
+    }
+  }
+  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+    if (entry.quoted)
+      continue;
+    const claim = state.readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== state.anchor.run)
+      return { stands: false, why: NEWER_CLAIM };
+  }
+  return { stands: true };
 }
 
 // src/adapters/runner/config.ts
@@ -2683,6 +2757,45 @@ function defineScript(importMetaUrl) {
 
 // src/entrypoints/machinery/dispatch-agent.ts
 var ref = defineScript(import.meta.url);
+function refusalAnchor(comments, refusal) {
+  let newest;
+  for (const comment of comments) {
+    if (comment.quoted)
+      continue;
+    const ended = ENDED_TAG.readProse(comment.body);
+    if (ended !== undefined && ended.verb === "refused" && ended.answers === refusal.answers && ended.run === refusal.run) {
+      newest = comment.id;
+      continue;
+    }
+    const handover = HANDOVER_TAG.readProse(comment.body);
+    if (handover !== undefined && handover.ask === refusal.answers && handover.run === refusal.run)
+      newest = comment.id;
+  }
+  return {
+    ...newest !== undefined ? { newest } : {},
+    ask: refusal.answers,
+    run: refusal.run
+  };
+}
+var READ_DELAYS_MS = [1000, 2000];
+function refusalHandover(repo, number, refusal) {
+  let thread;
+  for (let attempt = 0;; attempt += 1) {
+    try {
+      thread = readRunWatchThread(repo, number).entries;
+      const anchor = refusalAnchor(thread, refusal);
+      if (anchor.newest !== undefined)
+        return { thread, anchor };
+    } catch (error) {
+      console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
+      thread = undefined;
+    }
+    const delay = READ_DELAYS_MS[attempt];
+    if (delay === undefined)
+      return { thread, anchor: { ask: refusal.answers, run: refusal.run } };
+    Bun.sleepSync(delay);
+  }
+}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
@@ -2734,8 +2847,27 @@ function main() {
     verdictPassed: values["verdict-passed"] === undefined ? undefined : isTrue(values["verdict-passed"]),
     refusalEnding
   });
-  if (refusalEnding !== undefined && (outcome === "refused-closed" || outcome === "unconfirmed" || outcome === "failed")) {
-    applyTurnLabels("with-person", values.repo ?? "", String(number));
+  const refusalLabelMove = refusalEnding !== undefined && (outcome === "refused-closed" || outcome === "unconfirmed" || outcome === "failed");
+  if (refusalLabelMove) {
+    if (outcome === "refused-closed") {
+      applyTurnLabels("with-person", values.repo ?? "", String(number));
+    } else {
+      const { thread, anchor } = refusalHandover(values.repo ?? "{owner}/{repo}", number, refusalEnding);
+      const verdict = handbackStands({
+        thread,
+        readers,
+        checks: undefined,
+        checksScope: "none",
+        nodeClosed: false,
+        anchor,
+        justWritten: false
+      });
+      if (verdict.stands) {
+        applyTurnLabels("with-person", values.repo ?? "", String(number));
+      } else {
+        console.error(`the label move on #${number} stands down: ${verdict.why}`);
+      }
+    }
   }
   if (outcome === "failed") {
     console.error(`::error::Could not dispatch ${agent} on ${type} #${number}.`);
@@ -2749,5 +2881,6 @@ function main() {
 if (import.meta.main)
   main();
 export {
-  ref
+  ref,
+  refusalAnchor
 };

@@ -799,37 +799,6 @@ function takeDownDuringPark(comments) {
   return last;
 }
 
-// src/adapters/github/branch-rules.ts
-var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
-function readBranchRules(repo, baseRef) {
-  if (!baseRef)
-    return { known: false, why: "no base branch was given" };
-  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
-  if (code) {
-    if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
-      return {
-        known: true,
-        enforceable: false,
-        contexts: [],
-        pullRequestRequired: false,
-        why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
-      };
-    }
-    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
-  }
-  try {
-    const rules = JSON.parse(stdout || "[]");
-    return {
-      known: true,
-      enforceable: true,
-      contexts: rules.filter((rule) => rule.type === "required_status_checks").flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((check) => check.context),
-      pullRequestRequired: rules.some((rule) => rule.type === "pull_request")
-    };
-  } catch {
-    return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
-  }
-}
-
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
   const json = typeof fields === "string" ? fields : fields.join(",");
@@ -854,46 +823,65 @@ function readPullRequest(repo, number, fields) {
 var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 
-// src/domain/delivery/required-check.ts
-var CHECK_JOB_NAME = "atomaton-check";
-
-// src/domain/work/pr-validation.ts
-var PASSING = new Set(["success", "skipped", "neutral"]);
-function conclusionPassed(conclusion) {
-  return PASSING.has((conclusion ?? "").trim().toLowerCase());
-}
-
-// src/domain/delivery/standing-verdict.ts
-var MIRROR_EXTERNAL_ID = "atomaton-mirror";
-function isMirrorCheckRun(run) {
-  return run.external_id === MIRROR_EXTERNAL_ID;
-}
-function mirrorCheckRuns(runs) {
-  return runs.filter((run) => isMirrorCheckRun(run));
-}
-var RANK = { passing: 0, pending: 1, failing: 2 };
-var COMPLETED = "completed";
-function standingOf(run) {
-  if (run.status !== COMPLETED)
-    return "pending";
-  return conclusionPassed(run.conclusion) ? "passing" : "failing";
-}
-function verdictFor(runs, name) {
-  const ofName = runs.filter((run) => run.name === name);
-  const mirrors = mirrorCheckRuns(ofName);
-  const speaking = mirrors.length > 0 ? mirrors : ofName;
-  const spoken = speaking.reduce((a, b) => RANK[standingOf(b)] > RANK[standingOf(a)] ? b : a);
-  const standing = standingOf(spoken);
-  return {
-    name,
-    standing,
-    evidence: { status: spoken.status, conclusion: spoken.conclusion },
-    ...spoken.details_url ? { detailsUrl: spoken.details_url } : {},
-    stale: mirrors.length > 0 && standing !== "passing" && ofName.some((run) => !isMirrorCheckRun(run) && standingOf(run) === "passing" && (run.completed_at ?? "") > (spoken.completed_at ?? ""))
-  };
-}
-function standingVerdict(runs, name) {
-  return runs.some((run) => run.name === name) ? verdictFor(runs, name) : { name, standing: "absent", stale: false };
+// src/domain/work/handback.ts
+var NEWER_CLAIM = "a newer claim holds the turn";
+function handbackStands(state) {
+  if (state.thread === undefined) {
+    return {
+      stands: false,
+      why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
+    };
+  }
+  if (state.nodeClosed) {
+    return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
+  }
+  const shaped = shapedThread(state.thread, state.readers);
+  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
+    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+    if (owned) {
+      return {
+        stands: false,
+        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+      };
+    }
+  }
+  if (state.anchor.newest === undefined) {
+    if (state.justWritten)
+      return { stands: true };
+    return {
+      stands: false,
+      why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
+    };
+  }
+  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  if (anchorIndex < 0) {
+    return { stands: true };
+  }
+  const newest = newestEventEntry(shaped.comments, state.readers);
+  if (newest === undefined || newest.id !== state.anchor.newest) {
+    return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
+  }
+  if (state.anchor.ask !== undefined) {
+    if (state.anchor.run !== undefined) {
+      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+      if (askEntry !== undefined && !askEntry.quoted) {
+        const claim = state.readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== state.anchor.run)
+          return { stands: false, why: NEWER_CLAIM };
+      }
+    }
+    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+      return { stands: false, why: NEWER_CLAIM };
+    }
+  }
+  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+    if (entry.quoted)
+      continue;
+    const claim = state.readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== state.anchor.run)
+      return { stands: false, why: NEWER_CLAIM };
+  }
+  return { stands: true };
 }
 
 // src/adapters/runner/config.ts
@@ -942,6 +930,45 @@ function pathPatternProblem(pattern) {
     return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
   }
   return "";
+}
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
+function conclusionPassed(conclusion) {
+  return PASSING.has((conclusion ?? "").trim().toLowerCase());
+}
+
+// src/domain/delivery/standing-verdict.ts
+var MIRROR_EXTERNAL_ID = "atomaton-mirror";
+function isMirrorCheckRun(run) {
+  return run.external_id === MIRROR_EXTERNAL_ID;
+}
+function mirrorCheckRuns(runs) {
+  return runs.filter((run) => isMirrorCheckRun(run));
+}
+var RANK = { passing: 0, pending: 1, failing: 2 };
+var COMPLETED = "completed";
+function standingOf(run) {
+  if (run.status !== COMPLETED)
+    return "pending";
+  return conclusionPassed(run.conclusion) ? "passing" : "failing";
+}
+function verdictFor(runs, name) {
+  const ofName = runs.filter((run) => run.name === name);
+  const mirrors = mirrorCheckRuns(ofName);
+  const speaking = mirrors.length > 0 ? mirrors : ofName;
+  const spoken = speaking.reduce((a, b) => RANK[standingOf(b)] > RANK[standingOf(a)] ? b : a);
+  const standing = standingOf(spoken);
+  return {
+    name,
+    standing,
+    evidence: { status: spoken.status, conclusion: spoken.conclusion },
+    ...spoken.details_url ? { detailsUrl: spoken.details_url } : {},
+    stale: mirrors.length > 0 && standing !== "passing" && ofName.some((run) => !isMirrorCheckRun(run) && standingOf(run) === "passing" && (run.completed_at ?? "") > (spoken.completed_at ?? ""))
+  };
+}
+function standingVerdict(runs, name) {
+  return runs.some((run) => run.name === name) ? verdictFor(runs, name) : { name, standing: "absent", stale: false };
 }
 
 // src/domain/delivery/merge-readiness.ts
@@ -1782,6 +1809,40 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
   ], log4);
 }
 
+// src/adapters/github/branch-rules.ts
+var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
+function readBranchRules(repo, baseRef) {
+  if (!baseRef)
+    return { known: false, why: "no base branch was given" };
+  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
+  if (code) {
+    if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
+      return {
+        known: true,
+        enforceable: false,
+        contexts: [],
+        pullRequestRequired: false,
+        why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
+      };
+    }
+    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
+  }
+  try {
+    const rules = JSON.parse(stdout || "[]");
+    return {
+      known: true,
+      enforceable: true,
+      contexts: rules.filter((rule) => rule.type === "required_status_checks").flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((check) => check.context),
+      pullRequestRequired: rules.some((rule) => rule.type === "pull_request")
+    };
+  } catch {
+    return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
+  }
+}
+
+// src/domain/delivery/required-check.ts
+var CHECK_JOB_NAME = "atomaton-check";
+
 // src/entrypoints/machinery/lib/pr-head-branch.ts
 function prHead(pr) {
   return {
@@ -1914,6 +1975,18 @@ function readChecks(repo, sha) {
     return [];
   }
 }
+function checksOnHead(repo, pr) {
+  const sha = (pr.headRefOid ?? "").trim();
+  const base = (pr.baseRefName ?? "").trim();
+  if (!sha || !base)
+    return;
+  const rules = readBranchRules(repo, base);
+  if (!rules.known)
+    return;
+  const contexts = rules.contexts.length > 0 ? rules.contexts : [CHECK_JOB_NAME];
+  const checks = readChecks(repo, sha);
+  return contexts.map((context) => standingVerdict(checks, context));
+}
 
 // src/entrypoints/machinery/lib/turn-labels.ts
 function applyTurnLabels(phase, repo, number, options = {}) {
@@ -2002,41 +2075,31 @@ function checksWaitReturnRecord(head, takenDown) {
 `);
 }
 function checksWaitWrite(state) {
-  if (state.thread === undefined) {
-    return { write: "none", why: "the thread could not be read, so whether this wait is still the newest word could not be judged" };
-  }
+  const verdict = handbackStands({
+    thread: state.thread,
+    readers,
+    checks: state.checks,
+    checksScope: state.why === "no-conclusion" ? "passing" : "none",
+    nodeClosed: state.nodeClosed ?? false,
+    anchor: waitAnchor(state.thread, state.ask),
+    justWritten: state.why === "not-armed"
+  });
+  if (!verdict.stands)
+    return { write: "none", why: verdict.why };
+  const head = (state.head ?? "").trim();
   const shaped = shapedThread(state.thread, readers);
-  if (state.why === "no-conclusion" && state.checks !== undefined && state.checks.length > 0 && state.checks.every((verdict) => verdict.standing === "passing")) {
-    return { write: "none", why: "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" };
-  }
-  const handBack = () => {
-    const head = (state.head ?? "").trim();
-    return head && shaped.comments.some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record" } : { write: "notice" };
-  };
-  const ask = state.ask ?? 0;
-  if (ask <= 0) {
-    return state.why === "no-conclusion" ? { write: "none", why: "the wait carries no ask, so it cannot be identified as the thread's newest word" } : handBack();
-  }
-  if (!shaped.comments.some((comment) => comment.id === ask)) {
-    return handBack();
-  }
-  const newest = newestEventEntry(shaped.comments, readers);
-  if (newest === undefined || newest.id !== ask) {
-    return { write: "none", why: "the thread's newest turn event is newer than this wait's own ending" };
-  }
-  return handBack();
+  return head && shaped.comments.some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record" } : { write: "notice" };
 }
-function checksOnHead(repo, pr) {
-  const sha = (pr.headRefOid ?? "").trim();
-  const base = (pr.baseRefName ?? "").trim();
-  if (!sha || !base)
-    return;
-  const rules = readBranchRules(repo, base);
-  if (!rules.known)
-    return;
-  const contexts = rules.contexts.length > 0 ? rules.contexts : [CHECK_JOB_NAME];
-  const checks = readChecks(repo, sha);
-  return contexts.map((context) => standingVerdict(checks, context));
+function waitAnchor(thread, ask) {
+  if (thread === undefined || ask === undefined)
+    return { newest: ask };
+  const ending = thread.find((entry) => entry.id === ask);
+  const identity = ending === undefined ? undefined : ENDED_TAG.readProse(ending.body);
+  return {
+    newest: ask,
+    ...identity !== undefined && identity.answers > 0 ? { ask: identity.answers } : {},
+    ...identity !== undefined && identity.run > 0 ? { run: identity.run } : {}
+  };
 }
 function takenDownDuringParkLine(notify, takenDown) {
   const author = takenDown.author.trim();
@@ -2072,6 +2135,7 @@ function main() {
   const takenDown = thread === undefined ? undefined : takeDownDuringPark(thread);
   let checks;
   let head = "";
+  let nodeClosed = false;
   try {
     const pr = readPullRequest(repo, num, [
       "state",
@@ -2081,11 +2145,8 @@ function main() {
     if (pr.known) {
       head = (pr.value.headRefOid ?? "").trim();
       if ((pr.value.state ?? "").toUpperCase() !== "OPEN") {
-        applyTurnLabels("with-person", repo, number, { handoffCheck: false });
-        console.error(`#${num} is ${pr.value.state}; the expiry wrote no notice`);
-        return;
-      }
-      if (why === "no-conclusion")
+        nodeClosed = true;
+      } else if (why === "no-conclusion")
         checks = checksOnHead(repo, pr.value);
     }
   } catch (e) {
@@ -2097,10 +2158,15 @@ function main() {
     ask: askValue ? Number(askValue) : undefined,
     head,
     checks,
-    why
+    why,
+    nodeClosed
   });
   if (decision.write === "none") {
     console.error(`the expiry on #${num} stands down: ${decision.why}`);
+    if (nodeClosed) {
+      applyTurnLabels("with-person", repo, number, { handoffCheck: false });
+      console.error(`#${num} is closed; the labels came off and the expiry wrote no notice`);
+    }
     return;
   }
   if (decision.write === "return-record") {

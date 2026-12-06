@@ -37,9 +37,9 @@ knows_about:
   - architect
   - auditor
   # The one that ships pictures: `designer` makes a mascot, a logo, an icon or a
-  # palette as vector art and attaches it. A request for visual work is a leaf
+  # palette as vector art and publishes it. A request for visual work is a leaf
   # handed whole — the craft is not decomposable into reviewer-sized steps — and
-  # what comes back is attached images rather than a diff.
+  # what comes back is published images rather than a diff.
   - designer
 mcp_servers:
   - files
