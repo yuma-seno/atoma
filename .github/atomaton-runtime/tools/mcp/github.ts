@@ -17740,6 +17740,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -22595,7 +22596,7 @@ function createPr(a) {
   const node = nodeNumber();
   let waitingCommentId;
   if (node !== undefined) {
-    const next = reviewer ? `Running CI; \`${reviewer}\` follows if it passes.` : "Running CI. No reviewer was asked for, so a person takes it from here once CI is green.";
+    const next = reviewer ? `Running CI; \`${reviewer}\` follows if it passes.` : "Running CI.";
     const text = `Atomaton: PR #${num} created (${stdout.trim()}). ${next}`;
     waitingCommentId = postTurnComment({
       number: String(node),

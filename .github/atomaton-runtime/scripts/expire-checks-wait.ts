@@ -257,10 +257,74 @@ function stripQuotes(line, limit) {
   }
   return { depth, rest };
 }
+function codeSegments(text) {
+  return fenceSegments(text).flatMap((segment) => segment.code ? [segment] : spans(segment.text));
+}
+function spans(text) {
+  const segments = [];
+  let prose = "";
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] !== "`") {
+      prose += text[at];
+      at += 1;
+      continue;
+    }
+    const opening = runLength(text, at);
+    const lineEnd = text.indexOf(`
+`, at);
+    const closing = closingRun(text, at + opening, opening, lineEnd === -1 ? text.length : lineEnd);
+    if (closing === -1) {
+      prose += text.slice(at, at + opening);
+      at += opening;
+      continue;
+    }
+    if (prose)
+      segments.push({ text: prose, code: false });
+    prose = "";
+    segments.push({ text: text.slice(at, closing + opening), code: true });
+    at = closing + opening;
+  }
+  if (prose)
+    segments.push({ text: prose, code: false });
+  return segments;
+}
+function runLength(text, at) {
+  let length = 0;
+  while (text[at + length] === "`")
+    length += 1;
+  return length;
+}
+function closingRun(text, from, length, end) {
+  let at = from;
+  for (;; ) {
+    const found = text.indexOf("`", at);
+    if (found === -1 || found + length > end)
+      return -1;
+    const run = runLength(text, found);
+    if (run === length)
+      return found;
+    at = found + run;
+  }
+}
 
 // src/domain/work/mention.ts
 var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+function mentionsIn(text) {
+  const found = [];
+  const seen = new Set;
+  const prose = codeSegments(text).map((segment) => segment.code ? " " : segment.text).join("");
+  for (const match of prose.matchAll(new RegExp(MENTION.source, "g"))) {
+    const login = match[2];
+    const key = login.toLowerCase();
+    if (seen.has(key))
+      continue;
+    seen.add(key);
+    found.push(login);
+  }
+  return found;
+}
 
 // src/adapters/github/tags.ts
 var TAG_PREFIX = `atomaton:`;
@@ -345,6 +409,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -706,6 +771,32 @@ function listComments(repo, number) {
       flat.push(...page);
   }
   return flat;
+}
+
+// src/adapters/github/removed-comment.ts
+function takeDownDuringPark(comments) {
+  const shaped = shapedThread(comments, readers);
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return;
+  const park = newestEventEntry(comments, readers);
+  if (park === undefined)
+    return;
+  let last;
+  for (const entry of comments.slice(comments.indexOf(park) + 1)) {
+    if (entry.isHuman) {
+      last = undefined;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined)
+      return;
+    if (!entry.quoted || STOP_TAG.has(entry.body) || SUPERSEDE_TAG.has(entry.body))
+      continue;
+    const quotedId = QUOTES_TAG.readProse(entry.body);
+    if (quotedId === undefined || comments.some((comment) => comment.id === quotedId))
+      continue;
+    last = { author: mentionsIn(entry.body)[0] ?? "" };
+  }
+  return last;
 }
 
 // src/adapters/github/branch-rules.ts
@@ -1884,7 +1975,7 @@ var WHY = {
   "not-armed": "the validation that would have waited on them could not be started. The run's own log says why it failed",
   "no-conclusion": "the validation that waited on them came back without a conclusion from CI \u2014 a run that was still going when the wait ran out, or one that never reported"
 };
-function checksWaitExpiredNotice(notify, why, number, head = "") {
+function checksWaitExpiredNotice(notify, why, number, head = "", takenDown) {
   const who = notify === "" ? "" : `@${notify} \u2014 `;
   const lines = [
     ...head ? [EXPIRY_HEAD_TAG.write(head)] : [],
@@ -1893,17 +1984,19 @@ function checksWaitExpiredNotice(notify, why, number, head = "") {
     "",
     "Nothing is running now and nothing is queued to start, so the turn is yours.",
     "The head commit's required checks are what to look at; `/<agent>` asks for the next",
-    "run once you have decided what it should be."
+    "run once you have decided what it should be.",
+    ...takenDown === undefined ? [] : ["", takenDownDuringParkLine(notify, takenDown)]
   ];
   return lines.join(`
 `);
 }
-function checksWaitReturnRecord(head) {
+function checksWaitReturnRecord(head, takenDown) {
   const lines = [
     EXPIRY_HEAD_TAG.write(head),
     ...turnHeader({ ended: "done", audience: "person" }),
     "An expiry notice for this commit is already on the thread above; this wait expired the same way, and the turn stays with a person.",
-    "This record repeats none of that notice \u2014 it closes this newer wait so nothing is left parked on it."
+    "This record repeats none of that notice \u2014 it closes this newer wait so nothing is left parked on it.",
+    ...takenDown === undefined ? [] : ["", takenDownDuringParkLine("", takenDown)]
   ];
   return lines.join(`
 `);
@@ -1945,6 +2038,13 @@ function checksOnHead(repo, pr) {
   const checks = readChecks(repo, sha);
   return contexts.map((context) => standingVerdict(checks, context));
 }
+function takenDownDuringParkLine(notify, takenDown) {
+  const author = takenDown.author.trim();
+  if (author !== "" && author !== notify) {
+    return `@${author} \u2014 the comment you wrote during the wait was taken down; the take-down notice on the thread preserves what it said. Comment again if you still want that run \u2014 and if the guard removes that comment too, the machinery is still holding the node, and its notice says when to comment again.`;
+  }
+  return "Your comment written during the wait was taken down; the take-down notice on the thread preserves what it said. Comment again if you still want that run \u2014 and if the guard removes that comment too, the machinery is still holding the node, and its notice says when to comment again.";
+}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
@@ -1969,6 +2069,7 @@ function main() {
   } catch (e) {
     console.error(`::warning::could not read the thread on #${num}: ${e.message}`);
   }
+  const takenDown = thread === undefined ? undefined : takeDownDuringPark(thread);
   let checks;
   let head = "";
   try {
@@ -2003,7 +2104,7 @@ function main() {
     return;
   }
   if (decision.write === "return-record") {
-    const recorded = commentOnDetailed(repo, num, checksWaitReturnRecord(head));
+    const recorded = commentOnDetailed(repo, num, checksWaitReturnRecord(head, takenDown));
     if (!recorded.ok)
       console.error(`::warning::could not post the hand-back record: ${recorded.stderr || recorded.stdout}`);
     applyTurnLabels("with-person", repo, number, { handoffCheck: false });
@@ -2016,7 +2117,7 @@ function main() {
   } catch (error) {
     console.error(`::warning::could not resolve who to notify: ${error.message}`);
   }
-  const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice(notify, why, number, head));
+  const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice(notify, why, number, head, takenDown));
   if (!posted.ok)
     console.error(`::warning::could not post the expiry notice: ${posted.stderr || posted.stdout}`);
   applyTurnLabels("with-person", repo, number, { handoffCheck: false });

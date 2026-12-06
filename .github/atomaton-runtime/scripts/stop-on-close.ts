@@ -204,6 +204,7 @@ var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
@@ -217,6 +218,9 @@ function isQuotation(body) {
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
+}
+function stopRequestTagsOnly() {
+  return withLLMContext("exclude", STOP_TAG.write("requested"));
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -751,6 +755,118 @@ function runInFlight(repo, number, options = {}) {
   return shaped.holder === "agent" || whoseTurn(shaped.events) === "agent";
 }
 
+// src/adapters/github/parent-issue.ts
+function log(message) {
+  console.error(`[atomaton-parent] ${message}`);
+}
+function parentIssueOf(repo, issue) {
+  const [owner, name] = repo.split("/", 2);
+  if (!owner || !name) {
+    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+  try {
+    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
+    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+}
+var MAX_PARENT_HOPS = 6;
+function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
+  const visited = new Set;
+  let current = start;
+  for (let hop = 0;hop < maxHops; hop++) {
+    if (visited.has(current))
+      return;
+    visited.add(current);
+    const { data, parent } = read(current);
+    yield { number: current, data, parent };
+    if (!parent.known || parent.parent === 0)
+      return;
+    current = parent.parent;
+  }
+}
+
+// src/adapters/github/notify.ts
+function log2(message) {
+  console.error(`[atomaton-notify] ${message}`);
+}
+function repositoryOwner(repo) {
+  const owner = repo.split("/")[0]?.trim() ?? "";
+  if (!owner)
+    log2(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
+  return owner;
+}
+function fetchIssueLookup(repo, number) {
+  const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
+  if (code !== 0 || !stdout.trim()) {
+    log2(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
+    return {};
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    log2(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
+    return {};
+  }
+}
+function nativeParentOf(repo, issue) {
+  const found = parentIssueOf(repo, issue);
+  return found.known && found.parent ? found.parent : undefined;
+}
+function resolveNotify(repo, number) {
+  const read = (current) => {
+    const d = fetchIssueLookup(repo, current);
+    const body = d.body ?? "";
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
+  };
+  for (const hop of parentChain(number, read)) {
+    const body = hop.data.body ?? "";
+    const tagged = NOTIFY_TAG.readProse(body);
+    if (tagged)
+      return tagged;
+    if (actorOfUserType(hop.data.type) === "person" && hop.data.login)
+      return hop.data.login;
+  }
+  const owner = repositoryOwner(repo);
+  if (owner)
+    log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
+  return owner;
+}
+function requesterLookup(repo, actor) {
+  if (actor.trim() === "")
+    return () => "";
+  const found = new Map;
+  return (node) => {
+    const had = found.get(node);
+    if (had !== undefined)
+      return had;
+    let requester = "";
+    try {
+      requester = resolveNotify(repo, node);
+    } catch {
+      requester = "";
+    }
+    found.set(node, requester);
+    return requester;
+  };
+}
+
+// src/domain/work/stop-receipt.ts
+function sameLogin(a, b) {
+  const left = a.trim().toLowerCase();
+  const right = b.trim().toLowerCase();
+  return left !== "" && right !== "" && left === right;
+}
+function receiptRepeatsRunReport(subject) {
+  return subject.aRunReports && sameLogin(subject.actor, subject.requester);
+}
+
 // src/adapters/github/work-tree.ts
 function parseListed(stdout) {
   try {
@@ -884,33 +1000,72 @@ function readWorkTree(repo, root) {
   }
   return { nodes, problems };
 }
-function closeSubtreeUnder(repo, root, rootBody) {
+function stopAcross(args) {
+  const { repo, root, all, request, problems } = args;
+  const stopped = [];
+  const suppressed = [];
+  const requester = requesterLookup(repo, request.actor);
+  const rootRunning = all.find((node) => node.number === root)?.running === true;
+  const anyRunning = all.some((node) => node.running);
+  const rootRequester = anyRunning ? requester(root) : "";
+  const rootRepeats = request.rootReceiptOnlyRepeats !== false && receiptRepeatsRunReport({
+    actor: request.actor,
+    requester: rootRequester,
+    aRunReports: rootRequester !== "" && all.some((node) => node.running && sameLogin(rootRequester, requester(node.number)))
+  });
+  const rootBody = rootRepeats ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt;
+  let rootOutcome;
+  if (rootBody === "") {
+    suppressed.push(root);
+    rootOutcome = "suppressed";
+  } else if (!commentOn(repo, root, rootBody)) {
+    problems.push(`could not post the stop request on #${root}`);
+    rootOutcome = "failed";
+  } else {
+    if (rootRepeats)
+      suppressed.push(root);
+    if (rootRunning)
+      stopped.push(root);
+    rootOutcome = rootRepeats ? "suppressed" : "posted";
+  }
+  for (const node of nodesToStop(descendants(all, root))) {
+    const quiet = receiptRepeatsRunReport({
+      actor: request.actor,
+      requester: requester(node.number),
+      aRunReports: true
+    });
+    const body = quiet ? stopRequestTagsOnly() : withLLMContext("exclude", [STOP_TAG.write("requested"), args.reached(root)].join(`
+`));
+    if (commentOn(repo, node.number, body)) {
+      stopped.push(node.number);
+      if (quiet)
+        suppressed.push(node.number);
+    } else {
+      problems.push(`could not post the stop request on #${node.number}`);
+    }
+  }
+  return { stopped, suppressed, root: rootOutcome, problems };
+}
+function closeSubtreeUnder(repo, root, request) {
   const { nodes, problems } = readWorkTree(repo, root);
   const all = subtree(nodes, root);
-  const stopped = [];
+  const result = stopAcross({
+    repo,
+    root,
+    all,
+    request,
+    reached: closeReachedNotice,
+    problems
+  });
   const closed = [];
-  const rootNotified = commentOn(repo, root, rootBody);
-  if (!rootNotified)
-    problems.push(`could not post the stop request on #${root}`);
-  else if (all.find((node) => node.number === root)?.running)
-    stopped.push(root);
-  const under = descendants(all, root);
-  for (const node of nodesToStop(under)) {
-    const body = withLLMContext("exclude", [STOP_TAG.write("requested"), closeReachedNotice(root)].join(`
-`));
-    if (commentOn(repo, node.number, body))
-      stopped.push(node.number);
-    else
-      problems.push(`could not post the stop request on #${node.number}`);
-  }
-  for (const node of nodesToClose(under)) {
+  for (const node of nodesToClose(descendants(all, root))) {
     const closeIt = node.kind === "pr" ? gh("pr", "close", String(node.number), "--repo", repo) : gh("issue", "close", String(node.number), "--repo", repo);
     if (closeIt.code === 0)
       closed.push(node.number);
     else
-      problems.push(`could not close #${node.number}`);
+      result.problems.push(`could not close #${node.number}`);
   }
-  return { stopped, closed, rootNotified, problems };
+  return { ...result, closed };
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -983,18 +1138,21 @@ function main() {
     console.error(`Nothing is running under #${root} and nothing under it is open. Nothing to do.`);
     return;
   }
-  const result = closeSubtreeUnder(repo, root, stopOnCloseBody({
-    number: root,
-    rootRunning,
-    closed: toClose.map((n) => n.number),
-    stopped: nodesToStop(under).map((n) => n.number)
-  }));
+  const result = closeSubtreeUnder(repo, root, {
+    receipt: stopOnCloseBody({
+      number: root,
+      rootRunning,
+      closed: toClose.map((n) => n.number),
+      stopped: nodesToStop(under).map((n) => n.number)
+    }),
+    actor: closer
+  });
   result.problems.push(...readProblems);
   for (const problem of result.problems)
     console.error(`::warning::${problem}`);
-  if (!result.rootNotified)
+  if (result.root === "failed")
     process.exit(1);
-  console.error(`#${root} was closed by ${closer || "(unknown)"}. ` + `Stopped: ${result.stopped.map((n) => `#${n}`).join(", ") || "none"}. ` + `Closed under it: ${result.closed.map((n) => `#${n}`).join(", ") || "none"}.`);
+  console.error(`#${root} was closed by ${closer || "(unknown)"}. ` + `Stopped: ${result.stopped.map((n) => `#${n}`).join(", ") || "none"}. ` + `Closed under it: ${result.closed.map((n) => `#${n}`).join(", ") || "none"}.` + (result.suppressed.length > 0 ? ` Receipt left off on ${result.suppressed.map((n) => `#${n}`).join(", ")}: the run's own report reaches the same person.` : ""));
 }
 if (import.meta.main)
   main();
