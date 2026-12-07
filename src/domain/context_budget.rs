@@ -34,18 +34,29 @@
 //! is what leaves a resumable state; cutting inside a tool batch is what leaves
 //! an unanswered call.
 //!
-//! # Characters, not tokens, for the recent-turns window
+//! # Tokens, estimated, for the recent-turns window
 //!
-//! The summary is the model's; the recent turns are selected by a character
-//! budget at four characters to the token, the same estimate the delivery
-//! template measured with. An under-count for Japanese, which is the right
-//! direction to be wrong in: it keeps fewer turns than the budget claims rather
-//! than more.
+//! The summary is the model's; the recent turns are selected by an estimate of
+//! the tokens they cost -- four ASCII characters to the token, and about one
+//! token per character for everything else. Bytes are the wrong measurement for
+//! a window in tokens (#87): a Japanese character is three bytes and about one
+//! token, so dividing a byte count by four measured it at three quarters of a
+//! token, and kept a recent window a third larger than the share it claims.
+//!
+//! The estimate is not a measurement. What decides whether to compact is the
+//! provider's own count of the last prompt ([`budget_exceeded`]); this only sizes
+//! the window that survives.
 use serde_json::Value;
 
 use crate::domain::session::Message;
 
-/// Four characters to a token, the estimate the delivery template measured with.
+/// Four ASCII characters to a token -- the estimate the delivery template
+/// measured with, and the scale a message's size is measured on.
+///
+/// A size is counted in quarters of a token: an ASCII character is one, so four
+/// of them are a token, while any other character is [`CHARS_PER_TOKEN`], a token
+/// on its own, which is the Japanese case (#87). A window of `context_limit`
+/// tokens is `context_limit` times this constant in those quarters.
 pub const CHARS_PER_TOKEN: usize = 4;
 
 /// How much of the context budget the most recent turns keep, as a share.
@@ -142,7 +153,8 @@ pub struct Selection<'a> {
     system: Option<&'a Message>,
     replaced: &'a [Message],
     kept: &'a [Message],
-    kept_chars: usize,
+    /// The kept tail's size, in the units [`message_units`] counts.
+    kept_units: usize,
 }
 
 impl<'a> Selection<'a> {
@@ -171,7 +183,7 @@ impl<'a> Selection<'a> {
 
 /// Choose the recent turns a compaction keeps, before any summary is asked for.
 ///
-/// The character budget is spent on the messages THEMSELVES, newest first, so
+/// The recent-turns budget is spent on the messages THEMSELVES, newest first, so
 /// whatever the session's shape, the kept suffix is the part nearest the work.
 /// A system prompt, when present, is set aside first: it is never part of the
 /// suffix and never counted as dropped.
@@ -193,29 +205,28 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>
     let system = has_system.then(|| &messages[0]);
     let body = &messages[usize::from(has_system)..];
 
-    // The whole window, in characters: `context_limit` is in tokens and
-    // `CHARS_PER_TOKEN` is characters per token, so this multiplies. The
-    // recent-turns budget is a third of the result. `RECENT_SHARE` is a share
-    // and the arithmetic sits here rather than in a constant so it reads in one
-    // place.
-    let limit_chars = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
-    let budget_chars = (limit_chars as f64 * RECENT_SHARE) as usize;
+    // The whole window, in measurement units: `context_limit` is in tokens and a
+    // token is `CHARS_PER_TOKEN` units, so this multiplies. The recent-turns
+    // budget is a third of the result. `RECENT_SHARE` is a share and the
+    // arithmetic sits here rather than in a constant so it reads in one place.
+    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
+    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;
 
     let mut keep_from = body.len();
-    let mut kept_chars = 0usize;
+    let mut kept_units = 0usize;
     let mut batches = 0usize;
     while keep_from > 0 {
         let start = batch_start(body, keep_from - 1);
-        let batch_chars: usize = body[start..keep_from].iter().map(message_chars).sum();
+        let batch_units: usize = body[start..keep_from].iter().map(message_units).sum();
         // The first batch is kept whatever it costs -- a session whose newest
         // exchange alone exceeds the budget has no smaller selection to offer.
         // Whether that selection can be compacted at all is the fit check in
         // `assemble`, not a reason to walk further back.
-        if batches > 0 && kept_chars + batch_chars > budget_chars {
+        if batches > 0 && kept_units + batch_units > budget_units {
             break;
         }
         keep_from = start;
-        kept_chars += batch_chars;
+        kept_units += batch_units;
         batches += 1;
     }
 
@@ -233,7 +244,7 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>
         system,
         replaced: &body[..keep_from],
         kept: &body[keep_from..],
-        kept_chars,
+        kept_units,
     })
 }
 
@@ -251,16 +262,24 @@ pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) -> 
     let dropped_messages = selection.dropped_messages();
     let kept = selection.kept;
     let notice = compaction_notice(dropped_messages, kept.len());
-    let limit_chars = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
-    let system_chars = selection.system.map(message_chars).unwrap_or(0);
+    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
+    let system_units = selection.system.map(message_units).unwrap_or(0);
     // The replacement has to fit the window it replaces, and the summary is the
     // model's output: its size is not ours to assume. If the system prompt, the
     // notice, the summary and the newest batch -- the smallest keep there is --
     // overflow the limit, a summary would be paid for a session the next turn
     // exceeds again, so the caller ends the run with the session intact instead.
-    const NOTICE_JOINER: usize = "\n\n---\n\n".len();
-    if system_chars + notice.len() + summary.len() + NOTICE_JOINER + selection.kept_chars
-        > limit_chars
+    // Every piece is measured the way `select` measured the kept turns: a notice
+    // and a summary written in Japanese cost a token a character too, and a fit
+    // check that judged them by their characters would be the looser of two
+    // measurements of one window.
+    const NOTICE_JOINER: &str = "\n\n---\n\n";
+    if system_units
+        + text_units(&notice)
+        + text_units(summary)
+        + text_units(NOTICE_JOINER)
+        + selection.kept_units
+        > limit_units
     {
         return None;
     }
@@ -269,7 +288,7 @@ pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) -> 
     if let Some(system) = selection.system {
         out.push(system.clone());
     }
-    out.push(Message::user(&format!("{}\n\n---\n\n{}", notice, summary)));
+    out.push(Message::user(&format!("{notice}{NOTICE_JOINER}{summary}")));
     out.extend(kept.iter().cloned());
     Some(Compacted {
         messages: out,
@@ -294,10 +313,28 @@ fn batch_start(messages: &[Message], index: usize) -> usize {
     start
 }
 
-fn message_chars(message: &Message) -> usize {
+/// The size of `text`, in [`CHARS_PER_TOKEN`]ths of a token -- the one
+/// measurement the recent-turns window and its fit check both use.
+///
+/// ASCII characters count one each, so four of them are a token. Every other
+/// character counts [`CHARS_PER_TOKEN`], which makes it a token on its own.
+/// Japanese runs at about one to one and a half tokens a character, so counting a
+/// character as one token is the optimistic end of that range: the window is the
+/// share it claims at one token a character, and up to half again for denser
+/// text. A quarter of a token a character -- what counting bytes came to -- is
+/// the error #87 was about.
+fn text_units(text: &str) -> usize {
+    text.chars()
+        .map(|c| if c.is_ascii() { 1 } else { CHARS_PER_TOKEN })
+        .sum()
+}
+
+/// The size of a message in the units of [`text_units`]: its content, and the
+/// arguments of any calls it makes.
+fn message_units(message: &Message) -> usize {
     let text = message.content.as_ref().map(|content| match content {
-        Value::String(text) => text.len(),
-        other => other.to_string().len(),
+        Value::String(text) => text_units(text),
+        other => text_units(&other.to_string()),
     });
     let calls = message
         .tool_calls
@@ -305,7 +342,7 @@ fn message_chars(message: &Message) -> usize {
         .map(|calls| {
             calls
                 .iter()
-                .map(|c| c.function.arguments.len())
+                .map(|c| text_units(&c.function.arguments))
                 .sum::<usize>()
         })
         .unwrap_or(0);
@@ -383,7 +420,7 @@ mod tests {
         for i in 0..60 {
             messages.extend(turn(i, 100));
         }
-        let limit = 4_000; // tokens → 16k chars; a third of that is ~5.3k chars, about 37 of these turns
+        let limit = 4_000; // tokens → 16k units of ASCII text; a third is ~5.3k, about 37 turns
         let out = compact(&messages, "the work so far", limit).unwrap();
         assert!(out.dropped_messages > 0);
         assert_eq!(
@@ -461,8 +498,8 @@ mod tests {
     /// assistant that opened the oldest kept batch.
     #[test]
     fn the_kept_suffix_never_splits_a_tool_batch() {
-        // Limit 100_000 tokens → 400k chars; a third is ~133k chars of recent
-        // budget: with 2,000-char results, several turns are kept and several are
+        // Limit 100_000 tokens → 400k units; a third is ~133k of recent budget:
+        // with 2,000-character results, several turns are kept and several are
         // dropped -- both sides of the boundary exist, which is what this test
         // needs.
         let mut messages = vec![user("the task")];
@@ -500,7 +537,7 @@ mod tests {
     /// session intact.
     #[test]
     fn a_session_whose_smallest_replacement_overflows_is_not_compacted() {
-        // Limit 1_000 tokens → 4k chars total → ~1.3k chars of recent budget.
+        // Limit 1_000 tokens → 4k units total → ~1.3k of recent budget.
         // Every turn below is larger than that budget on its own, so the walk
         // keeps the newest batch; the notice and summary on top of it still
         // exceed the 4k window, so there is nothing to offer.
@@ -517,7 +554,7 @@ mod tests {
         for i in 0..3 {
             messages.extend(turn(i, 100));
         }
-        // ~430 chars, far under a third of 4,000 tokens (16k chars): keeping it
+        // ~430 units, far under a third of 4,000 tokens (16k units): keeping it
         // all is not a compaction, and a summary would restate the kept turns.
         assert!(compact(&messages, "summary", 4_000).is_none());
     }
@@ -534,29 +571,97 @@ mod tests {
         }
         messages.extend(turn(3, 5_300));
 
-        // 4,000 tokens → 16k chars, ~5.3k of recent budget: the newest batch
-        // (~5.3k chars) is the only one that fits, and everything older is
-        // dropped.
+        // 4,000 tokens → 16k units, ~5.3k of recent budget: the newest batch
+        // (~5.3k) is the only one that fits, and everything older is dropped.
         let out = compact(&messages, "summary", 4_000).unwrap();
         assert!(out.dropped_messages > 0);
         assert_eq!(out.messages.len() - 1, 2, "only the newest batch is kept");
     }
 
-    /// The recent window is a third of the FULL window in characters. The budget
-    /// used to divide by `CHARS_PER_TOKEN` instead of multiplying it, making the
-    /// window a forty-eighth -- the observed session then kept one batch where it
-    /// should have kept dozens.
+    /// The recent window is a third of the FULL window. The budget used to divide
+    /// by `CHARS_PER_TOKEN` instead of multiplying it, making the window a
+    /// forty-eighth -- the observed session then kept one batch where it should
+    /// have kept dozens.
     #[test]
-    fn the_recent_window_is_a_third_of_the_window_in_characters() {
+    fn the_recent_window_is_a_third_of_the_full_window() {
         let mut messages = vec![user("the task")];
         for i in 0..40 {
             messages.extend(turn(i, 100));
         }
-        // 4,000 tokens → 16k chars; a third is ~5.3k chars, about 37 turns.
+        // 4,000 tokens → 16k units; a third is ~5.3k, about 37 turns.
         let out = compact(&messages, "s", 4_000).unwrap();
         let kept = out.messages.len() - 1;
         assert!(out.dropped_messages > 0);
         assert!(kept > 60, "kept {kept} messages; expected dozens of turns");
+    }
+
+    /// The one measurement the recent window and its fit check share: four ASCII
+    /// characters are a token, and a character of anything else is one.
+    #[test]
+    fn the_estimate_counts_ascii_at_four_characters_to_the_token() {
+        assert_eq!(text_units("abcd"), CHARS_PER_TOKEN);
+        assert_eq!(text_units("あa"), CHARS_PER_TOKEN + 1);
+        // Bytes are not the measurement: these four Japanese characters are twelve
+        // bytes, and a count of bytes would measure them as three tokens.
+        assert_eq!("あいうえ".len(), 12);
+        assert_eq!(text_units("あいうえ"), CHARS_PER_TOKEN * 4);
+        assert_eq!(message_units(&user("あいうえ")), CHARS_PER_TOKEN * 4);
+    }
+
+    /// The measured failure (#86, #87): a session written in Japanese. A character
+    /// there is about a token, so a window sized by characters kept several times
+    /// the third it claims -- a third of a 20,000-token window was 26,667
+    /// characters, which is 26,667 tokens of Japanese.
+    #[test]
+    fn a_japanese_session_keeps_a_third_of_the_window_in_tokens() {
+        let mut messages = vec![user("the task")];
+        for i in 0..60 {
+            messages.push(user(&format!("{i}:{}", "あ".repeat(1_000))));
+        }
+        let selection = select(&messages, 20_000).unwrap();
+        // What was kept, in tokens rather than in the estimate's units: Japanese
+        // is about a token a character, so here the characters ARE the tokens.
+        // The third of the window is 6,667 of them, and measuring these in bytes
+        // -- the way this used to -- left 8,000 tokens of them inside the budget.
+        let kept_tokens: usize = selection
+            .kept
+            .iter()
+            .map(|m| {
+                m.content
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .count()
+            })
+            .sum();
+        assert!(
+            kept_tokens <= 20_000 / 3,
+            "kept {kept_tokens} tokens of Japanese against the {}-token share",
+            20_000 / 3
+        );
+        assert!(
+            selection.kept_messages() > 1,
+            "the recent window still keeps the turns the run continues from"
+        );
+    }
+
+    /// `assemble` judges the replacement with the same measurement `select` sized
+    /// the kept turns with. The same number of characters is a quarter of the
+    /// window in ASCII and the whole of it in Japanese, so a Japanese summary the
+    /// character arithmetic would have accepted is refused.
+    #[test]
+    fn the_fit_check_measures_japanese_the_way_the_selection_does() {
+        let mut messages = vec![user("the task")];
+        for i in 0..60 {
+            messages.push(user(&format!("{i}:{}", "あ".repeat(1_000))));
+        }
+        // 20,000 tokens → 80k units of window, ~24k of it the six kept messages.
+        let japanese = "あ".repeat(20_000); // 80k units on its own
+        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());
+        let ascii = "a".repeat(20_000); // 20k units: a quarter of the window
+        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());
     }
 
     /// The summary is the model's output, so its size is not ours to assume. One
@@ -574,7 +679,7 @@ mod tests {
 
     #[test]
     fn the_notice_counts_what_it_dropped_and_kept() {
-        // Limit 500 tokens → 2k chars total, ~666 chars of recent budget:
+        // Limit 500 tokens → 2k units total, ~666 of recent budget:
         // several turns are dropped and several kept.
         let mut messages = vec![user("the task")];
         for i in 0..10 {
