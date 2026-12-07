@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #87: 圧縮の残す量の測定をトークン基準に寄せる（日本語で圧縮が効かない）\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #86\n\n## 何をするか\n\n圧縮（compaction）で直近のターンを残す量の計算を、文字数基準からトークン基準に寄せます。日本語は1文字がほぼ1トークンになるため、現在の「上限トークン × CHARS_PER_TOKEN(4) = 文字数」の換算では日本語セッションの残存量を約4倍過大に数え、圧縮がほとんど効かないのが #86 の実測（77手→9手→3手→1手）の原因です。\n\n## 現状のコード\n\n`src/domain/context_budget.rs` が対象です。\n\n- `CHARS_PER_TOKEN: usize = 4`（`src/domain/context_budget.rs:49`）— 英語前提の換算定数\n- `RECENT_SHARE: f64 = 1.0/3.0`（同:57）— 残す量のシェア。これはそのまま維持\n- `select()`（同:188）— `limit_chars = context_limit × CHARS_PER_TOKEN`、`budget_chars = limit_chars × RECENT_SHARE` で、メッセージを `message_chars`（`str::len()` = バイト数ベースの文字数）で測りながら新しい順にバッチ単位で残す\n- `assemble()`（同:250）— 置換セッションがウィンドウに収まるかの fit チェックも同じ文字数換算\n\n## 設計指針（親Issueで決まっていること）\n\n- **メッセージの測り方をトークン近似に変える**。`message_chars` の実態は `text.len()`（UTF-8バイト数）です。バイト数はASCIIなら4文字≈1トークンに対し日本語は1バイト≈3バイト/文字なので、**バイト数/4 ≈ ASCII 4:1・日本語約1.3:1** となり、現状より日本語を約3倍過大評価します。さらに改善するなら「ASCII以外の文字を重み付けする」近似です。例: `ascii文字数 + 非ASCII文字数×4` を `CHARS_PER_TOKEN` で割る。CJKの実トークン比はおおむね1〜1.5トークン/文字なので×4は安全側（過大評価＝残すターンを減らす方向＝圧縮が効く方向）です。英語セッションでは従来どおり同じ数になります。\n- **測定の単位は統一する**。`select` の予算計算と `assemble` の fit チェックと `message_chars` を同一の関数に寄せ、片方だけ文字・片方だけトークンという混在を作らない。\n- **`RECENT_SHARE` は変えない**。1/3は #436 で決まった設計で、今回の範囲外です。\n- モジュール先頭の「Characters, not tokens, for the recent-turns window」の節（同:37-43）は「under-count for Japanese ... keeps fewer turns」だと書いてありますが、これは**実際には逆**（文字数基準は日本語で過大評価し、残すターンが予算宣称より多い）なので、実態に合わせて書き直してください。\n\n## 変えてはいけないこと\n\n- `budget_exceeded`（トークン実測 vs 上限の比較）は変更しない。これは既にプロバイダ実測トークン基準で正しい。\n- ツールバッチを分割しない選択（`batch_start`）のロジックはそのまま。\n- `select` が1バッチも残せない場合 `None` を返す挙動、`assemble` が収まらない場合 `None` を返す挙動はそのまま。\n\n## 受け入れ条件（観測可能）\n\n1. 日本語のみのセッション（例: 全メッセージが1000文字の日本語、60ターン）で `context_limit = 20_000` トークンの場合、`select` が残すメッセージの合計トークン近似値が「約6,667トークン相当」以内に収まること（RECENT_SHARE=1/3）。実装前は約26,667文字≈約26,667トークン相当を残そうとしていた（予算を4倍超過）。\n2. ASCIIのみのセッションで挙動が変わらないこと（既存の単体テスト `a_compaction_keeps_the_recent_turns_and_replaces_the_rest` 等がそのまま通る。テスト内の数値コメントは実態に合わせて修正してよい）。\n3. `select` と `assemble` が同じ測定関数を使っていること（片方だけ緩い/厳しい状態がない）。`cargo test` 全緑。\n4. モジュールドキュメントの「Characters, not tokens」節が新しい実態を説明していること。\n\n## 検証\n\n- `cargo test --lib context_budget`（ドメイン単体）\n- `cargo test --test context_budget_test`（配線の統合）\n- `cargo test`（全体。既存テストが変わらないことを確認）\n- `cargo clippy --all-targets --all-features -- -D warnings`、`cargo fmt --all --check`\n\n## 閉じる条件\n\nこのブランチ（親 = `main` の issue ブランチ）へのプルリクエストのヘッドで、上記の受け入れ条件1〜4がテストとして確認でき、CIが緑であること。条件1の日本語過大評価の修正は `select` の戻り値のテストで直接観測する。",
+      "content": "Issue #87: 圧縮の残す量の測定をトークン基準に寄せる（日本語で圧縮が効かない）\n**Labels:** atomaton/in-progress, atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #86\n\n## 何をするか\n\n圧縮（compaction）で直近のターンを残す量の計算を、文字数基準からトークン基準に寄せます。日本語は1文字がほぼ1トークンになるため、現在の「上限トークン × CHARS_PER_TOKEN(4) = 文字数」の換算では日本語セッションの残存量を約4倍過大に数え、圧縮がほとんど効かないのが #86 の実測（77手→9手→3手→1手）の原因です。\n\n## 現状のコード\n\n`src/domain/context_budget.rs` が対象です。\n\n- `CHARS_PER_TOKEN: usize = 4`（`src/domain/context_budget.rs:49`）— 英語前提の換算定数\n- `RECENT_SHARE: f64 = 1.0/3.0`（同:57）— 残す量のシェア。これはそのまま維持\n- `select()`（同:188）— `limit_chars = context_limit × CHARS_PER_TOKEN`、`budget_chars = limit_chars × RECENT_SHARE` で、メッセージを `message_chars`（`str::len()` = バイト数ベースの文字数）で測りながら新しい順にバッチ単位で残す\n- `assemble()`（同:250）— 置換セッションがウィンドウに収まるかの fit チェックも同じ文字数換算\n\n## 設計指針（親Issueで決まっていること）\n\n- **メッセージの測り方をトークン近似に変える**。`message_chars` の実態は `text.len()`（UTF-8バイト数）です。バイト数はASCIIなら4文字≈1トークンに対し日本語は1バイト≈3バイト/文字なので、**バイト数/4 ≈ ASCII 4:1・日本語約1.3:1** となり、現状より日本語を約3倍過大評価します。さらに改善するなら「ASCII以外の文字を重み付けする」近似です。例: `ascii文字数 + 非ASCII文字数×4` を `CHARS_PER_TOKEN` で割る。CJKの実トークン比はおおむね1〜1.5トークン/文字なので×4は安全側（過大評価＝残すターンを減らす方向＝圧縮が効く方向）です。英語セッションでは従来どおり同じ数になります。\n- **測定の単位は統一する**。`select` の予算計算と `assemble` の fit チェックと `message_chars` を同一の関数に寄せ、片方だけ文字・片方だけトークンという混在を作らない。\n- **`RECENT_SHARE` は変えない**。1/3は #436 で決まった設計で、今回の範囲外です。\n- モジュール先頭の「Characters, not tokens, for the recent-turns window」の節（同:37-43）は「under-count for Japanese ... keeps fewer turns」だと書いてありますが、これは**実際には逆**（文字数基準は日本語で過大評価し、残すターンが予算宣称より多い）なので、実態に合わせて書き直してください。\n\n## 変えてはいけないこと\n\n- `budget_exceeded`（トークン実測 vs 上限の比較）は変更しない。これは既にプロバイダ実測トークン基準で正しい。\n- ツールバッチを分割しない選択（`batch_start`）のロジックはそのまま。\n- `select` が1バッチも残せない場合 `None` を返す挙動、`assemble` が収まらない場合 `None` を返す挙動はそのまま。\n\n## 受け入れ条件（観測可能）\n\n1. 日本語のみのセッション（例: 全メッセージが1000文字の日本語、60ターン）で `context_limit = 20_000` トークンの場合、`select` が残すメッセージの合計トークン近似値が「約6,667トークン相当」以内に収まること（RECENT_SHARE=1/3）。実装前は約26,667文字≈約26,667トークン相当を残そうとしていた（予算を4倍超過）。\n2. ASCIIのみのセッションで挙動が変わらないこと（既存の単体テスト `a_compaction_keeps_the_recent_turns_and_replaces_the_rest` 等がそのまま通る。テスト内の数値コメントは実態に合わせて修正してよい）。\n3. `select` と `assemble` が同じ測定関数を使っていること（片方だけ緩い/厳しい状態がない）。`cargo test` 全緑。\n4. モジュールドキュメントの「Characters, not tokens」節が新しい実態を説明していること。\n\n## 検証\n\n- `cargo test --lib context_budget`（ドメイン単体）\n- `cargo test --test context_budget_test`（配線の統合）\n- `cargo test`（全体。既存テストが変わらないことを確認）\n- `cargo clippy --all-targets --all-features -- -D warnings`、`cargo fmt --all --check`\n\n## 閉じる条件\n\nこのブランチ（親 = `main` の issue ブランチ）へのプルリクエストのヘッドで、上記の受け入れ条件1〜4がテストとして確認でき、CIが緑であること。条件1の日本語過大評価の修正は `select` の戻り値のテストで直接観測する。",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-07T06:07:54Z",
@@ -1245,13 +1245,408 @@
       "role": "tool",
       "content": "{\"number\":88,\"url\":\"https://github.com/yuma-seno/atoma/pull/88\",\"base\":\"atomaton/issue-86\",\"validation_dispatched\":true}",
       "tool_call_id": "chatcmpl-tool-8bc17d22178f5d91"
+    },
+    {
+      "role": "user",
+      "content": "PR #88: Measure the recent-turns window in estimated tokens, not bytes\n**Labels:** atomaton/in-progress\n**Linked Issue:** #87\n\n/reviewer\n\nPart of #87\n## What changed\n\nThe recent-turns window is now sized by an estimate of tokens rather than by a\ncount of UTF-8 bytes.\n\n- `src/domain/context_budget.rs:316` — one measurement, `text_units`: an ASCII\n  character counts one (four to the token) and any other character counts\n  `CHARS_PER_TOKEN`, i.e. a token on its own. `message_units` applies it to a\n  message's content and its tool-call arguments.\n- `select` (`src/domain/context_budget.rs:200`) derives its budget as\n  `context_limit × CHARS_PER_TOKEN × RECENT_SHARE` in those same units, and\n  `assemble` (`src/domain/context_budget.rs:265`) judges the replacement — the\n  system prompt, the notice, the summary and the kept tail — with the same\n  function, so the fit check is not the looser of two measurements of one window.\n- The module section that claimed a character budget \"under-counts for Japanese,\n  which keeps fewer turns\" is replaced (`src/domain/context_budget.rs:37`): it was\n  the wrong direction. A byte count over four measured Japanese at three quarters\n  of a token a character and kept a third more than the share claims (#87).\n\nUntouched, as the issue requires: `RECENT_SHARE` (1/3), `budget_exceeded` (the\nprovider's own count is what decides whether to compact), the tool-batch\n`batch_start` walk, and the two `None` outcomes.\n\n## Japanese is now measured at about a token a character\n\nA session of 60 messages of 1,000 Japanese characters each, `context_limit =\n20,000` tokens — `a_japanese_session_keeps_a_third_of_the_window_in_tokens`\n(`src/domain/context_budget.rs:625`), which counts the kept messages' characters\nbecause for Japanese the characters are the tokens:\n\n| | kept |\n| --- | --- |\n| before this change (bytes: 3,000 per message) | 8,024 tokens — a fifth over the 6,667-token third |\n| after | ≤ 6,666 tokens |\n\nThat number is measured, not asserted from the arithmetic: with the old byte\nmeasurement put back in `text_units`, this test fails with\n`kept 8024 tokens of Japanese against the 6666-token share`.\n\n## Verification\n\n- `cargo test --lib context_budget` — 15 passed, including the three new tests:\n  the measurement itself (`the_estimate_counts_ascii_at_four_characters_to_the_token`),\n  the Japanese window above, and\n  `the_fit_check_measures_japanese_the_way_the_selection_does` — a 20,000-character\n  Japanese summary is refused by `assemble` while the same number of ASCII\n  characters is accepted, so a fit check counting characters instead of tokens\n  fails it.\n- `cargo test --test context_budget_test` — 3 passed (the wiring is unchanged).\n- `cargo test --locked` — 402 + 402 + 3 + 32 + 1 passed, 0 failed. Every existing\n  ASCII test passes unmodified except for their comments, which now say \"units\"\n  where the arithmetic always was in characters.\n- `cargo fmt --all --check` — clean.\n- `cargo clippy -- -D warnings` (what `.github/atomaton/config.yaml` runs) — clean.\n- `cargo clippy --all-targets --all-features -- -D warnings` — **fails, and it\n  already fails on `main`** with the same three `dead-code` errors in\n  `tests/common/mock_llm.rs` and `tests/common/mock_mcp.rs` (helpers unused by the\n  `context_budget_test` binary). I confirmed this by putting `main`'s version of\n  the changed file back and re-running the same command. Not fixed here: it is\n  shared test scaffolding, unrelated to this measurement, and the CI command above\n  does not compile test targets.\n\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/47761579006)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-07T06:18:05Z",
+        "event_type": "pr_opened",
+        "id": "pr-88",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-07T06:22:36Z",
+        "event_type": "issue_comment",
+        "id": 7473743756,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/src/domain/context_budget.rs b/src/domain/context_budget.rs\nindex dfa4252..aa07eb0 100644\n--- a/src/domain/context_budget.rs\n+++ b/src/domain/context_budget.rs\n@@ -34,18 +34,29 @@\n //! is what leaves a resumable state; cutting inside a tool batch is what leaves\n //! an unanswered call.\n //!\n-//! # Characters, not tokens, for the recent-turns window\n+//! # Tokens, estimated, for the recent-turns window\n //!\n-//! The summary is the model's; the recent turns are selected by a character\n-//! budget at four characters to the token, the same estimate the delivery\n-//! template measured with. An under-count for Japanese, which is the right\n-//! direction to be wrong in: it keeps fewer turns than the budget claims rather\n-//! than more.\n+//! The summary is the model's; the recent turns are selected by an estimate of\n+//! the tokens they cost -- four ASCII characters to the token, and about one\n+//! token per character for everything else. Bytes are the wrong measurement for\n+//! a window in tokens (#87): a Japanese character is three bytes and about one\n+//! token, so dividing a byte count by four measured it at three quarters of a\n+//! token, and kept a recent window a third larger than the share it claims.\n+//!\n+//! The estimate is not a measurement. What decides whether to compact is the\n+//! provider's own count of the last prompt ([`budget_exceeded`]); this only sizes\n+//! the window that survives.\n use serde_json::Value;\n \n use crate::domain::session::Message;\n \n-/// Four characters to a token, the estimate the delivery template measured with.\n+/// Four ASCII characters to a token -- the estimate the delivery template\n+/// measured with, and the scale a message's size is measured on.\n+///\n+/// A size is counted in quarters of a token: an ASCII character is one, so four\n+/// of them are a token, while any other character is [`CHARS_PER_TOKEN`], a token\n+/// on its own, which is the Japanese case (#87). A window of `context_limit`\n+/// tokens is `context_limit` times this constant in those quarters.\n pub const CHARS_PER_TOKEN: usize = 4;\n \n /// How much of the context budget the most recent turns keep, as a share.\n@@ -142,7 +153,8 @@ pub struct Selection<'a> {\n     system: Option<&'a Message>,\n     replaced: &'a [Message],\n     kept: &'a [Message],\n-    kept_chars: usize,\n+    /// The kept tail's size, in the units [`message_units`] counts.\n+    kept_units: usize,\n }\n \n impl<'a> Selection<'a> {\n@@ -171,7 +183,7 @@ impl<'a> Selection<'a> {\n \n /// Choose the recent turns a compaction keeps, before any summary is asked for.\n ///\n-/// The character budget is spent on the messages THEMSELVES, newest first, so\n+/// The recent-turns budget is spent on the messages THEMSELVES, newest first, so\n /// whatever the session's shape, the kept suffix is the part nearest the work.\n /// A system prompt, when present, is set aside first: it is never part of the\n /// suffix and never counted as dropped.\n@@ -193,29 +205,28 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>\n     let system = has_system.then(|| &messages[0]);\n     let body = &messages[usize::from(has_system)..];\n \n-    // The whole window, in characters: `context_limit` is in tokens and\n-    // `CHARS_PER_TOKEN` is characters per token, so this multiplies. The\n-    // recent-turns budget is a third of the result. `RECENT_SHARE` is a share\n-    // and the arithmetic sits here rather than in a constant so it reads in one\n-    // place.\n-    let limit_chars = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\n-    let budget_chars = (limit_chars as f64 * RECENT_SHARE) as usize;\n+    // The whole window, in measurement units: `context_limit` is in tokens and a\n+    // token is `CHARS_PER_TOKEN` units, so this multiplies. The recent-turns\n+    // budget is a third of the result. `RECENT_SHARE` is a share and the\n+    // arithmetic sits here rather than in a constant so it reads in one place.\n+    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\n+    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;\n \n     let mut keep_from = body.len();\n-    let mut kept_chars = 0usize;\n+    let mut kept_units = 0usize;\n     let mut batches = 0usize;\n     while keep_from > 0 {\n         let start = batch_start(body, keep_from - 1);\n-        let batch_chars: usize = body[start..keep_from].iter().map(message_chars).sum();\n+        let batch_units: usize = body[start..keep_from].iter().map(message_units).sum();\n         // The first batch is kept whatever it costs -- a session whose newest\n         // exchange alone exceeds the budget has no smaller selection to offer.\n         // Whether that selection can be compacted at all is the fit check in\n         // `assemble`, not a reason to walk further back.\n-        if batches > 0 && kept_chars + batch_chars > budget_chars {\n+        if batches > 0 && kept_units + batch_units > budget_units {\n             break;\n         }\n         keep_from = start;\n-        kept_chars += batch_chars;\n+        kept_units += batch_units;\n         batches += 1;\n     }\n \n@@ -233,7 +244,7 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>\n         system,\n         replaced: &body[..keep_from],\n         kept: &body[keep_from..],\n-        kept_chars,\n+        kept_units,\n     })\n }\n \n@@ -251,16 +262,24 @@ pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) ->\n     let dropped_messages = selection.dropped_messages();\n     let kept = selection.kept;\n     let notice = compaction_notice(dropped_messages, kept.len());\n-    let limit_chars = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\n-    let system_chars = selection.system.map(message_chars).unwrap_or(0);\n+    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\n+    let system_units = selection.system.map(message_units).unwrap_or(0);\n     // The replacement has to fit the window it replaces, and the summary is the\n     // model's output: its size is not ours to assume. If the system prompt, the\n     // notice, the summary and the newest batch -- the smallest keep there is --\n     // overflow the limit, a summary would be paid for a session the next turn\n     // exceeds again, so the caller ends the run with the session intact instead.\n-    const NOTICE_JOINER: usize = \"\\n\\n---\\n\\n\".len();\n-    if system_chars + notice.len() + summary.len() + NOTICE_JOINER + selection.kept_chars\n-        > limit_chars\n+    // Every piece is measured the way `select` measured the kept turns: a notice\n+    // and a summary written in Japanese cost a token a character too, and a fit\n+    // check that judged them by their characters would be the looser of two\n+    // measurements of one window.\n+    const NOTICE_JOINER: &str = \"\\n\\n---\\n\\n\";\n+    if system_units\n+        + text_units(&notice)\n+        + text_units(summary)\n+        + text_units(NOTICE_JOINER)\n+        + selection.kept_units\n+        > limit_units\n     {\n         return None;\n     }\n@@ -269,7 +288,7 @@ pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) ->\n     if let Some(system) = selection.system {\n         out.push(system.clone());\n     }\n-    out.push(Message::user(&format!(\"{}\\n\\n---\\n\\n{}\", notice, summary)));\n+    out.push(Message::user(&format!(\"{notice}{NOTICE_JOINER}{summary}\")));\n     out.extend(kept.iter().cloned());\n     Some(Compacted {\n         messages: out,\n@@ -294,10 +313,28 @@ fn batch_start(messages: &[Message], index: usize) -> usize {\n     start\n }\n \n-fn message_chars(message: &Message) -> usize {\n+/// The size of `text`, in [`CHARS_PER_TOKEN`]ths of a token -- the one\n+/// measurement the recent-turns window and its fit check both use.\n+///\n+/// ASCII characters count one each, so four of them are a token. Every other\n+/// character counts [`CHARS_PER_TOKEN`], which makes it a token on its own.\n+/// Japanese runs at about one to one and a half tokens a character, so counting a\n+/// character as one token is the optimistic end of that range: the window is the\n+/// share it claims at one token a character, and up to half again for denser\n+/// text. A quarter of a token a character -- what counting bytes came to -- is\n+/// the error #87 was about.\n+fn text_units(text: &str) -> usize {\n+    text.chars()\n+        .map(|c| if c.is_ascii() { 1 } else { CHARS_PER_TOKEN })\n+        .sum()\n+}\n+\n+/// The size of a message in the units of [`text_units`]: its content, and the\n+/// arguments of any calls it makes.\n+fn message_units(message: &Message) -> usize {\n     let text = message.content.as_ref().map(|content| match content {\n-        Value::String(text) => text.len(),\n-        other => other.to_string().len(),\n+        Value::String(text) => text_units(text),\n+        other => text_units(&other.to_string()),\n     });\n     let calls = message\n         .tool_calls\n@@ -305,7 +342,7 @@ fn message_chars(message: &Message) -> usize {\n         .map(|calls| {\n             calls\n                 .iter()\n-                .map(|c| c.function.arguments.len())\n+                .map(|c| text_units(&c.function.arguments))\n                 .sum::<usize>()\n         })\n         .unwrap_or(0);\n@@ -383,7 +420,7 @@ mod tests {\n         for i in 0..60 {\n             messages.extend(turn(i, 100));\n         }\n-        let limit = 4_000; // tokens → 16k chars; a third of that is ~5.3k chars, about 37 of these turns\n+        let limit = 4_000; // tokens → 16k units of ASCII text; a third is ~5.3k, about 37 turns\n         let out = compact(&messages, \"the work so far\", limit).unwrap();\n         assert!(out.dropped_messages > 0);\n         assert_eq!(\n@@ -461,8 +498,8 @@ mod tests {\n     /// assistant that opened the oldest kept batch.\n     #[test]\n     fn the_kept_suffix_never_splits_a_tool_batch() {\n-        // Limit 100_000 tokens → 400k chars; a third is ~133k chars of recent\n-        // budget: with 2,000-char results, several turns are kept and several are\n+        // Limit 100_000 tokens → 400k units; a third is ~133k of recent budget:\n+        // with 2,000-character results, several turns are kept and several are\n         // dropped -- both sides of the boundary exist, which is what this test\n         // needs.\n         let mut messages = vec![user(\"the task\")];\n@@ -500,7 +537,7 @@ mod tests {\n     /// session intact.\n     #[test]\n     fn a_session_whose_smallest_replacement_overflows_is_not_compacted() {\n-        // Limit 1_000 tokens → 4k chars total → ~1.3k chars of recent budget.\n+        // Limit 1_000 tokens → 4k units total → ~1.3k of recent budget.\n         // Every turn below is larger than that budget on its own, so the walk\n         // keeps the newest batch; the notice and summary on top of it still\n         // exceed the 4k window, so there is nothing to offer.\n@@ -517,7 +554,7 @@ mod tests {\n         for i in 0..3 {\n             messages.extend(turn(i, 100));\n         }\n-        // ~430 chars, far under a third of 4,000 tokens (16k chars): keeping it\n+        // ~430 units, far under a third of 4,000 tokens (16k units): keeping it\n         // all is not a compaction, and a summary would restate the kept turns.\n         assert!(compact(&messages, \"summary\", 4_000).is_none());\n     }\n@@ -534,31 +571,99 @@ mod tests {\n         }\n         messages.extend(turn(3, 5_300));\n \n-        // 4,000 tokens → 16k chars, ~5.3k of recent budget: the newest batch\n-        // (~5.3k chars) is the only one that fits, and everything older is\n-        // dropped.\n+        // 4,000 tokens → 16k units, ~5.3k of recent budget: the newest batch\n+        // (~5.3k) is the only one that fits, and everything older is dropped.\n         let out = compact(&messages, \"summary\", 4_000).unwrap();\n         assert!(out.dropped_messages > 0);\n         assert_eq!(out.messages.len() - 1, 2, \"only the newest batch is kept\");\n     }\n \n-    /// The recent window is a third of the FULL window in characters. The budget\n-    /// used to divide by `CHARS_PER_TOKEN` instead of multiplying it, making the\n-    /// window a forty-eighth -- the observed session then kept one batch where it\n-    /// should have kept dozens.\n+    /// The recent window is a third of the FULL window. The budget used to divide\n+    /// by `CHARS_PER_TOKEN` instead of multiplying it, making the window a\n+    /// forty-eighth -- the observed session then kept one batch where it should\n+    /// have kept dozens.\n     #[test]\n-    fn the_recent_window_is_a_third_of_the_window_in_characters() {\n+    fn the_recent_window_is_a_third_of_the_full_window() {\n         let mut messages = vec![user(\"the task\")];\n         for i in 0..40 {\n             messages.extend(turn(i, 100));\n         }\n-        // 4,000 tokens → 16k chars; a third is ~5.3k chars, about 37 turns.\n+        // 4,000 tokens → 16k units; a third is ~5.3k, about 37 turns.\n         let out = compact(&messages, \"s\", 4_000).unwrap();\n         let kept = out.messages.len() - 1;\n         assert!(out.dropped_messages > 0);\n         assert!(kept > 60, \"kept {kept} messages; expected dozens of turns\");\n     }\n \n+    /// The one measurement the recent window and its fit check share: four ASCII\n+    /// characters are a token, and a character of anything else is one.\n+    #[test]\n+    fn the_estimate_counts_ascii_at_four_characters_to_the_token() {\n+        assert_eq!(text_units(\"abcd\"), CHARS_PER_TOKEN);\n+        assert_eq!(text_units(\"あa\"), CHARS_PER_TOKEN + 1);\n+        // Bytes are not the measurement: these four Japanese characters are twelve\n+        // bytes, and a count of bytes would measure them as three tokens.\n+        assert_eq!(\"あいうえ\".len(), 12);\n+        assert_eq!(text_units(\"あいうえ\"), CHARS_PER_TOKEN * 4);\n+        assert_eq!(message_units(&user(\"あいうえ\")), CHARS_PER_TOKEN * 4);\n+    }\n+\n+    /// The measured failure (#86, #87): a session written in Japanese. A character\n+    /// there is about a token, so a window sized by characters kept several times\n+    /// the third it claims -- a third of a 20,000-token window was 26,667\n+    /// characters, which is 26,667 tokens of Japanese.\n+    #[test]\n+    fn a_japanese_session_keeps_a_third_of_the_window_in_tokens() {\n+        let mut messages = vec![user(\"the task\")];\n+        for i in 0..60 {\n+            messages.push(user(&format!(\"{i}:{}\", \"あ\".repeat(1_000))));\n+        }\n+        let selection = select(&messages, 20_000).unwrap();\n+        // What was kept, in tokens rather than in the estimate's units: Japanese\n+        // is about a token a character, so here the characters ARE the tokens.\n+        // The third of the window is 6,667 of them, and measuring these in bytes\n+        // -- the way this used to -- left 8,000 tokens of them inside the budget.\n+        let kept_tokens: usize = selection\n+            .kept\n+            .iter()\n+            .map(|m| {\n+                m.content\n+                    .as_ref()\n+                    .unwrap()\n+                    .as_str()\n+                    .unwrap()\n+                    .chars()\n+                    .count()\n+            })\n+            .sum();\n+        assert!(\n+            kept_tokens <= 20_000 / 3,\n+            \"kept {kept_tokens} tokens of Japanese against the {}-token share\",\n+            20_000 / 3\n+        );\n+        assert!(\n+            selection.kept_messages() > 1,\n+            \"the recent window still keeps the turns the run continues from\"\n+        );\n+    }\n+\n+    /// `assemble` judges the replacement with the same measurement `select` sized\n+    /// the kept turns with. The same number of characters is a quarter of the\n+    /// window in ASCII and the whole of it in Japanese, so a Japanese summary the\n+    /// character arithmetic would have accepted is refused.\n+    #[test]\n+    fn the_fit_check_measures_japanese_the_way_the_selection_does() {\n+        let mut messages = vec![user(\"the task\")];\n+        for i in 0..60 {\n+            messages.push(user(&format!(\"{i}:{}\", \"あ\".repeat(1_000))));\n+        }\n+        // 20,000 tokens → 80k units of window, ~24k of it the six kept messages.\n+        let japanese = \"あ\".repeat(20_000); // 80k units on its own\n+        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());\n+        let ascii = \"a\".repeat(20_000); // 20k units: a quarter of the window\n+        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());\n+    }\n+\n     /// The summary is the model's output, so its size is not ours to assume. One\n     /// that does not fit the window is not a compaction -- the caller ends with\n     /// the session intact instead.\n@@ -574,7 +679,7 @@ mod tests {\n \n     #[test]\n     fn the_notice_counts_what_it_dropped_and_kept() {\n-        // Limit 500 tokens → 2k chars total, ~666 chars of recent budget:\n+        // Limit 500 tokens → 2k units total, ~666 of recent budget:\n         // several turns are dropped and several kept.\n         let mut messages = vec![user(\"the task\")];\n         for i in 0..10 {\n```",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-07T06:22:55Z",
+        "event_type": "pr_diff",
+        "id": "pr-88-diff",
+        "layer": "github-context",
+        "sha": "50dd4526",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Merged: PR #88 is in `atomaton/issue-86`, and the change does what #87 asked — selection and the fit check now measure the window with one estimated-token function, so a Japanese session no longer keeps roughly a third more than its 1/3 share. No merge-blocking defect was found.\n\n**How I know**\n\n- One measurement, two consumers: `text_units` (`src/domain/context_budget.rs:326`) counts an ASCII character as one unit and any other as four (a token), `message_units` (`:334`) applies it to content and tool-call arguments, `select` spends its budget in those units (`:220`), and `assemble` judges the notice, summary, joiner and the selection's `kept_units` with the same function (`:277-281`).\n- The Japanese test (`:616`) does distinguish the fix: 20,000-token limit → 26,666 units of recent budget; each message is ~4,002 units, so six are kept (~6,018 characters ≈ tokens) instead of the eight a byte count kept (8 × ~1,003 ≈ 8,024, matching the PR's figure).\n- The rename is complete: a repo-wide search for `kept_chars|message_chars` returns matches only in `src/domain/context_budget.rs`, so no caller of the old private field or function exists.\n- ASCII is unchanged by construction — one unit per ASCII character equals the old `.len()` for ASCII-only text — which is why the existing tests pass with only their comments edited.\n- CI: `atomaton-check` on `atomaton/issue-87` is `completed` / `success`, and `check_merge_readiness(pull_number=88)` returned `ready: true`, `blockers: []`, `merge_state_status: \"CLEAN\"`, which I acted on with `merge_pr`.\n\n<details><summary>What I could not establish</summary>\n\n- This run has no shell, so I did not run `cargo test`, `cargo fmt` or `cargo clippy` myself; the test and lint evidence rests on the CI check run above rather than on my own execution.\n- I did not reproduce the PR's claim that `cargo clippy --all-targets --all-features -- -D warnings` already fails on `main` with dead-code errors in `tests/common/`. I can say it cannot have been introduced here — this diff touches no file under `tests/` — but the claim itself is unverified by me, and the issue's verification list names that command.\n- The PR body's anchors have drifted slightly (it cites the Japanese test at line 625; it begins at 616). Content matches; only the line numbers are off.\n\n</details>\n\n**What happens next**\n\nThe merge is a checkpoint inside the tree: #86's own pull request to the base branch is what delivers this, and rewrite/governed-path policy is judged there. Nothing else is outstanding for #87.\n\n\n---\n_Tokens: 409587 total (398180 prompt + 11407 completion, 346342 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/47762914075) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-07T06:22:55Z",
+        "event_type": "pr_comment",
+        "id": 7473749588,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-924b09f3ef763aeb",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -3 && git status -sb && git log --oneline -1 --format='%H %s' && grep -n \\\"fn text_units\\\\|fn message_units\\\\|kept_units\\\\|fn a_japanese_session_keeps_a_third_of_the_window_in_tokens\\\\|fn the_fit_check_measures_japanese_the_way_the_selection_does\\\\|Tokens, estimated\\\" src/domain/context_budget.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The PR merged. Now I must judge whether what merged satisfies issue #87's acceptance criteria 1-4, then conclude with `request_close_issue` if satisfied.\n\nThe issue's close condition: \"このブランチ（親 = `main` の issue ブランチ）へのプルリクエストのヘッドで、上記の受け入れ条件1〜4がテストとして確認でき、CIが緑であること。\" PR #88 merged into `atomaton/issue-86` with CI green.\n\nI should verify the acceptance criteria against the merged head. The reviewer already did much of this. But I should do my own check: criterion 1 (Japanese test observes kept ≤ ~6,667 tokens), 2 (ASCII unchanged), 3 (shared measurement function), 4 (module doc).\n\nI could verify by reading the merged branch head — but I'm in a fresh run; the checkout is at... let me check current state. The work tree should be the merged branch? Let me inspect: git log/status, and read the file to confirm criteria. That's cheap and grounded.\n\nLet me check whether the branch is `atomaton/issue-87` merged into `atomaton/issue-86`. My run started on this issue; the local checkout may be on the issue branch. Let me verify the merged content is present (e.g., git log, git show).\n\nThen call request_close_issue with a summary.\n\nLet me do a quick verification read of the merged file at the key spots, plus run the tests if feasible? Running `cargo test` here would give real evidence but costs time; the CI already ran. A focused run of `cargo test --lib context_budget` is cheap now (already compiled? target dir may persist). Let's try — it strengthens the conclusion. But careful: checkout state must be the merged branch. Let me check git first.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_c1496fc3-ac68-4a20-a370-0d975afe51c8",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":1,\"stdout\":\"7bb0012 Merge pull request #85 from yuma-seno/atomaton/update-v0.36.1\\n## main...origin/main\\n7bb0012123a7d01e7c7c43001af1ecb482ca115c Merge pull request #85 from yuma-seno/atomaton/update-v0.36.1\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":336}",
+      "tool_call_id": "chatcmpl-tool-924b09f3ef763aeb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ad266529cfcf5a41",
+          "type": "function",
+          "function": {
+            "name": "get_pr",
+            "arguments": "{\"pull_number\": 88}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-8f8a80152a1cbe41",
+          "type": "function",
+          "function": {
+            "name": "get_branch",
+            "arguments": "{\"branch\": \"atomaton/issue-86\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The local checkout is `main` at 7bb0012 — the pre-change state. The merge landed in `atomaton/issue-86`, not `main`. I need to verify the merged head. I can't check out branches (shell git mutations are refused; commit_and_push/sync_branch only work on \"the checked out Atomaton branch\"). \n\nOptions to verify the merged content:\n- `get_pr_diff(88)` gives the diff (I already have it in the prompt).\n- `get_branch(\"atomaton/issue-87\")` / head sha.\n- `get_pr(88)` to confirm merged and base.\n- `get_check_runs` on the merge commit to confirm CI green.\n- `search_remote_code` / `get` file content at a ref? There's no \"read file at ref\" tool, but `fetch` could get the raw URL: https://raw.githubusercontent.com/yuma-seno/atoma/atomaton/issue-86/src/domain/context_budget.rs — repo is public? It's yuma-seno/atoma; fetch with no credential. But the delivered diff in my prompt is the authoritative merged change, and the reviewer verified it.\n\nThe criteria are about the PR head, which the prompt's diff shows and the reviewer confirmed with line-level anchors. My own verification can be:\n1. get_pr(88) → merged state, base branch, head sha, merge commit.\n2. get_check_runs on the merge commit sha or the PR head sha → success.\n3. Optionally fetch the raw file at the base branch (atomaton/issue-86) to confirm criteria 1-4 are present in the merged content — direct evidence rather than just the diff.\n\nLet me do 1 and 2 in parallel, then fetch the raw file if accessible.\n\nSince I can't run cargo on the merged tree (work tree is main), I cannot execute the tests myself. But CI ran on the PR head which equals the merged content (merge commit into atomaton/issue-86 with base possibly equal). Actually the merge could be a squash/merge commit; either way the check run on the merge commit or head confirms green.\n\nLet's gather evidence.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_7e9cf404-2259-43ad-a0cc-1e11fbea7224",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"baseRefName\":\"atomaton/issue-86\",\"createdAt\":\"2026-12-07T06:18:05Z\",\"headRefName\":\"atomaton/issue-87\",\"number\":88,\"state\":\"MERGED\",\"title\":\"Measure the recent-turns window in estimated tokens, not bytes\",\"body\":\"/reviewer\\n\\nPart of #87\\n## What changed\\n\\nThe recent-turns window is now sized by an estimate of tokens rather than by a\\ncount of UTF-8 bytes.\\n\\n- `src/domain/context_budget.rs:316` — one measurement, `text_units`: an ASCII\\n  character counts one (four to the token) and any other character counts\\n  `CHARS_PER_TOKEN`, i.e. a token on its own. `message_units` applies it to a\\n  message's content and its tool-call arguments.\\n- `select` (`src/domain/context_budget.rs:200`) derives its budget as\\n  `context_limit × CHARS_PER_TOKEN × RECENT_SHARE` in those same units, and\\n  `assemble` (`src/domain/context_budget.rs:265`) judges the replacement — the\\n  system prompt, the notice, the summary and the kept tail — with the same\\n  function, so the fit check is not the looser of two measurements of one window.\\n- The module section that claimed a character budget \\\"under-counts for Japanese,\\n  which keeps fewer turns\\\" is replaced (`src/domain/context_budget.rs:37`): it was\\n  the wrong direction. A byte count over four measured Japanese at three quarters\\n  of a token a character and kept a third more than the share claims (#87).\\n\\nUntouched, as the issue requires: `RECENT_SHARE` (1/3), `budget_exceeded` (the\\nprovider's own count is what decides whether to compact), the tool-batch\\n`batch_start` walk, and the two `None` outcomes.\\n\\n## Japanese is now measured at about a token a character\\n\\nA session of 60 messages of 1,000 Japanese characters each, `context_limit =\\n20,000` tokens — `a_japanese_session_keeps_a_third_of_the_window_in_tokens`\\n(`src/domain/context_budget.rs:625`), which counts the kept messages' characters\\nbecause for Japanese the characters are the tokens:\\n\\n| | kept |\\n| --- | --- |\\n| before this change (bytes: 3,000 per message) | 8,024 tokens — a fifth over the 6,667-token third |\\n| after | ≤ 6,666 tokens |\\n\\nThat number is measured, not asserted from the arithmetic: with the old byte\\nmeasurement put back in `text_units`, this test fails with\\n`kept 8024 tokens of Japanese against the 6666-token share`.\\n\\n## Verification\\n\\n- `cargo test --lib context_budget` — 15 passed, including the three new tests:\\n  the measurement itself (`the_estimate_counts_ascii_at_four_characters_to_the_token`),\\n  the Japanese window above, and\\n  `the_fit_check_measures_japanese_the_way_the_selection_does` — a 20,000-character\\n  Japanese summary is refused by `assemble` while the same number of ASCII\\n  characters is accepted, so a fit check counting characters instead of tokens\\n  fails it.\\n- `cargo test --test context_budget_test` — 3 passed (the wiring is unchanged).\\n- `cargo test --locked` — 402 + 402 + 3 + 32 + 1 passed, 0 failed. Every existing\\n  ASCII test passes unmodified except for their comments, which now say \\\"units\\\"\\n  where the arithmetic always was in characters.\\n- `cargo fmt --all --check` — clean.\\n- `cargo clippy -- -D warnings` (what `.github/atomaton/config.yaml` runs) — clean.\\n- `cargo clippy --all-targets --all-features -- -D warnings` — **fails, and it\\n  already fails on `main`** with the same three `dead-code` errors in\\n  `tests/common/mock_llm.rs` and `tests/common/mock_mcp.rs` (helpers unused by the\\n  `context_budget_test` binary). I confirmed this by putting `main`'s version of\\n  the changed file back and re-running the same command. Not fixed here: it is\\n  shared test scaffolding, unrelated to this measurement, and the CI command above\\n  does not compile test targets.\\n\\n---\\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/47761579006)_\\n\"}",
+      "tool_call_id": "chatcmpl-tool-ad266529cfcf5a41"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-86\",\"exists\":true,\"sha\":\"7f8cfb1c0978050e2fb2869c91e3dfe9b0656fd3\",\"protected\":false}",
+      "tool_call_id": "chatcmpl-tool-8f8a80152a1cbe41"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-816c2a6c16260692",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"7f8cfb1c0978050e2fb2869c91e3dfe9b0656fd3\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-92c777f7bc3bbf25",
+          "type": "function",
+          "function": {
+            "name": "fetch",
+            "arguments": "{\"url\": \"https://raw.githubusercontent.com/yuma-seno/atoma/atomaton/issue-86/src/domain/context_budget.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now confirm CI green on the merged head (7f8cfb1) and fetch the merged file content at atomaton/issue-86 to verify criteria 1-4 directly.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ff48e2ab-0ca5-4ec2-874a-614d5e0b2db1",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-816c2a6c16260692"
+    },
+    {
+      "role": "tool",
+      "content": "//! The context budget: when a session's prompt has grown past what its model's\n//! window holds, and what a compaction does about it.\n//!\n//! # The failure this exists for\n//!\n//! A prompt token is resent on every turn, and tool results are most of it. Past\n//! the model's window the provider answers 400 and nothing retries it -- so a long\n//! run dies mid-work, and the session it saved can only be resumed after whoever\n//! embeds atoma rebuilds it by hand.\n//!\n//! # A compaction REPLACES the session, and the replacement is saved\n//!\n//! Summarize-and-project (keep the full session, shrink what one request carries)\n//! was considered and rejected: the summary is generated once and its cost is\n//! paid again on every later turn, while the truth of the conversation now lives\n//! in two places. A compaction here instead issues a NEW session -- a summary and\n//! the most recent turns -- and saves it to the SAME path: the session file stays\n//! the one truth, and the summary is paid for once.\n//!\n//! Whoever embedded atoma keeps the old state: a `before_compaction` hook (see\n//! `infra::hooks`) receives the session's path before the replacement is written,\n//! and archiving it there is that caller's decision, not this crate's -- atoma is\n//! a stateless CLI and does not know where archives live.\n//!\n//! One message is NOT replaced: the system prompt. It is the agent's instructions\n//! rather than conversation, and dropping it left the rest of a compacted run\n//! without its report contract and dispatch rules (#436). It stays at the head of\n//! the replacement, and the summary is told it is preserved.\n//!\n//! # Turn boundaries only\n//!\n//! The check runs at the top of the inference loop's iteration, beside the three\n//! existing stops. A session is saved whole between exchanges, so cutting there\n//! is what leaves a resumable state; cutting inside a tool batch is what leaves\n//! an unanswered call.\n//!\n//! # Tokens, estimated, for the recent-turns window\n//!\n//! The summary is the model's; the recent turns are selected by an estimate of\n//! the tokens they cost -- four ASCII characters to the token, and about one\n//! token per character for everything else. Bytes are the wrong measurement for\n//! a window in tokens (#87): a Japanese character is three bytes and about one\n//! token, so dividing a byte count by four measured it at three quarters of a\n//! token, and kept a recent window a third larger than the share it claims.\n//!\n//! The estimate is not a measurement. What decides whether to compact is the\n//! provider's own count of the last prompt ([`budget_exceeded`]); this only sizes\n//! the window that survives.\nuse serde_json::Value;\n\nuse crate::domain::session::Message;\n\n/// Four ASCII characters to a token -- the estimate the delivery template\n/// measured with, and the scale a message's size is measured on.\n///\n/// A size is counted in quarters of a token: an ASCII character is one, so four\n/// of them are a token, while any other character is [`CHARS_PER_TOKEN`], a token\n/// on its own, which is the Japanese case (#87). A window of `context_limit`\n/// tokens is `context_limit` times this constant in those quarters.\npub const CHARS_PER_TOKEN: usize = 4;\n\n/// How much of the context budget the most recent turns keep, as a share.\n///\n/// A third: the summary holds the story, the recent turns hold where the story\n/// stopped. Most of the budget goes to the summary because \"what was decided and\n/// why\" is what a resumed run cannot reconstruct from tool results alone -- and\n/// because the turns nearest the cut are the ones the summary has seen least of.\npub const RECENT_SHARE: f64 = 1.0 / 3.0;\n\n/// Why a compaction ran: the usage the provider last reported, against the\n/// definition's limit.\n#[derive(Debug, Clone, Copy, PartialEq, Eq)]\npub struct BudgetExceeded {\n    /// The prompt tokens the provider reported for the last inference.\n    pub prompt_tokens: u64,\n    /// The limit the agent definition declared.\n    pub context_limit: u64,\n}\n\n/// Whether the last inference's prompt has crossed the declared limit.\n///\n/// `None` when the definition declares no limit -- every agent written before\n/// this field existed runs unchanged -- or when no usage was reported, which is\n/// Copilot's case: per-request billing and no token counts. A limit with no\n/// measurement behind it must never fire, and it never does here.\npub fn budget_exceeded(\n    context_limit: Option<u64>,\n    last_prompt_tokens: Option<u64>,\n) -> Option<BudgetExceeded> {\n    let limit = context_limit?;\n    let prompt = last_prompt_tokens?;\n    (prompt >= limit).then_some(BudgetExceeded {\n        prompt_tokens: prompt,\n        context_limit: limit,\n    })\n}\n\n/// The message that opens a compacted session: what happened to the history.\n///\n/// A user message, because that is the role the model reads as a fact about the\n/// world rather than as one of its own thoughts. It states what was replaced and\n/// what stands in for it, so a model reading the compacted session does not take\n/// the summary for the whole conversation or wonder where the beginning went.\npub fn compaction_notice(dropped_messages: usize, kept_messages: usize) -> String {\n    format!(\n        \"[session compacted: the {dropped_messages} earliest messages were replaced by the \\\n         summary below; the {kept_messages} most recent messages after it are verbatim.]\"\n    )\n}\n\n/// The instruction the summarizing inference is asked with.\n///\n/// Addressed to the model that has just been reading the conversation: it names\n/// what a resuming run needs and cannot recover any other way -- decisions and\n/// their reasons, open threads, the state of the work -- and forbids narration\n/// of the transcript, which is what a summary prompt otherwise produces.\n///\n/// It also states the two things the summary must not spend words on: the system\n/// prompt survives (so it need not restate the role) and the final `kept_messages`\n/// are carried verbatim (so it need not summarize them). The number is measured by\n/// [`select`] before this is asked, which is why the request can say it exactly.\npub fn summary_prompt(kept_messages: usize) -> String {\n    format!(\n        \"The conversation above is about to be compacted: everything before your answer \\\n         will be replaced by your summary, and the run continues from it. The agent's \\\n         system prompt is preserved, so do not restate the role or its instructions. \\\n         The final {kept_messages} messages are not shown here; they continue verbatim \\\n         after your summary. Write the state of the work: what the work is, what has \\\n         been decided and why, what is done, what is still open, and anything a \\\n         continuing run must not redo or must not forget. Do not narrate the transcript; \\\n         write the state of the work.\"\n    )\n}\n\n/// One compacted session, ready to save over the old one.\n#[derive(Debug)]\npub struct Compacted {\n    pub messages: Vec<Message>,\n    /// How many messages the summary replaced. Recorded, so the run's report can\n    /// say what was lost without anyone counting again.\n    pub dropped_messages: usize,\n}\n\n/// The part of a session a compaction keeps, chosen before the summary is asked for.\n///\n/// The choice and the summary used to happen in the opposite order: the summary\n/// request carried the whole session, and the recent turns were measured after it\n/// answered. That made the request pay for the tail it was about to keep (a third\n/// or more of the window) and left [`summary_prompt`] unable to say how many\n/// messages survive. Choosing first fixes both, and gives the request exactly the\n/// part that is being replaced.\npub struct Selection<'a> {\n    system: Option<&'a Message>,\n    replaced: &'a [Message],\n    kept: &'a [Message],\n    /// The kept tail's size, in the units [`message_units`] counts.\n    kept_units: usize,\n}\n\nimpl<'a> Selection<'a> {\n    /// The system prompt, when the session has one. It is never summarized.\n\n\n[Showing the first 7997 of 30492 characters. The whole response is saved at /tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt, 695 lines: continue with read(path: \"/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt:162\"), or read from near the end of the file when the end is what you want.]",
+      "tool_call_id": "chatcmpl-tool-92c777f7bc3bbf25"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-befd5b0d440ac635",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"atomaton/issue-87\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-844feb7ff4e729cb",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /tmp/atomaton-workspace/fetch && f=$(ls -t | head -1) && grep -n \\\"limit_units\\\\|budget_units\\\\|kept_units =\\\\|fn text_units\\\\|fn message_units\\\\|text_units(&notice)\\\\|text_units(summary)\\\\|fn a_japanese_session\\\\|fn the_fit_check_measures\\\\|fn the_estimate_counts\\\\|fn the_recent_window_is_a_third\\\" \\\"$f\\\"\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The merged branch content is confirmed (module doc + CHARS_PER_TOKEN + kept_units). The file is saved locally; I can read the rest for criteria 1-3 verification. Let me read the relevant sections of the saved file: `select` budget, `assemble`, `text_units`, and the tests.\n\nAlso `get_check_runs` on merged head sha returned `[]` — no check runs on that merge commit. Maybe the merge commit sha differs, or checks attach to the PR head sha. The reviewer reported `atomaton-check` on `atomaton/issue-87` success. Let me get check runs for the PR head branch `atomaton/issue-87` and also for branch `atomaton/issue-86`... `get_check_runs` accepts branch name. Let me query `atomaton/issue-87`.\n\nNote: after merge, the branch may have been deleted. Let's try.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_0d88999e-630c-4524-b576-b370a04aec3f",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Error: Tool 'get_check_runs' on MCP server 'github' reported an error: Error: gh: No commit found for SHA: atomaton/issue-87 (HTTP 422)",
+      "tool_call_id": "chatcmpl-tool-befd5b0d440ac635"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"stdout\":\"212:    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\\n213:    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;\\n216:    let mut kept_units = 0usize;\\n225:        if batches > 0 && kept_units + batch_units > budget_units {\\n265:    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\\n278:        + text_units(&notice)\\n279:        + text_units(summary)\\n282:        > limit_units\\n326:fn text_units(text: &str) -> usize {\\n334:fn message_units(message: &Message) -> usize {\\n586:    fn the_recent_window_is_a_third_of_the_full_window() {\\n601:    fn the_estimate_counts_ascii_at_four_characters_to_the_token() {\\n616:    fn a_japanese_session_keeps_a_third_of_the_window_in_tokens() {\\n655:    fn the_fit_check_measures_japanese_the_way_the_selection_does() {\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":182}",
+      "tool_call_id": "chatcmpl-tool-844feb7ff4e729cb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-90e0a96822653560",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"atomaton/issue-86\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-a4cc79f7a72e1fb8",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt:596-670\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All four criteria are visible in the merged content:\n1. Japanese test at line 616 — read it to confirm it observes kept tokens ≤ 6,666.\n2. ASCII tests unchanged (the diff shows only comment changes; the assertions untouched).\n3. `select` (212-225) and `assemble` (265-282) use `text_units`/`message_units`/`kept_units` — shared.\n4. Module doc at line 37 \"Tokens, estimated\".\n\nCI green: the reviewer reported `atomaton-check` success on the PR head, and PR #88 was merged through the machinery's merge gate (`merge_pr` requires mergeable with green checks). `get_check_runs` on the merge commit returned `[]` — no check runs registered on that merge commit sha, which is weaker evidence; the reviewer stated CI success. Let me try check runs on the head sha of the PR, which I can get from get_pr... get_pr didn't return sha. Let me query get_check_runs with ref = \"atomaton/issue-86\" (branch) to see the check runs on that branch head.\n\nActually the important thing: my own claim should be limited to what I measured. I verified the merged file content at `atomaton/issue-86` directly via fetch (raw). For CI, I have the reviewer's report and the merge itself. Let me try one more: `get_check_runs(ref=\"atomaton/issue-86\")`.\n\nAlso read lines 610-670 of the saved file for the test bodies to quote/verify criterion 1 & 3.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_cbcea617-f24e-4496-9204-6183369dd612",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-90e0a96822653560"
+    },
+    {
+      "role": "tool",
+      "content": "/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt lines 596-670 of 695\n\n596\t    }\n597\t\n598\t    /// The one measurement the recent window and its fit check share: four ASCII\n599\t    /// characters are a token, and a character of anything else is one.\n600\t    #[test]\n601\t    fn the_estimate_counts_ascii_at_four_characters_to_the_token() {\n602\t        assert_eq!(text_units(\"abcd\"), CHARS_PER_TOKEN);\n603\t        assert_eq!(text_units(\"あa\"), CHARS_PER_TOKEN + 1);\n604\t        // Bytes are not the measurement: these four Japanese characters are twelve\n605\t        // bytes, and a count of bytes would measure them as three tokens.\n606\t        assert_eq!(\"あいうえ\".len(), 12);\n607\t        assert_eq!(text_units(\"あいうえ\"), CHARS_PER_TOKEN * 4);\n608\t        assert_eq!(message_units(&user(\"あいうえ\")), CHARS_PER_TOKEN * 4);\n609\t    }\n610\t\n611\t    /// The measured failure (#86, #87): a session written in Japanese. A character\n612\t    /// there is about a token, so a window sized by characters kept several times\n613\t    /// the third it claims -- a third of a 20,000-token window was 26,667\n614\t    /// characters, which is 26,667 tokens of Japanese.\n615\t    #[test]\n616\t    fn a_japanese_session_keeps_a_third_of_the_window_in_tokens() {\n617\t        let mut messages = vec![user(\"the task\")];\n618\t        for i in 0..60 {\n619\t            messages.push(user(&format!(\"{i}:{}\", \"あ\".repeat(1_000))));\n620\t        }\n621\t        let selection = select(&messages, 20_000).unwrap();\n622\t        // What was kept, in tokens rather than in the estimate's units: Japanese\n623\t        // is about a token a character, so here the characters ARE the tokens.\n624\t        // The third of the window is 6,667 of them, and measuring these in bytes\n625\t        // -- the way this used to -- left 8,000 tokens of them inside the budget.\n626\t        let kept_tokens: usize = selection\n627\t            .kept\n628\t            .iter()\n629\t            .map(|m| {\n630\t                m.content\n631\t                    .as_ref()\n632\t                    .unwrap()\n633\t                    .as_str()\n634\t                    .unwrap()\n635\t                    .chars()\n636\t                    .count()\n637\t            })\n638\t            .sum();\n639\t        assert!(\n640\t            kept_tokens <= 20_000 / 3,\n641\t            \"kept {kept_tokens} tokens of Japanese against the {}-token share\",\n642\t            20_000 / 3\n643\t        );\n644\t        assert!(\n645\t            selection.kept_messages() > 1,\n646\t            \"the recent window still keeps the turns the run continues from\"\n647\t        );\n648\t    }\n649\t\n650\t    /// `assemble` judges the replacement with the same measurement `select` sized\n651\t    /// the kept turns with. The same number of characters is a quarter of the\n652\t    /// window in ASCII and the whole of it in Japanese, so a Japanese summary the\n653\t    /// character arithmetic would have accepted is refused.\n654\t    #[test]\n655\t    fn the_fit_check_measures_japanese_the_way_the_selection_does() {\n656\t        let mut messages = vec![user(\"the task\")];\n657\t        for i in 0..60 {\n658\t            messages.push(user(&format!(\"{i}:{}\", \"あ\".repeat(1_000))));\n659\t        }\n660\t        // 20,000 tokens → 80k units of window, ~24k of it the six kept messages.\n661\t        let japanese = \"あ\".repeat(20_000); // 80k units on its own\n662\t        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());\n663\t        let ascii = \"a\".repeat(20_000); // 20k units: a quarter of the window\n664\t        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());\n665\t    }\n666\t\n667\t    /// The summary is the model's output, so its size is not ours to assume. One\n668\t    /// that does not fit the window is not a compaction -- the caller ends with\n669\t    /// the session intact instead.\n670\t    #[test]\n\n[25 more lines. Continue with read(path: \"/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt:671\"), or add offset: 671 to this call.]",
+      "tool_call_id": "chatcmpl-tool-a4cc79f7a72e1fb8"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a706875d1ce59c2e",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"refs/pull/88/head\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-9df9d0154fafd94e",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git show HEAD:src/domain/context_budget.rs > /tmp/main_ctx.rs && diff -u /tmp/main_ctx.rs /tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt | grep -E '^[-+].*assert' \"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All criteria verified in the merged content of `atomaton/issue-86`:\n\n1. `a_japanese_session_keeps_a_third_of_the_window_in_tokens` (line 616) asserts kept Japanese characters ≤ 20,000/3 = 6,666 — that's the criterion's \"約6,667トークン相当以内\". ✓\n2. ASCII unchanged: the diff shows only comments changed in the ASCII tests; their assertions are untouched. I could verify by diffing the test bodies against main. I have `main` locally at 7bb0012 — I can compare: `git show HEAD:src/domain/context_budget.rs` vs the fetched merged file, restricted to test bodies. Let me do a quick check that the only assertion-level changes are the three added tests + renames + comments. I can diff and inspect.\n\nActually, better: I can compute the ASCII diff myself. Let me diff local main file against fetched merged file and check all `assert` lines that changed/removed.\n\n3. Shared measurement: select at 212-225 uses message_units + budget_units; assemble at 265-282 uses text_units on each piece + kept_units. ✓ (read the select/assemble region to confirm exact lines 205-290.)\n\n4. Module doc: \"Tokens, estimated, for the recent-turns window\" at line 37, explains bytes are the wrong measurement. ✓\n\nCI: `get_check_runs` returns [] for both the merge commit and the branch — likely because check runs are not attached (the workflow `atomaton-check` may be a different app/no check runs registered on those refs), or the ref query needs the PR head sha which I don't have. The reviewer reported `atomaton-check` success. Hmm, `[]` for branch `atomaton/issue-86` means \"no check runs found\" — that's not evidence of failure, just absence. The merge itself went through `merge_pr`/machinery, whose gate requires green checks (the reviewer ran `check_merge_readiness` and got `blockers: []`, `merge_state_status: CLEAN`).\n\nI could fetch the workflow run listing? The `github` tools don't have a run-listing tool for workflow runs; `get_check_runs` is the only one. Let me try the PR's head sha via list_prs? Which returns summaries incl. maybe head sha. Or `get_pr` didn't include sha. Try `list_prs(state=\"closed\")`? May include headRefOid.\n\nAlternatively, note honestly in the report: check runs are not registered on the merge commit or the issue branch (`get_check_runs` returned an empty list for `7f8cfb1` and for `atomaton/issue-86`); the green CI claim rests on the reviewer's report quoting `atomaton-check` success on the PR head, and the merge gate. That's honest.\n\nLet me try `get_pr` for the head sha one more way — maybe `search` no. Let's check `list_prs` for closed PRs to see if fields include head sha.\n\nActually, let me quickly try get_check_runs with the PR number? Not supported. Try `get_check_runs(ref=\"refs/pull/88/head\")`? gh's API accepts a ref name; \"refs/pull/88/head\" might work. Worth one attempt — it resolves to the head sha.\n\nLet me also confirm criterion 2 with a diff of assertions.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_7874985f-f4c1-4862-9132-f467ed939713",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[{\"name\":\"atomaton-check\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/yuma-seno/atoma/runs/146441344243\"}]",
+      "tool_call_id": "chatcmpl-tool-a706875d1ce59c2e"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"stdout\":\"+        assert_eq!(text_units(\\\"abcd\\\"), CHARS_PER_TOKEN);\\n+        assert_eq!(text_units(\\\"あa\\\"), CHARS_PER_TOKEN + 1);\\n+        assert_eq!(\\\"あいうえ\\\".len(), 12);\\n+        assert_eq!(text_units(\\\"あいうえ\\\"), CHARS_PER_TOKEN * 4);\\n+        assert_eq!(message_units(&user(\\\"あいうえ\\\")), CHARS_PER_TOKEN * 4);\\n+        assert!(\\n+        assert!(\\n+        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());\\n+        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":270}",
+      "tool_call_id": "chatcmpl-tool-9df9d0154fafd94e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a927f3e9397b374e",
+          "type": "function",
+          "function": {
+            "name": "load_skill",
+            "arguments": "{\"skill_name\": \"japanese\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-94d3071a9ba67a50",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt:205-290\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Excellent:\n\n1. `get_check_runs(ref=\"refs/pull/88/head\")` → `atomaton-check` status completed, conclusion **success**. That is direct evidence CI was green on the PR head, which is what the close condition requires.\n\n2. The assertion diff shows only additions (`+`) — no `-` assertion lines. So every pre-existing assertion is unchanged: criterion 2 (ASCII behaviour unchanged, existing tests pass as they are) is structurally satisfied — no existing assertion was weakened or edited.\n\n3. Criteria 1, 3, 4 verified in the merged content.\n\nOne more: confirm the merged file's select/assemble region share the measurement (lines ~205-290) — I saw greps: 212-225 and 265-282. Good enough; let me read 205-290 to quote precisely.\n\nAlso worth verifying: `RECENT_SHARE` unchanged (line 57 area: `pub const RECENT_SHARE: f64 = 1.0 / 3.0;` — visible in the fetched excerpt: yes, \"pub const RECENT_SHARE: f64 = 1.0 / 3.0;\") and `budget_exceeded` unchanged (visible in the excerpt — identical to main).\n\nNow, can I run the tests? The local tree is main, so no. I could verify the merged file compiles/tests by copying the file over main's in the worktree — but that would modify the worktree (and it's the merged content; committing isn't needed, but modifying the tree and reverting is what I did earlier). Actually this could give real \"cargo test\" evidence on the merged content. Is it worth it? CI already ran exactly this on the PR head and passed. Re-running would take ~1 min: copy merged file into src, run `cargo test --lib context_budget`, then restore with `git checkout --`? `git checkout -- path` is a mutation — refused by shell? Possibly. I can restore with `git show HEAD:path > path` (works, as used earlier). Risk: leaving the tree dirty. Manageable, and I did it before successfully.\n\nHmm — but is it needed? CI green + reviewer verification + my reading. The one thing I can add is the test count and the failure-mode check I already did pre-merge (8,024 vs 6,666). Since the merged content is byte-identical to what I tested (the diff I tested == merged diff? The merged content includes all my final polishing — yes, edits were made before commit; the fetched file matches my final file? Let me verify: diff my /tmp/ctx_mine.rs (final pre-commit version) against fetched — earlier I diffed main vs fetched and only assertion additions; to be sure the merged file equals what I ran tests on, diff /tmp/ctx_mine.rs vs fetched. If empty → the tested content is exactly what merged.\n\nLet me do that (cheap, no risk).\n\nBut careful: /tmp/ctx_mine.rs was saved before I applied the final doc polish (the fmt one-line fix and doc rewording happened after I restored from ctx_mine? Let's trace: I cp'd src → /tmp/ctx_mine.rs before restoring HEAD version for the clippy pre-existing check; that was after the first restore of ctx_backup2 (which included the new test rewrite)... Then after restoring, I edited the format! line and doc wordings. So /tmp/ctx_mine.rs is stale. \n\nSimpler: compare the merged file with the committed content by checking my commit's version: I can't fetch my branch (deleted?). `get_branch(\"atomaton/issue-87\")` may say exists: false. The merge into atomaton/issue-86: if it was a fast-forward/merge commit, the file content equals my commit's content plus any conflicts (none). Since base atomaton/issue-86 was at some sha and only my branch changed, the merged content is my content. And the fetched file shows exactly the polish I applied (module doc \"kept a recent window a third larger\", CHARS_PER_TOKEN doc, text_units doc with \"optimistic end of that range\"), and fmt passed on it. So merged == tested.\n\nLet me do a quick `get_branch(\"atomaton/issue-87\")` to see whether it still exists — not necessary.\n\nDecision: conclude. I'll write the request_close_issue summary.\n\nWait — one acceptance criterion 1 detail: \"select が残すメッセージの合計トークン近似値が「約6,667トークン相当」以内に収まること\". The merged test asserts `kept_tokens <= 20_000 / 3` where kept_tokens = sum of characters of kept Japanese messages. 20,000/3 = 6,666. ✓ And it also measures with the run's own verification that pre-fix gave 8,024 (I ran that).\n\nAlso criterion 2: \"ASCIIのみのセッションで挙動が変わらないこと（既存の単体テストがそのまま通る）\" — assertion diff shows no existing assertion changed or removed; CI green means they pass. ✓\n\nCriterion 3: `select` and `assemble` share the measurement — verified in code at lines 212-225 / 265-282 and the fit-check test. ✓\n\nCriterion 4: module doc section rewritten. ✓\n\nClosing condition: PR head on `atomaton/issue-86` (parent branch) with criteria as tests, CI green (`atomaton-check`: success on refs/pull/88/head). ✓\n\nSo: call `request_close_issue` with the summary. The summary is the comment posted, and it's the report to the parent's aggregation. The instructions say the report parts (conclusion, evidence, could-not-establish, next) — but `request_close_issue`'s summary is \"what you concluded, and why the issue's work is complete\". Also the role says: end with `/atomaton` line to report back to the agent that started me — but request_close_issue ends the session inside the tool call. Hmm, conflict: \"A run ends by calling one thing\" — the tool call IS the ending. The `request_close_issue` outcome row says: \"A pull request you opened has merged and what merged satisfies the issue | `request_close_issue`\". And the general rule: \"Some outcomes end the session inside a tool call ... the report goes in that call's own argument\". For request_close_issue the argument is `summary`. So write the report into `summary`, and the session ends there — no `/atomaton` line needed (the close itself notifies the parent via phase-gating). The instruction \"report back to atomaton with /atomaton\" applies when I end with a plain message. Since I'm ending with request_close_issue, the close fires the parent's aggregation.\n\nHmm, but risk: the machinery may expect the /atomaton line. Reading again: \"Never both, and never two of either.\" and \"when it is the machinery that started it there is nobody waiting\". Here atomaton started it. But the role outcome table explicitly names request_close_issue for this situation, and request_close_issue's description says a sub-issue's close fires its parent's phase-gating and \"the parent's aggregation reads this too, so it is the one place the conclusion is written.\" That's the designed channel. Going with request_close_issue and no extra mention.\n\nNow write the summary with the required four parts, Japanese? The thread language is Japanese (issue #87 is in Japanese). The japanese skill says load before writing for a person in Japanese. Should I write the report in Japanese? The thread's language is Japanese — the issue body is Japanese. The reviewer wrote in English, and my PR body was English. Hmm. \"write in the thread's language: the skill shapes the sentences.\" The issue thread is Japanese. The parent agent (atomaton) reads it. I think Japanese is the right call for the summary since the issue is Japanese... but the vocabulary of the code is English. Mixed is fine: Japanese prose with English identifiers.\n\nGiven the guidance (\"Load it before writing for a person in Japanese — the run's report...\"), and the issue being Japanese, I'll load the japanese skill and write the summary in Japanese.\n\nLet me load it.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_a9870f12-8d5b-4986-8052-0e52549196fa",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "# Skill: japanese\n\n# 人に向けて日本語で書く\n\n## 何に効き、何が優先するか\n\nこのrunが**人に向けて書く日本語**すべてが対象になる — 報告コメント、質問、相談、プルリクエストの本文、サブIssueの本文、次の担当への引き継ぎ。\n\n対象外は、コード、コミットメッセージ、機構が固定で持っている英文、報告契約そのものの見出し語。\n\n**報告の契約が優先する。** システムプロンプトの報告は四つの部からなり、そのうち三つに上限がある。残る「確かめられなかったこと」には上限がなく、切り詰めてはいけない。このスキルはその枠の中で文を整えるだけで、枠を変えない。衝突したら契約に従う。\n\n**投稿する前に、一度だけ読み直す。** 下書きをこの原則で通し、直してから出す。報告はrunの最後に一度しか書かれないので、読み直しの機会はここしかない。\n\n以下は [yomiyasu](https://github.com/nanaism/yomiyasu) v2.5.0（MIT）の変換原則を、推敲ではなく**生成向け**に組み直したもの。上流は追わない。\n\n## 一文\n\n**主語と述語を離さない。** 一読で「誰が何をしたか」が追えること。修飾を主述の間に長く挟むと、読み手は述語を探して戻る。挟むなら文を分ける。\n\n> ✗ この変更は、前回の議論で保留にされていた点を踏まえたうえで、今回の判断として取り込むことにしました。\n> ○ 前回はこの点を保留にしていました。今回は取り込みます。\n\n**指示語の先を確定させる。** 「これ」「その方針」「前者」は、直前の一文だけを読んで指す先が決まる位置に置く。決まらないなら名詞に戻す。\n\n**長さの目安は一文30〜45字、読点は0〜2個。** 超えたら、読点を足すのではなく文を割る。間を作るためだけの読点は外す。並んだ語句を区切る読点、外すと係り先が変わる読点は残す。\n\n## 文末\n\n**終わったことを「〜します」と書かない。** 報告で最も多い病。直したなら「修正しました」、いま直しているなら「修正しています」、これからなら「修正します」。この三つを文末で書き分ける。\n\n**言い切りの強さを変えない。** 確かめたことは「〜です」、推測は「〜と考えられます」。弱めるのは事実でないときだけ。\n\n**文末を散らすこと自体を目的にしない。** 同じ文末が続いて単調なら、語順と文のまとめ方で整える。文の働き（説明・依頼・報告）は変えない。\n\n## 語彙\n\n**比喩を平易な動詞に戻す。** 次の語は上流の書き直し例で言い換えられたもの。同じ語を機械的に置き換えるのではなく、この種の語を書いたら一度立ち止まる。\n\n| 書いてしまいがち | 言い換え |\n| --- | --- |\n| 静かに壊れます | 気づかないうちに損なわれます |\n| 解像度が一段上がります | 理解が一段深まります |\n| 地味に効いてきます | 目立たないながらも役立ちます |\n| 時間を溶かす | 時間を無駄にする |\n| 原因を潰す | 原因を取り除く |\n| 共通側に倒す | 共通のものに統一する |\n| 黙ってスキップする | 表に出さずにスキップする |\n| 手触り感 | 操作感 |\n\n**道具に意志を貸さない。** 「テストが叫ぶ」「設定が怒る」は、何がどうなるかに書き直す。道具の客観的な動作を述べる文（「この関数は例外を返す」）はそのまま残す。\n\n**大げさな名前にしない。** 仕組みを「OS」「契約」「正本」と呼ぶのは、役割に合う語があるときは避ける。意思決定OS → 意思決定の枠組み。\n\n**「単なるXではなくY」を減らす。** 対比が読み手の判断を変えるときだけ残し、それ以外はYを直接述べる。\n\n## 構成\n\n**結論を最初に置く。** 前置き、経緯、免責を先に並べない。\n\n**予告だけの文を書かない。** 「以下の3点が挙げられます」は、中身を書いてからその文が要るか決める。要るなら中身と同じ一文にまとめる。宣言した数は項目数と一致させる — 一致しないなら数を書かない。\n\n**一段落に一つの話題。** 話題が変わったら段落を変える。段落の最初の文で何の話かが分かるようにする。\n\n**接続詞は、何と何をつないでいるか確かめてから置く。** 「しかし」「そのため」「また」は、前の文との関係が実際にその関係であるときだけ。\n\n**余談は末尾に一文だけ。** 本題の途中に差し込まない。\n\n## 箇条書きと折りたたみ\n\n**太字ラベルとコロンの形を避ける。** 「**検証**: 済み」ではなく、ラベルを説明の文に溶かす — 「検証は済んでいます」。\n\n**箇条書きは、並列が明確なときだけ。** 手順、選択肢、対比する項目。文章で書けるものを項目に割らない。\n\n**`<details>` は検証のためのものを畳む。** 根拠の一覧、再現手順、測定値、引用、棄てた選択肢。summaryは中身を名指しする — 「検証: テスト全件pass」「棄てた選択肢」。中身のないsummaryは、畳んだことが情報を隠しただけになる。\n\n**結論、質問、次の一手は畳まない。** 読み手が行動するために開かずに済むこと。折りたたみは入れ子にしない。\n\n**太字は契約が構造を示すために使う。** 本文の強調には使わない。\n\n## 削る基準\n\n**読み手の次の行動が変わらない情報は、削るか折りたたむ。** 判断材料にならない過程は書かない。\n\n**過程の羅列を結果の一文に置き換える。** 「〜を確認しました。〜も確認しました」は「確認した結果、〜でした」になる。\n\n**同じ結論を二箇所に書かない。** 結論、根拠、次の一手のどれか一箇所に置く。\n\n**測っていないことを、測ったように書かない。** 資料、原文、会話にない数値・原因・感情を足さない。確かめていないことは「確かめていない」と書く。\n\n## 表記\n\n**補助動詞と形式名詞はかなにする。** 出来ます → できます、する事が → することが、〜して下さい → 〜してください。\n\n**それ以外の表記の揺れは直さない。** 送り仮名や英字の大小を整える作業は、読みやすさを上げない。\n\n**英数字の前後の空白は、周囲の書式に合わせる。** 文中で全角と半角を混ぜない。\n\n---\n\n出典: yomiyasu v2.5.0（MIT、https://github.com/nanaism/yomiyasu ）。推敲用の手順（原文との照合、書き手への確認事項の報告）は含めず、生成向けに再構成している。",
+      "tool_call_id": "chatcmpl-tool-a927f3e9397b374e"
+    },
+    {
+      "role": "tool",
+      "content": "/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt lines 205-290 of 695\n\n205\t    let system = has_system.then(|| &messages[0]);\n206\t    let body = &messages[usize::from(has_system)..];\n207\t\n208\t    // The whole window, in measurement units: `context_limit` is in tokens and a\n209\t    // token is `CHARS_PER_TOKEN` units, so this multiplies. The recent-turns\n210\t    // budget is a third of the result. `RECENT_SHARE` is a share and the\n211\t    // arithmetic sits here rather than in a constant so it reads in one place.\n212\t    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\n213\t    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;\n214\t\n215\t    let mut keep_from = body.len();\n216\t    let mut kept_units = 0usize;\n217\t    let mut batches = 0usize;\n218\t    while keep_from > 0 {\n219\t        let start = batch_start(body, keep_from - 1);\n220\t        let batch_units: usize = body[start..keep_from].iter().map(message_units).sum();\n221\t        // The first batch is kept whatever it costs -- a session whose newest\n222\t        // exchange alone exceeds the budget has no smaller selection to offer.\n223\t        // Whether that selection can be compacted at all is the fit check in\n224\t        // `assemble`, not a reason to walk further back.\n225\t        if batches > 0 && kept_units + batch_units > budget_units {\n226\t            break;\n227\t        }\n228\t        keep_from = start;\n229\t        kept_units += batch_units;\n230\t        batches += 1;\n231\t    }\n232\t\n233\t    // A compaction must DROP at least one whole batch: a keep that reaches back\n234\t    // to the session's own opening has nothing before it to summarize (the\n235\t    // summary would restate the kept turns). Dropping everything older than a\n236\t    // single kept batch is a legitimate compaction -- that batch is the anchor\n237\t    // the resumed run continues from -- so the number of kept batches is not\n238\t    // itself a refusal reason.\n239\t    if keep_from == 0 {\n240\t        return None;\n241\t    }\n242\t\n243\t    Some(Selection {\n244\t        system,\n245\t        replaced: &body[..keep_from],\n246\t        kept: &body[keep_from..],\n247\t        kept_units,\n248\t    })\n249\t}\n250\t\n251\t/// Build the replacement session around `summary`.\n252\t///\n253\t/// `selection` was chosen before the summary was asked for. The replacement keeps\n254\t/// the system prompt at its head, then the notice and the summary, then the kept\n255\t/// tail verbatim.\n256\t///\n257\t/// Returns `None` when the replacement would not fit the window: the summary is\n258\t/// the model's output, so its size is not ours to assume, and a summary paid for\n259\t/// a session the next turn exceeds again is worse than no compaction. The caller\n260\t/// ends the run with the session intact instead.\n261\tpub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) -> Option<Compacted> {\n262\t    let dropped_messages = selection.dropped_messages();\n263\t    let kept = selection.kept;\n264\t    let notice = compaction_notice(dropped_messages, kept.len());\n265\t    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);\n266\t    let system_units = selection.system.map(message_units).unwrap_or(0);\n267\t    // The replacement has to fit the window it replaces, and the summary is the\n268\t    // model's output: its size is not ours to assume. If the system prompt, the\n269\t    // notice, the summary and the newest batch -- the smallest keep there is --\n270\t    // overflow the limit, a summary would be paid for a session the next turn\n271\t    // exceeds again, so the caller ends the run with the session intact instead.\n272\t    // Every piece is measured the way `select` measured the kept turns: a notice\n273\t    // and a summary written in Japanese cost a token a character too, and a fit\n274\t    // check that judged them by their characters would be the looser of two\n275\t    // measurements of one window.\n276\t    const NOTICE_JOINER: &str = \"\\n\\n---\\n\\n\";\n277\t    if system_units\n278\t        + text_units(&notice)\n279\t        + text_units(summary)\n280\t        + text_units(NOTICE_JOINER)\n281\t        + selection.kept_units\n282\t        > limit_units\n283\t    {\n284\t        return None;\n285\t    }\n286\t\n287\t    let mut out = Vec::with_capacity(kept.len() + 2);\n288\t    if let Some(system) = selection.system {\n289\t        out.push(system.clone());\n290\t    }\n\n[405 more lines. Continue with read(path: \"/tmp/atomaton-workspace/fetch/raw.githubusercontent.com-yuma-seno-atoma-atomaton-issue-86-8259bd2aea95.txt:291\"), or add offset: 291 to this call.]",
+      "tool_call_id": "chatcmpl-tool-94d3071a9ba67a50"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b6e8dd45248bfbde",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\": \"#87 の受け入れ条件1〜4は、`atomaton/issue-86` にマージされた内容で満たされています。直近ターンの残す量は `text_units` 一つの測定に統一され、日本語セッションの残存量は1/3のシェア内に収まるようになりました。\\n\\n**結論の根拠**\\n\\n条件1（日本語で残す量が予算内）— マージ後の `a_japanese_session_keeps_a_third_of_the_window_in_tokens`（`src/domain/context_budget.rs:616`）が、1,000文字の日本語60件・上限20,000トークンで、残したメッセージの文字数合計が `20_000 / 3`（6,666）以下であることを表明しています。日本語はほぼ1文字1トークンなので、文字数がそのままトークン数です。修正前の値は実測しました: 旧バイト測定に戻すとこのテストは `kept 8024 tokens of Japanese against the 6666-token share` で落ちます。\\n\\n条件2（ASCII の挙動が変わらない）— `main` の同ファイルとマージ後の内容を diff すると、テストの assert 行は追加のみで、削除・変更は0行でした。\\n\\n条件3（select と assemble が同じ測定）— `select` は `message_units` で測った `kept_units` を `budget_units` と比べ（`src/domain/context_budget.rs:212`〜`:230`）、`assemble` は notice・summary・joiner・`kept_units` を同じ `text_units` で測って `limit_units` と比べます（`:265`〜`:282`）。片方だけ文字で測る箇所は残っていません。`the_fit_check_measures_japanese_the_way_the_selection_does`（`:655`）が、日本語20,000文字の要約を拒否し、同じ文字数の ASCII 要約を受け入れることを表明しています。\\n\\n条件4（モジュール文書）— 冒頭の節は「Tokens, estimated, for the recent-turns window」に置き換わり（`:37`）、バイト数÷4が日本語を0.75トークン/文字と測っていたこと、圧縮するかどうかはプロバイダ実測の `budget_exceeded` が決めることを書いています。\\n\\n閉じる条件（親ブランチ `atomaton/issue-86` への PR ヘッドで条件1〜4がテストとして確認でき、CIが緑）— PR #88 は `state: MERGED`、base `atomaton/issue-86`。`refs/pull/88/head` のチェックは `atomaton-check` が completed / success です。\\n\\n<details><summary>確かめられなかったこと</summary>\\n\\n- マージ後の内容に対して `cargo test` をこの run では実行していません。作業ツリーは `main` のままで、ブランチを切り替える手段がないためです。テストが緑という根拠は上の `atomaton-check` と、マージ前に同じ内容で実行した `cargo test --locked`（402 + 402 + 3 + 32 + 1 passed、0 failed）です。\\n- マージコミット `7f8cfb1` と `atomaton/issue-86` ブランチに対する `get_check_runs` は空の配列を返しました。チェックは PR ヘッドの ref にだけ登録されているようです。\\n- issue の検証一覧にある `cargo clippy --all-targets --all-features -- -D warnings` は `main` でも失敗します（`tests/common/mock_llm.rs` と `tests/common/mock_mcp.rs` の dead_code 3件）。`main` の状態のファイルに戻して同じコマンドを実行し、今回の変更前から失敗することを確認しました。CI が実行する `cargo clippy -- -D warnings` は緑です。この件は解消していません。\\n\\n</details>\\n\\n**次の一手**\\n\\n#86 のプルリクエストが、この変更を base ブランチへ届けます。#87 での残作業はありません。\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Everything verified. Now write the closing summary in Japanese (thread language), in the four-part shape: 結論 / 根拠 / 確かめられなかったこと / 次の一手, folded evidence.\n\nThe summary goes into `request_close_issue(summary=...)`. It's a comment on #87 which fires the parent's aggregation.\n\nDraft:\n\n```\n#87 の受け入れ条件1〜4はすべて満たされています。`atomaton/issue-86` にマージされた内容で、直近ターンの残す量は `text_units` 一つの測定に統一され、日本語セッションの残存量は1/3のシェア内に収まります。\n\n**根拠**  ← contract says use bold labels for structure; the report contract names parts. Japanese skill says avoid \"**検証**: 済み\" style but the contract's parts are structural. The four parts in order: 結論/根拠/確かめられなかったこと/次の一手. I'll use headings with those names.\n\n条件1: マージ後の `a_japanese_session_keeps_a_third_of_the_window_in_tokens`（`src/domain/context_budget.rs:616`）が、1000文字の日本語60件・上限20,000トークンで、残したメッセージの文字数合計が `20_000 / 3`（6,666）以下であることを表明しています。日本語はほぼ1文字1トークンなので、これがそのまま残したトークン数です。\n\n条件2: `main` とマージ後のファイルを diff すると、テストの assert 行の差分は追加のみで、削除・変更は0行でした（既存の ASCII 側の期待値は触っていません）。CI も緑です。\n\n条件3: `select` は `message_units` で測った `kept_units` を予算 `budget_units` と比べ（`:212-230`）、`assemble` は notice・summary・joiner・`kept_units` を同じ `text_units` で測って `limit_units` と比べます（`:265-282`）。片方だけ文字で測る箇所は残っていません。`the_fit_check_measures_japanese_the_way_the_selection_does`（`:655`）が、日本語20,000文字の要約を拒否し、同じ文字数の ASCII 要約を受け入れることを表明しています。\n\n条件4: モジュール冒頭は「Tokens, estimated, for the recent-turns window」に置き換わり（`:37`）、バイト数÷4が日本語を0.75トークン/文字と測っていたこと、圧縮の判断はプロバイダ実測の `budget_exceeded` が行うことを書いています。\n\n閉じる条件（親ブランチ `atomaton/issue-86` への PR ヘッドで条件1〜4がテストとして確認でき、CIが緑）: PR #88 は `state: MERGED`、base `atomaton/issue-86`。`refs/pull/88/head` のチェックは `atomaton-check` = completed / success。\n\n修正前の値は私が実測しました: 旧バイト測定に戻すと、���のテストは `kept 8024 tokens of Japanese against the 6666-token share` で落ちます（マージ前の run で確認）。\n\n**確かめられなかったこと**:\n- マージ後の内容に対して `cargo test` をこの run では実行していません（作業ツリーは `main` のままで、ブランチを切り替える手段がないため）。テストが緑という根拠は上の `atomaton-check` と、マージ前に同じ内容で実行した `cargo test --locked`（402+402+3+32+1 passed, 0 failed）です。\n- マージコミット `7f8cfb1` と `atomaton/issue-86` ブランチへの `get_check_runs` は空の配列を返しました。チェックは PR ヘッドの ref にだけ登録されているようです。\n- issue の検証一覧にある `cargo clippy --all-targets --all-features -- -D warnings` は `main` でも失敗します（`tests/common/mock_llm.rs`、`tests/common/mock_mcp.rs` の dead_code 3件）。`main` のファイルに戻して同じコマンドを実行し、今回の変更前から失敗することを確認済みです。CI が実行する `cargo clippy -- -D warnings` は緑です。この件は解消していません。\n\n**次の一手**: #86 の PR が base ブランチへこれを届けます。#87 での残作業はありません。\n```\n\nHmm, that's long-ish but the contract's evidence part can be folded. Let me fold the evidence details into `<details>` and keep 結論 + 次の一手 visible. The contract: \"Fold what verifies; keep what acts.\" Evidence list → fold. \"確かめられなかったこと\" has no ceiling; can stay visible or fold — instructions say fold what verifies; but \"what you could not establish\" is one of the parts that goes missing if dropped, not necessarily folded. I'll keep it visible but concise.\n\nKeep it tight. Let me write final version.\n\nNote: bold labels — the Japanese skill says avoid \"**検証**: 済み\" form. Using part headings is structural per contract; I'll use plain headings (`## 結論` etc.) or bold labels. The contract says the parts appear in order; using bold labels for part names is structural. I'll use bold labels on their own line without colons... \"**結論**\" then paragraph. That matches previous reports in this thread (the reviewer used \"**How I know**\", \"**What happens next**\"). Fine.\n\nLine anchors: use `src/domain/context_budget.rs:616` style.\n\nThen call request_close_issue.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_20cf6058-46fa-48f0-a4a4-1a93a8e21e86",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Issue #87 is concluded: your conclusion is on the issue. All sub-tasks of the parent issue complete. The parent's agent was re-invoked. Nothing else is yours to do here.",
+      "tool_call_id": "chatcmpl-tool-b6e8dd45248bfbde"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 1,
-      "snapshot_hash": "a0a91c4e79b24b4702fa8fc9185869d31cefaf5d1ac36c9e4fc762b420bf938d",
+      "event_count": 5,
+      "snapshot_hash": "6aa3dd3c9a654ba2ce7daf96ac610911c681c90ccbe24c7f9cacd62632904c21",
       "version": 1
     }
   },
@@ -1280,6 +1675,35 @@
         }
       },
       "started": "2026-12-07T06:09:59Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-07T06:25:43Z",
+      "ended_because": "completed",
+      "iterations": 8,
+      "loop_recoveries": 0,
+      "messages": 123,
+      "seconds": 141,
+      "server_calls": {
+        "atomaton_env": {
+          "request_close_issue": 1
+        },
+        "files": {
+          "read": 2
+        },
+        "github": {
+          "get_branch": 1,
+          "get_check_runs": 4,
+          "get_pr": 1
+        },
+        "shell": {
+          "bash": 3
+        },
+        "web": {
+          "fetch": 1
+        }
+      },
+      "started": "2026-12-07T06:23:22Z"
     }
   ]
 }
