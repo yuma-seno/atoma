@@ -1,0 +1,695 @@
+//! The context budget: when a session's prompt has grown past what its model's
+//! window holds, and what a compaction does about it.
+//!
+//! # The failure this exists for
+//!
+//! A prompt token is resent on every turn, and tool results are most of it. Past
+//! the model's window the provider answers 400 and nothing retries it -- so a long
+//! run dies mid-work, and the session it saved can only be resumed after whoever
+//! embeds atoma rebuilds it by hand.
+//!
+//! # A compaction REPLACES the session, and the replacement is saved
+//!
+//! Summarize-and-project (keep the full session, shrink what one request carries)
+//! was considered and rejected: the summary is generated once and its cost is
+//! paid again on every later turn, while the truth of the conversation now lives
+//! in two places. A compaction here instead issues a NEW session -- a summary and
+//! the most recent turns -- and saves it to the SAME path: the session file stays
+//! the one truth, and the summary is paid for once.
+//!
+//! Whoever embedded atoma keeps the old state: a `before_compaction` hook (see
+//! `infra::hooks`) receives the session's path before the replacement is written,
+//! and archiving it there is that caller's decision, not this crate's -- atoma is
+//! a stateless CLI and does not know where archives live.
+//!
+//! One message is NOT replaced: the system prompt. It is the agent's instructions
+//! rather than conversation, and dropping it left the rest of a compacted run
+//! without its report contract and dispatch rules (#436). It stays at the head of
+//! the replacement, and the summary is told it is preserved.
+//!
+//! # Turn boundaries only
+//!
+//! The check runs at the top of the inference loop's iteration, beside the three
+//! existing stops. A session is saved whole between exchanges, so cutting there
+//! is what leaves a resumable state; cutting inside a tool batch is what leaves
+//! an unanswered call.
+//!
+//! # Tokens, estimated, for the recent-turns window
+//!
+//! The summary is the model's; the recent turns are selected by an estimate of
+//! the tokens they cost -- four ASCII characters to the token, and about one
+//! token per character for everything else. Bytes are the wrong measurement for
+//! a window in tokens (#87): a Japanese character is three bytes and about one
+//! token, so dividing a byte count by four measured it at three quarters of a
+//! token, and kept a recent window a third larger than the share it claims.
+//!
+//! The estimate is not a measurement. What decides whether to compact is the
+//! provider's own count of the last prompt ([`budget_exceeded`]); this only sizes
+//! the window that survives.
+use serde_json::Value;
+
+use crate::domain::session::Message;
+
+/// Four ASCII characters to a token -- the estimate the delivery template
+/// measured with, and the scale a message's size is measured on.
+///
+/// A size is counted in quarters of a token: an ASCII character is one, so four
+/// of them are a token, while any other character is [`CHARS_PER_TOKEN`], a token
+/// on its own, which is the Japanese case (#87). A window of `context_limit`
+/// tokens is `context_limit` times this constant in those quarters.
+pub const CHARS_PER_TOKEN: usize = 4;
+
+/// How much of the context budget the most recent turns keep, as a share.
+///
+/// A third: the summary holds the story, the recent turns hold where the story
+/// stopped. Most of the budget goes to the summary because "what was decided and
+/// why" is what a resumed run cannot reconstruct from tool results alone -- and
+/// because the turns nearest the cut are the ones the summary has seen least of.
+pub const RECENT_SHARE: f64 = 1.0 / 3.0;
+
+/// Why a compaction ran: the usage the provider last reported, against the
+/// definition's limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BudgetExceeded {
+    /// The prompt tokens the provider reported for the last inference.
+    pub prompt_tokens: u64,
+    /// The limit the agent definition declared.
+    pub context_limit: u64,
+}
+
+/// Whether the last inference's prompt has crossed the declared limit.
+///
+/// `None` when the definition declares no limit -- every agent written before
+/// this field existed runs unchanged -- or when no usage was reported, which is
+/// Copilot's case: per-request billing and no token counts. A limit with no
+/// measurement behind it must never fire, and it never does here.
+pub fn budget_exceeded(
+    context_limit: Option<u64>,
+    last_prompt_tokens: Option<u64>,
+) -> Option<BudgetExceeded> {
+    let limit = context_limit?;
+    let prompt = last_prompt_tokens?;
+    (prompt >= limit).then_some(BudgetExceeded {
+        prompt_tokens: prompt,
+        context_limit: limit,
+    })
+}
+
+/// The message that opens a compacted session: what happened to the history.
+///
+/// A user message, because that is the role the model reads as a fact about the
+/// world rather than as one of its own thoughts. It states what was replaced and
+/// what stands in for it, so a model reading the compacted session does not take
+/// the summary for the whole conversation or wonder where the beginning went.
+pub fn compaction_notice(dropped_messages: usize, kept_messages: usize) -> String {
+    format!(
+        "[session compacted: the {dropped_messages} earliest messages were replaced by the \
+         summary below; the {kept_messages} most recent messages after it are verbatim.]"
+    )
+}
+
+/// The instruction the summarizing inference is asked with.
+///
+/// Addressed to the model that has just been reading the conversation: it names
+/// what a resuming run needs and cannot recover any other way -- decisions and
+/// their reasons, open threads, the state of the work -- and forbids narration
+/// of the transcript, which is what a summary prompt otherwise produces.
+///
+/// It also states the two things the summary must not spend words on: the system
+/// prompt survives (so it need not restate the role) and the final `kept_messages`
+/// are carried verbatim (so it need not summarize them). The number is measured by
+/// [`select`] before this is asked, which is why the request can say it exactly.
+pub fn summary_prompt(kept_messages: usize) -> String {
+    format!(
+        "The conversation above is about to be compacted: everything before your answer \
+         will be replaced by your summary, and the run continues from it. The agent's \
+         system prompt is preserved, so do not restate the role or its instructions. \
+         The final {kept_messages} messages are not shown here; they continue verbatim \
+         after your summary. Write the state of the work: what the work is, what has \
+         been decided and why, what is done, what is still open, and anything a \
+         continuing run must not redo or must not forget. Do not narrate the transcript; \
+         write the state of the work."
+    )
+}
+
+/// One compacted session, ready to save over the old one.
+#[derive(Debug)]
+pub struct Compacted {
+    pub messages: Vec<Message>,
+    /// How many messages the summary replaced. Recorded, so the run's report can
+    /// say what was lost without anyone counting again.
+    pub dropped_messages: usize,
+}
+
+/// The part of a session a compaction keeps, chosen before the summary is asked for.
+///
+/// The choice and the summary used to happen in the opposite order: the summary
+/// request carried the whole session, and the recent turns were measured after it
+/// answered. That made the request pay for the tail it was about to keep (a third
+/// or more of the window) and left [`summary_prompt`] unable to say how many
+/// messages survive. Choosing first fixes both, and gives the request exactly the
+/// part that is being replaced.
+pub struct Selection<'a> {
+    system: Option<&'a Message>,
+    replaced: &'a [Message],
+    kept: &'a [Message],
+    /// The kept tail's size, in the units [`message_units`] counts.
+    kept_units: usize,
+}
+
+impl<'a> Selection<'a> {
+    /// The system prompt, when the session has one. It is never summarized.
+    pub fn system(&self) -> Option<&'a Message> {
+        self.system
+    }
+
+    /// The messages the summary replaces, in order. Never includes the system
+    /// prompt or the kept tail.
+    pub fn replaced(&self) -> &'a [Message] {
+        self.replaced
+    }
+
+    /// How many recent messages continue verbatim after the summary.
+    pub fn kept_messages(&self) -> usize {
+        self.kept.len()
+    }
+
+    /// How many messages the summary replaces. The system prompt is not one of
+    /// them -- it survives, so counting it would misreport what was lost.
+    pub fn dropped_messages(&self) -> usize {
+        self.replaced.len()
+    }
+}
+
+/// Choose the recent turns a compaction keeps, before any summary is asked for.
+///
+/// The recent-turns budget is spent on the messages THEMSELVES, newest first, so
+/// whatever the session's shape, the kept suffix is the part nearest the work.
+/// A system prompt, when present, is set aside first: it is never part of the
+/// suffix and never counted as dropped.
+///
+/// The suffix never splits a tool batch: a `tool` message answers an assistant
+/// message's `tool_calls`, and a selection that kept the call and dropped its
+/// answer would be a session no provider accepts. The kept range extends back to
+/// the assistant message that opened the oldest kept batch.
+///
+/// `None` when there is nothing to compact: a keep that reaches back to the
+/// session's own opening (after the system prompt) has nothing before it to
+/// summarize. Whether the replacement fits is [`assemble`]'s check, because only
+/// the summary's size can answer it.
+pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>> {
+    if messages.is_empty() {
+        return None;
+    }
+    let has_system = messages[0].role == "system";
+    let system = has_system.then(|| &messages[0]);
+    let body = &messages[usize::from(has_system)..];
+
+    // The whole window, in measurement units: `context_limit` is in tokens and a
+    // token is `CHARS_PER_TOKEN` units, so this multiplies. The recent-turns
+    // budget is a third of the result. `RECENT_SHARE` is a share and the
+    // arithmetic sits here rather than in a constant so it reads in one place.
+    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
+    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;
+
+    let mut keep_from = body.len();
+    let mut kept_units = 0usize;
+    let mut batches = 0usize;
+    while keep_from > 0 {
+        let start = batch_start(body, keep_from - 1);
+        let batch_units: usize = body[start..keep_from].iter().map(message_units).sum();
+        // The first batch is kept whatever it costs -- a session whose newest
+        // exchange alone exceeds the budget has no smaller selection to offer.
+        // Whether that selection can be compacted at all is the fit check in
+        // `assemble`, not a reason to walk further back.
+        if batches > 0 && kept_units + batch_units > budget_units {
+            break;
+        }
+        keep_from = start;
+        kept_units += batch_units;
+        batches += 1;
+    }
+
+    // A compaction must DROP at least one whole batch: a keep that reaches back
+    // to the session's own opening has nothing before it to summarize (the
+    // summary would restate the kept turns). Dropping everything older than a
+    // single kept batch is a legitimate compaction -- that batch is the anchor
+    // the resumed run continues from -- so the number of kept batches is not
+    // itself a refusal reason.
+    if keep_from == 0 {
+        return None;
+    }
+
+    Some(Selection {
+        system,
+        replaced: &body[..keep_from],
+        kept: &body[keep_from..],
+        kept_units,
+    })
+}
+
+/// Build the replacement session around `summary`.
+///
+/// `selection` was chosen before the summary was asked for. The replacement keeps
+/// the system prompt at its head, then the notice and the summary, then the kept
+/// tail verbatim.
+///
+/// Returns `None` when the replacement would not fit the window: the summary is
+/// the model's output, so its size is not ours to assume, and a summary paid for
+/// a session the next turn exceeds again is worse than no compaction. The caller
+/// ends the run with the session intact instead.
+pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) -> Option<Compacted> {
+    let dropped_messages = selection.dropped_messages();
+    let kept = selection.kept;
+    let notice = compaction_notice(dropped_messages, kept.len());
+    let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
+    let system_units = selection.system.map(message_units).unwrap_or(0);
+    // The replacement has to fit the window it replaces, and the summary is the
+    // model's output: its size is not ours to assume. If the system prompt, the
+    // notice, the summary and the newest batch -- the smallest keep there is --
+    // overflow the limit, a summary would be paid for a session the next turn
+    // exceeds again, so the caller ends the run with the session intact instead.
+    // Every piece is measured the way `select` measured the kept turns: a notice
+    // and a summary written in Japanese cost a token a character too, and a fit
+    // check that judged them by their characters would be the looser of two
+    // measurements of one window.
+    const NOTICE_JOINER: &str = "\n\n---\n\n";
+    if system_units
+        + text_units(&notice)
+        + text_units(summary)
+        + text_units(NOTICE_JOINER)
+        + selection.kept_units
+        > limit_units
+    {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(kept.len() + 2);
+    if let Some(system) = selection.system {
+        out.push(system.clone());
+    }
+    out.push(Message::user(&format!("{notice}{NOTICE_JOINER}{summary}")));
+    out.extend(kept.iter().cloned());
+    Some(Compacted {
+        messages: out,
+        dropped_messages,
+    })
+}
+
+/// Where the exchange containing `index` begins: the assistant message whose
+/// `tool_calls` the tool messages after it answer, or `index` itself when it is
+/// not part of a batch.
+fn batch_start(messages: &[Message], index: usize) -> usize {
+    let mut start = index;
+    while start > 0 {
+        let previous = &messages[start - 1];
+        let previous_is_part = previous.tool_calls.is_some()
+            || (previous.role == "tool" && messages[start].role == "tool");
+        if !previous_is_part {
+            break;
+        }
+        start -= 1;
+    }
+    start
+}
+
+/// The size of `text`, in [`CHARS_PER_TOKEN`]ths of a token -- the one
+/// measurement the recent-turns window and its fit check both use.
+///
+/// ASCII characters count one each, so four of them are a token. Every other
+/// character counts [`CHARS_PER_TOKEN`], which makes it a token on its own.
+/// Japanese runs at about one to one and a half tokens a character, so counting a
+/// character as one token is the optimistic end of that range: the window is the
+/// share it claims at one token a character, and up to half again for denser
+/// text. A quarter of a token a character -- what counting bytes came to -- is
+/// the error #87 was about.
+fn text_units(text: &str) -> usize {
+    text.chars()
+        .map(|c| if c.is_ascii() { 1 } else { CHARS_PER_TOKEN })
+        .sum()
+}
+
+/// The size of a message in the units of [`text_units`]: its content, and the
+/// arguments of any calls it makes.
+fn message_units(message: &Message) -> usize {
+    let text = message.content.as_ref().map(|content| match content {
+        Value::String(text) => text_units(text),
+        other => text_units(&other.to_string()),
+    });
+    let calls = message
+        .tool_calls
+        .as_ref()
+        .map(|calls| {
+            calls
+                .iter()
+                .map(|c| text_units(&c.function.arguments))
+                .sum::<usize>()
+        })
+        .unwrap_or(0);
+    text.unwrap_or(0) + calls
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::session::ToolCallFunction;
+
+    /// Module-scope helpers, named for the tests that read them: the session
+    /// shapes below are built from these three constructors alone.
+    fn user(text: &str) -> Message {
+        Message::user(text)
+    }
+
+    fn tool(id: &str, text: &str) -> Message {
+        Message::tool(id, text)
+    }
+
+    /// The two-step fold, in one call. The runner keeps `select` and `assemble`
+    /// apart so the summary request can carry only the replaced part; the tests
+    /// below have a summary already, so they compose them here.
+    fn compact(messages: &[Message], summary: &str, context_limit: u64) -> Option<Compacted> {
+        assemble(select(messages, context_limit)?, summary, context_limit)
+    }
+
+    fn assistant_with_calls(id: &str, args: &str) -> Message {
+        Message::assistant(
+            None,
+            Some(vec![crate::domain::session::ToolCall {
+                id: id.to_string(),
+                type_: "function".to_string(),
+                function: ToolCallFunction {
+                    name: "read".to_string(),
+                    arguments: args.to_string(),
+                },
+            }]),
+        )
+    }
+
+    /// A session shaped like a real one: turns of [user, assistant+calls, tool].
+    fn turn(turn_index: usize, result_chars: usize) -> Vec<Message> {
+        vec![
+            user(&format!(
+                "turn {turn_index}: please look at file {turn_index}"
+            )),
+            assistant_with_calls(
+                &format!("call-{turn_index}"),
+                &format!("{{\"path\":\"f{turn_index}\"}}"),
+            ),
+            tool(&format!("call-{turn_index}"), &"x".repeat(result_chars)),
+        ]
+    }
+
+    #[test]
+    fn no_limit_never_fires() {
+        assert!(budget_exceeded(None, Some(1_000_000)).is_none());
+        // A limit with no usage reported never fires either: Copilot reports no
+        // token counts, and a limit with no measurement must not guess.
+        assert!(budget_exceeded(Some(1_000), None).is_none());
+    }
+
+    #[test]
+    fn the_limit_fires_at_and_past_itself() {
+        let hit = budget_exceeded(Some(100_000), Some(100_000)).unwrap();
+        assert_eq!(hit.prompt_tokens, 100_000);
+        assert!(budget_exceeded(Some(100_000), Some(99_999)).is_none());
+    }
+
+    #[test]
+    fn a_compaction_keeps_the_recent_turns_and_replaces_the_rest() {
+        let mut messages = vec![user("the task")];
+        for i in 0..60 {
+            messages.extend(turn(i, 100));
+        }
+        let limit = 4_000; // tokens → 16k units of ASCII text; a third is ~5.3k, about 37 turns
+        let out = compact(&messages, "the work so far", limit).unwrap();
+        assert!(out.dropped_messages > 0);
+        assert_eq!(
+            out.messages.len(),
+            1 + (messages.len() - out.dropped_messages)
+        );
+        let text = out.messages[0].content.as_ref().unwrap().as_str().unwrap();
+        assert!(text.contains("[session compacted:"));
+        assert!(text.contains("the work so far"));
+        // The kept suffix is VERBATIM: it is the tail of the original.
+        assert_eq!(
+            out.messages
+                .last()
+                .unwrap()
+                .content
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .unwrap(),
+            messages
+                .last()
+                .unwrap()
+                .content
+                .as_ref()
+                .unwrap()
+                .as_str()
+                .unwrap()
+        );
+    }
+
+    /// The system prompt is instructions, not history: a compaction keeps it at the
+    /// head and does not count it as replaced (#436). Without it, the rest of the
+    /// compacted run has no report contract or dispatch rules.
+    #[test]
+    fn the_system_prompt_survives_and_is_not_counted_as_dropped() {
+        let mut messages = vec![Message::system("You are the agent.")];
+        for i in 0..60 {
+            messages.extend(turn(i, 100));
+        }
+        let selection = select(&messages, 4_000).unwrap();
+        assert_eq!(selection.system().unwrap().role, "system");
+        assert_eq!(
+            selection.dropped_messages(),
+            selection.replaced().len(),
+            "the system prompt is not one of the replaced messages"
+        );
+        assert!(
+            !selection.replaced().iter().any(|m| m.role == "system"),
+            "the summary is never asked to rewrite the system prompt"
+        );
+
+        let out = assemble(selection, "the work so far", 4_000).unwrap();
+        assert_eq!(out.messages[0].role, "system");
+        assert_eq!(
+            out.messages[0].content.as_ref().unwrap().as_str().unwrap(),
+            "You are the agent."
+        );
+        let notice = out.messages[1].content.as_ref().unwrap().as_str().unwrap();
+        assert!(notice.contains("[session compacted:"));
+        assert!(notice.contains("the work so far"));
+    }
+
+    /// The summary prompt names the kept count, which is only knowable because the
+    /// selection is made before the summary is asked for (#436).
+    #[test]
+    fn the_summary_prompt_names_the_kept_count() {
+        let prompt = summary_prompt(7);
+        assert!(prompt.contains("The final 7 messages"));
+        assert!(prompt.contains("system prompt is preserved"));
+    }
+
+    /// A `tool` message answers its assistant message's `tool_calls`, and a
+    /// selection that kept the call and dropped the answer (or the reverse) is a
+    /// conversation no provider accepts. The kept range extends back to the
+    /// assistant that opened the oldest kept batch.
+    #[test]
+    fn the_kept_suffix_never_splits_a_tool_batch() {
+        // Limit 100_000 tokens → 400k units; a third is ~133k of recent budget:
+        // with 2,000-character results, several turns are kept and several are
+        // dropped -- both sides of the boundary exist, which is what this test
+        // needs.
+        let mut messages = vec![user("the task")];
+        for i in 0..100 {
+            messages.extend(turn(i, 2_000));
+        }
+        let out = compact(&messages, "summary", 100_000).unwrap();
+        let kept = &out.messages[1..];
+        // Every tool message in the kept suffix is preceded (possibly across other
+        // tool messages) by the assistant carrying its tool_call id.
+        for (i, m) in kept.iter().enumerate() {
+            if m.role != "tool" {
+                continue;
+            }
+            let id = m.tool_call_id.as_ref().unwrap();
+            let answered = kept[..i].iter().rev().any(|earlier| {
+                earlier
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|calls| calls.iter().any(|c| &c.id == id))
+            });
+            assert!(
+                answered,
+                "tool message answering {id} kept without its call"
+            );
+        }
+        // And the first kept message opens a batch: an assistant with calls, or a
+        // user turn -- never a bare tool result whose call was dropped.
+        assert_ne!(kept.first().unwrap().role, "tool");
+    }
+
+    /// A session whose smallest replacement still overflows the window has no
+    /// compaction to offer: a summary would be paid for a session the next turn
+    /// exceeds again. `None` is the caller's signal to end the run with the
+    /// session intact.
+    #[test]
+    fn a_session_whose_smallest_replacement_overflows_is_not_compacted() {
+        // Limit 1_000 tokens → 4k units total → ~1.3k of recent budget.
+        // Every turn below is larger than that budget on its own, so the walk
+        // keeps the newest batch; the notice and summary on top of it still
+        // exceed the 4k window, so there is nothing to offer.
+        let mut messages = vec![user("the task")];
+        for i in 0..3 {
+            messages.extend(turn(i, 5_000));
+        }
+        assert!(compact(&messages, "summary", 1_000).is_none());
+    }
+
+    #[test]
+    fn a_session_that_fits_the_recent_window_has_nothing_to_summarize() {
+        let mut messages = vec![user("the task")];
+        for i in 0..3 {
+            messages.extend(turn(i, 100));
+        }
+        // ~430 units, far under a third of 4,000 tokens (16k units): keeping it
+        // all is not a compaction, and a summary would restate the kept turns.
+        assert!(compact(&messages, "summary", 4_000).is_none());
+    }
+
+    /// The observed failure (#441): the summary succeeded, only the newest batch
+    /// fit the recent budget, and the old `batches <= 1` refusal threw the work
+    /// away. One batch is the anchor the resumed run needs; the replacement fits
+    /// the window, so it is a compaction.
+    #[test]
+    fn a_single_kept_batch_is_enough_when_the_replacement_fits() {
+        let mut messages = vec![user("the task")];
+        for i in 0..3 {
+            messages.extend(turn(i, 100));
+        }
+        messages.extend(turn(3, 5_300));
+
+        // 4,000 tokens → 16k units, ~5.3k of recent budget: the newest batch
+        // (~5.3k) is the only one that fits, and everything older is dropped.
+        let out = compact(&messages, "summary", 4_000).unwrap();
+        assert!(out.dropped_messages > 0);
+        assert_eq!(out.messages.len() - 1, 2, "only the newest batch is kept");
+    }
+
+    /// The recent window is a third of the FULL window. The budget used to divide
+    /// by `CHARS_PER_TOKEN` instead of multiplying it, making the window a
+    /// forty-eighth -- the observed session then kept one batch where it should
+    /// have kept dozens.
+    #[test]
+    fn the_recent_window_is_a_third_of_the_full_window() {
+        let mut messages = vec![user("the task")];
+        for i in 0..40 {
+            messages.extend(turn(i, 100));
+        }
+        // 4,000 tokens → 16k units; a third is ~5.3k, about 37 turns.
+        let out = compact(&messages, "s", 4_000).unwrap();
+        let kept = out.messages.len() - 1;
+        assert!(out.dropped_messages > 0);
+        assert!(kept > 60, "kept {kept} messages; expected dozens of turns");
+    }
+
+    /// The one measurement the recent window and its fit check share: four ASCII
+    /// characters are a token, and a character of anything else is one.
+    #[test]
+    fn the_estimate_counts_ascii_at_four_characters_to_the_token() {
+        assert_eq!(text_units("abcd"), CHARS_PER_TOKEN);
+        assert_eq!(text_units("あa"), CHARS_PER_TOKEN + 1);
+        // Bytes are not the measurement: these four Japanese characters are twelve
+        // bytes, and a count of bytes would measure them as three tokens.
+        assert_eq!("あいうえ".len(), 12);
+        assert_eq!(text_units("あいうえ"), CHARS_PER_TOKEN * 4);
+        assert_eq!(message_units(&user("あいうえ")), CHARS_PER_TOKEN * 4);
+    }
+
+    /// The measured failure (#86, #87): a session written in Japanese. A character
+    /// there is about a token, so a window sized by characters kept several times
+    /// the third it claims -- a third of a 20,000-token window was 26,667
+    /// characters, which is 26,667 tokens of Japanese.
+    #[test]
+    fn a_japanese_session_keeps_a_third_of_the_window_in_tokens() {
+        let mut messages = vec![user("the task")];
+        for i in 0..60 {
+            messages.push(user(&format!("{i}:{}", "あ".repeat(1_000))));
+        }
+        let selection = select(&messages, 20_000).unwrap();
+        // What was kept, in tokens rather than in the estimate's units: Japanese
+        // is about a token a character, so here the characters ARE the tokens.
+        // The third of the window is 6,667 of them, and measuring these in bytes
+        // -- the way this used to -- left 8,000 tokens of them inside the budget.
+        let kept_tokens: usize = selection
+            .kept
+            .iter()
+            .map(|m| {
+                m.content
+                    .as_ref()
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .count()
+            })
+            .sum();
+        assert!(
+            kept_tokens <= 20_000 / 3,
+            "kept {kept_tokens} tokens of Japanese against the {}-token share",
+            20_000 / 3
+        );
+        assert!(
+            selection.kept_messages() > 1,
+            "the recent window still keeps the turns the run continues from"
+        );
+    }
+
+    /// `assemble` judges the replacement with the same measurement `select` sized
+    /// the kept turns with. The same number of characters is a quarter of the
+    /// window in ASCII and the whole of it in Japanese, so a Japanese summary the
+    /// character arithmetic would have accepted is refused.
+    #[test]
+    fn the_fit_check_measures_japanese_the_way_the_selection_does() {
+        let mut messages = vec![user("the task")];
+        for i in 0..60 {
+            messages.push(user(&format!("{i}:{}", "あ".repeat(1_000))));
+        }
+        // 20,000 tokens → 80k units of window, ~24k of it the six kept messages.
+        let japanese = "あ".repeat(20_000); // 80k units on its own
+        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());
+        let ascii = "a".repeat(20_000); // 20k units: a quarter of the window
+        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());
+    }
+
+    /// The summary is the model's output, so its size is not ours to assume. One
+    /// that does not fit the window is not a compaction -- the caller ends with
+    /// the session intact instead.
+    #[test]
+    fn a_summary_that_does_not_fit_the_window_is_not_compacted() {
+        let mut messages = vec![user("the task")];
+        for i in 0..60 {
+            messages.extend(turn(i, 100));
+        }
+        let summary = "x".repeat(20_000);
+        assert!(compact(&messages, &summary, 4_000).is_none());
+    }
+
+    #[test]
+    fn the_notice_counts_what_it_dropped_and_kept() {
+        // Limit 500 tokens → 2k units total, ~666 of recent budget:
+        // several turns are dropped and several kept.
+        let mut messages = vec![user("the task")];
+        for i in 0..10 {
+            messages.extend(turn(i, 50));
+        }
+        let out = compact(&messages, "s", 500).unwrap();
+        let dropped = out.dropped_messages;
+        let kept = out.messages.len() - 1;
+        let text = out.messages[0].content.as_ref().unwrap().as_str().unwrap();
+        assert!(text.contains(&format!("{dropped} earliest messages")));
+        assert!(text.contains(&format!("{kept} most recent messages")));
+    }
+}
