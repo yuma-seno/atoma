@@ -18091,16 +18091,16 @@ function serialisedPathList(value) {
 }
 var GREP_SCHEMA = objectType({
   pattern: stringType().describe("Extended regular expression, as `grep -E` reads it."),
-  path: preprocessType(serialisedPathList, unionType([stringType(), arrayType(stringType()).min(1)])).optional().describe("File or directory to search, or several of them. Default: the working directory, which is searched with node_modules and .git skipped -- say exclude: [] to search even those."),
+  path: preprocessType(serialisedPathList, unionType([stringType(), arrayType(stringType()).min(1)])).describe('File or directory to search, or several of them. Required, with no default: `path: "."` is the whole working tree, which is the one spelling node_modules and .git are skipped under, and exclude: [] is how those two are searched too. A narrower path is searched exactly as named, with no default skip.'),
   glob: stringType().optional().describe("Only search files whose name matches this shell glob, such as `*.ts` -- matched against the file name. A glob with a `/` in it, e.g. `src/**/*.ts`, matches whole file paths below the search instead, like the `glob` tool: the files are resolved first, so an empty answer names the glob, never an untested pattern. Hidden directories participate the same way there, under the same skips."),
-  exclude: arrayType(stringType()).optional().describe("Skip files and directories whose name matches any of these globs, such as `node_modules` or `*.min.js`. A list passed here replaces the defaults, so `exclude: []` skips nothing: it is how a search without path reaches node_modules and .git."),
+  exclude: arrayType(stringType()).optional().describe('Skip files and directories whose name matches any of these globs, such as `node_modules` or `*.min.js`. A list passed here replaces the defaults, so `exclude: []` skips nothing: it is how a `path: "."` search reaches node_modules and .git.'),
   context: numberType().int().min(0).max(20).optional().describe("Lines of surrounding context to include with each match. Default 0."),
   max_matches: numberType().int().min(1).optional().describe(`How many lines to show. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. The count line reports how many lines matched in total; the result says when showing stopped early, and why.`),
   case_sensitive: booleanType().optional().default(true).describe("Match case. Default true.")
 });
 var DEFAULT_SKIPS = ["node_modules", ".git"];
 function grepFiles(a) {
-  const asked = a.path === undefined ? ["."] : Array.isArray(a.path) ? a.path : [a.path];
+  const asked = Array.isArray(a.path) ? a.path : [a.path];
   const limit = a.max_matches ?? DEFAULT_MAX_MATCHES;
   const fulls = asked.map((one) => within(one));
   const places = fulls.map((full) => {
@@ -18111,7 +18111,8 @@ function grepFiles(a) {
     };
   });
   const targets = places.map((one) => one.spelled);
-  const defaultsApply = a.exclude === undefined && a.path === undefined;
+  const tree = within(".");
+  const defaultsApply = a.exclude === undefined && fulls.every((full) => full === tree);
   const skips = a.exclude?.length ? a.exclude : defaultsApply ? DEFAULT_SKIPS : [];
   const skipNote = defaultsApply ? " (node_modules and .git skipped; pass exclude: [] to search everything)" : "";
   const glob = a.glob;
@@ -18355,9 +18356,10 @@ var ALL_TOOLS = [
   }),
   defineMcpTool({
     name: "grep",
-    description: "Search file contents for an extended regular expression, returning file, line number and the matching line. path takes one place to look or several. Set glob to restrict which files are searched, and context to include surrounding lines; without path, node_modules and .git are skipped, and exclude changes what is skipped. Prefer this over grep through the shell. A search says where something is, not what it means: when it finds the place, read the file around it rather than searching again with a different pattern.",
+    description: 'Search file contents for an extended regular expression, returning file, line number and the matching line. path is required and takes one place to look or several: `path: "."` searches the whole working tree, with node_modules and .git skipped -- say exclude: [] to search even those -- and a narrower path is searched exactly as named. Set glob to restrict which files are searched, and context to include surrounding lines. Prefer this over grep through the shell. A search says where something is, not what it means: when it finds the place, read the file around it rather than searching again with a different pattern.',
     schema: GREP_SCHEMA,
-    handler: grepFiles
+    handler: grepFiles,
+    guidance: (args) => args.path === undefined ? "grep needs `path`: name the file or directory to search, or several of them, and use " + '`path: "."` for the whole working tree -- the one spelling node_modules and .git are ' + "skipped under. There is no default path." : undefined
   }),
   defineMcpTool({
     name: "glob",

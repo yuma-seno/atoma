@@ -3765,6 +3765,16 @@ function pushBranch(branch, token) {
   const pushed = gitOrFail(pushArgs(origin.stdout.trim(), token, branch), `push ${branch}`);
   return "fail" in pushed ? pushed : { ok: true };
 }
+function remoteBranchTree(branch) {
+  const fetched = git(["fetch", "--quiet", "--no-tags", "origin", `refs/heads/${branch}`]);
+  if (fetched.code !== 0) {
+    if (/find remote ref/i.test(fetched.stderr))
+      return { tree: null };
+    return { fail: `could not read ${branch} from origin: ${fetched.stderr.trim() || `git exited ${fetched.code}`}` };
+  }
+  const tree = gitOrFail(["rev-parse", "FETCH_HEAD^{tree}"], "read the fetched branch's tree");
+  return "fail" in tree ? tree : { tree: tree.stdout.trim() };
+}
 function defaultBranch(repo) {
   const result = ghRead("api", `repos/${repo}`, "--jq", ".default_branch");
   if (result.code !== 0) {
@@ -3878,10 +3888,29 @@ function main() {
     console.error(`::error::${committed.fail}. The tree holds the applied plan but nothing has been committed.`);
     process.exit(1);
   }
-  const pushed = pushBranch(branch, token);
-  if ("fail" in pushed) {
-    console.error(`::error::${pushed.fail}. The commit exists locally as ${branch}; nothing has been opened upstream.`);
+  const remote = remoteBranchTree(branch);
+  if ("fail" in remote) {
+    console.error(`::error::${remote.fail}. Nothing was pushed; the commit exists locally as ${branch}.`);
     process.exit(1);
+  }
+  if (remote.tree === null) {
+    const pushed = pushBranch(branch, token);
+    if ("fail" in pushed) {
+      console.error(`::error::${pushed.fail}. The commit exists locally as ${branch}; nothing has been opened upstream.`);
+      process.exit(1);
+    }
+  } else {
+    const local = gitOrFail(["rev-parse", "HEAD^{tree}"], "read the tree this run committed");
+    if ("fail" in local) {
+      console.error(`::error::${local.fail}. Nothing was pushed; the commit exists locally as ${branch}.`);
+      process.exit(1);
+    }
+    if (local.stdout.trim() === remote.tree) {
+      log8(`${branch} already carries this plan's tree; standing down instead of pushing a second commit for it`);
+    } else {
+      log8(`WARN ${branch} holds a tree this run did not produce, so nothing was pushed and no pull request was ` + "touched; nothing upstream changed. Delete the branch and run the update again to re-apply the plan.");
+      return;
+    }
   }
   const base = defaultBranch(repo);
   if (base === null) {
