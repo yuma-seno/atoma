@@ -968,51 +968,21 @@ function newestRequest(comments, excludeCommentId) {
   return;
 }
 
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
 // src/domain/work/handback.ts
 var NEWER_CLAIM = "a newer claim holds the turn";
 function handbackStands(state) {
-  if (state.thread === undefined) {
+  const { standing, anchor } = state;
+  if (!standing.readable) {
     return {
       stands: false,
       why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
     };
   }
-  if (state.nodeClosed) {
+  if (standing.nodeClosed) {
     return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
   }
-  const shaped = shapedThread(state.thread, state.readers);
-  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
-    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
+    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
     if (owned) {
       return {
         stands: false,
@@ -1020,40 +990,40 @@ function handbackStands(state) {
       };
     }
   }
-  if (state.anchor.newest === undefined) {
-    if (state.justWritten)
-      return { stands: true };
+  if (anchor.newest === undefined) {
     return {
       stands: false,
       why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
     };
   }
-  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  const { comments, readers } = standing;
+  const anchorIndex = comments.findIndex((entry) => entry.id === anchor.newest);
   if (anchorIndex < 0) {
     return { stands: true };
   }
-  const newest = newestEventEntry(shaped.comments, state.readers);
-  if (newest === undefined || newest.id !== state.anchor.newest) {
+  const newest = standing.newestTurnEvent;
+  const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
+  if (newestAt > anchorIndex) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
-  if (state.anchor.ask !== undefined) {
-    if (state.anchor.run !== undefined) {
-      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+  if (anchor.ask !== undefined) {
+    if (anchor.run !== undefined) {
+      const askEntry = comments.find((entry) => entry.id === anchor.ask);
       if (askEntry !== undefined && !askEntry.quoted) {
-        const claim = state.readers.claim(askEntry.body);
-        if (claim !== undefined && claim.run !== state.anchor.run)
+        const claim = readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== anchor.run)
           return { stands: false, why: NEWER_CLAIM };
       }
     }
-    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+    if (comments.some((entry) => readers.supersededAsk(entry.body) === anchor.ask)) {
       return { stands: false, why: NEWER_CLAIM };
     }
   }
-  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+  for (const entry of comments.slice(anchorIndex + 1)) {
     if (entry.quoted)
       continue;
-    const claim = state.readers.claim(entry.body);
-    if (claim !== undefined && claim.run !== state.anchor.run)
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== anchor.run)
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
@@ -2187,8 +2157,98 @@ function getLabel(key) {
   return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
 }
 
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
+}
 
 // src/adapters/github/removed-comment.ts
 var MAX_PRESERVED_CHARS = 30000;
@@ -2323,6 +2383,9 @@ function readBranchRules(repo, baseRef) {
     return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
   }
 }
+
+// src/domain/delivery/required-check.ts
+var CHECK_JOB_NAME = "atomaton-check";
 
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
@@ -2480,6 +2543,18 @@ function readChecks(repo, sha) {
     return [];
   }
 }
+function checksOnHead(repo, pr) {
+  const sha = (pr.headRefOid ?? "").trim();
+  const base = (pr.baseRefName ?? "").trim();
+  if (!sha || !base)
+    return;
+  const rules = readBranchRules(repo, base);
+  if (!rules.known)
+    return;
+  const contexts = rules.contexts.length > 0 ? rules.contexts : [CHECK_JOB_NAME];
+  const checks = readChecks(repo, sha);
+  return contexts.map((context) => standingVerdict(checks, context));
+}
 
 // src/entrypoints/machinery/lib/turn-labels.ts
 function applyTurnLabels(phase, repo, number, options = {}) {
@@ -2533,6 +2608,38 @@ import { basename } from "path";
 import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/lib/thread-standing.ts
+function threadStandingOn(source) {
+  const number = String(source.number);
+  return readThreadStanding({
+    readers,
+    thread: () => readThread(source.repo, number),
+    ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
+    ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {}
+  });
+}
+function readThread(repo, number) {
+  try {
+    return readRunWatchThread(repo, number).entries;
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
+    return;
+  }
+}
+function nodeIsClosed(repo, number) {
+  const state = readTargetState(number, repo);
+  return state.known && state.state !== "open";
+}
+function checksHaveConclusion(repo, number) {
+  const pr = readPullRequest(repo, Number(number), [
+    "headRefOid",
+    "baseRefName"
+  ]);
+  if (!pr.known)
+    return;
+  return checksOnHead(repo, pr.value);
 }
 
 // src/entrypoints/machinery/request-stop.ts
@@ -2649,28 +2756,10 @@ function main() {
     applyTurnLabels("with-person", repo, String(number));
     console.error(`#${number} was parked; the stop ended the park and returned the turn.`);
   } else if (stranded !== undefined) {
-    let thread;
-    try {
-      thread = readRunWatchThread(repo, number).entries;
-    } catch (e) {
-      console.error(`::warning::could not read the thread on #${number}: ${e}`);
-    }
-    let nodeClosed = false;
-    try {
-      const state = readTargetState(number, repo);
-      if (state.known && state.state !== "open")
-        nodeClosed = true;
-    } catch (e) {
-      console.error(`::warning::could not read #${number}'s state: ${e}`);
-    }
     const verdict = handbackStands({
-      thread,
-      readers,
-      checks: undefined,
+      standing: threadStandingOn({ repo, number }),
       checksScope: "none",
-      nodeClosed,
-      anchor: { newest: stranded.ask, ask: stranded.ask, run: 0 },
-      justWritten: false
+      anchor: { newest: stranded.ask, ask: stranded.ask, run: 0 }
     });
     if (verdict.stands) {
       gh("issue", "comment", String(number), "--body", strandedAskNotice(stranded));

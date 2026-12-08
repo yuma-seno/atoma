@@ -19318,6 +19318,7 @@ function hardenCredentialHolder(log) {
 // src/entrypoints/tools/mcp/search.ts
 var REPO = process.env.GITHUB_REPOSITORY ?? "";
 var CANDIDATES2 = 20;
+var DEFAULT_LIMIT = 3;
 var DOCUMENT_BUDGET2 = 1800;
 var EXCERPT_BUDGET = 700;
 var SEARCH_SCHEMA = objectType({
@@ -19338,7 +19339,7 @@ var SEARCH_SCHEMA = objectType({
     "Write it in the language this repository's issues are written in, which is the language of the issue in front of you \u2014 not necessarily the language you are being instructed in. The first stage matches characters rather than meaning, so a question in the wrong language finds nothing at all."
   ].join(`
 `)),
-  limit: positiveInt("How many issues to return. Defaults to 3, which held the answer for every question measured. " + "At most 20: the ranking pipeline considers that many candidates, so a larger number returns 20.").max(CANDIDATES2).optional()
+  limit: positiveInt(`How many issues to return. Defaults to ${DEFAULT_LIMIT}, which held the answer for every question measured. ` + `At most ${CANDIDATES2}: the ranking pipeline considers that many candidates, so a larger \`limit\` is ` + "refused rather than quietly returning fewer.").max(CANDIDATES2).optional()
 });
 function log2(message) {
   console.error(`[atomaton-search] ${message}`);
@@ -19435,13 +19436,15 @@ ${passage}`.slice(0, DOCUMENT_BUDGET2);
 ${issue.body.slice(0, remaining)}` : head;
 }
 async function searchIssues(a) {
-  if (!REPO)
-    return "GITHUB_REPOSITORY is unset, so there is no repository to search.";
+  if (!REPO) {
+    throw new Error("GITHUB_REPOSITORY is not set, so this server was started without a repository and nothing was searched. That is this run's environment, not a finding about the issues: read them with the github tools (`list_issues`, `get_issue`) instead.");
+  }
   const index = loadIndex();
   const chunks = index.chunks;
   const bm25 = index.bm25;
-  if (!chunks?.length || !bm25)
-    return "The issue index is empty; there is nothing to search yet.";
+  if (!chunks?.length || !bm25) {
+    throw new Error("The issue index holds no issues, so nothing was searched. An index that never filled looks exactly like a repository with no issues, and this cannot tell them apart: `list_issues` answers directly, and `get_issue` reads one whose number you already have.");
+  }
   const candidates = rankIssues(chunks, score(bm25, a.query), CANDIDATES2).filter((match) => match.issue !== currentIssue());
   if (candidates.length === 0)
     return `Nothing matched "${a.query}".`;
@@ -19454,7 +19457,7 @@ async function searchIssues(a) {
   } catch (error) {
     report("warning", `reranking failed (${error.message}); these results are first-stage ordered, not reranked`);
   }
-  const limit = a.limit ?? 3;
+  const limit = a.limit ?? DEFAULT_LIMIT;
   const results = ordered.slice(0, limit).map((match) => {
     const issue = byNumber.get(match.issue);
     const chunk = chunks[match.chunk];
@@ -19497,8 +19500,7 @@ var CODE_SCHEMA = objectType({
 function codePassages() {
   const listed = gitRun("ls-files", "-z");
   if (listed.code !== 0) {
-    log2(`could not list the tracked files: ${listed.stderr || listed.stdout}`);
-    return [];
+    throw new Error(`search_code could not list the tracked files: \`git ls-files\` exited ${listed.code} (${(listed.stderr || listed.stdout).trim() || "no output"}). Nothing was searched, so this says nothing ` + "about what the code contains \u2014 find the place with a `grep` through the shell, or by the name of the " + "file you want.");
   }
   const paths = corpusFrom(listed.stdout.split("\x00"));
   const passages = [];
@@ -19517,7 +19519,7 @@ function codePassages() {
 async function searchCode(a) {
   const passages = codePassages();
   if (passages.length === 0) {
-    return "No tracked source files were found, so there is nothing to search. Read files directly instead.";
+    throw new Error("search_code found nothing to index: `git ls-files` listed the tracked paths and the index kept none of " + "them, so nothing was searched \u2014 binary, generated, dependency and lock files are left out by design. " + "That is not evidence the answer is absent: `grep` through the shell finds a string you already know, and a path you already know is worth opening directly.");
   }
   const bm25 = buildIndex(passages.map((p) => p.text));
   const coverage = queryCoverage(bm25, a.query);

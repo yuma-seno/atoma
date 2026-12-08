@@ -147,8 +147,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
+          ASK: ${{ inputs.ask }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}"
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}" --repo "${{ github.repository }}" --ask "${ASK}" --run-id "${RUN_ID}"
         if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.hand_to_person == 'true'
       - name: 'Hand the node back: the checks this wait was for never concluded'
         shell: bash

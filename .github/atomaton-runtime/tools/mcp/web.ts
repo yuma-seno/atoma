@@ -17910,28 +17910,6 @@ function sniffMimeType(bytes) {
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
-function capText(text, budget = TOOL_OUTPUT_BUDGET, keep = "head") {
-  if (text.length <= budget)
-    return { text, dropped: 0 };
-  const note = (where, howMany) => `
-
-[${howMany} characters ${where}; ${budget} shown]
-
-`;
-  const room = budget - note("dropped from the middle", text.length).length;
-  const dropped = text.length - room;
-  if (room <= 0)
-    return { text: keep === "tail" ? text.slice(-budget) : text.slice(0, budget), dropped: text.length - budget };
-  if (keep === "tail") {
-    return { text: note("dropped from the start", dropped).trimStart() + text.slice(-room), dropped };
-  }
-  if (keep === "head") {
-    return { text: text.slice(0, room) + note("dropped from the end", dropped).trimEnd(), dropped };
-  }
-  const head = Math.floor(room / 4);
-  const tail = room - head;
-  return { text: text.slice(0, head) + note("dropped from the middle", dropped) + text.slice(-tail), dropped };
-}
 
 // src/entrypoints/tools/lib/harden.ts
 import { statSync } from "fs";
@@ -18048,36 +18026,65 @@ function fetchBodyPath(request) {
 ${request.body ?? ""}`).digest("hex").slice(0, 12);
   return `${FETCH_BODY_DIR}/${slug === "" ? "" : `${slug}-`}${digest}.txt`;
 }
+function droppedMarker(dropped) {
+  return `
+
+[${dropped} characters dropped from the end]`;
+}
 function saveFetchBody(request, text, budget = TOOL_OUTPUT_BUDGET) {
+  const saved_to = fetchBodyPath(request);
   const wrapped = wrap(text, FETCH_BODY_LINE_WIDTH);
+  const room = FETCH_BODY_FILE_BUDGET - droppedMarker(text.length).length;
+  let used = 0;
+  let saved = 0;
+  let kept = 0;
+  for (const line of wrapped) {
+    const through = used + line.text.length;
+    if (through > room)
+      break;
+    used = through + 1;
+    saved = line.start + line.text.length;
+    kept += 1;
+  }
+  const dropped = text.length - saved;
+  const file = wrapped.slice(0, kept).map((line) => line.text).join(`
+`) + (dropped > 0 ? droppedMarker(dropped) : "");
+  try {
+    mkdirSync(FETCH_BODY_DIR, { recursive: true });
+    writeFileSync(saved_to, file);
+  } catch (error) {
+    throw new Error(`the response from ${request.url} could not be saved to ${saved_to}: ${error.message}`);
+  }
   let boundary = 0;
-  for (let i = 1;i < wrapped.length; i += 1) {
+  for (let i = 1;i < kept; i += 1) {
     if (wrapped[i].start > budget)
       break;
     boundary = i;
   }
-  const shown = boundary === 0 ? Math.min(budget, text.length) : wrapped[boundary].start;
-  const saved_to = fetchBodyPath(request);
-  const kept = capText(wrapped.map((line) => line.text).join(`
-`), FETCH_BODY_FILE_BUDGET, "head");
-  try {
-    mkdirSync(FETCH_BODY_DIR, { recursive: true });
-    writeFileSync(saved_to, kept.text);
-  } catch (error) {
-    throw new Error(`the response from ${request.url} could not be saved to ${saved_to}: ${error.message}`);
-  }
-  const fileLines = kept.text.split(`
+  const shown = boundary === 0 ? Math.min(budget, saved) : wrapped[boundary].start;
+  const fileLines = file.split(`
 `);
   if (fileLines.length > 0 && fileLines[fileLines.length - 1] === "")
     fileLines.pop();
   return {
     saved_to,
     chars: text.length,
+    saved,
     lines: fileLines.length,
     shown,
     continue_at: boundary + 1,
-    dropped: kept.dropped
+    dropped
   };
+}
+function fetchBodyNote(saved) {
+  const where = `continue with read(path: "${saved.saved_to}:${saved.continue_at}"), ` + `or read from near the end of the file when the end is what you want.`;
+  const head = `
+
+[Showing the first ${saved.shown} of ${saved.chars} characters. `;
+  if (saved.dropped === 0) {
+    return `${head}The whole response is saved at ${saved.saved_to}, ${saved.lines} lines: ${where}]`;
+  }
+  return `${head}${saved.saved} of them are saved at ${saved.saved_to}, ${saved.lines} lines: ${where} ` + `The last ${saved.dropped} characters were not saved anywhere: one workspace file holds at most ` + `${FETCH_BODY_FILE_BUDGET} characters, and a second fetch of the same URL keeps the same front ` + `rather than the rest.]`;
 }
 
 // src/entrypoints/tools/mcp/web.ts
@@ -18141,21 +18148,17 @@ async function fetchUrl(a) {
   const isHtml = declared.includes("html") || /^\s*<(!doctype|html)\b/i.test(body);
   const text = a.raw || !isHtml ? body : htmlToMarkdown(body);
   const over = text.length > MAX_TEXT_CHARS;
-  log(`fetch: ${response.status}, ${body.length}B in -> ${text.length} chars out` + `${over ? " (over budget, saved)" : ""}, ${Date.now() - started}ms`);
+  log(`fetch: ${response.status}, ${body.length}B in -> ${text.length} chars out` + `${over ? " (over budget)" : ""}, ${Date.now() - started}ms`);
   if (!over)
     return { text };
   const saved = saveFetchBody({ url: a.url, method: a.method, body: a.body }, text, MAX_TEXT_CHARS);
-  log(`fetch: saved ${saved.chars} chars to ${saved.saved_to}, ${saved.lines} lines`);
-  return {
-    text: text.slice(0, saved.shown) + `
-
-[Showing the first ${saved.shown} of ${saved.chars} characters. The whole response is saved at ` + `${saved.saved_to}, ${saved.lines} lines: continue with read(path: "${saved.saved_to}:${saved.continue_at}"), ` + `or read from near the end of the file when the end is what you want.` + (saved.dropped > 0 ? ` The response is past what one workspace file may hold, so the file itself stops at ` + `${FETCH_BODY_FILE_BUDGET} characters and says so.` : "") + "]"
-  };
+  log(`fetch: saved ${saved.saved} of ${saved.chars} chars to ${saved.saved_to}, ${saved.lines} lines` + `${saved.dropped > 0 ? `, dropped ${saved.dropped} past the file ceiling` : ""}`);
+  return { text: text.slice(0, saved.shown) + fetchBodyNote(saved) };
 }
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "fetch",
-    description: "Fetch a URL and return its content. HTML is converted to Markdown so the result is readable prose rather than markup; pass raw: true to get the body unchanged. A URL that resolves to an image is returned as an image for models that can read one. Supports POST with a form-encoded body for endpoints that require it. A response longer than the tool budget is saved in full under the workspace: the result carries its beginning and the file's path, and the rest is read from that path with the read tool, either from the line the result names or from near the end of the file \u2014 so a listing whose tail matters costs one read, never another fetch. An unreachable host, or a status outside 2xx, is an error rather than a result. A successful call is not an answer: a login wall, a consent page, a bot check and a service's front page each arrive as a 200 with an ordinary content-type. Read what came back and check that it is what the URL promised \u2014 a result list with no links in it, a documentation page with no documentation, an image announcement whose bytes are not an image are all a fetch that failed without saying so. Report such a response as the answer you did not get, never as the answer.",
+    description: "Fetch a URL and return its content. HTML is converted to Markdown so the result is readable prose rather than markup; pass raw: true to get the body unchanged. A URL that resolves to an image is returned as an image for models that can read one. Supports POST with a form-encoded body for endpoints that require it. A response longer than the tool budget is saved under the workspace: the result carries its beginning, the file's path, and how much of the response the file holds. A response past the size one workspace file may hold keeps only its front, and the result says how many characters that cost rather than leaving them to be looked for. Read the rest from that path with the read tool, from the line the result names or from near the end of the file \u2014 so a listing whose tail matters costs one read, never another fetch. An unreachable host, or a status outside 2xx, is an error rather than a result. A successful call is not an answer: a login wall, a consent page, a bot check and a service's front page each arrive as a 200 with an ordinary content-type. Read what came back and check that it is what the URL promised \u2014 a result list with no links in it, a documentation page with no documentation, an image announcement whose bytes are not an image are all a fetch that failed without saying so. Report such a response as the answer you did not get, never as the answer.",
     schema: FETCH_SCHEMA,
     handler: fetchUrl
   })

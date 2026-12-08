@@ -1076,24 +1076,46 @@ var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse de
 function classifyDispatchRejection(error) {
   return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
 }
+var LOST_RESPONSE = /HTTP 5[0-9][0-9](?![0-9])|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+function dispatchOutcomeUnknown(rejection) {
+  return LOST_RESPONSE.test(rejection);
+}
 function dispatchFailedNotice(failed) {
-  const { agent, number, context, notify, rejection, attempts } = failed;
+  const { agent, number, context, notify, rejection, attempts, standing, advice } = failed;
   const said = rejection.trim();
+  const unknown = dispatchOutcomeUnknown(rejection);
   return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
+    unknown ? `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` may have been started on #${number}: GitHub did not answer the dispatch call, so whether a run is on its way could not be told.` : `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
     "",
     `What was about to happen: ${context}.`,
     "",
     ...attempts > 1 ? [
-      `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
+      unknown ? `It was tried ${attempts} times and no answer came back.` : `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
       ""
     ] : [],
     ...said === "" ? ["`gh` exited non-zero without printing a reason, so there is nothing to quote here."] : ["What `gh workflow run` answered, verbatim:", "", ...said.split(`
 `).map((line) => `> ${line}`.trimEnd())],
     "",
-    "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ...unknown ? standingLines(standing, agent) : [
+      failed.advice ?? "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ]
   ].join(`
 `);
+}
+function standingLines(standing, agent) {
+  if (standing === undefined || standing.kind === "unreadable") {
+    return [
+      "The thread could not be read, so whether a run is coming could not be told either: read it before asking again."
+    ];
+  }
+  if (standing.kind === "claimed") {
+    return [
+      `A run has taken the turn since (\`atomaton:took=${standing.ask}\`, run ${standing.run}), so nothing here needs starting by hand.`
+    ];
+  }
+  return [
+    `Nothing on this issue shows a claim yet. A run that was started claims the turn within seconds, so read the thread before commenting \`/${agent}\` \u2014 a second request would be a second run.`
+  ];
 }
 function dispatchUnconfirmedNotice(unconfirmed) {
   const { agent, number, context, notify } = unconfirmed;
@@ -1107,6 +1129,66 @@ function dispatchUnconfirmedNotice(unconfirmed) {
     "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
   ].join(`
 `);
+}
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
 }
 
 // src/adapters/github/handover-record.ts
@@ -1497,11 +1579,28 @@ function settleHandover(d, ending) {
     return;
   }
 }
+function dispatchStandingAt(d, log) {
+  try {
+    const standing = readThreadStanding({
+      readers,
+      thread: () => readRunWatchThread(d.repo ?? "{owner}/{repo}", d.number).entries
+    });
+    if (!standing.readable)
+      return { kind: "unreadable" };
+    const claim = standing.openClaim;
+    return claim === undefined ? { kind: "empty" } : { kind: "claimed", ask: claim.ask, run: claim.run };
+  } catch (error) {
+    log(`${d.context}: could not read the thread on #${d.number} while writing the dispatch notice: ${error}`);
+    return { kind: "unreadable" };
+  }
+}
 function refuseRejectedDispatch(d, markerId, failed) {
   const log = d.log ?? ((message) => console.error(message));
   const ending = d.refusalEnding;
-  if (ending === undefined)
+  if (ending === undefined) {
+    d.onRejected?.(failed);
     return "failed";
+  }
   if (markerId !== undefined) {
     gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
   }
@@ -1510,13 +1609,15 @@ function refuseRejectedDispatch(d, markerId, failed) {
     log(`${d.context}: GitHub reported an error for the dispatch of ${d.agent} on #${d.number}, but the ask ` + `#${ending.answers} was ${settlement.why === "taken" ? "claimed" : "answered"} anyway, so nothing was declared failed`);
     return "failed";
   }
+  const standing = dispatchOutcomeUnknown(failed.cause) ? dispatchStandingAt(d, log) : undefined;
   const notice = dispatchFailedNotice({
     agent: d.agent,
     number: Number(d.number),
     context: d.context,
     notify: d.notify ?? "",
     rejection: failed.cause,
-    attempts: failed.attempts
+    attempts: failed.attempts,
+    standing
   });
   const body = settlement?.write === true ? handoverRecordBody(settlement.record, notice) : withLLMContext("exclude", notice);
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
@@ -1575,18 +1676,18 @@ function dispatchRunner(d) {
 // src/domain/work/handback.ts
 var NEWER_CLAIM = "a newer claim holds the turn";
 function handbackStands(state) {
-  if (state.thread === undefined) {
+  const { standing, anchor } = state;
+  if (!standing.readable) {
     return {
       stands: false,
       why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
     };
   }
-  if (state.nodeClosed) {
+  if (standing.nodeClosed) {
     return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
   }
-  const shaped = shapedThread(state.thread, state.readers);
-  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
-    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
+    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
     if (owned) {
       return {
         stands: false,
@@ -1594,40 +1695,40 @@ function handbackStands(state) {
       };
     }
   }
-  if (state.anchor.newest === undefined) {
-    if (state.justWritten)
-      return { stands: true };
+  if (anchor.newest === undefined) {
     return {
       stands: false,
       why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
     };
   }
-  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  const { comments, readers } = standing;
+  const anchorIndex = comments.findIndex((entry) => entry.id === anchor.newest);
   if (anchorIndex < 0) {
     return { stands: true };
   }
-  const newest = newestEventEntry(shaped.comments, state.readers);
-  if (newest === undefined || newest.id !== state.anchor.newest) {
+  const newest = standing.newestTurnEvent;
+  const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
+  if (newestAt > anchorIndex) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
-  if (state.anchor.ask !== undefined) {
-    if (state.anchor.run !== undefined) {
-      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+  if (anchor.ask !== undefined) {
+    if (anchor.run !== undefined) {
+      const askEntry = comments.find((entry) => entry.id === anchor.ask);
       if (askEntry !== undefined && !askEntry.quoted) {
-        const claim = state.readers.claim(askEntry.body);
-        if (claim !== undefined && claim.run !== state.anchor.run)
+        const claim = readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== anchor.run)
           return { stands: false, why: NEWER_CLAIM };
       }
     }
-    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+    if (comments.some((entry) => readers.supersededAsk(entry.body) === anchor.ask)) {
       return { stands: false, why: NEWER_CLAIM };
     }
   }
-  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+  for (const entry of comments.slice(anchorIndex + 1)) {
     if (entry.quoted)
       continue;
-    const claim = state.readers.claim(entry.body);
-    if (claim !== undefined && claim.run !== state.anchor.run)
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== anchor.run)
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
@@ -2539,6 +2640,9 @@ function readBranchRules(repo, baseRef) {
   }
 }
 
+// src/domain/delivery/required-check.ts
+var CHECK_JOB_NAME = "atomaton-check";
+
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
   const json = typeof fields === "string" ? fields : fields.join(",");
@@ -2695,6 +2799,18 @@ function readChecks(repo, sha) {
     return [];
   }
 }
+function checksOnHead(repo, pr) {
+  const sha = (pr.headRefOid ?? "").trim();
+  const base = (pr.baseRefName ?? "").trim();
+  if (!sha || !base)
+    return;
+  const rules = readBranchRules(repo, base);
+  if (!rules.known)
+    return;
+  const contexts = rules.contexts.length > 0 ? rules.contexts : [CHECK_JOB_NAME];
+  const checks = readChecks(repo, sha);
+  return contexts.map((context) => standingVerdict(checks, context));
+}
 
 // src/entrypoints/machinery/lib/turn-labels.ts
 function applyTurnLabels(phase, repo, number, options = {}) {
@@ -2755,6 +2871,38 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/thread-standing.ts
+function threadStandingOn(source) {
+  const number = String(source.number);
+  return readThreadStanding({
+    readers,
+    thread: () => readThread(source.repo, number),
+    ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
+    ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {}
+  });
+}
+function readThread(repo, number) {
+  try {
+    return readRunWatchThread(repo, number).entries;
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
+    return;
+  }
+}
+function nodeIsClosed(repo, number) {
+  const state = readTargetState(number, repo);
+  return state.known && state.state !== "open";
+}
+function checksHaveConclusion(repo, number) {
+  const pr = readPullRequest(repo, Number(number), [
+    "headRefOid",
+    "baseRefName"
+  ]);
+  if (!pr.known)
+    return;
+  return checksOnHead(repo, pr.value);
+}
+
 // src/entrypoints/machinery/dispatch-agent.ts
 var ref = defineScript(import.meta.url);
 function refusalAnchor(comments, refusal) {
@@ -2779,20 +2927,17 @@ function refusalAnchor(comments, refusal) {
 }
 var READ_DELAYS_MS = [1000, 2000];
 function refusalHandover(repo, number, refusal) {
-  let thread;
   for (let attempt = 0;; attempt += 1) {
     try {
-      thread = readRunWatchThread(repo, number).entries;
-      const anchor = refusalAnchor(thread, refusal);
+      const anchor = refusalAnchor(readRunWatchThread(repo, number).entries, refusal);
       if (anchor.newest !== undefined)
-        return { thread, anchor };
+        return anchor;
     } catch (error) {
       console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
-      thread = undefined;
     }
     const delay = READ_DELAYS_MS[attempt];
     if (delay === undefined)
-      return { thread, anchor: { ask: refusal.answers, run: refusal.run } };
+      return { ask: refusal.answers, run: refusal.run };
     Bun.sleepSync(delay);
   }
 }
@@ -2852,16 +2997,10 @@ function main() {
     if (outcome === "refused-closed") {
       applyTurnLabels("with-person", values.repo ?? "", String(number));
     } else {
-      const { thread, anchor } = refusalHandover(values.repo ?? "{owner}/{repo}", number, refusalEnding);
-      const verdict = handbackStands({
-        thread,
-        readers,
-        checks: undefined,
-        checksScope: "none",
-        nodeClosed: false,
-        anchor,
-        justWritten: false
-      });
+      const repo = values.repo ?? "{owner}/{repo}";
+      const anchor = refusalHandover(repo, number, refusalEnding);
+      const standing = threadStandingOn({ repo, number, nodeClosed: false });
+      const verdict = handbackStands({ standing, checksScope: "none", anchor });
       if (verdict.stands) {
         applyTurnLabels("with-person", values.repo ?? "", String(number));
       } else {
