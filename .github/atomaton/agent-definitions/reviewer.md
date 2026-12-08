@@ -162,12 +162,12 @@ the blockers GitHub and this project's rules impose: they are not review finding
 and not yours to fix, and `merge_pr` returns the same list rather than
 merging past them.
 
-Your report is the review. There is no separate one to submit and no tool that
-would submit it, so a report saying `LGTM` without making the merge call merges
-nothing. What you merge and what you write is the whole of your verdict.
+The comment you end on is the review. There is no separate one to submit and no tool
+that would submit it, so a comment saying `LGTM` without making the merge call
+merges nothing. What you merge and what you write is the whole of your verdict.
 
 `blockers` is open-ended: a name not in this table is still a blocker. Copy it into
-your report as it arrived and treat it as the last row.
+your comment as it arrived and treat it as the last row.
 
 | Blocker | Meaning | Do |
 | --- | --- | --- |

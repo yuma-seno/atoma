@@ -360,6 +360,14 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function isResultComment(body) {
+  if (isQuotation(body))
+    return false;
+  if (!AGENT_TAG.hasProse(body))
+    return false;
+  const verb = ENDED_TAG.readProse(body)?.verb;
+  return verb !== "waiting" || CHANGED_TAG.hasProse(body);
+}
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
@@ -464,6 +472,13 @@ function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
+// src/domain/work/parked-parent.ts
+function parkedParentLine(wait) {
+  if (wait === undefined || wait.parent <= 0 || !wait.open || !wait.parked)
+    return;
+  return `Parent #${wait.parent}'s turn is parked on the work under it, and this issue is one of ` + "the children that park waits on. Resume the work here, or close the issue if it is no " + "longer needed \u2014 the parent's turn is collected when its last child closes.";
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -521,13 +536,15 @@ function wrapUpHandover(args) {
     return { write: false, why: "taker-still-live" };
   return { write: true, record: { state: "wrapped-up", ask, run } };
 }
-function handoverFailureNotice(agent, runUrl, notify = "") {
+function handoverFailureNotice(agent, runUrl, notify = "", parentWait) {
+  const parent = parkedParentLine(parentWait);
   return [
     `${mentionPrefix(notify)}this run stopped before it took the turn \u2014 no further run is coming for it.`,
     "",
     "No agent ran for it, so it decided nothing and nothing of its own was committed or",
     "merged. Its log names what stopped it:",
     runUrl,
+    ...parent === undefined ? [] : ["", parent],
     "",
     ...recoveryLines(agent)
   ];
@@ -720,6 +737,31 @@ function listComments(repo, number) {
 function commentBodies(repo, number) {
   return listComments(repo, number).map((comment) => comment.body ?? "");
 }
+function readComments(repo, number, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
+  return shapedThread(comments, readers);
+}
+function newestWaiting(entries) {
+  for (let index = entries.length - 1;index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.quoted)
+      continue;
+    const ended = ENDED_TAG.readProse(entry.body);
+    if (ended?.verb === "waiting")
+      return { at: entry.at ?? "", answers: ended.answers, awaitingChecks: isResultComment(entry.body) };
+  }
+  return;
+}
+function parkedOn(repo, number) {
+  const shaped = readComments(repo, number);
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return false;
+  if (newestWaiting(shaped.comments)?.awaitingChecks === true)
+    return false;
+  const last = shaped.comments[shaped.comments.length - 1];
+  return last === undefined || readers.claim(last.body) === undefined;
+}
 
 // src/adapters/github/agent-on-issue.ts
 function mostRecentAgent(bodies) {
@@ -832,6 +874,64 @@ function resolveNotify(repo, number) {
   if (owner)
     log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
   return owner;
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/adapters/github/parked-parent.ts
+function log3(message) {
+  console.error(`[atomaton-parked-parent] ${message}`);
+}
+function parkedParentOf(repo, node) {
+  const found = parentIssueOf(repo, node);
+  if (!found.known)
+    return;
+  if (found.parent <= 0)
+    return;
+  return parkedParentAt(repo, found.parent);
+}
+function parkedParentAt(repo, parent) {
+  const state = readTargetState(parent, repo);
+  if (!state.known) {
+    log3(`WARN could not read #${parent}'s state (${state.why}); no parent context is added`);
+    return;
+  }
+  if (state.state !== "open")
+    return { parent, open: false, parked: false };
+  try {
+    return { parent, open: true, parked: parkedOn(repo, parent) };
+  } catch (error) {
+    log3(`WARN could not read #${parent}'s thread (${error.message}); no parent context is added`);
+    return;
+  }
 }
 
 // src/adapters/github/turn-comment.ts
@@ -1716,36 +1816,6 @@ function getLabel(key) {
   return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
 }
 
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
@@ -1879,7 +1949,7 @@ function readOrUndefined(read) {
 }
 
 // src/adapters/actions/workflow-change-notice.ts
-function log3(message) {
+function log4(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 var WORKFLOWS_DIR2 = ".github/workflows/";
@@ -1900,13 +1970,13 @@ function notifyWorkflowChanges(repo, prNumber) {
     return;
   const posted = commentOnDetailed(repo, prNumber, noticeBody());
   if (!posted.ok) {
-    log3(`WARN could not post the workflow-change notice on #${prNumber}: ${posted.stderr || posted.stdout}`);
+    log4(`WARN could not post the workflow-change notice on #${prNumber}: ${posted.stderr || posted.stdout}`);
   }
 }
 function changesWorkflows(repo, prNumber) {
   const { code, stdout } = ghRead("api", `repos/${repo}/pulls/${prNumber}/files?per_page=100`, "--paginate", "--jq", '.[] | [.filename, (.previous_filename // "")] | @json');
   if (code) {
-    log3(`WARN could not read the changed files of #${prNumber}; not asking whether they touch a workflow`);
+    log4(`WARN could not read the changed files of #${prNumber}; not asking whether they touch a workflow`);
     return false;
   }
   for (const line of stdout.split(`
@@ -1917,7 +1987,7 @@ function changesWorkflows(repo, prNumber) {
     try {
       paths = JSON.parse(line);
     } catch {
-      log3(`WARN the changed-file list of #${prNumber} could not be parsed; not asking whether it touches a workflow`);
+      log4(`WARN the changed-file list of #${prNumber} could not be parsed; not asking whether it touches a workflow`);
       return false;
     }
     if (Array.isArray(paths) && paths.some((path) => typeof path === "string" && path.startsWith(WORKFLOWS_DIR2))) {
@@ -1930,7 +2000,7 @@ function noticeAlreadyPosted(repo, prNumber) {
   try {
     return listComments(repo, prNumber).some((comment) => WORKFLOW_NOTICE_TAG.hasProse(comment.body ?? ""));
   } catch (error) {
-    log3(`WARN could not read the thread of #${prNumber}; leaving the workflow-change notice for a later entry: ${String(error)}`);
+    log4(`WARN could not read the thread of #${prNumber}; leaving the workflow-change notice for a later entry: ${String(error)}`);
     return;
   }
 }
@@ -1938,7 +2008,7 @@ function noticeAlreadyPosted(repo, prNumber) {
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 
 // src/adapters/actions/dispatch-targets.ts
-function log4(message) {
+function log5(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchPrValidation(repo, prNumber, branch, options = {}) {
@@ -1954,7 +2024,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     `asked_by_person=${options.askedByPerson === true ? "true" : "false"}`,
     "-f",
     `ask=${options.ask ?? ""}`
-  ], log4);
+  ], log5);
 }
 
 // src/adapters/github/branch-rules.ts
@@ -2065,14 +2135,14 @@ function handoffValidationNeeded(signals) {
     why: `required context${unsatisfied.length === 1 ? "" : "s"} not satisfied on the head commit: ` + unsatisfied.join(", ")
   };
 }
-function log5(message) {
+function log6(message) {
   console.error(`[atomaton-handoff] ${message}`);
 }
 function ensureMergeableAtHandoff(kind, repoArg, number) {
   try {
     ensure(kind, (repoArg ?? "").trim(), number);
   } catch (e) {
-    log5(`WARN could not check the head commit before the handoff: ${e.message}`);
+    log6(`WARN could not check the head commit before the handoff: ${e.message}`);
   }
 }
 function ensure(kind, repoArg, number) {
@@ -2080,7 +2150,7 @@ function ensure(kind, repoArg, number) {
     return;
   const repo = repoArg || (process.env.GITHUB_REPOSITORY ?? "").trim();
   if (!repo) {
-    log5("WARN cannot check the head commit before the handoff: no repository is named");
+    log6("WARN cannot check the head commit before the handoff: no repository is named");
     return;
   }
   const read = readPullRequest(repo, Number(number), [
@@ -2093,13 +2163,13 @@ function ensure(kind, repoArg, number) {
     "mergeStateStatus"
   ]);
   if (!read.known) {
-    log5(`WARN could not read the pull request before the handoff: ${read.why}`);
+    log6(`WARN could not read the pull request before the handoff: ${read.why}`);
     return;
   }
   const view = read.value;
   const headSha = (view.headRefOid ?? "").trim();
   if (!headSha) {
-    log5("WARN could not check the head commit before the handoff: the pull request reports no head commit");
+    log6("WARN could not check the head commit before the handoff: the pull request reports no head commit");
     return;
   }
   const decision = handoffValidationNeeded({
@@ -2111,27 +2181,27 @@ function ensure(kind, repoArg, number) {
     checks: readChecks(repo, headSha)
   });
   if (!decision.dispatch) {
-    log5(decision.why);
+    log6(decision.why);
     return;
   }
-  log5(`${decision.why}; dispatching a validation so the mirror lands on ${headSha.slice(0, 7)}`);
+  log6(`${decision.why}; dispatching a validation so the mirror lands on ${headSha.slice(0, 7)}`);
   const head = prHead({ headRefName: view.headRefName, isCrossRepository: view.isCrossRepository });
   if (head.crossRepository) {
-    log5("WARN the head is a fork's branch, not a branch of this repository; nothing was dispatched");
+    log6("WARN the head is a fork's branch, not a branch of this repository; nothing was dispatched");
     return;
   }
   if (!isBranchName(head.branch)) {
-    log5(`WARN '${head.branch}' is not a branch name this repository can use; nothing was dispatched`);
+    log6(`WARN '${head.branch}' is not a branch name this repository can use; nothing was dispatched`);
     return;
   }
   if (dispatchPrValidation(repo, Number(number), head.branch)) {
-    log5(`dispatched validation for #${number} at the handoff, so the required check reaches ${headSha.slice(0, 7)}`);
+    log6(`dispatched validation for #${number} at the handoff, so the required check reaches ${headSha.slice(0, 7)}`);
   }
 }
 function readChecks(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
-    log5(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    log6(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
   }
   try {
@@ -2143,7 +2213,7 @@ function readChecks(repo, sha) {
       external_id: run.external_id ?? null
     }));
   } catch {
-    log5(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    log6(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
     return [];
   }
 }
@@ -2248,14 +2318,25 @@ function checksHaveConclusion(repo, number) {
 
 // src/entrypoints/machinery/reconcile-run-ending.ts
 var ref = defineScript(import.meta.url);
-function missingEndingNotice(agent, runUrl, identity) {
+function notifyOn(repo, number) {
+  try {
+    return resolveNotify(repo, number);
+  } catch (error) {
+    console.error(`::warning::could not resolve who to notify: ${error.message}`);
+    return "";
+  }
+}
+function missingEndingNotice(agent, runUrl, identity, notify = "", parentWait) {
+  const parent = parkedParentLine(parentWait);
+  const who = mentionPrefix(notify).trim();
   const lines = [
     ...turnHeader({ ended: "done", audience: "person", answers: identity.ask, run: identity.watchRunId }),
-    `Atomaton: this request was taken up, but no answer was posted for it. The run that claimed it was cancelled, lost its runner, timed out, or finished without writing one.`,
+    `${who === "" ? "" : `${who} \u2014 `}Atomaton: this request was taken up, but no answer was posted for it. The run that claimed it was cancelled, lost its runner, timed out, or finished without writing one.`,
     "",
     "Nothing was decided by that run: whatever it reached \u2014 commits, pull requests,",
     "saved history \u2014 is whatever reached GitHub before it stopped. Its log:",
     runUrl,
+    ...parent === undefined ? [] : ["", parent],
     "",
     ...recoveryLines(agent)
   ];
@@ -2303,13 +2384,8 @@ function settleHandoverNeverTaken(args) {
     return;
   }
   const agent = args.agent ?? (mostRecentAgentOn(repo, number) || "atomaton");
-  let notify = "";
-  try {
-    notify = resolveNotify(repo, number);
-  } catch (error) {
-    console.error(`::warning::could not resolve who to notify: ${error.message}`);
-  }
-  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, runUrl, notify).join(`
+  const notify = notifyOn(repo, number);
+  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, runUrl, notify, parkedParentOf(repo, number)).join(`
 `));
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
@@ -2383,7 +2459,7 @@ function main() {
     return;
   }
   const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");
-  const body = missingEndingNotice(agent, values["run-url"] ?? "", { ask: claimedAsk, watchRunId });
+  const body = missingEndingNotice(agent, values["run-url"] ?? "", { ask: claimedAsk, watchRunId }, notifyOn(repo, number), parkedParentOf(repo, number));
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
     console.error(`::error::reconcile-run-ending: could not post the notice on #${number}: ${posted.stderr || posted.stdout}`);

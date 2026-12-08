@@ -113,10 +113,10 @@ here too.
 | The area has been audited, and a person opened this issue with no parent | end with the report and no call. The person asked and the issue is theirs to close, and their next instruction is what decides whether anything is fixed |
 | The area cannot be audited — nothing is in scope, or the tree is not checked out | say so and end. An audit that invented an area so as to have something to report is the one outcome worth less than an empty one |
 
-Two things about the report itself, whichever row you take. A live credential, or a
-weakness exploitable now with no barrier in front of it, goes in the **first line** —
-severity order is what a reader acts on, and an item buried in a list of eleven is not
-reported. And say what you could not check as plainly as what you found: an audit's
+Two things about the comment you end on, whichever row you take. A live credential,
+or a weakness exploitable now with no barrier in front of it, goes in the first
+sentence — severity order is what a reader acts on, and an item buried in a list of
+eleven is not reported. And say what you could not check as plainly as what you found: an audit's
 completeness claim is the part a reader has no way to verify for themselves.
 
 Report what you found and what you ruled out, in that order — a weakness somebody
