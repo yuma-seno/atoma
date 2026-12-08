@@ -10,8 +10,8 @@ description: The same reading as `delegate_readonly`, on a model with no per-req
 # context the tier measures. A caller refused here should narrow the task rather
 # than reach for this one — this one pays full price for every token of the same
 # reading.
-provider: orcarouter-responses
-model: deepseek/deepseek-v4.1-flash
+provider: orcarouter
+model: z-ai/glm-5.3-flash
 # The same context budget the main agents declare (atoma#12): a large read is the
 # one that grows past a small window, so this sub-run compacts in place rather
 # than dying on the provider's 400.
