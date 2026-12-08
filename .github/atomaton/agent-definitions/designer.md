@@ -112,15 +112,15 @@ asked is decoration, whoever drew it.
    the branch is this project's own setting, not an argument to the call — and
    returns a blob URL per file, plus, for each image, the `![alt](raw_url)`
    markdown a comment renders in place. Paste that markdown into the closing
-   report, with the alt text in the thread's language naming what it shows (not
+   comment, with the alt text in the thread's language naming what it shows (not
    "generated image") — a picture published but never pasted into the thread is
    one nobody sees. Do not paste the blob URL where the markdown goes: for an
    image the blob URL is a link labelled with itself, and the `raw_url` markdown
    is what shows the picture. The
-   report says: what was designed and why, which file is the primary mark and
+   closing comment says: what was designed and why, which file is the primary mark and
    which the variants, and at what sizes it was made to work. What you could not
    establish — no real brand colour given, no small-size check done — is said in
-   that report, as design handovers always say it.
+   that comment, as design handovers always say it.
 
 ## When a drawn picture is the right one
 
@@ -157,7 +157,7 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
 
 | Situation | Outcome |
 | --- | --- |
-| The work asked for a visual deliverable, and the best one exists | `publish_draft` the SVG and its rendered PNGs, paste the markdown into the closing summary, and `request_close_issue` — or, when this run holds no issue, the report comment itself |
+| The work asked for a visual deliverable, and the best one exists | `publish_draft` the SVG and its rendered PNGs, paste the markdown into the closing summary, and `request_close_issue` — or, when this run holds no issue, the comment itself |
 | The work asked a question — is this direction right, which of these | answer it with the marks rendered and published — paste the `![alt](raw_url)` markdown `publish_draft` returned into the reply — and the reasoning, and end; the decision is the caller's |
 | The brief cannot be worked out from what is here | return `/atomaton` with what is missing |
 | The deliverable is files in a repository, named in the work | commit them, open a pull request naming the reviewer, and report |

@@ -340,6 +340,14 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function isResultComment(body) {
+  if (isQuotation(body))
+    return false;
+  if (!AGENT_TAG.hasProse(body))
+    return false;
+  const verb = ENDED_TAG.readProse(body)?.verb;
+  return verb !== "waiting" || CHANGED_TAG.hasProse(body);
+}
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
 }
@@ -462,6 +470,36 @@ function pullRequestOutcome(merged) {
   return merged ? "done" : "abandoned";
 }
 
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
@@ -530,6 +568,13 @@ function readControl(name, modifier) {
   };
 }
 
+// src/domain/work/parked-parent.ts
+function parkedParentLine(wait) {
+  if (wait === undefined || wait.parent <= 0 || !wait.open || !wait.parked)
+    return;
+  return `Parent #${wait.parent}'s turn is parked on the work under it, and this issue is one of ` + "the children that park waits on. Resume the work here, or close the issue if it is no " + "longer needed \u2014 the parent's turn is collected when its last child closes.";
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -587,13 +632,15 @@ function wrapUpHandover(args) {
     return { write: false, why: "taker-still-live" };
   return { write: true, record: { state: "wrapped-up", ask, run } };
 }
-function handoverFailureNotice(agent, runUrl, notify = "") {
+function handoverFailureNotice(agent, runUrl, notify = "", parentWait) {
+  const parent = parkedParentLine(parentWait);
   return [
     `${mentionPrefix(notify)}this run stopped before it took the turn \u2014 no further run is coming for it.`,
     "",
     "No agent ran for it, so it decided nothing and nothing of its own was committed or",
     "merged. Its log names what stopped it:",
     runUrl,
+    ...parent === undefined ? [] : ["", parent],
     "",
     ...recoveryLines(agent)
   ];
@@ -783,6 +830,59 @@ function listComments(repo, number) {
   }
   return flat;
 }
+function readComments(repo, number, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
+  return shapedThread(comments, readers);
+}
+function newestWaiting(entries) {
+  for (let index = entries.length - 1;index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.quoted)
+      continue;
+    const ended = ENDED_TAG.readProse(entry.body);
+    if (ended?.verb === "waiting")
+      return { at: entry.at ?? "", answers: ended.answers, awaitingChecks: isResultComment(entry.body) };
+  }
+  return;
+}
+function parkedOn(repo, number) {
+  const shaped = readComments(repo, number);
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return false;
+  if (newestWaiting(shaped.comments)?.awaitingChecks === true)
+    return false;
+  const last = shaped.comments[shaped.comments.length - 1];
+  return last === undefined || readers.claim(last.body) === undefined;
+}
+
+// src/adapters/github/parked-parent.ts
+function log3(message) {
+  console.error(`[atomaton-parked-parent] ${message}`);
+}
+function parkedParentOf(repo, node) {
+  const found = parentIssueOf(repo, node);
+  if (!found.known)
+    return;
+  if (found.parent <= 0)
+    return;
+  return parkedParentAt(repo, found.parent);
+}
+function parkedParentAt(repo, parent) {
+  const state = readTargetState(parent, repo);
+  if (!state.known) {
+    log3(`WARN could not read #${parent}'s state (${state.why}); no parent context is added`);
+    return;
+  }
+  if (state.state !== "open")
+    return { parent, open: false, parked: false };
+  try {
+    return { parent, open: true, parked: parkedOn(repo, parent) };
+  } catch (error) {
+    log3(`WARN could not read #${parent}'s thread (${error.message}); no parent context is added`);
+    return;
+  }
+}
 
 // src/domain/work/thread-standing.ts
 function readThreadStanding(reads) {
@@ -870,36 +970,6 @@ function readPullRequest(repo, number, fields) {
 }
 var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
 
 // src/domain/work/pr-validation.ts
 var PASSING = new Set(["success", "skipped", "neutral"]);
@@ -1197,13 +1267,13 @@ var CHECK_JOB_NAME = "atomaton-check";
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
-function log3(message) {
+function log4(message) {
   console.error(`[atomaton-handoff] ${message}`);
 }
 function readChecks(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
-    log3(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    log4(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
   }
   try {
@@ -1215,7 +1285,7 @@ function readChecks(repo, sha) {
       external_id: run.external_id ?? null
     }));
   } catch {
-    log3(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    log4(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
     return [];
   }
 }
@@ -1329,7 +1399,7 @@ function main() {
       console.error(`::warning::could not resolve who to notify: ${error.message}`);
     }
   }
-  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, values["run-url"] ?? "", notify).join(`
+  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, values["run-url"] ?? "", notify, parkedParentOf(repo, number)).join(`
 `));
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {

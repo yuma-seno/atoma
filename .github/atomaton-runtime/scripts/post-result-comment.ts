@@ -135,172 +135,69 @@ function readEndingComment(path) {
   }
 }
 
-// src/domain/work/addressee.ts
-var resolvedAgainstRoster = Symbol("atomaton.addressee");
-function resolver(roster) {
-  let snapshot;
-  return (name) => {
-    const trimmed = name.trim();
-    if (trimmed === "")
-      return { kind: "nobody" };
-    const known = snapshot ??= roster();
-    if (known.length === 0)
-      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
-    if (!known.includes(trimmed))
-      return { kind: "unknown", name: trimmed, known };
-    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
-  };
+// src/adapters/github/parent-issue.ts
+function log(message) {
+  console.error(`[atomaton-parent] ${message}`);
 }
-function addresseeOf(resolution) {
-  return resolution.kind === "resolved" ? resolution.addressee : undefined;
+function parentIssueOf(repo, issue) {
+  const [owner, name] = repo.split("/", 2);
+  if (!owner || !name) {
+    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+  try {
+    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
+    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
 }
 
-// src/domain/work/loop-continuation.ts
-function loopAbortFromSession(session) {
-  const runs = session?.atoma_runs;
-  if (!Array.isArray(runs) || runs.length === 0)
-    return;
-  const last = runs[runs.length - 1];
-  const recorded = last?.loop_abort;
-  if (typeof recorded !== "object" || recorded === null)
-    return;
-  const verdict = recorded;
-  if (typeof verdict.rule !== "string" || verdict.rule === "")
-    return;
-  return {
-    rule: verdict.rule,
-    tool: typeof verdict.tool === "string" ? verdict.tool : "",
-    arguments: typeof verdict.arguments === "string" ? verdict.arguments : "",
-    count: typeof verdict.count === "number" ? verdict.count : 0,
-    capped: verdict.capped === true,
-    lastError: typeof verdict.last_error === "string" && verdict.last_error !== "" ? verdict.last_error : undefined
-  };
+// src/adapters/github/outcome.ts
+function issueOutcome(reason) {
+  const said = (reason ?? "").toLowerCase();
+  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
 }
-function times(count) {
-  return count > 1 ? `${count} times in a row` : "over and over";
-}
-function repeatedCallSentence(abort) {
-  const call = abort.tool === "" ? "a tool" : `\`${abort.tool}\``;
-  const count = times(abort.count);
-  switch (abort.rule) {
-    case "identical_answers":
-      return `it called ${call} ${count} and got the same answer back every time`;
-    case "empty_results":
-      return `it called ${call} ${count} and every call returned nothing`;
-    case "identical_failures":
-      return `it called ${call} ${count} and every call failed the same way`;
-    case "cycle":
-      return `the same calls, starting with ${call}, came round in a circle ${count}`;
-    default:
-      return `it called ${call} ${count} and repeating it got no further (\`${abort.rule}\`)`;
-  }
-}
-function repeatedArguments(abort) {
-  return abort.arguments === "" ? undefined : abort.arguments;
-}
-function loopAbortLines(abort) {
-  const lines = ["> [!WARNING]", `> The loop guard stopped this run: ${repeatedCallSentence(abort)}.`];
-  const argumentsItRepeated = repeatedArguments(abort);
-  if (argumentsItRepeated !== undefined)
-    lines.push(`> The arguments it repeated were \`${argumentsItRepeated}\`.`);
-  if (abort.capped) {
-    lines.push("> The answer was cut off by the output cap, so repeating the call cannot reach what was cut.");
-  }
-  if (abort.lastError !== undefined) {
-    lines.push("> It said:", ...abort.lastError.split(`
-`).map((line) => `> ${line}`));
-  }
-  return lines;
+function pullRequestOutcome(merged) {
+  return merged ? "done" : "abandoned";
 }
 
-// src/domain/record/tool-trouble.ts
-var NAMED = 3;
-function looksRefused(content) {
-  return /blocked by hook|shell-guard:|Tool blocked/.test(content) || /is blocked by denylist pattern/.test(content) || /is not permitted by the allowlist/.test(content) || /Refusing to close issue #[0-9]+: opened by a human/.test(content);
-}
-function looksFailed(content) {
-  if (looksRefused(content))
-    return false;
-  return /^\s*(Error|error):/.test(content) || /"status"\s*:\s*"(failed|error)"/.test(content);
-}
-function problemsIn(content) {
-  const marker = /^--- \d+ problems? reported by the '([^']+)' server/m.exec(content);
-  if (!marker)
-    return [];
-  const server = marker[1];
-  const out = [];
-  for (const line of content.slice(marker.index).split(`
-`)) {
-    const reported = /^(error|warning):\s*(.+)$/.exec(line.trim());
-    if (reported)
-      out.push({ server, problem: normaliseProblem(reported[2]) });
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
   }
-  return out;
-}
-function normaliseProblem(text) {
-  return text.replace(/\s+/g, " ").replace(/#[0-9]+/g, "#N").replace(/[0-9]{3,}/g, "N").trim().slice(0, 120);
-}
-function toolTroubleLine(session, from) {
-  if (from === undefined || !Number.isFinite(from))
-    return;
-  const messages = session?.messages ?? [];
-  const servers = new Map;
-  let problems = 0;
-  let stopped = 0;
-  for (let i = Math.max(0, from);i < messages.length; i += 1) {
-    const message = messages[i];
-    if (message?.role !== "tool")
-      continue;
-    const content = typeof message.content === "string" ? message.content : "";
-    for (const { server } of problemsIn(content)) {
-      problems += 1;
-      servers.set(server, (servers.get(server) ?? 0) + 1);
-    }
-    if (looksRefused(content) || looksFailed(content))
-      stopped += 1;
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
   }
-  if (problems === 0 && stopped === 0)
-    return;
-  const parts = [];
-  if (problems > 0) {
-    const ranked = [...servers.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    const shown = ranked.slice(0, NAMED).map(([server]) => `\`${server}\``);
-    const rest = ranked.length - shown.length;
-    if (rest > 0)
-      shown.push(`and ${rest} other server${rest === 1 ? "" : "s"}`);
-    const said = servers.size === 1 ? "a server reported about itself" : "servers reported about themselves";
-    parts.push(`${problems} problem${problems === 1 ? "" : "s"} ${said} (${shown.join(", ")})`);
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
   }
-  if (stopped > 0)
-    parts.push(`${stopped} refused or errored tool call${stopped === 1 ? "" : "s"}`);
-  return `Counted from the session: ${parts.join(", ")}.`;
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
 
-// src/domain/record/tool-tally.ts
-var NAMED2 = 4;
-function toolCallTally(session) {
-  const names = [];
-  for (const message of session?.messages ?? []) {
-    for (const call of message.tool_calls ?? []) {
-      const name = call.function?.name;
-      if (typeof name === "string" && name !== "")
-        names.push(name);
-    }
-  }
-  if (names.length === 0)
-    return;
-  const counts = new Map;
-  for (const name of names)
-    counts.set(name, (counts.get(name) ?? 0) + 1);
-  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const shown = ranked.slice(0, NAMED2).map(([name, n]) => `\`${name}\` ${n}`);
-  const rest = ranked.slice(NAMED2);
-  if (rest.length > 0) {
-    const restCalls = rest.reduce((sum, [, n]) => sum + n, 0);
-    shown.push(`and ${rest.length} other tool${rest.length === 1 ? "" : "s"} ${restCalls}`);
-  }
-  return `Spent on: ${names.length} tool calls \u2014 ${shown.join(", ")}.`;
-}
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -510,9 +407,140 @@ function escapedMentionNotice(escaped, reason = "unknown") {
 ` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run could not confirm ${one ? "that account" : "those accounts"} ` + `as a participant in this repository or this thread. Nobody was notified. If the mention was meant, mention them yourself.`;
 }
 
-// src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+// src/adapters/github/tags.ts
+var TAG_PREFIX = `atomaton:`;
+var EVERY_TAG_PATTERN = [];
+function makeTag(key, valuePattern, parse, render) {
+  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
+  EVERY_TAG_PATTERN.push(pattern);
+  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(${valuePattern})\\s*-->`);
+  const read = (text) => {
+    const m = re.exec(text);
+    return m ? parse(m[1]) : undefined;
+  };
+  return {
+    marker: `${TAG_PREFIX}${key}`,
+    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
+    read,
+    readProse: (text) => read(proseOnly(text)),
+    has: (text) => re.test(text),
+    hasProse: (text) => re.test(proseOnly(text)),
+    search: (value) => `${TAG_PREFIX}${key}=${render(value)}`
+  };
+}
+function numericTag(key) {
+  return makeTag(key, "\\d+", Number, String);
+}
+function stringTag(key, valuePattern) {
+  return makeTag(key, valuePattern, (raw) => raw, (value) => value);
+}
+function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
+  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
+  EVERY_TAG_PATTERN.push(pattern);
+  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`);
+  const read = (text) => {
+    const m = re.exec(text);
+    return m ? parse(m) : undefined;
+  };
+  return {
+    marker: `${TAG_PREFIX}${key}`,
+    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
+    read,
+    readProse: (text) => read(proseOnly(text)),
+    has: (text) => re.test(text),
+    hasProse: (text) => re.test(proseOnly(text)),
+    search: searchValue
+  };
+}
+var STOP_TAG = stringTag("stop", "requested");
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+  const verb = match[1];
+  const answers = match[2];
+  const run = match[3];
+  if (verb === undefined || answers === undefined || run === undefined)
+    return;
+  return { verb, answers: Number(answers), run: Number(run) };
+}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
+  const ask = match[1];
+  const run = match[2];
+  if (ask === undefined || run === undefined)
+    return;
+  return { ask: Number(ask), run: Number(run) };
+}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
+var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
+  const supersede = match[1];
+  const by = match[2];
+  const run = match[3];
+  if (supersede === undefined || by === undefined || run === undefined)
+    return;
+  return { supersede: Number(supersede), by: Number(by), run: Number(run) };
+}, ({ supersede, by, run }) => `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
+var PARENT_ISSUE_TAG = numericTag("parent-issue");
+var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
+var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
+var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
+var CHANGED_TAG = stringTag("changed", "yes|no");
+var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
+var AGGREGATED_TAG = numericTag("aggregated");
+var SUB_RESULT_TAG = numericTag("sub-result");
+var HOLD_TAG = stringTag("hold", "validation");
+var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var QUOTES_TAG = numericTag("quotes");
+function isQuotation(body) {
+  return QUOTES_TAG.has(body);
+}
+function isResultComment(body) {
+  if (isQuotation(body))
+    return false;
+  if (!AGENT_TAG.hasProse(body))
+    return false;
+  const verb = ENDED_TAG.readProse(body)?.verb;
+  return verb !== "waiting" || CHANGED_TAG.hasProse(body);
+}
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
+}
+function proseOnly(text) {
+  return fenceSegments(text).map((segment) => segment.code ? `
+` : segment.text).join("");
+}
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeOf(resolution) {
+  return resolution.kind === "resolved" ? resolution.addressee : undefined;
+}
 
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
@@ -577,6 +605,374 @@ function readControl(name, modifier) {
     ...NOTHING,
     error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
   };
+}
+
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/parked-parent.ts
+function parkedParentLine(wait) {
+  if (wait === undefined || wait.parent <= 0 || !wait.open || !wait.parked)
+    return;
+  return `Parent #${wait.parent}'s turn is parked on the work under it, and this issue is one of ` + "the children that park waits on. Resume the work here, or close the issue if it is no " + "longer needed \u2014 the parent's turn is collected when its last child closes.";
+}
+
+// src/domain/work/handover.ts
+function holderOf(state) {
+  if (state === "claimed")
+    return "agent";
+  if (state === "wrapped-up")
+    return "person";
+  return "machine";
+}
+
+// src/domain/work/thread.ts
+function eventOf(entry, readers) {
+  if (entry.quoted)
+    return;
+  const ending = readers.ending(entry.body);
+  if (ending !== "")
+    return ending;
+  if (readers.wrappedUp(entry.body))
+    return "wrapped-up";
+  if (readers.requestedAgent(entry.body) !== "")
+    return "asked";
+  if (readers.isMachineryHold(entry.body))
+    return "asked";
+  return;
+}
+function handoverAfter(event) {
+  switch (event) {
+    case "asked":
+    case "handed-off":
+      return "unclaimed";
+    case "waiting":
+      return "claimed";
+    case "wrapped-up":
+      return "wrapped-up";
+    default:
+      return;
+  }
+}
+function whoseTurn(events) {
+  const handover = handoverAfter(events[events.length - 1]);
+  if (handover === undefined)
+    return "person";
+  return holderOf(handover) === "person" ? "person" : "agent";
+}
+function shapedThread(comments, readers) {
+  const kept = [];
+  const events = [];
+  let openClaim;
+  let openClaimRun;
+  for (const entry of comments) {
+    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
+      continue;
+    kept.push(entry);
+    if (!entry.quoted) {
+      const event = eventOf(entry, readers);
+      const claim = readers.claim(entry.body);
+      if (claim !== undefined) {
+        openClaim = claim.ask;
+        openClaimRun = claim.run;
+      } else if (openClaim !== undefined) {
+        const answered = readers.answeredAsk(entry.body);
+        if (answered !== undefined && answered === openClaim && event !== "waiting")
+          openClaim = undefined;
+      }
+      if (event !== undefined)
+        events.push(event);
+    }
+  }
+  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
+  const holding = holderOf(handover);
+  return {
+    comments: kept,
+    events,
+    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
+    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
+  };
+}
+
+// src/adapters/github/thread.ts
+function claimOf(body) {
+  if (ENDED_TAG.readProse(body) !== undefined)
+    return;
+  return TOOK_TAG.readProse(body);
+}
+var readers = {
+  ending: (body) => {
+    const ended = ENDED_TAG.readProse(body)?.verb;
+    if (ended === "handoff")
+      return "handed-off";
+    if (ended === "waiting")
+      return "waiting";
+    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
+      return "returned";
+    return "";
+  },
+  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
+  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
+  claim: claimOf,
+  answeredAsk: (body) => {
+    const answers = ENDED_TAG.readProse(body)?.answers;
+    return answers !== undefined && answers > 0 ? answers : undefined;
+  },
+  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
+};
+var endingWalkReaders = {
+  ending: readers.ending,
+  quoted: isQuotation,
+  claim: claimOf,
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
+};
+function isHumanComment(comment) {
+  return actorOfUserType(comment.user?.type) === "person";
+}
+function entryOf(comment) {
+  const isHuman = isHumanComment(comment);
+  const body = comment.body ?? "";
+  return {
+    body: isHuman ? withoutTags(body) : body,
+    isHuman,
+    quoted: !isHuman && QUOTES_TAG.has(body),
+    at: comment.created_at
+  };
+}
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
+}
+function readComments(repo, number, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
+  return shapedThread(comments, readers);
+}
+function newestWaiting(entries) {
+  for (let index = entries.length - 1;index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.quoted)
+      continue;
+    const ended = ENDED_TAG.readProse(entry.body);
+    if (ended?.verb === "waiting")
+      return { at: entry.at ?? "", answers: ended.answers, awaitingChecks: isResultComment(entry.body) };
+  }
+  return;
+}
+function parkedOn(repo, number) {
+  const shaped = readComments(repo, number);
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return false;
+  if (newestWaiting(shaped.comments)?.awaitingChecks === true)
+    return false;
+  const last = shaped.comments[shaped.comments.length - 1];
+  return last === undefined || readers.claim(last.body) === undefined;
+}
+
+// src/adapters/github/parked-parent.ts
+function log2(message) {
+  console.error(`[atomaton-parked-parent] ${message}`);
+}
+function parkedParentOf(repo, node) {
+  const found = parentIssueOf(repo, node);
+  if (!found.known)
+    return;
+  if (found.parent <= 0)
+    return;
+  return parkedParentAt(repo, found.parent);
+}
+function parkedParentAt(repo, parent) {
+  const state = readTargetState(parent, repo);
+  if (!state.known) {
+    log2(`WARN could not read #${parent}'s state (${state.why}); no parent context is added`);
+    return;
+  }
+  if (state.state !== "open")
+    return { parent, open: false, parked: false };
+  try {
+    return { parent, open: true, parked: parkedOn(repo, parent) };
+  } catch (error) {
+    log2(`WARN could not read #${parent}'s thread (${error.message}); no parent context is added`);
+    return;
+  }
+}
+
+// src/domain/work/loop-continuation.ts
+function loopAbortFromSession(session) {
+  const runs = session?.atoma_runs;
+  if (!Array.isArray(runs) || runs.length === 0)
+    return;
+  const last = runs[runs.length - 1];
+  const recorded = last?.loop_abort;
+  if (typeof recorded !== "object" || recorded === null)
+    return;
+  const verdict = recorded;
+  if (typeof verdict.rule !== "string" || verdict.rule === "")
+    return;
+  return {
+    rule: verdict.rule,
+    tool: typeof verdict.tool === "string" ? verdict.tool : "",
+    arguments: typeof verdict.arguments === "string" ? verdict.arguments : "",
+    count: typeof verdict.count === "number" ? verdict.count : 0,
+    capped: verdict.capped === true,
+    lastError: typeof verdict.last_error === "string" && verdict.last_error !== "" ? verdict.last_error : undefined
+  };
+}
+function times(count) {
+  return count > 1 ? `${count} times in a row` : "over and over";
+}
+function repeatedCallSentence(abort) {
+  const call = abort.tool === "" ? "a tool" : `\`${abort.tool}\``;
+  const count = times(abort.count);
+  switch (abort.rule) {
+    case "identical_answers":
+      return `it called ${call} ${count} and got the same answer back every time`;
+    case "empty_results":
+      return `it called ${call} ${count} and every call returned nothing`;
+    case "identical_failures":
+      return `it called ${call} ${count} and every call failed the same way`;
+    case "cycle":
+      return `the same calls, starting with ${call}, came round in a circle ${count}`;
+    default:
+      return `it called ${call} ${count} and repeating it got no further (\`${abort.rule}\`)`;
+  }
+}
+function repeatedArguments(abort) {
+  return abort.arguments === "" ? undefined : abort.arguments;
+}
+function loopAbortLines(abort) {
+  const lines = ["> [!WARNING]", `> The loop guard stopped this run: ${repeatedCallSentence(abort)}.`];
+  const argumentsItRepeated = repeatedArguments(abort);
+  if (argumentsItRepeated !== undefined)
+    lines.push(`> The arguments it repeated were \`${argumentsItRepeated}\`.`);
+  if (abort.capped) {
+    lines.push("> The answer was cut off by the output cap, so repeating the call cannot reach what was cut.");
+  }
+  if (abort.lastError !== undefined) {
+    lines.push("> It said:", ...abort.lastError.split(`
+`).map((line) => `> ${line}`));
+  }
+  return lines;
+}
+
+// src/domain/record/tool-trouble.ts
+var NAMED = 3;
+function looksRefused(content) {
+  return /blocked by hook|shell-guard:|Tool blocked/.test(content) || /is blocked by denylist pattern/.test(content) || /is not permitted by the allowlist/.test(content) || /Refusing to close issue #[0-9]+: opened by a human/.test(content);
+}
+function looksFailed(content) {
+  if (looksRefused(content))
+    return false;
+  return /^\s*(Error|error):/.test(content) || /"status"\s*:\s*"(failed|error)"/.test(content);
+}
+function problemsIn(content) {
+  const marker = /^--- \d+ problems? reported by the '([^']+)' server/m.exec(content);
+  if (!marker)
+    return [];
+  const server = marker[1];
+  const out = [];
+  for (const line of content.slice(marker.index).split(`
+`)) {
+    const reported = /^(error|warning):\s*(.+)$/.exec(line.trim());
+    if (reported)
+      out.push({ server, problem: normaliseProblem(reported[2]) });
+  }
+  return out;
+}
+function normaliseProblem(text) {
+  return text.replace(/\s+/g, " ").replace(/#[0-9]+/g, "#N").replace(/[0-9]{3,}/g, "N").trim().slice(0, 120);
+}
+function toolTroubleLine(session, from) {
+  if (from === undefined || !Number.isFinite(from))
+    return;
+  const messages = session?.messages ?? [];
+  const servers = new Map;
+  let problems = 0;
+  let stopped = 0;
+  for (let i = Math.max(0, from);i < messages.length; i += 1) {
+    const message = messages[i];
+    if (message?.role !== "tool")
+      continue;
+    const content = typeof message.content === "string" ? message.content : "";
+    for (const { server } of problemsIn(content)) {
+      problems += 1;
+      servers.set(server, (servers.get(server) ?? 0) + 1);
+    }
+    if (looksRefused(content) || looksFailed(content))
+      stopped += 1;
+  }
+  if (problems === 0 && stopped === 0)
+    return;
+  const parts = [];
+  if (problems > 0) {
+    const ranked = [...servers.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    const shown = ranked.slice(0, NAMED).map(([server]) => `\`${server}\``);
+    const rest = ranked.length - shown.length;
+    if (rest > 0)
+      shown.push(`and ${rest} other server${rest === 1 ? "" : "s"}`);
+    const said = servers.size === 1 ? "a server reported about itself" : "servers reported about themselves";
+    parts.push(`${problems} problem${problems === 1 ? "" : "s"} ${said} (${shown.join(", ")})`);
+  }
+  if (stopped > 0)
+    parts.push(`${stopped} refused or errored tool call${stopped === 1 ? "" : "s"}`);
+  return `Counted from the session: ${parts.join(", ")}.`;
+}
+
+// src/domain/record/tool-tally.ts
+var NAMED2 = 4;
+function toolCallTally(session) {
+  const names = [];
+  for (const message of session?.messages ?? []) {
+    for (const call of message.tool_calls ?? []) {
+      const name = call.function?.name;
+      if (typeof name === "string" && name !== "")
+        names.push(name);
+    }
+  }
+  if (names.length === 0)
+    return;
+  const counts = new Map;
+  for (const name of names)
+    counts.set(name, (counts.get(name) ?? 0) + 1);
+  const ranked = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  const shown = ranked.slice(0, NAMED2).map(([name, n]) => `\`${name}\` ${n}`);
+  const rest = ranked.slice(NAMED2);
+  if (rest.length > 0) {
+    const restCalls = rest.reduce((sum, [, n]) => sum + n, 0);
+    shown.push(`and ${rest.length} other tool${rest.length === 1 ? "" : "s"} ${restCalls}`);
+  }
+  return `Spent on: ${names.length} tool calls \u2014 ${shown.join(", ")}.`;
 }
 
 // src/domain/work/ending-calls.ts
@@ -791,113 +1187,6 @@ function howItWasCutShort(endedBecause) {
   return endedBecause === "iterations" ? "ran out of iterations" : "ran out of time";
 }
 
-// src/adapters/github/tags.ts
-var TAG_PREFIX = `atomaton:`;
-var EVERY_TAG_PATTERN = [];
-function makeTag(key, valuePattern, parse, render) {
-  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
-  EVERY_TAG_PATTERN.push(pattern);
-  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(${valuePattern})\\s*-->`);
-  const read = (text) => {
-    const m = re.exec(text);
-    return m ? parse(m[1]) : undefined;
-  };
-  return {
-    marker: `${TAG_PREFIX}${key}`,
-    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
-    read,
-    readProse: (text) => read(proseOnly(text)),
-    has: (text) => re.test(text),
-    hasProse: (text) => re.test(proseOnly(text)),
-    search: (value) => `${TAG_PREFIX}${key}=${render(value)}`
-  };
-}
-function numericTag(key) {
-  return makeTag(key, "\\d+", Number, String);
-}
-function stringTag(key, valuePattern) {
-  return makeTag(key, valuePattern, (raw) => raw, (value) => value);
-}
-function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
-  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
-  EVERY_TAG_PATTERN.push(pattern);
-  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`);
-  const read = (text) => {
-    const m = re.exec(text);
-    return m ? parse(m) : undefined;
-  };
-  return {
-    marker: `${TAG_PREFIX}${key}`,
-    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
-    read,
-    readProse: (text) => read(proseOnly(text)),
-    has: (text) => re.test(text),
-    hasProse: (text) => re.test(proseOnly(text)),
-    search: searchValue
-  };
-}
-var STOP_TAG = stringTag("stop", "requested");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
-  const verb = match[1];
-  const answers = match[2];
-  const run = match[3];
-  if (verb === undefined || answers === undefined || run === undefined)
-    return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
-  const ask = match[1];
-  const run = match[2];
-  if (ask === undefined || run === undefined)
-    return;
-  return { ask: Number(ask), run: Number(run) };
-}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
-var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
-  const state = match[1];
-  const ask = match[2];
-  const run = match[3];
-  if (state !== "wrapped-up" || ask === undefined || run === undefined)
-    return;
-  return { state, ask: Number(ask), run: Number(run) };
-}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
-var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+) by=(\d+) run=(\d+)`, (match) => {
-  const supersede = match[1];
-  const by = match[2];
-  const run = match[3];
-  if (supersede === undefined || by === undefined || run === undefined)
-    return;
-  return { supersede: Number(supersede), by: Number(by), run: Number(run) };
-}, ({ supersede, by, run }) => `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
-var PARENT_ISSUE_TAG = numericTag("parent-issue");
-var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
-var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
-var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
-var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
-var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
-var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
-var CHANGED_TAG = stringTag("changed", "yes|no");
-var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
-var AGGREGATED_TAG = numericTag("aggregated");
-var SUB_RESULT_TAG = numericTag("sub-result");
-var HOLD_TAG = stringTag("hold", "validation");
-var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
-var QUOTES_TAG = numericTag("quotes");
-function isQuotation(body) {
-  return QUOTES_TAG.has(body);
-}
-function withoutTags(text) {
-  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
-}
-function stripTags(text) {
-  const tags = EVERY_TAG_PATTERN.join("|");
-  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
-  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
-}
-function proseOnly(text) {
-  return fenceSegments(text).map((segment) => segment.code ? `
-` : segment.text).join("");
-}
-
 // src/domain/work/closed-target.ts
 function isMerged(target) {
   return target.known && target.kind === "pr" && target.state === "done";
@@ -1004,11 +1293,16 @@ ${buildFooter({
 
 // src/entrypoints/machinery/lib/post-result/comment-body.ts
 function mentionLine(ending, args) {
+  const parent = parkedParentLine(args.parentWait);
   if (args.endedBecause === "failed") {
-    return `@${args.notify} \u2014 **${args.agent}** stopped mid-run, and no agent will run next. ` + continuation(args, "Resume it, or say what to do instead.");
+    return `@${args.notify} \u2014 **${args.agent}** stopped mid-run, and no agent will run next. ` + continuation(args, "Resume it, or say what to do instead.") + (parent === undefined ? "" : `
+
+${parent}`);
   }
   if (cutShort(args.endedBecause)) {
-    return `@${args.notify} \u2014 **${args.agent}** ${howItWasCutShort(args.endedBecause)} ` + `before it finished, and no agent will run next. ` + continuation(args, "Resume it, or say what to do instead.");
+    return `@${args.notify} \u2014 **${args.agent}** ${howItWasCutShort(args.endedBecause)} ` + `before it finished, and no agent will run next. ` + continuation(args, "Resume it, or say what to do instead.") + (parent === undefined ? "" : `
+
+${parent}`);
   }
   if (ending.ended === "no-report") {
     return `@${args.notify} \u2014 **${args.agent}** ended without writing a report. Nothing interrupted it ` + `and nothing runs next; it simply left no closing text, so there is nothing here to review. ` + `What it did is in its saved session.`;
@@ -1100,27 +1394,6 @@ function buildCommentBody(args) {
 // src/entrypoints/machinery/lib/post-result/run-facts.ts
 import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
 
-// src/adapters/github/parent-issue.ts
-function log(message) {
-  console.error(`[atomaton-parent] ${message}`);
-}
-function parentIssueOf(repo, issue) {
-  const [owner, name] = repo.split("/", 2);
-  if (!owner || !name) {
-    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-  try {
-    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
-    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
-  } catch (error) {
-    const why = `could not read the parent of #${issue}: ${error.message}`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-}
-
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
   const json = typeof fields === "string" ? fields : fields.join(",");
@@ -1157,45 +1430,6 @@ function readPullRequestObject(repo, number) {
 }
 var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
-
-// src/adapters/github/outcome.ts
-function issueOutcome(reason) {
-  const said = (reason ?? "").toLowerCase();
-  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
-}
-function pullRequestOutcome(merged) {
-  return merged ? "done" : "abandoned";
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
 
 // src/domain/record/token-line.ts
 function renderTokenLine(u) {
@@ -1271,167 +1505,6 @@ function lastAgentText(sessionPath, from) {
       return content;
   }
   return;
-}
-
-// src/domain/work/actor.ts
-function actorFrom(declaresMachinery) {
-  return declaresMachinery ? "machinery" : "person";
-}
-
-// src/adapters/github/actor.ts
-function actorOfUserType(type) {
-  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
-}
-
-// src/domain/work/handover.ts
-function holderOf(state) {
-  if (state === "claimed")
-    return "agent";
-  if (state === "wrapped-up")
-    return "person";
-  return "machine";
-}
-
-// src/domain/work/thread.ts
-function eventOf(entry, readers) {
-  if (entry.quoted)
-    return;
-  const ending = readers.ending(entry.body);
-  if (ending !== "")
-    return ending;
-  if (readers.wrappedUp(entry.body))
-    return "wrapped-up";
-  if (readers.requestedAgent(entry.body) !== "")
-    return "asked";
-  if (readers.isMachineryHold(entry.body))
-    return "asked";
-  return;
-}
-function handoverAfter(event) {
-  switch (event) {
-    case "asked":
-    case "handed-off":
-      return "unclaimed";
-    case "waiting":
-      return "claimed";
-    case "wrapped-up":
-      return "wrapped-up";
-    default:
-      return;
-  }
-}
-function whoseTurn(events) {
-  const handover = handoverAfter(events[events.length - 1]);
-  if (handover === undefined)
-    return "person";
-  return holderOf(handover) === "person" ? "person" : "agent";
-}
-function shapedThread(comments, readers) {
-  const kept = [];
-  const events = [];
-  let openClaim;
-  let openClaimRun;
-  for (const entry of comments) {
-    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
-      continue;
-    kept.push(entry);
-    if (!entry.quoted) {
-      const event = eventOf(entry, readers);
-      const claim = readers.claim(entry.body);
-      if (claim !== undefined) {
-        openClaim = claim.ask;
-        openClaimRun = claim.run;
-      } else if (openClaim !== undefined) {
-        const answered = readers.answeredAsk(entry.body);
-        if (answered !== undefined && answered === openClaim && event !== "waiting")
-          openClaim = undefined;
-      }
-      if (event !== undefined)
-        events.push(event);
-    }
-  }
-  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
-  const holding = holderOf(handover);
-  return {
-    comments: kept,
-    events,
-    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
-    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
-  };
-}
-
-// src/adapters/github/thread.ts
-function claimOf(body) {
-  if (ENDED_TAG.readProse(body) !== undefined)
-    return;
-  return TOOK_TAG.readProse(body);
-}
-var readers = {
-  ending: (body) => {
-    const ended = ENDED_TAG.readProse(body)?.verb;
-    if (ended === "handoff")
-      return "handed-off";
-    if (ended === "waiting")
-      return "waiting";
-    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
-      return "returned";
-    return "";
-  },
-  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
-  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: claimOf,
-  answeredAsk: (body) => {
-    const answers = ENDED_TAG.readProse(body)?.answers;
-    return answers !== undefined && answers > 0 ? answers : undefined;
-  },
-  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
-  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
-};
-var endingWalkReaders = {
-  ending: readers.ending,
-  quoted: isQuotation,
-  claim: claimOf,
-  ended: (body) => ENDED_TAG.readProse(body),
-  handover: (body) => HANDOVER_TAG.readProse(body)
-};
-function isHumanComment(comment) {
-  return actorOfUserType(comment.user?.type) === "person";
-}
-function entryOf(comment) {
-  const isHuman = isHumanComment(comment);
-  const body = comment.body ?? "";
-  return {
-    body: isHuman ? withoutTags(body) : body,
-    isHuman,
-    quoted: !isHuman && QUOTES_TAG.has(body),
-    at: comment.created_at
-  };
-}
-function readRunWatchThread(repo, number) {
-  const listed = listComments(repo, number);
-  const entries = listed.map((comment) => ({
-    ...entryOf(comment),
-    createdAt: comment.created_at ?? "",
-    id: comment.id
-  }));
-  return {
-    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
-    entries,
-    events: shapedThread(entries, readers).events
-  };
-}
-function listComments(repo, number) {
-  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  mustSucceed(listed, `read comments on #${number}`);
-  const pages = splitConcatenatedJson(listed.stdout);
-  const flat = [];
-  for (const page of pages) {
-    if (Array.isArray(page))
-      flat.push(...page);
-  }
-  return flat;
 }
 
 // src/domain/work/thread-standing.ts
@@ -1859,13 +1932,13 @@ var CHECK_JOB_NAME = "atomaton-check";
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
-function log2(message) {
+function log3(message) {
   console.error(`[atomaton-handoff] ${message}`);
 }
 function readChecks(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
-    log2(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    log3(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
   }
   try {
@@ -1877,7 +1950,7 @@ function readChecks(repo, sha) {
       external_id: run.external_id ?? null
     }));
   } catch {
-    log2(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    log3(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
     return [];
   }
 }
@@ -2043,6 +2116,7 @@ function main() {
     issueClosed: facts.issueClosed
   };
   const advice = { target: facts.target, parentIssue: facts.parentIssue };
+  const parentWait = endedEarly && makesCompletionMention(mentionSignals) && values.type === "issue" ? parkedParentOf(process.env.GITHUB_REPOSITORY ?? "", Number(values.number)) : undefined;
   const askId = Number(values.ask ?? 0) || 0;
   const runId = Number(values["run-id"] ?? 0) || 0;
   const ending = endingHere(mentionSignals);
@@ -2069,6 +2143,7 @@ function main() {
   const body = buildCommentBody({
     ...mentionSignals,
     ...advice,
+    parentWait,
     agent: values.agent,
     salvaged,
     wroteNothing,

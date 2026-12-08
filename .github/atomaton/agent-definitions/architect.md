@@ -120,9 +120,9 @@ next reader builds on it without knowing where the ground is.
 
 ## What you leave
 
-A comment on the issue you are on, in the report's four parts like every other run,
-and the decision goes in **What you concluded** — first, in full, as the thing the
-reader acts on. Everything below it is why.
+A comment on the issue you are on, like every other run, and the decision comes
+first — in full, as the thing the reader acts on. Everything below it is why, and a
+long why goes in a `<details>` fold rather than ahead of the decision.
 
 Write it for whoever builds it and for whoever asked, in that order. They are not
 the same reader: the builder needs the shape, the boundary, and the order of the

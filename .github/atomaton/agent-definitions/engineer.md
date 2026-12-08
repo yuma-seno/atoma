@@ -65,13 +65,13 @@ If it is not engineer-ready, do not edit. Return `/atomaton` on the first line, 
    committed does not exist: the work tree is discarded when the run ends, so a
    run that edits files and then reports has produced nothing.
 6. Call `create_pr(title=..., body=..., reviewer="reviewer")`, with the
-   behaviour and the verification in the body. `reviewer` is a choice, not a
-   requirement: an existing agent's name, or nobody at all — `""` or the argument
-   left out, which mean the same thing — and nobody means the pull request is a
-   person's, told so on it, whose turn it is once CI is green. Then read
-   `validation_dispatched` in the result — when it is true the session ends there
-   and you are re-invoked later; when it is false nothing was scheduled, the
-   session is still open, and saying so is the last useful thing this run can do.
+   behaviour and the verification in the body. `reviewer` is required, and it is
+   one value: an existing agent's name — that agent is dispatched once CI passes —
+   or `""` to hand the pull request to a person, told so on it and given the turn
+   once CI is green. Then read `validation_dispatched` in the result — when it is
+   true the session ends there and you are re-invoked later; when it is false
+   nothing was scheduled, the session is still open, and saying so is the last
+   useful thing this run can do.
 
 ## Outcome
 
@@ -82,7 +82,7 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
 | Situation | Outcome |
 | --- | --- |
 | The work is implemented and validated | `commit_and_push`, then `create_pr` |
-| The deliverable is not code — an explanation, an answer, a report | write it as your report, then end with `/atomaton` so the agent that started you is told the work is done |
+| The deliverable is not code — an explanation, an answer, a report | write the answer as your comment, then end with `/atomaton` so the agent that started you is told the work is done |
 | The issue is not engineer-ready | begin the response with `/atomaton`, then name the unresolved concerns |
 | Validation fails for a reason in the issue's own premise | report the contradiction and what you tried, and end — do not implement around it |
 | A pull request you opened has merged and what merged satisfies the issue | `request_close_issue` |
