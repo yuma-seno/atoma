@@ -548,16 +548,6 @@ function eventOf(entry, readers) {
     return "asked";
   return;
 }
-function newestEventEntry(entries, readers) {
-  for (let i = entries.length - 1;i >= 0; i--) {
-    const entry = entries[i];
-    if (entry === undefined)
-      break;
-    if (eventOf(entry, readers) !== undefined)
-      return entry;
-  }
-  return;
-}
 function handoverAfter(event) {
   switch (event) {
     case "asked":
@@ -576,6 +566,49 @@ function whoseTurn(events) {
   if (handover === undefined)
     return "person";
   return holderOf(handover) === "person" ? "person" : "agent";
+}
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
+function askStanding(comments, readers, askId) {
+  const claimedAsks = new Set;
+  const answeredAsks = new Set;
+  const supersededAsks = new Set;
+  for (const entry of comments) {
+    const superseded = readers.supersededAsk(entry.body);
+    if (superseded !== undefined)
+      supersededAsks.add(superseded);
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0)
+      answeredAsks.add(answer);
+  }
+  if (claimedAsks.has(askId))
+    return "claimed";
+  if (answeredAsks.has(askId))
+    return "answered";
+  if (supersededAsks.has(askId))
+    return "superseded";
+  let newerAsk = false;
+  let actedOnSomethingElse = false;
+  for (const entry of comments) {
+    if (entry.quoted || entry.id <= askId)
+      continue;
+    if (isRequest(entry.body, readers)) {
+      newerAsk = true;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
+      actedOnSomethingElse = true;
+    }
+  }
+  if (newerAsk)
+    return "newer-ask";
+  return actedOnSomethingElse ? "moved-past" : "newest";
 }
 function shapedThread(comments, readers) {
   const kept = [];
@@ -815,18 +848,18 @@ function turnHeader(h) {
 // src/domain/work/handback.ts
 var NEWER_CLAIM = "a newer claim holds the turn";
 function handbackStands(state) {
-  if (state.thread === undefined) {
+  const { standing, anchor } = state;
+  if (!standing.readable) {
     return {
       stands: false,
       why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
     };
   }
-  if (state.nodeClosed) {
+  if (standing.nodeClosed) {
     return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
   }
-  const shaped = shapedThread(state.thread, state.readers);
-  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
-    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
+    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
     if (owned) {
       return {
         stands: false,
@@ -834,40 +867,40 @@ function handbackStands(state) {
       };
     }
   }
-  if (state.anchor.newest === undefined) {
-    if (state.justWritten)
-      return { stands: true };
+  if (anchor.newest === undefined) {
     return {
       stands: false,
       why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
     };
   }
-  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  const { comments, readers } = standing;
+  const anchorIndex = comments.findIndex((entry) => entry.id === anchor.newest);
   if (anchorIndex < 0) {
     return { stands: true };
   }
-  const newest = newestEventEntry(shaped.comments, state.readers);
-  if (newest === undefined || newest.id !== state.anchor.newest) {
+  const newest = standing.newestTurnEvent;
+  const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
+  if (newestAt > anchorIndex) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
-  if (state.anchor.ask !== undefined) {
-    if (state.anchor.run !== undefined) {
-      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+  if (anchor.ask !== undefined) {
+    if (anchor.run !== undefined) {
+      const askEntry = comments.find((entry) => entry.id === anchor.ask);
       if (askEntry !== undefined && !askEntry.quoted) {
-        const claim = state.readers.claim(askEntry.body);
-        if (claim !== undefined && claim.run !== state.anchor.run)
+        const claim = readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== anchor.run)
           return { stands: false, why: NEWER_CLAIM };
       }
     }
-    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+    if (comments.some((entry) => readers.supersededAsk(entry.body) === anchor.ask)) {
       return { stands: false, why: NEWER_CLAIM };
     }
   }
-  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+  for (const entry of comments.slice(anchorIndex + 1)) {
     if (entry.quoted)
       continue;
-    const claim = state.readers.claim(entry.body);
-    if (claim !== undefined && claim.run !== state.anchor.run)
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== anchor.run)
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
@@ -1763,7 +1796,7 @@ function askAwaitingRun(entries, readers, startedAt) {
   for (const entry of entries) {
     if (entry.quoted === true)
       continue;
-    const placed = Date.parse(entry.createdAt.trim());
+    const placed = Date.parse((entry.createdAt ?? "").trim());
     if (Number.isNaN(placed) || placed > started)
       continue;
     const marker = readers.isDispatchMarker(entry.body);
@@ -1783,6 +1816,66 @@ function releasesLabel(lastEnding, readers) {
   if (event === "")
     return false;
   return event !== "handed-off";
+}
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
 }
 
 // src/adapters/actions/workflow-change-notice.ts
@@ -1894,6 +1987,9 @@ function readBranchRules(repo, baseRef) {
     return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
   }
 }
+
+// src/domain/delivery/required-check.ts
+var CHECK_JOB_NAME = "atomaton-check";
 
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
@@ -2051,6 +2147,18 @@ function readChecks(repo, sha) {
     return [];
   }
 }
+function checksOnHead(repo, pr) {
+  const sha = (pr.headRefOid ?? "").trim();
+  const base = (pr.baseRefName ?? "").trim();
+  if (!sha || !base)
+    return;
+  const rules = readBranchRules(repo, base);
+  if (!rules.known)
+    return;
+  const contexts = rules.contexts.length > 0 ? rules.contexts : [CHECK_JOB_NAME];
+  const checks = readChecks(repo, sha);
+  return contexts.map((context) => standingVerdict(checks, context));
+}
 
 // src/entrypoints/machinery/lib/turn-labels.ts
 function applyTurnLabels(phase, repo, number, options = {}) {
@@ -2106,6 +2214,38 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/thread-standing.ts
+function threadStandingOn(source) {
+  const number = String(source.number);
+  return readThreadStanding({
+    readers,
+    thread: () => readThread(source.repo, number),
+    ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
+    ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {}
+  });
+}
+function readThread(repo, number) {
+  try {
+    return readRunWatchThread(repo, number).entries;
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
+    return;
+  }
+}
+function nodeIsClosed(repo, number) {
+  const state = readTargetState(number, repo);
+  return state.known && state.state !== "open";
+}
+function checksHaveConclusion(repo, number) {
+  const pr = readPullRequest(repo, Number(number), [
+    "headRefOid",
+    "baseRefName"
+  ]);
+  if (!pr.known)
+    return;
+  return checksOnHead(repo, pr.value);
+}
+
 // src/entrypoints/machinery/reconcile-run-ending.ts
 var ref = defineScript(import.meta.url);
 function missingEndingNotice(agent, runUrl, identity) {
@@ -2123,26 +2263,36 @@ function missingEndingNotice(agent, runUrl, identity) {
 `);
 }
 function settleHandoverNeverTaken(args) {
-  const { repo, number, watchRunId, runUrl, thread } = args;
-  if (endingLeftBy(thread.dated, watchRunId, endingWalkReaders)) {
+  const { repo, number, watchRunId, runUrl, standing } = args;
+  if (endingLeftBy(standing.comments, watchRunId, endingWalkReaders)) {
     console.error(`reconcile-run-ending: run ${watchRunId} already settled on #${number}; nothing to do`);
     return;
   }
-  if (!runDied(args.conclusion)) {
+  if (!runDied(args.conclusion) && (args.conclusion ?? "").trim() !== "skipped") {
     console.error(`reconcile-run-ending: run ${watchRunId} claimed no ask on #${number} and did not die ` + `("${args.conclusion ?? ""}"); a run with nothing to do is not a failed handover`);
     return;
   }
-  const ask = askAwaitingRun(thread.entries, readers, args.startedAt);
+  const ask = askAwaitingRun(standing.comments, readers, args.startedAt);
   if (ask === undefined) {
     console.error(`reconcile-run-ending: no request was placed on #${number} before run ${watchRunId} started; nothing to settle`);
     return;
   }
-  if (ask.marker) {
-    console.error(`reconcile-run-ending: the request run ${watchRunId} failed beside on #${number} is the machinery's ` + `own marker (${ask.id}); the run dispatched for it owns the claim, so nothing is settled`);
+  const standingOfAsk = askStanding(standing.comments, standing.readers, ask.id);
+  if (standingOfAsk !== "newest") {
+    console.error(`reconcile-run-ending: ask ${ask.id} on #${number} reads ${standingOfAsk} on the thread; ` + `a settlement beside it would speak for a turn a later word owns, so nothing is settled`);
+    return;
+  }
+  if (standing.nodeClosed) {
+    console.error(`reconcile-run-ending: #${number} is closed, so the handover run ${watchRunId} never took is not handed to a person; the labels come off`);
+    applyTurnLabels("with-person", repo, String(number));
+    return;
+  }
+  if (ask.marker && args.agent === undefined) {
+    console.error(`reconcile-run-ending: the request run ${watchRunId} failed beside on #${number} is the machinery's ` + `own marker (${ask.id}), and this is an entry run over it; the run dispatched for it owns the claim, ` + `so nothing is settled`);
     return;
   }
   const decision = wrapUpHandover({
-    bodies: thread.dated.map((comment) => comment.body),
+    bodies: standing.comments.map((comment) => comment.body),
     readers: endingWalkReaders,
     ask: ask.id,
     run: watchRunId,
@@ -2182,10 +2332,6 @@ function main() {
     }
   });
   const repo = process.env.GITHUB_REPOSITORY ?? "";
-  if ((values.conclusion ?? "") === "skipped") {
-    console.error("reconcile-run-ending: the run was skipped before it started; nothing to reconcile");
-    return;
-  }
   const title = parseRunTitle(values["display-title"]);
   if (title === undefined) {
     console.error(`reconcile-run-ending: title "${values["display-title"] ?? ""}" names no node; nothing to do`);
@@ -2197,15 +2343,13 @@ function main() {
     console.error(`reconcile-run-ending: the watched run's id is not readable ("${values["run-id"] ?? ""}"), ` + "so whether it took a turn cannot be compared against the thread; nothing to do");
     return;
   }
-  let thread;
-  try {
-    thread = readRunWatchThread(repo, number);
-  } catch (error) {
-    console.error(`::error::reconcile-run-ending: could not read the thread on #${number}: ${error.message}`);
+  const standing = threadStandingOn({ repo, number });
+  if (!standing.readable) {
+    console.error(`::error::reconcile-run-ending: could not read the thread on #${number}; the thread decides whether this run owes an ending, so the watch cannot`);
     process.exitCode = 1;
     return;
   }
-  const claimedAsk = turnClaimedBy(thread.dated, watchRunId, endingWalkReaders);
+  const claimedAsk = turnClaimedBy(standing.comments, watchRunId, endingWalkReaders);
   if (claimedAsk === undefined) {
     settleHandoverNeverTaken({
       repo,
@@ -2215,29 +2359,27 @@ function main() {
       runUrl: values["run-url"] ?? "",
       conclusion: values.conclusion,
       startedAt: values["started-at"],
-      thread
+      standing
     });
     return;
   }
-  if (endingLeftBy(thread.dated, watchRunId, endingWalkReaders)) {
+  if (endingLeftBy(standing.comments, watchRunId, endingWalkReaders)) {
     console.error(`reconcile-run-ending: run ${watchRunId} left its ending on #${number}; nothing to do`);
     return;
   }
-  if (!askUnanswered(thread.dated, claimedAsk, endingWalkReaders)) {
+  if (!askUnanswered(standing.comments, claimedAsk, endingWalkReaders)) {
     console.error(`reconcile-run-ending: the ask run ${watchRunId} claimed on #${number} is already answered; nothing to do`);
     return;
   }
   const verdict = handbackStands({
-    thread: thread.entries,
-    readers,
-    checks: undefined,
+    standing,
     checksScope: "none",
-    nodeClosed: false,
-    anchor: { newest: claimedAsk, ask: claimedAsk, run: watchRunId },
-    justWritten: false
+    anchor: { newest: claimedAsk, ask: claimedAsk, run: watchRunId }
   });
   if (!verdict.stands) {
     console.error(`reconcile-run-ending: the missing-ending notice on #${number} stands down: ${verdict.why}`);
+    if (standing.nodeClosed)
+      applyTurnLabels("with-person", repo, String(number));
     return;
   }
   const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");
@@ -2249,7 +2391,7 @@ function main() {
     return;
   }
   console.error(`reconcile-run-ending: posted the missing-ending notice on #${number}`);
-  if (!releasesLabel(lastEndingComment(thread.dated, endingWalkReaders), endingWalkReaders)) {
+  if (!releasesLabel(lastEndingComment(standing.comments, endingWalkReaders), endingWalkReaders)) {
     console.error(`reconcile-run-ending: the labels stay on #${number}; the thread's last ending keeps the turn with an agent`);
     return;
   }

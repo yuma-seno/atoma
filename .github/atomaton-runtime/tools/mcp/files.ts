@@ -18010,7 +18010,7 @@ function contains(one, other) {
   return rel !== "" && !isAbsolute(rel) && !rel.split(sep).includes("..");
 }
 var READ_SCHEMA = objectType({
-  path: stringType().describe("File to read. Relative to the working directory, or absolute. A line or a range may be written into it -- `src/x.ts:120-260`, both ends included -- and then no other argument is needed."),
+  path: stringType().describe("File to read. Relative to the working directory, or absolute. A line or a range may be written into it -- `src/x.ts:120-260`, both ends included -- and then no other argument is needed. A character position may follow the line as `src/x.json:1@5001`, which is how a line too wide for one result is continued."),
   offset: numberType().int().min(1).optional().describe("First line to return, counting from 1. Default 1. To continue a read that stopped early, pass the offset its result named."),
   limit: numberType().int().min(1).optional().describe(`How many lines to return. Default ${DEFAULT_READ_LINES}. A larger number is clipped by the size budget, and the result says how far it actually got.`)
 });
@@ -18018,15 +18018,16 @@ function rangeInPath(arg) {
   const at = arg.lastIndexOf(":");
   if (at <= 0)
     return null;
-  const found = /^([1-9]\d*)(?:-([1-9]\d*))?$/.exec(arg.slice(at + 1));
+  const found = /^([1-9]\d*)(?:@([1-9]\d*))?(?:-([1-9]\d*))?$/.exec(arg.slice(at + 1));
   if (!found)
     return null;
   const from = Number(found[1]);
-  const to = found[2] === undefined ? undefined : Number(found[2]);
+  const column = found[2] === undefined ? undefined : Number(found[2]);
+  const to = found[3] === undefined ? undefined : Number(found[3]);
   if (to !== undefined && to < from) {
     throw new Error(`'${arg}' is not a range: it ends at line ${to}, before line ${from}.`);
   }
-  return { path: arg.slice(0, at), offset: from, limit: to === undefined ? undefined : to - from + 1 };
+  return { path: arg.slice(0, at), offset: from, limit: to === undefined ? undefined : to - from + 1, column };
 }
 function readFile(a) {
   const named = within(a.path);
@@ -18052,25 +18053,48 @@ function readFile(a) {
     lines.pop();
   const total = lines.length;
   const from = a.offset ?? range?.offset ?? 1;
+  const column = range?.column ?? 1;
   if (total === 0)
     return { text: `${shown(full)} is empty.` };
   if (from > total)
     throw new Error(`'${a.path}' has ${total} lines; offset ${from} is past the end.`);
+  const startsAt = lines[from - 1] ?? "";
+  if (column > 1 && column > startsAt.length) {
+    throw new Error(`line ${from} of '${a.path}' is ${startsAt.length} characters; character ${column} is past its end.`);
+  }
   const wanted = Math.min(a.limit ?? range?.limit ?? DEFAULT_READ_LINES, total - from + 1);
   const out = [];
   let used = 0;
+  let last = from - 1;
+  let split = null;
   for (let i = 0;i < wanted; i += 1) {
-    const numbered = `${from + i}	${lines[from + i - 1]}`;
-    if (used + numbered.length + 1 > TOOL_OUTPUT_BUDGET)
-      break;
-    out.push(numbered);
-    used += numbered.length + 1;
+    const at = from + i;
+    const whole = lines[at - 1] ?? "";
+    const text = at === from ? whole.slice(column - 1) : whole;
+    const numbered = `${at}	${text}`;
+    if (used + numbered.length + 1 <= TOOL_OUTPUT_BUDGET) {
+      out.push(numbered);
+      used += numbered.length + 1;
+      last = at;
+      continue;
+    }
+    if (out.length === 0) {
+      const prefix = `${at}	`;
+      const cut = (shown) => ` ... [line ${at} cut for display: characters ${column}-${column + shown - 1} of ${whole.length}]`;
+      const room = Math.max(1, TOOL_OUTPUT_BUDGET - prefix.length - 1);
+      const take = Math.max(1, TOOL_OUTPUT_BUDGET - prefix.length - cut(room).length - 1);
+      out.push(`${prefix}${text.slice(0, take)}${cut(take)}`);
+      last = at;
+      split = { line: at, next: column + take, of: whole.length };
+    }
+    break;
   }
-  const last = from + out.length - 1;
-  const more = last < total ? `
+  const more = split ? `
+
+[line ${split.line} is longer than one result: characters ${column}-${split.next - 1} of ${split.of} are above${split.line < total ? `, with ${total - split.line} line(s) after it` : ""}. Continue with read(path: "${shown(full)}:${split.line}@${split.next}").]` : last < total ? `
 
 [${total - last} more lines. Continue with read(path: "${shown(full)}:${last + 1}"), or add offset: ${last + 1} to this call.]` : "";
-  log(`read ${shown(full)} ${from}-${last}/${total}`);
+  log(`read ${shown(full)} ${from}-${last}/${total}${split ? `, line ${split.line} split at character ${split.next}` : ""}`);
   return { text: `${shown(full)} lines ${from}-${last} of ${total}
 
 ${out.join(`
@@ -18095,7 +18119,7 @@ var GREP_SCHEMA = objectType({
   glob: stringType().optional().describe("Only search files whose name matches this shell glob, such as `*.ts` -- matched against the file name. A glob with a `/` in it, e.g. `src/**/*.ts`, matches whole file paths below the search instead, like the `glob` tool: the files are resolved first, so an empty answer names the glob, never an untested pattern. Hidden directories participate the same way there, under the same skips."),
   exclude: arrayType(stringType()).optional().describe('Skip files and directories whose name matches any of these globs, such as `node_modules` or `*.min.js`. A list passed here replaces the defaults, so `exclude: []` skips nothing: it is how a `path: "."` search reaches node_modules and .git.'),
   context: numberType().int().min(0).max(20).optional().describe("Lines of surrounding context to include with each match. Default 0."),
-  max_matches: numberType().int().min(1).optional().describe(`How many lines to show. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. The count line reports how many lines matched in total; the result says when showing stopped early, and why.`),
+  max_matches: numberType().int().min(1).optional().describe(`How many lines to show. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. When the limit is not reached the count line reports how many lines matched in total; when it is, the count says "at least" and the result says the total is not known.`),
   case_sensitive: booleanType().optional().default(true).describe("Match case. Default true.")
 });
 var DEFAULT_SKIPS = ["node_modules", ".git"];
@@ -18209,9 +18233,10 @@ function grepFiles(a) {
     found = found.concat((run.stdout || "").split(`
 `).filter((line) => line.length > 0));
   }
+  const caseNote = a.case_sensitive ? "case-sensitive" : "case-insensitive";
   if (found.length === 0) {
     return {
-      text: `No match for ${a.pattern}${a.glob ? ` in ${a.glob} files` : ""} under ${targets.join(", ")}${skipNote}.`
+      text: `No match for ${a.pattern}${a.glob ? ` in ${a.glob} files` : ""} under ${targets.join(", ")}${skipNote} (${caseNote}).`
     };
   }
   const kept = [];
@@ -18231,12 +18256,15 @@ function grepFiles(a) {
     used += line.length + 1;
   }
   const dropped = found.length - kept.length;
-  const note = dropped > 0 ? `
+  const capped = found.length > limit;
+  const note = capped ? `
+
+[max_matches ${limit} reached, so the count above is a lower bound rather than the total. Narrow the pattern, set glob, or raise max_matches.]` : dropped > 0 ? `
 
 [${dropped} or more further lines. Narrow the pattern, set glob, or raise max_matches.]` : "";
   const what = a.context ? "line(s), match and context," : "matching line(s)";
-  log(`grep ${a.pattern} -> ${found.length} matched, ${kept.length} shown${dropped > 0 ? `, ${dropped} dropped` : ""}`);
-  return { text: `${found.length} ${what} under ${targets.join(", ")}${skipNote}:
+  log(`grep ${a.pattern} -> ${capped ? "at least " : ""}${found.length} matched, ${kept.length} shown${dropped > 0 ? `, ${dropped} dropped` : ""}`);
+  return { text: `${capped ? "at least " : ""}${found.length} ${what} under ${targets.join(", ")}${skipNote} (${caseNote}):
 
 ${kept.join(`
 `)}${note}` };

@@ -17930,6 +17930,7 @@ var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
 var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
 
 // src/entrypoints/tools/mcp/shell.ts
+import { resolve } from "path";
 function log(message) {
   console.error(`[atomaton-shell] ${message}`);
 }
@@ -17941,13 +17942,28 @@ var SECRET_ENV_NAMES = [
 var SECRET_LITERALS = literalsFrom(process.env, SECRET_ENV_NAMES);
 var SHELL_EXECUTE_SCHEMA = objectType({
   command: stringType().min(1).describe("Shell command to execute with bash."),
-  working_directory: stringType().optional().describe("Directory in which to run the command. Must be inside the checked-out repository; anywhere else is refused. Defaults to the server working directory."),
+  working_directory: stringType().optional().describe("Directory in which to run the command. Must be inside the checked-out repository; anywhere else is refused. Defaults to the server working directory, and the result names the absolute path it actually ran in."),
   environment_variables: recordType(stringType()).optional().describe("Environment variables to add or override for this command."),
   input_data: stringType().optional().describe("Text to provide on standard input."),
   timeout_seconds: numberType().int().min(1).max(3600).optional().default(300).describe("Maximum foreground execution time in seconds. Defaults to 300."),
   execution_mode: literalType("foreground").optional().default("foreground").describe("Only foreground execution is supported.")
 });
 var LOGGED_COMMAND_CHARS = 200;
+var KILL_GRACE_MS = 5000;
+var KILLED_EXIT = { SIGTERM: 143, SIGKILL: 137 };
+var TIMED_OUT_EXIT = 124;
+function signalCommand(child, signal) {
+  try {
+    process.kill(-child.pid, signal);
+  } catch {}
+}
+function timeoutOutcome(exitCode, stoppedBy) {
+  if (stoppedBy === "SIGKILL")
+    return { exitCode: KILLED_EXIT.SIGKILL, signal: "SIGKILL" };
+  if (exitCode === KILLED_EXIT.SIGTERM)
+    return { exitCode: KILLED_EXIT.SIGTERM, signal: "SIGTERM" };
+  return { exitCode: TIMED_OUT_EXIT };
+}
 function logCommand(command) {
   const flat = redact(command, SECRET_LITERALS).replace(/\s+/g, " ").trim();
   const shown = flat.length > LOGGED_COMMAND_CHARS ? `${flat.slice(0, LOGGED_COMMAND_CHARS)}\u2026` : flat;
@@ -17956,12 +17972,14 @@ function logCommand(command) {
 async function executeShell(args) {
   const startedAt = Date.now();
   logCommand(args.command);
+  const cwd = resolve(args.working_directory ?? process.cwd());
   const child = Bun.spawn(["bash", "-lc", args.command], {
-    cwd: args.working_directory ?? process.cwd(),
+    cwd,
     env: { ...process.env, ...args.environment_variables },
     stdin: args.input_data === undefined ? "ignore" : "pipe",
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    detached: true
   });
   if (args.input_data !== undefined) {
     if (!child.stdin)
@@ -17970,15 +17988,26 @@ async function executeShell(args) {
     child.stdin.end();
   }
   let timedOut = false;
+  let stoppedBy;
+  let killTimer;
   const timer = setTimeout(() => {
     timedOut = true;
-    child.kill();
+    stoppedBy = "SIGTERM";
+    signalCommand(child, "SIGTERM");
+    killTimer = setTimeout(() => {
+      stoppedBy = "SIGKILL";
+      signalCommand(child, "SIGKILL");
+    }, KILL_GRACE_MS);
   }, args.timeout_seconds * 1000);
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
     new Response(child.stderr).text()
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (killTimer)
+      clearTimeout(killTimer);
+  });
   const truncate = (raw, budget) => {
     const capped = capText(redact(raw, SECRET_LITERALS), budget, "both");
     return { text: capped.text, truncated: capped.dropped > 0 };
@@ -17987,9 +18016,12 @@ async function executeShell(args) {
   const err = truncate(stderr, Math.floor(TOOL_OUTPUT_BUDGET * 0.25));
   const elapsedMs = Date.now() - startedAt;
   log(`exit=${exitCode} ${elapsedMs}ms ` + `stdout=${Buffer.from(out.text).length}B stderr=${Buffer.from(err.text).length}B` + (out.truncated || err.truncated ? " (truncated)" : ""));
+  const outcome = timedOut ? timeoutOutcome(exitCode, stoppedBy) : { exitCode };
   return JSON.stringify({
     status: timedOut ? "timeout" : exitCode === 0 ? "completed" : "failed",
-    exit_code: exitCode,
+    exit_code: outcome.exitCode,
+    ..."signal" in outcome ? { signal: outcome.signal } : {},
+    working_directory: cwd,
     stdout: out.text,
     stderr: err.text,
     output_truncated: out.truncated || err.truncated,
@@ -17999,7 +18031,7 @@ async function executeShell(args) {
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "bash",
-    description: "Execute one foreground bash command and return its exit code, stdout, stderr, and duration. Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.setup_commands` in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. Output is capped: a long stdout or stderr keeps its beginning and its END, with a marker naming how much was dropped from the middle, and `output_truncated` set. So a build log keeps its failure -- but if you see that marker, narrow the command (a specific test, `grep`, `tail`) rather than re-running the same one and expecting more.",
+    description: "Execute one foreground bash command and return its exit code, the directory it ran in, stdout, stderr, and duration. Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.setup_commands` in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. Output is capped: a long stdout or stderr keeps its beginning and its END, with a marker naming how much was dropped from the middle, and `output_truncated` set. So a build log keeps its failure -- but if you see that marker, narrow the command (a specific test, `grep`, `tail`) rather than re-running the same one and expecting more.",
     schema: SHELL_EXECUTE_SCHEMA,
     handler: executeShell
   })

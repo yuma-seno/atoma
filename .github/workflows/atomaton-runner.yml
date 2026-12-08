@@ -560,7 +560,7 @@ jobs:
           TYPE: ${{ inputs.type }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/claim-turn.ts" --number "${NUMBER}" --ask "${ASK}" --run-id "${RUN_ID}" --agent "${AGENT}" --type "${TYPE}"
-        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0')
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '')
       - name: Read who this run may call
         shell: bash
         env:
@@ -583,7 +583,7 @@ jobs:
           NUMBER: ${{ inputs.number }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "running" --number "${NUMBER}"
-        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0') && steps.claim.outputs.claimed == 'true'
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Put the tool servers on users without sudo
         shell: bash
         run: |
@@ -859,7 +859,7 @@ jobs:
           nohup bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/watch-for-stop.ts" --number "${NUMBER}" --stop-file "${RUNNER_TEMP}/atomaton-run/stop-requested" --since "${SINCE}" > "${RUNNER_TEMP}/atomaton-run/stop-watch.log" 2>&1 &
           echo $! > "${RUNNER_TEMP}/atomaton-run/stop-watch.pid"
           echo "watching #${NUMBER} for /stop since ${SINCE}"
-        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0')
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '')
       - name: Run agent
         id: atoma
         continue-on-error: true
@@ -997,7 +997,7 @@ jobs:
             echo "exit_code=$EXIT_CODE"
             echo "ending_invalid=$ENDING_INVALID"
           } >> "$GITHUB_OUTPUT"
-        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0') && steps.claim.outputs.claimed == 'true'
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Ask the run for one more turn
         id: reask
         shell: bash
@@ -1053,7 +1053,7 @@ jobs:
             echo "exit_code=$EXIT_CODE"
             echo "ending_invalid=$ENDING_INVALID"
           } >> "$GITHUB_OUTPUT"
-        if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0') && steps.claim.outputs.claimed == 'true'
+        if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Write the turn's ending
         id: finish
         shell: bash
@@ -1112,7 +1112,7 @@ jobs:
           # reading as both handing off and parking.
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/summarize-run.ts" --run-dir "${RUNNER_TEMP}/atomaton-run" --ending-invalid "${ENDING_INVALID}"
         continue-on-error: true
-        if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && steps.reask.outcome != 'cancelled' && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0') && steps.claim.outputs.claimed == 'true'
+        if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && steps.reask.outcome != 'cancelled' && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Write token usage summary
         shell: bash
         run: |
@@ -1141,7 +1141,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/post-result-comment.ts" --number "${{ inputs.number }}" --agent "${{ inputs.agent }}" --type "${{ inputs.type }}" --notify "${{ steps.notify.outputs.notify }}" --directive "${{ steps.finish.outputs.directive }}" --chain-continues "${{ steps.finish.outputs.chain_continues }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --outcome "${{ steps.finish.outcome }}" --atoma-failed "${{ steps.finish.outputs.atoma_failed }}" --reported "${{ steps.finish.outputs.reported }}" --readiness-blockers "${{ steps.finish.outputs.readiness_blockers }}" --readiness-unread "${{ steps.finish.outputs.readiness_unread }}" --merged "${{ steps.finish.outputs.merged }}" --messages-before "${{ steps.context.outputs.messages_before }}" --changed "${{ steps.finish.outputs.changed }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json" --output "${RUNNER_TEMP}/atomaton-run/atomaton_output.txt" --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
-        if: always() && (steps.finish.outcome == 'success' || steps.finish.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0') && steps.claim.outputs.claimed == 'true'
+        if: always() && (steps.finish.outcome == 'success' || steps.finish.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Report a cancelled run
         id: report-cancelled
         shell: bash

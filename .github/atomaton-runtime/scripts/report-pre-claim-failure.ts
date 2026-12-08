@@ -340,6 +340,14 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -445,6 +453,15 @@ function resolveNotify(repo, number) {
   return owner;
 }
 
+// src/adapters/github/outcome.ts
+function issueOutcome(reason) {
+  const said = (reason ?? "").toLowerCase();
+  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
+}
+function pullRequestOutcome(merged) {
+  return merged ? "done" : "abandoned";
+}
+
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
@@ -514,6 +531,13 @@ function readControl(name, modifier) {
 }
 
 // src/domain/work/handover.ts
+function holderOf(state) {
+  if (state === "claimed")
+    return "agent";
+  if (state === "wrapped-up")
+    return "person";
+  return "machine";
+}
 function handoverOf(bodies, readers, ask) {
   if (ask <= 0)
     return { state: "unclaimed", ask: 0, run: 0 };
@@ -575,6 +599,117 @@ function handoverFailureNotice(agent, runUrl, notify = "") {
   ];
 }
 
+// src/domain/work/thread.ts
+function eventOf(entry, readers) {
+  if (entry.quoted)
+    return;
+  const ending = readers.ending(entry.body);
+  if (ending !== "")
+    return ending;
+  if (readers.wrappedUp(entry.body))
+    return "wrapped-up";
+  if (readers.requestedAgent(entry.body) !== "")
+    return "asked";
+  if (readers.isMachineryHold(entry.body))
+    return "asked";
+  return;
+}
+function handoverAfter(event) {
+  switch (event) {
+    case "asked":
+    case "handed-off":
+      return "unclaimed";
+    case "waiting":
+      return "claimed";
+    case "wrapped-up":
+      return "wrapped-up";
+    default:
+      return;
+  }
+}
+function whoseTurn(events) {
+  const handover = handoverAfter(events[events.length - 1]);
+  if (handover === undefined)
+    return "person";
+  return holderOf(handover) === "person" ? "person" : "agent";
+}
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
+function askStanding(comments, readers, askId) {
+  const claimedAsks = new Set;
+  const answeredAsks = new Set;
+  const supersededAsks = new Set;
+  for (const entry of comments) {
+    const superseded = readers.supersededAsk(entry.body);
+    if (superseded !== undefined)
+      supersededAsks.add(superseded);
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0)
+      answeredAsks.add(answer);
+  }
+  if (claimedAsks.has(askId))
+    return "claimed";
+  if (answeredAsks.has(askId))
+    return "answered";
+  if (supersededAsks.has(askId))
+    return "superseded";
+  let newerAsk = false;
+  let actedOnSomethingElse = false;
+  for (const entry of comments) {
+    if (entry.quoted || entry.id <= askId)
+      continue;
+    if (isRequest(entry.body, readers)) {
+      newerAsk = true;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
+      actedOnSomethingElse = true;
+    }
+  }
+  if (newerAsk)
+    return "newer-ask";
+  return actedOnSomethingElse ? "moved-past" : "newest";
+}
+function shapedThread(comments, readers) {
+  const kept = [];
+  const events = [];
+  let openClaim;
+  let openClaimRun;
+  for (const entry of comments) {
+    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
+      continue;
+    kept.push(entry);
+    if (!entry.quoted) {
+      const event = eventOf(entry, readers);
+      const claim = readers.claim(entry.body);
+      if (claim !== undefined) {
+        openClaim = claim.ask;
+        openClaimRun = claim.run;
+      } else if (openClaim !== undefined) {
+        const answered = readers.answeredAsk(entry.body);
+        if (answered !== undefined && answered === openClaim && event !== "waiting")
+          openClaim = undefined;
+      }
+      if (event !== undefined)
+        events.push(event);
+    }
+  }
+  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
+  const holding = holderOf(handover);
+  return {
+    comments: kept,
+    events,
+    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
+    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
+  };
+}
+
 // src/adapters/github/thread.ts
 function claimOf(body) {
   if (ENDED_TAG.readProse(body) !== undefined)
@@ -611,6 +746,32 @@ var endingWalkReaders = {
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
+function isHumanComment(comment) {
+  return actorOfUserType(comment.user?.type) === "person";
+}
+function entryOf(comment) {
+  const isHuman = isHumanComment(comment);
+  const body = comment.body ?? "";
+  return {
+    body: isHuman ? withoutTags(body) : body,
+    isHuman,
+    quoted: !isHuman && QUOTES_TAG.has(body),
+    at: comment.created_at
+  };
+}
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -623,9 +784,175 @@ function listComments(repo, number) {
   return flat;
 }
 
-// src/entrypoints/machinery/lib/script-ref.ts
-import { basename } from "path";
-import { fileURLToPath } from "url";
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
+}
+function standingComments(standing) {
+  return standing.readable ? standing.comments : [];
+}
+
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
+function conclusionPassed(conclusion) {
+  return PASSING.has((conclusion ?? "").trim().toLowerCase());
+}
+
+// src/domain/delivery/standing-verdict.ts
+var MIRROR_EXTERNAL_ID = "atomaton-mirror";
+function isMirrorCheckRun(run) {
+  return run.external_id === MIRROR_EXTERNAL_ID;
+}
+function mirrorCheckRuns(runs) {
+  return runs.filter((run) => isMirrorCheckRun(run));
+}
+var RANK = { passing: 0, pending: 1, failing: 2 };
+var COMPLETED = "completed";
+function standingOf(run) {
+  if (run.status !== COMPLETED)
+    return "pending";
+  return conclusionPassed(run.conclusion) ? "passing" : "failing";
+}
+function verdictFor(runs, name) {
+  const ofName = runs.filter((run) => run.name === name);
+  const mirrors = mirrorCheckRuns(ofName);
+  const speaking = mirrors.length > 0 ? mirrors : ofName;
+  const spoken = speaking.reduce((a, b) => RANK[standingOf(b)] > RANK[standingOf(a)] ? b : a);
+  const standing = standingOf(spoken);
+  return {
+    name,
+    standing,
+    evidence: { status: spoken.status, conclusion: spoken.conclusion },
+    ...spoken.details_url ? { detailsUrl: spoken.details_url } : {},
+    stale: mirrors.length > 0 && standing !== "passing" && ofName.some((run) => !isMirrorCheckRun(run) && standingOf(run) === "passing" && (run.completed_at ?? "") > (spoken.completed_at ?? ""))
+  };
+}
+function standingVerdict(runs, name) {
+  return runs.some((run) => run.name === name) ? verdictFor(runs, name) : { name, standing: "absent", stale: false };
+}
+
+// src/domain/delivery/merge-readiness.ts
+var HEAD_WILL_CHANGE = new Set([
+  "not-open",
+  "draft",
+  "conflicting",
+  "behind",
+  "mergeability-unknown"
+]);
+var CI_WOULD_BE_WASTED = new Set([
+  ...HEAD_WILL_CHANGE,
+  "checks-pending",
+  "checks-failing"
+]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -642,8 +969,304 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/domain/delivery/declared-secrets.ts
+var RUN_CREDENTIALS = [
+  "OPENAI_API_KEY",
+  "OPENROUTER_API_KEY",
+  "ORCAROUTER_API_KEY",
+  "ANTHROPIC_API_KEY",
+  "ATOMA_COPILOT_TOKEN",
+  "GH_TOKEN"
+];
+var AGENT_ENV_NAMES = [
+  "HOME",
+  "PATH",
+  "AGENT",
+  "ATOMATON_UNTRUSTED_USER",
+  MACHINERY_ROOT_VAR,
+  "GITHUB_REPOSITORY",
+  "BRANCH",
+  "NUMBER",
+  "NOTIFY",
+  "TYPE",
+  "ATOMATON_RELOAD_COUNT",
+  "ATOMATON_OPS_LOG",
+  "ATOMATON_RUN_DIR",
+  "ATOMATON_RUN_URL",
+  "ATOMATON_DISPATCHED_BY",
+  "ATOMATON_ASK_ID",
+  "GITHUB_RUN_ID",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME",
+  "OPENAI_BASE_URL",
+  "ATOMA_PROVIDER"
+];
+var RUN_STEP_NAMES = [
+  "OPENROUTER_BASE_URL",
+  "ORCAROUTER_BASE_URL",
+  "ANTHROPIC_BASE_URL",
+  "COPILOT_BASE_URL",
+  "ATOMA_PROVIDER_IN",
+  "OPENAI_BASE_URL_IN"
+];
+var TOOL_SECRETS = {
+  field: "tools.secrets",
+  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
+};
+var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
+var PR_TREE_VAR = "ATOMATON_PR_TREE";
+var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
+var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
+
+// src/domain/delivery/check-jobs.ts
+var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
+
+// src/domain/delivery/deploy-jobs.ts
+function refPatternProblem(pattern) {
+  const body = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
+  if (body.includes("*")) {
+    return `"${pattern}" uses a '*' somewhere other than the end, which this matcher cannot honour, ` + 'so it would match nothing. Write a literal ref, or a prefix followed by "*" \u2014 e.g. "v*".';
+  }
+  if (/[?[\]{}]/.test(body)) {
+    return `"${pattern}" uses a glob character this matcher cannot honour, so it would match nothing. ` + 'Write a literal ref, or a prefix followed by "*".';
+  }
+  return "";
+}
+function readPatterns(raw, key, required, where, problems) {
+  const list = raw ?? [];
+  if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || p.trim() === "")) {
+    problems.push(`${where}: \`${key}\` must be an array of non-empty patterns.`);
+    return null;
+  }
+  const patterns = list.map((p) => p.trim());
+  const bad = patterns.map(refPatternProblem).find((problem) => problem !== "");
+  if (bad) {
+    problems.push(`${where}: ${bad}`);
+    return null;
+  }
+  if (required && patterns.length === 0) {
+    problems.push(`${where}: \`${key}\` needs at least one pattern \u2014 e.g. ["v*"].`);
+    return null;
+  }
+  return patterns;
+}
+function refsFrom(keys) {
+  const owned = [...keys.tags ? ["tags"] : [], ...keys.branches ? ["branches"] : []];
+  return {
+    keys: owned,
+    read: (entry, where, problems) => {
+      const tags = keys.tags ? readPatterns(entry.tags, "tags", true, where, problems) : [];
+      const branches = keys.branches ? readPatterns(entry.branches, "branches", false, where, problems) : [];
+      return tags === null || branches === null ? null : { tags, branches };
+    }
+  };
+}
+var DEPLOY_ARMS = {
+  merge: {
+    key: "on_merge",
+    rules: {
+      where: "deploy.on_merge",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true })
+    }
+  },
+  tag: {
+    key: "on_tag",
+    rules: {
+      where: "deploy.on_tag",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true, tags: true })
+    }
+  },
+  demand: {
+    key: "on_demand",
+    rules: {
+      where: "deploy.on_demand",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
+    }
+  }
+};
+var TRIGGERS = Object.keys(DEPLOY_ARMS);
+
+// src/domain/delivery/declared-config.ts
+var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
+
+// src/domain/delivery/shipped-workflows.ts
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
+
+// src/domain/delivery/deliverable-integrity.ts
+var CONFIG_SCHEMA = {
+  children: {
+    base_branch: null,
+    environment: { children: { setup_commands: null, max_reloads: null } },
+    checks: {
+      children: {
+        jobs: null,
+        your_workflow: null
+      }
+    },
+    deploy: {
+      children: {
+        on_merge: null,
+        on_tag: null,
+        on_demand: null,
+        your_workflow: null
+      }
+    },
+    merge: { children: { policy: null, governed_paths: null, gates: null } },
+    update: { children: { on_new_release: null, detection_scope: null } },
+    chain: {
+      children: {
+        after_handoffs: null,
+        after_runs_without_change: null,
+        labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
+      }
+    },
+    agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
+    tools: {
+      children: {
+        secrets: null,
+        watch: { anyName: null },
+        servers: { anyName: { anyName: null } },
+        packages: { children: { npm: null, bun: null, pip: null } }
+      }
+    }
+  }
+};
+
+// src/adapters/runner/ops-log.ts
+var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+// src/adapters/github/branch-placement.ts
+var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
+
+// src/adapters/github/branch-rules.ts
+var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
+function readBranchRules(repo, baseRef) {
+  if (!baseRef)
+    return { known: false, why: "no base branch was given" };
+  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
+  if (code) {
+    if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
+      return {
+        known: true,
+        enforceable: false,
+        contexts: [],
+        pullRequestRequired: false,
+        why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
+      };
+    }
+    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
+  }
+  try {
+    const rules = JSON.parse(stdout || "[]");
+    return {
+      known: true,
+      enforceable: true,
+      contexts: rules.filter((rule) => rule.type === "required_status_checks").flatMap((rule) => rule.parameters?.required_status_checks ?? []).map((check) => check.context),
+      pullRequestRequired: rules.some((rule) => rule.type === "pull_request")
+    };
+  } catch {
+    return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
+  }
+}
+
+// src/domain/delivery/required-check.ts
+var CHECK_JOB_NAME = "atomaton-check";
+
+// src/entrypoints/machinery/lib/handoff-validation.ts
+var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
+function log3(message) {
+  console.error(`[atomaton-handoff] ${message}`);
+}
+function readChecks(repo, sha) {
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
+  if (code) {
+    log3(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    return [];
+  }
+  try {
+    const { check_runs = [] } = JSON.parse(stdout || "{}");
+    return check_runs.map((run) => ({
+      name: run.name ?? "",
+      status: run.status ?? "",
+      conclusion: run.conclusion ?? null,
+      external_id: run.external_id ?? null
+    }));
+  } catch {
+    log3(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    return [];
+  }
+}
+function checksOnHead(repo, pr) {
+  const sha = (pr.headRefOid ?? "").trim();
+  const base = (pr.baseRefName ?? "").trim();
+  if (!sha || !base)
+    return;
+  const rules = readBranchRules(repo, base);
+  if (!rules.known)
+    return;
+  const contexts = rules.contexts.length > 0 ? rules.contexts : [CHECK_JOB_NAME];
+  const checks = readChecks(repo, sha);
+  return contexts.map((context) => standingVerdict(checks, context));
+}
+
+// src/entrypoints/machinery/lib/thread-standing.ts
+function threadStandingOn(source) {
+  const number = String(source.number);
+  return readThreadStanding({
+    readers,
+    thread: () => readThread(source.repo, number),
+    ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
+    ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {}
+  });
+}
+function readThread(repo, number) {
+  try {
+    return readRunWatchThread(repo, number).entries;
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
+    return;
+  }
+}
+function nodeIsClosed(repo, number) {
+  const state = readTargetState(number, repo);
+  return state.known && state.state !== "open";
+}
+function checksHaveConclusion(repo, number) {
+  const pr = readPullRequest(repo, Number(number), [
+    "headRefOid",
+    "baseRefName"
+  ]);
+  if (!pr.known)
+    return;
+  return checksOnHead(repo, pr.value);
+}
 
 // src/entrypoints/machinery/lib/script-ref.ts
+import { basename } from "path";
+import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
@@ -669,18 +1292,28 @@ function main() {
   const repo = process.env.GITHUB_REPOSITORY ?? "";
   const number = Number(values.number);
   const agent = values.agent;
-  let comments;
-  try {
-    comments = listComments(repo, number);
-  } catch (error) {
-    console.error(`::error::could not read #${number}'s thread, so its handover was not settled: ${error.message}`);
+  const standing = threadStandingOn({ repo, number });
+  if (!standing.readable) {
+    console.error(`::error::could not read #${number}'s thread, so its handover was not settled`);
     process.exitCode = 1;
     return;
   }
+  const ask = Number(values.ask ?? 0) || 0;
+  if (standing.nodeClosed) {
+    console.error(`report-pre-claim-failure: #${number} is closed, so the handover run ${Number(values["run-id"] ?? 0) || 0} never took is not handed to a person`);
+    return;
+  }
+  if (ask > 0) {
+    const standingOfAsk = askStanding(standing.comments, standing.readers, ask);
+    if (standingOfAsk === "newer-ask" || standingOfAsk === "moved-past" || standingOfAsk === "superseded") {
+      console.error(`report-pre-claim-failure: ask ${ask} on #${number} reads ${standingOfAsk} on the thread; ` + `a later word owns the turn, so it is not declared dead here`);
+      return;
+    }
+  }
   const decision = wrapUpHandover({
-    bodies: comments.map((comment) => comment.body ?? ""),
+    bodies: standingComments(standing).map((comment) => comment.body),
     readers: endingWalkReaders,
-    ask: Number(values.ask ?? 0) || 0,
+    ask,
     run: Number(values["run-id"] ?? 0) || 0,
     taker: { read: true, finished: true }
   });

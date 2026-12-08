@@ -18291,6 +18291,26 @@ function ghJsonPagesOrThrow(...args) {
   }
   return flat;
 }
+function filterCount(field, states, labels) {
+  const [owner, name] = REPO.split("/", 2);
+  if (!owner || !name)
+    return { total_unavailable: `"${REPO}" is not an owner/name repository` };
+  const filter = [
+    `states:[${states.join(",")}]`,
+    ...labels.length ? [`labels:${JSON.stringify(labels)}`] : []
+  ].join(",");
+  const query = `query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){` + `${field}(${filter}){totalCount}}}`;
+  try {
+    const data = ghGraphqlRead(query, {
+      owner,
+      name
+    });
+    const count = data.repository?.[field]?.totalCount;
+    return typeof count === "number" ? { total: count } : { total_unavailable: "GitHub returned no totalCount" };
+  } catch (error) {
+    return { total_unavailable: error.message };
+  }
+}
 async function resolveIssueId(number) {
   const [owner, repo] = REPO.split("/", 2);
   const d = ghGraphql("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){id}}}", { owner, repo, num: number });
@@ -20204,6 +20224,19 @@ function entryOf(comment) {
     at: comment.created_at
   };
 }
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -20445,24 +20478,46 @@ var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse de
 function classifyDispatchRejection(error) {
   return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
 }
+var LOST_RESPONSE = /HTTP 5[0-9][0-9](?![0-9])|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+function dispatchOutcomeUnknown(rejection) {
+  return LOST_RESPONSE.test(rejection);
+}
 function dispatchFailedNotice(failed) {
-  const { agent, number, context, notify, rejection, attempts } = failed;
+  const { agent, number, context, notify, rejection, attempts, standing, advice } = failed;
   const said = rejection.trim();
+  const unknown = dispatchOutcomeUnknown(rejection);
   return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
+    unknown ? `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` may have been started on #${number}: GitHub did not answer the dispatch call, so whether a run is on its way could not be told.` : `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
     "",
     `What was about to happen: ${context}.`,
     "",
     ...attempts > 1 ? [
-      `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
+      unknown ? `It was tried ${attempts} times and no answer came back.` : `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
       ""
     ] : [],
     ...said === "" ? ["`gh` exited non-zero without printing a reason, so there is nothing to quote here."] : ["What `gh workflow run` answered, verbatim:", "", ...said.split(`
 `).map((line) => `> ${line}`.trimEnd())],
     "",
-    "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ...unknown ? standingLines(standing, agent) : [
+      failed.advice ?? "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ]
   ].join(`
 `);
+}
+function standingLines(standing, agent) {
+  if (standing === undefined || standing.kind === "unreadable") {
+    return [
+      "The thread could not be read, so whether a run is coming could not be told either: read it before asking again."
+    ];
+  }
+  if (standing.kind === "claimed") {
+    return [
+      `A run has taken the turn since (\`atomaton:took=${standing.ask}\`, run ${standing.run}), so nothing here needs starting by hand.`
+    ];
+  }
+  return [
+    `Nothing on this issue shows a claim yet. A run that was started claims the turn within seconds, so read the thread before commenting \`/${agent}\` \u2014 a second request would be a second run.`
+  ];
 }
 function dispatchUnconfirmedNotice(unconfirmed) {
   const { agent, number, context, notify } = unconfirmed;
@@ -20476,6 +20531,66 @@ function dispatchUnconfirmedNotice(unconfirmed) {
     "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
   ].join(`
 `);
+}
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
 }
 
 // src/adapters/github/handover-record.ts
@@ -20872,11 +20987,28 @@ function settleHandover(d, ending) {
     return;
   }
 }
+function dispatchStandingAt(d, log) {
+  try {
+    const standing = readThreadStanding({
+      readers,
+      thread: () => readRunWatchThread(d.repo ?? "{owner}/{repo}", d.number).entries
+    });
+    if (!standing.readable)
+      return { kind: "unreadable" };
+    const claim = standing.openClaim;
+    return claim === undefined ? { kind: "empty" } : { kind: "claimed", ask: claim.ask, run: claim.run };
+  } catch (error) {
+    log(`${d.context}: could not read the thread on #${d.number} while writing the dispatch notice: ${error}`);
+    return { kind: "unreadable" };
+  }
+}
 function refuseRejectedDispatch(d, markerId, failed) {
   const log = d.log ?? ((message) => console.error(message));
   const ending = d.refusalEnding;
-  if (ending === undefined)
+  if (ending === undefined) {
+    d.onRejected?.(failed);
     return "failed";
+  }
   if (markerId !== undefined) {
     gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
   }
@@ -20885,13 +21017,15 @@ function refuseRejectedDispatch(d, markerId, failed) {
     log(`${d.context}: GitHub reported an error for the dispatch of ${d.agent} on #${d.number}, but the ask ` + `#${ending.answers} was ${settlement.why === "taken" ? "claimed" : "answered"} anyway, so nothing was declared failed`);
     return "failed";
   }
+  const standing = dispatchOutcomeUnknown(failed.cause) ? dispatchStandingAt(d, log) : undefined;
   const notice = dispatchFailedNotice({
     agent: d.agent,
     number: Number(d.number),
     context: d.context,
     notify: d.notify ?? "",
     rejection: failed.cause,
-    attempts: failed.attempts
+    attempts: failed.attempts,
+    standing
   });
   const body = settlement?.write === true ? handoverRecordBody(settlement.record, notice) : withLLMContext("exclude", notice);
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
@@ -21150,23 +21284,30 @@ ${line}`));
     console.error(`${why}; not dispatching, because without the marker a second caller would dispatch too`);
     return withNotice(opts, { kind: "undetermined", why });
   }
+  const context = `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`;
+  const notify = resolveNotify(opts.repo, opts.parent);
+  let rejection;
   const outcome = dispatchRunner({
-    context: `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`,
+    context,
     agent,
     type: "issue",
     number: opts.parent,
-    notify: resolveNotify(opts.repo, opts.parent),
+    notify,
     repo: opts.repo,
     continuesChain: opts.continuesChain,
-    markerCommentId: markerId
+    markerCommentId: markerId,
+    onRejected: (failed) => {
+      rejection = failed;
+    }
   });
   const takeBackMarker = (why) => {
     const removed = gh("api", "--method", "DELETE", `repos/${opts.repo}/issues/comments/${markerId}`);
     if (removed.code === 0) {
       console.error(`${why}; the aggregation marker was removed so this can be retried`);
-    } else {
-      console.error(`${why}; AND the aggregation marker could not be removed (${removed.stderr.trim() || removed.stdout.trim()}), ` + `so nothing will retry: aggregate #${opts.parent} by hand`);
+      return true;
     }
+    console.error(`${why}; AND the aggregation marker could not be removed (${removed.stderr.trim() || removed.stdout.trim()}), ` + `so nothing will retry: aggregate #${opts.parent} by hand`);
+    return false;
   };
   const takeBackDispatchTag = () => {
     const { code, stdout, stderr } = gh("api", `repos/${opts.repo}/issues/comments/${markerId}`, "--method", "PATCH", "-f", `body=${markerLines.join(`
@@ -21185,7 +21326,8 @@ ${line}`));
     return { kind: "parent-busy" };
   if (outcome === "unconfirmed")
     return { kind: "dispatch-failed" };
-  takeBackMarker(`the dispatch of ${agent || "(no agent)"} onto #${opts.parent} failed`);
+  const markerRemoved = takeBackMarker(`the dispatch of ${agent || "(no agent)"} onto #${opts.parent} failed`);
+  withDispatchFailureNotice(opts, { agent, notify, context, rejection, markerRemoved });
   return { kind: "dispatch-failed" };
 }
 function withNotice(opts, result) {
@@ -21198,6 +21340,26 @@ function withNotice(opts, result) {
     gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", body);
   } catch {}
   return result;
+}
+function withDispatchFailureNotice(opts, failed) {
+  const retry = failed.markerRemoved ? "The aggregation marker was removed, so closing one of the sub-issues again retries this." : "The aggregation marker could not be removed, so no later close will retry this.";
+  const body = failed.rejection !== undefined ? dispatchFailedNotice({
+    agent: failed.agent,
+    number: opts.parent,
+    context: failed.context,
+    notify: failed.notify,
+    rejection: failed.rejection.cause,
+    attempts: failed.rejection.attempts,
+    advice: `${retry} Comment \`/${failed.agent}\` here to start the aggregation by hand.`
+  }) : [
+    `${mentionPrefix(failed.notify)}Atomaton: all sub-tasks of #${opts.parent} are complete, ` + `but no agent was started to aggregate them: this thread names no agent to re-invoke. ` + `Nothing was sent to GitHub, so there is no rejected call to quote.`,
+    "",
+    `${retry} Comment a \`/agent\` command here, naming the one that should aggregate, ` + `to start it by hand.`
+  ].join(`
+`);
+  try {
+    gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", withLLMContext("exclude", body));
+  } catch {}
 }
 async function dispatchOrchestratorIfSubIssueReady(repo, subIssueNum, options = {}) {
   const found = parentIssueOf(repo, subIssueNum);
@@ -21273,6 +21435,68 @@ function selectCommentRange(total, from, to) {
     count,
     showing: count === total ? `all ${total} comment(s)` : `comment(s) ${first}-${last} of ${total}; pass from/to to read the rest`
   };
+}
+
+// src/adapters/github/issue-comments.ts
+var PAGE = 100;
+var NODES = `nodes { id author { login } authorAssociation body createdAt includesCreatedEdit isMinimized minimizedReason url viewerDidAuthor }`;
+var COMMENTS_QUERY = `
+query($owner:String!, $name:String!, $number:Int!, $first:Int, $last:Int, $after:String) {
+  repository(owner:$owner, name:$name) {
+    issueOrPullRequest(number:$number) {
+      ... on Issue { comments(first:$first, last:$last, after:$after) { ${NODES} pageInfo { hasNextPage endCursor } totalCount } }
+      ... on PullRequest { comments(first:$first, last:$last, after:$after) { ${NODES} pageInfo { hasNextPage endCursor } totalCount } }
+    }
+  }
+}`;
+var COUNT_QUERY = `
+query($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner, name:$name) {
+    issueOrPullRequest(number:$number) {
+      ... on Issue { comments { totalCount } }
+      ... on PullRequest { comments { totalCount } }
+    }
+  }
+}`;
+function readConnection(query, repo, number, extra = {}) {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name)
+    throw new Error(`"${repo}" is not an owner/name repository`);
+  const answer = ghGraphqlRead(query, { owner, name, number, ...extra });
+  const connection = answer.repository?.issueOrPullRequest?.comments;
+  if (!connection || typeof connection.totalCount !== "number") {
+    throw new Error(`GitHub returned no comment count for #${number}`);
+  }
+  return connection;
+}
+function readComments2(repo, number, request) {
+  const named = request.from !== undefined || request.to !== undefined;
+  let read = named ? readConnection(COMMENTS_QUERY, repo, number, { first: PAGE }) : readConnection(COMMENTS_QUERY, repo, number, { last: DEFAULT_COMMENT_WINDOW });
+  const comments = [...read.nodes ?? []];
+  while (named) {
+    const after = read.pageInfo?.endCursor;
+    const wanted = selectCommentRange(read.totalCount, request.from, request.to).to;
+    if (comments.length >= wanted || !read.pageInfo?.hasNextPage || !after)
+      break;
+    read = readConnection(COMMENTS_QUERY, repo, number, { first: PAGE, after });
+    comments.push(...read.nodes ?? []);
+  }
+  const total = read.totalCount;
+  const range = selectCommentRange(total, request.from, request.to);
+  const offset = named ? 1 : total - comments.length + 1;
+  const selected = range.count === 0 ? [] : comments.slice(range.from - offset, range.to - offset + 1);
+  return {
+    comments: selected.map((comment, i) => ({ ...comment, index: range.from + i })),
+    range,
+    total
+  };
+}
+function commentCount(repo, number) {
+  try {
+    return { total: readConnection(COUNT_QUERY, repo, number).totalCount };
+  } catch (error) {
+    return { total_unavailable: error.message };
+  }
 }
 
 // src/domain/work/comment-body.ts
@@ -21960,8 +22184,8 @@ function linkToExisting(number, title, body) {
     ...body ? ["", "---", "", withoutTags(body)] : []
   ].join(`
 `);
-  const posted = commentOnWithId(REPO, number, comment);
-  if (posted === null) {
+  const posted = commentOnDetailed(REPO, number, comment);
+  if (!posted.ok) {
     logOp("create_root_issue_duplicate_link_failed", { number, title });
   }
   const autoStart = startAgentOn(number);
@@ -21976,9 +22200,9 @@ function linkToExisting(number, title, body) {
     url: `https://github.com/${REPO}/issues/${number}`,
     created: false,
     duplicate_of: number,
-    linked: posted !== null,
+    linked: posted.ok,
     ...autoStart === undefined ? {} : { auto_start: autoStart },
-    note: `#${number} already carries this title and is still open, so nothing new was filed: the ` + "report was put on that issue as a comment. Do not file it again."
+    note: posted.ok ? `#${number} already carries this title and is still open, so nothing new was filed: the ` + "report was put on that issue as a comment. Do not file it again." : `#${number} already carries this title and is still open, so nothing new was filed \u2014 but the ` + `report could NOT be posted on it as a comment (${(posted.stderr || posted.stdout).trim().slice(0, 300) || "gh exited non-zero and said nothing"}), ` + "so it reached nobody. Call this again with the same title and body to retry the comment; the " + "issue is not filed twice."
   });
 }
 function startAgentOn(number) {
@@ -22010,20 +22234,26 @@ function shownChildren(children) {
 }
 function getIssue(a) {
   const number = issueContextNumber(a);
-  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "number,title,body,state,labels,createdAt,closedAt,comments");
-  const { comments, body, ...rest } = issue ?? {};
+  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "number,title,body,state,labels,createdAt,closedAt");
+  const { body, ...rest } = issue ?? {};
   const links = issueLinks(REPO, number);
+  const count = commentCount(REPO, number);
   return JSON.stringify({
     ...links.kind ? { kind: links.kind } : {},
     ...rest,
     body: typeof body === "string" ? capText(body).text : body,
-    total_comments: comments?.length ?? 0,
+    ..."total" in count ? { total_comments: count.total } : { total_comments_unavailable: count.total_unavailable },
     parent: links.parent,
     children: shownChildren(links.children),
     pull_requests: links.pullRequests,
     ...links.unavailable ? { links_unavailable: links.unavailable } : {}
   });
 }
+var ISSUE_STATES = {
+  open: ["OPEN"],
+  closed: ["CLOSED"],
+  all: ["OPEN", "CLOSED"]
+};
 function listIssues(a) {
   const state = a.state ?? "open";
   const limit = a.limit ?? 30;
@@ -22031,18 +22261,20 @@ function listIssues(a) {
   const cmd = ["issue", "list", "--repo", REPO, "--state", state, "--limit", String(limit), "--json", "number,title,state,labels"];
   for (const l of labels)
     cmd.push("--label", l);
-  return JSON.stringify(ghJsonOrThrow(...cmd) ?? []);
+  const issues = ghJsonOrThrow(...cmd) ?? [];
+  const counts = issues.length < limit ? { total: issues.length } : filterCount("issues", ISSUE_STATES[state], labels);
+  return JSON.stringify({ state, ...labels.length ? { labels } : {}, limit, returned: issues.length, ...counts, issues });
 }
 function getIssueComments(a) {
   const number = issueContextNumber(a);
-  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "title,state,comments");
-  const all = (issue?.comments ?? []).map((comment, i) => ({ index: i + 1, ...comment }));
-  const range = selectCommentRange(all.length, a.from, a.to);
+  const issue = ghJsonOrThrow("issue", "view", String(number), "--repo", REPO, "--json", "title,state");
+  const read = readComments2(REPO, number, { from: a.from, to: a.to });
+  const range = read.range;
   if (a.body_offset !== undefined && range.count !== 1) {
-    mcpFail("`body_offset` continues ONE comment, so the range has to name exactly one: " + (range.count === 0 ? `${range.showing}.` : `this read selects comment(s) ${range.from}-${range.to} of ${all.length}.`) + " Pass `from` naming the comment whose cut marker gave the offset.");
+    mcpFail("`body_offset` continues ONE comment, so the range has to name exactly one: " + (range.count === 0 ? `${range.showing}.` : `this read selects comment(s) ${range.from}-${range.to} of ${read.total}.`) + " Pass `from` naming the comment whose cut marker gave the offset.");
   }
   const perCommentBudget = Math.max(MIN_COMMENT_BUDGET, Math.floor(TOOL_OUTPUT_BUDGET / Math.max(1, range.count)));
-  const selected = (range.count > 0 ? all.slice(range.from - 1, range.to) : []).map((comment) => {
+  const selected = read.comments.map((comment) => {
     const body = comment.body;
     if (typeof body !== "string")
       return comment;
@@ -22061,7 +22293,7 @@ function getIssueComments(a) {
       ...links.kind ? { kind: links.kind } : {},
       title: issue?.title,
       state: issue?.state,
-      total_comments: all.length,
+      total_comments: read.total,
       parent: links.parent,
       children: shownChildren(links.children),
       pull_requests: links.pullRequests,
@@ -22177,19 +22409,23 @@ function recordEndingComment(commentId, node) {
   }
 }
 function postTurnComment(args) {
+  return postTurnCommentDetailed(args).commentId;
+}
+function postTurnCommentDetailed(args) {
   const cmd = ["issue", "comment", args.number];
   if (args.repo)
     cmd.push("--repo", args.repo);
   cmd.push("--body", args.body);
   const { code, stdout, stderr } = gh(...cmd);
   if (code !== 0) {
-    console.error(`could not comment on issue ${args.number}: ${stderr || stdout}`);
-    return;
+    const error = (stderr || stdout).trim();
+    console.error(`could not comment on issue ${args.number}: ${error}`);
+    return { commentId: undefined, ok: false, error };
   }
   const commentId = commentIdFromUrl(stdout);
   if (args.sessionEnds)
     recordEndingComment(commentId, args.number);
-  return commentId;
+  return { commentId, ok: true, error: "" };
 }
 
 // src/domain/work/unattended-pull-request.ts
@@ -22201,9 +22437,10 @@ function isAttended(attendance) {
 function mentionsSomeone2(text) {
   return mentionsSomeone(text);
 }
-function unattendedNotice(notify, agent) {
+function unattendedNotice(notify, agent, ciStarted = true) {
   const mention = mentionPrefix(notify);
-  return `${mention}This pull request was opened by \`${agent}\` with no reviewer named and nobody mentioned, ` + `so nothing is scheduled to look at it. CI still runs and its result stands. ` + `Comment \`/reviewer\` to have it reviewed, or take it from here.`;
+  const checks = ciStarted ? "CI still runs and its result stands." : "CI could not be started, so no check will appear until someone starts one.";
+  return `${mention}This pull request was opened by \`${agent}\` with no reviewer named and nobody mentioned, ` + `so nothing is scheduled to look at it. ${checks} ` + `Comment \`/reviewer\` to have it reviewed, or take it from here.`;
 }
 
 // src/adapters/github/pull-request.ts
@@ -22595,16 +22832,20 @@ function createPr(a) {
   logOp("create_pr", { number: num, title });
   const node = nodeNumber();
   let waitingCommentId;
+  let waitingCommentError;
   if (node !== undefined) {
     const next = reviewer ? `Running CI; \`${reviewer}\` follows if it passes.` : "Running CI.";
     const text = `Atomaton: PR #${num} created (${stdout.trim()}). ${next}`;
-    waitingCommentId = postTurnComment({
+    const posted = postTurnCommentDetailed({
       number: String(node),
       repo: REPO,
       body: turnCommentBody({ ended: "waiting", audience: "person", body: text, ...endingIdentity() })
     });
+    waitingCommentId = posted.commentId;
+    if (!posted.ok)
+      waitingCommentError = posted.error || "gh exited non-zero and said nothing";
   }
-  const validationDispatched = dispatchPrValidation(REPO, num, branch, { ask: waitingCommentId });
+  const validationDispatched = waitingCommentError === undefined && dispatchPrValidation(REPO, num, branch, { ask: waitingCommentId });
   if (validationDispatched) {
     const holdBody = withLLMContext("exclude", `${HOLD_TAG.write("validation")}
 Atomaton: CI is running on this pull request; the result routes what happens next.`);
@@ -22633,7 +22874,7 @@ Atomaton: CI is running on this pull request; the result routes what happens nex
     const openedBy = (process.env.AGENT ?? "").trim() || "an agent";
     const notify = resolveNotify(REPO, num);
     log(`createPr: PR #${num} has no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
-    gh("pr", "comment", String(num), "--repo", REPO, "--body", unattendedNotice(notify, openedBy));
+    gh("pr", "comment", String(num), "--repo", REPO, "--body", unattendedNotice(notify, openedBy, validationDispatched));
   }
   return {
     text: JSON.stringify({
@@ -22642,7 +22883,7 @@ Atomaton: CI is running on this pull request; the result routes what happens nex
       base,
       validation_dispatched: validationDispatched,
       ...validationDispatched ? {} : {
-        note: "The pull request exists, but CI could not be started, so no required check will be written " + "and no agent is scheduled to continue. Retry with commit_and_push, which dispatches " + "validation again, or report this so a person can start it."
+        note: waitingCommentError === undefined ? "The pull request exists, but CI could not be started, so no required check will be written " + "and no agent is scheduled to continue. Retry with commit_and_push, which dispatches " + "validation again, or report this so a person can start it." : `The pull request exists, but the comment saying this run is waiting on it could not be posted ` + `on #${node} (${waitingCommentError}). A validation dispatch with no ask to name is refused, ` + "so CI was NOT started: no required check will be written and no agent is scheduled to " + "continue. Retry with commit_and_push, which posts the comment and dispatches validation " + "again, or report this so a person can start it."
       }
     }),
     meta: validationDispatched ? { session_ends: true } : {}
@@ -22717,18 +22958,18 @@ ${footnote(openedBy())}` : body;
   const number = Number(created.stdout.trim().split("/").pop());
   if (!Number.isFinite(number))
     mcpFail(`gh pr create: unexpected output: ${created.stdout.slice(0, 300)}`);
-  if (!isAttended({ ...reviewerAgent ? { next: { agent: reviewerAgent } } : {}, body: fullBody })) {
-    const openedBy = originAgent || "an agent";
-    const notify = resolveNotify(REPO, number);
-    log(`openBaseEditPr: PR #${number} names no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
-    gh("pr", "comment", String(number), "--repo", REPO, "--body", unattendedNotice(notify, openedBy));
-  }
   const ask = commentOnWithId(REPO, number, withLLMContext("exclude", `Atomaton: opened this pull request from \`${branch}\`. Running CI; the result routes what happens next.`));
   let validationDispatched = false;
   if (ask === null) {
     report("warning", "could not post the opening comment, so the dispatched run would have no ask to claim; CI validation was NOT dispatched");
   } else {
     validationDispatched = dispatchPrValidation(REPO, number, branch, { ask });
+  }
+  if (!isAttended({ ...reviewerAgent ? { next: { agent: reviewerAgent } } : {}, body: fullBody })) {
+    const openedBy = originAgent || "an agent";
+    const notify = resolveNotify(REPO, number);
+    log(`openBaseEditPr: PR #${number} names no reviewer and mentions nobody; leaving a notice for ${notify || "(nobody resolved)"}`);
+    gh("pr", "comment", String(number), "--repo", REPO, "--body", unattendedNotice(notify, openedBy, validationDispatched));
   }
   logOp("open_base_edit_pr", { number, branch, commit, base: tip.base, staged: staged.map((file) => file.path) });
   log(`openBaseEditPr: PR #${number} on ${tip.base} from ${branch} at ${commit}, ` + `${staged.length} path(s), validation ${validationDispatched ? "dispatched" : "NOT dispatched"}`);
@@ -22917,7 +23158,13 @@ function syncBranch(a) {
   const fetch = gitRun("fetch", "origin", `refs/heads/${branch}:${remoteRef}`);
   if (fetch.code) {
     if (/couldn't find remote ref|not our ref/i.test(fetch.stderr)) {
-      return JSON.stringify({ branch, status: "remote_missing", ahead: 0, behind: 0 });
+      return JSON.stringify({
+        branch,
+        status: "remote_missing",
+        ahead: null,
+        behind: null,
+        note: `origin/${branch} does not exist, so ahead/behind were not measured: nothing is known about how this branch stands against it.`
+      });
     }
     mcpFail(`Failed to fetch remote branch '${branch}': ${fetch.stderr || fetch.stdout}`);
   }
@@ -23335,10 +23582,18 @@ function getPrDiff(a) {
     mcpFail(read.why);
   return JSON.stringify(savePrDiff(REPO, number, read.diff));
 }
+var PR_STATES = {
+  open: ["OPEN"],
+  closed: ["CLOSED", "MERGED"],
+  merged: ["MERGED"],
+  all: ["OPEN", "CLOSED", "MERGED"]
+};
 function listPrs(a) {
   const state = a.state ?? "open";
   const limit = a.limit ?? 30;
-  return JSON.stringify(ghJsonOrThrow("pr", "list", "--repo", REPO, "--state", state, "--limit", String(limit), "--json", "number,title,state,headRefName,baseRefName") ?? []);
+  const pullRequests = ghJsonOrThrow("pr", "list", "--repo", REPO, "--state", state, "--limit", String(limit), "--json", "number,title,state,headRefName,baseRefName") ?? [];
+  const counts = pullRequests.length < limit ? { total: pullRequests.length } : filterCount("pullRequests", PR_STATES[state], []);
+  return JSON.stringify({ state, limit, returned: pullRequests.length, ...counts, pull_requests: pullRequests });
 }
 var SEARCH_WAIT_BUDGET_MS = 120000;
 function statedWait(text) {
@@ -23643,13 +23898,13 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "create_root_issue",
-    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. An open issue that already carries the same title is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away \u2014 the machinery's own filing produces no event any workflow would react to. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the title.",
+    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. An open issue that already carries the same title is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself \u2014 and `linked` says whether that comment landed: when it is false the report reached nobody, `note` carries the reason GitHub gave, and calling the tool again retries the comment without filing a second issue. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away \u2014 the machinery's own filing produces no event any workflow would react to. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the title.",
     schema: ISSUE_ARGS_SCHEMA,
     handler: createRootIssue
   }),
-  defineMcpTool({ name: "get_issue", description: "Retrieve one issue's \u2014 or, when the number names one, pull request's \u2014 title, body, state, labels, timestamps, comment count, and what it is attached to: its parent issue, its sub-issues, and the pull requests that say they close it (each marked merged or not). The result carries `kind` (`issue` or `pull_request`) because the two share one number space, so a read pointed at the other kind still resolves. It does NOT return the comments themselves \u2014 use get_issue_comments for those, which takes a range. Returns a JSON object and does not mutate GitHub.", schema: ISSUE_CONTEXT_NUMBER_ARG_SCHEMA, handler: getIssue }),
-  defineMcpTool({ name: "list_issues", description: "List issue summaries in the current repository, optionally filtered by state and labels. Use this to discover or scan issues; use get_issue when full body and comments are needed. Returns a JSON array and does not mutate GitHub.", schema: LIST_ISSUES_SCHEMA, handler: listIssues }),
-  defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and always states which of how many it showed. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
+  defineMcpTool({ name: "get_issue", description: "Retrieve one issue's \u2014 or, when the number names one, pull request's \u2014 title, body, state, labels, timestamps, comment count, and what it is attached to: its parent issue, its sub-issues, and the pull requests that say they close it (each marked merged or not). The result carries `kind` (`issue` or `pull_request`) because the two share one number space, so a read pointed at the other kind still resolves. It does NOT return the comments themselves \u2014 use get_issue_comments for those, which takes a range. `total_comments` is GitHub's own count of the whole conversation, and `total_comments_unavailable` says why instead when the count could not be read. Returns a JSON object and does not mutate GitHub.", schema: ISSUE_CONTEXT_NUMBER_ARG_SCHEMA, handler: getIssue }),
+  defineMcpTool({ name: "list_issues", description: "List issue summaries in the current repository, optionally filtered by state and labels. Use this to discover or scan issues; use get_issue when full body and comments are needed. Returns {state, labels, limit, returned, total, issues} and does not mutate GitHub: `state` and `limit` are the values actually applied, defaults included, `returned` is how many `issues` holds, and `total` is how many match the same filter on GitHub -- a `total` above `returned` means this answer is one page of them. (`total_unavailable` says why instead, when the count could not be read.)", schema: LIST_ISSUES_SCHEMA, handler: listIssues }),
+  defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and `showing` always names which of how many against GitHub's count of the whole conversation, so a read that is not the whole of it says how to read the rest rather than looking like the end. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
   defineMcpTool({ name: "create_pr", description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch, and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the reviewer when they pass and the engineer when they do not. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.", schema: CREATE_PR_SCHEMA, handler: createPr }),
   defineMcpTool({
     name: "update_pr",
@@ -23659,12 +23914,12 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({ name: "get_pr", description: "Retrieve one pull request's metadata, including state and base/head branches. Use this for PR status and identity; use get_pr_diff or review tools for code and review details. Returns a JSON object and does not mutate GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPr }),
   defineMcpTool({ name: "get_pr_diff", description: "Retrieve one pull request's unified diff, saved to a file rather than returned as text: the result is that path and a summary, never the diff itself. The file holds the whole diff when it fits; past that it holds the first part, with a note where the cut falls and `truncated` plus `dropped` saying how much is missing, so read it as partial rather than as all of it. Read the part you need from that path with the `read` tool and a line range, and `grep -n '^diff --git' <path>` shows where each file's section starts. Calling it again for the same pull request overwrites the file with the diff as it is at that call. Returns {saved_to, files_changed, insertions, deletions, truncated, dropped} and does not change GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPrDiff }),
-  defineMcpTool({ name: "list_prs", description: "List pull request summaries in the current repository, optionally filtered by state. Use this to discover PRs; use get_pr for full metadata. Returns a JSON array and does not mutate GitHub.", schema: LIST_PRS_SCHEMA, handler: listPrs }),
+  defineMcpTool({ name: "list_prs", description: "List pull request summaries in the current repository, optionally filtered by state. Use this to discover PRs; use get_pr for full metadata. Returns {state, limit, returned, total, pull_requests} and does not mutate GitHub: `state` and `limit` are the values actually applied, defaults included, `returned` is how many `pull_requests` holds, and `total` is how many match the same filter on GitHub -- a `total` above `returned` means this answer is one page of them. (`total_unavailable` says why instead, when the count could not be read.)", schema: LIST_PRS_SCHEMA, handler: listPrs }),
   defineMcpTool({ name: "search_remote_code", description: "Search code through GitHub within the current repository. Use this for remote repository text or symbol discovery when local filesystem search is unavailable; do not use it for uncommitted changes. Returns GitHub CLI search text; a long result is truncated and says so where the cut falls.", schema: SEARCH_CODE_SCHEMA, handler: searchCode }),
   defineMcpTool({ name: "get_branch", description: "Retrieve GitHub's branch metadata for an exact branch name, or report that no such branch exists. Use this to inspect remote branch identity and protection information, not local worktree state. A branch that is not there is an answer, not an error: it returns `{branch, exists: false}`, so this is the tool for checking before you create one. When the branch does exist it returns `branch`, `exists`, `sha` and `protected` -- the head commit's SHA, not the commit itself; use get_pr_diff or bash git log for commit content. Does not mutate GitHub.", schema: GET_BRANCH_SCHEMA, handler: getBranch }),
   defineMcpTool({
     name: "sync_branch",
-    description: "Synchronize the checked-out branch with its remote counterpart and report ahead/behind status. Use this after a non-fast-forward push failure or before retrying branch publication; it fast-forwards only when safe. It never rebases or force-pushes, and reports diverged branches for explicit resolution. It does NOT bring the base branch in \u2014 a branch behind its base is merge_base_into_branch's job.",
+    description: "Synchronize the checked-out branch with its remote counterpart and report ahead/behind status. Use this after a non-fast-forward push failure or before retrying branch publication; it fast-forwards only when safe. It never rebases or force-pushes, and reports diverged branches for explicit resolution. A branch that is not on the remote reports `remote_missing` with `ahead` and `behind` null: neither was measured, so neither reads as an up-to-date branch. It does NOT bring the base branch in \u2014 a branch behind its base is merge_base_into_branch's job.",
     schema: SYNC_BRANCH_SCHEMA,
     handler: syncBranch
   }),

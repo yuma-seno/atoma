@@ -1683,6 +1683,19 @@ function entryOf(comment) {
     at: comment.created_at
   };
 }
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -1953,24 +1966,46 @@ var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse de
 function classifyDispatchRejection(error) {
   return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
 }
+var LOST_RESPONSE = /HTTP 5[0-9][0-9](?![0-9])|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+function dispatchOutcomeUnknown(rejection) {
+  return LOST_RESPONSE.test(rejection);
+}
 function dispatchFailedNotice(failed) {
-  const { agent, number, context, notify, rejection, attempts } = failed;
+  const { agent, number, context, notify, rejection, attempts, standing, advice } = failed;
   const said = rejection.trim();
+  const unknown = dispatchOutcomeUnknown(rejection);
   return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
+    unknown ? `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` may have been started on #${number}: GitHub did not answer the dispatch call, so whether a run is on its way could not be told.` : `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
     "",
     `What was about to happen: ${context}.`,
     "",
     ...attempts > 1 ? [
-      `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
+      unknown ? `It was tried ${attempts} times and no answer came back.` : `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
       ""
     ] : [],
     ...said === "" ? ["`gh` exited non-zero without printing a reason, so there is nothing to quote here."] : ["What `gh workflow run` answered, verbatim:", "", ...said.split(`
 `).map((line) => `> ${line}`.trimEnd())],
     "",
-    "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ...unknown ? standingLines(standing, agent) : [
+      failed.advice ?? "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ]
   ].join(`
 `);
+}
+function standingLines(standing, agent) {
+  if (standing === undefined || standing.kind === "unreadable") {
+    return [
+      "The thread could not be read, so whether a run is coming could not be told either: read it before asking again."
+    ];
+  }
+  if (standing.kind === "claimed") {
+    return [
+      `A run has taken the turn since (\`atomaton:took=${standing.ask}\`, run ${standing.run}), so nothing here needs starting by hand.`
+    ];
+  }
+  return [
+    `Nothing on this issue shows a claim yet. A run that was started claims the turn within seconds, so read the thread before commenting \`/${agent}\` \u2014 a second request would be a second run.`
+  ];
 }
 function dispatchUnconfirmedNotice(unconfirmed) {
   const { agent, number, context, notify } = unconfirmed;
@@ -1984,6 +2019,66 @@ function dispatchUnconfirmedNotice(unconfirmed) {
     "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
   ].join(`
 `);
+}
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
 }
 
 // src/adapters/github/handover-record.ts
@@ -2376,11 +2471,28 @@ function settleHandover(d, ending) {
     return;
   }
 }
+function dispatchStandingAt(d, log) {
+  try {
+    const standing = readThreadStanding({
+      readers,
+      thread: () => readRunWatchThread(d.repo ?? "{owner}/{repo}", d.number).entries
+    });
+    if (!standing.readable)
+      return { kind: "unreadable" };
+    const claim = standing.openClaim;
+    return claim === undefined ? { kind: "empty" } : { kind: "claimed", ask: claim.ask, run: claim.run };
+  } catch (error) {
+    log(`${d.context}: could not read the thread on #${d.number} while writing the dispatch notice: ${error}`);
+    return { kind: "unreadable" };
+  }
+}
 function refuseRejectedDispatch(d, markerId, failed) {
   const log = d.log ?? ((message) => console.error(message));
   const ending = d.refusalEnding;
-  if (ending === undefined)
+  if (ending === undefined) {
+    d.onRejected?.(failed);
     return "failed";
+  }
   if (markerId !== undefined) {
     gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
   }
@@ -2389,13 +2501,15 @@ function refuseRejectedDispatch(d, markerId, failed) {
     log(`${d.context}: GitHub reported an error for the dispatch of ${d.agent} on #${d.number}, but the ask ` + `#${ending.answers} was ${settlement.why === "taken" ? "claimed" : "answered"} anyway, so nothing was declared failed`);
     return "failed";
   }
+  const standing = dispatchOutcomeUnknown(failed.cause) ? dispatchStandingAt(d, log) : undefined;
   const notice = dispatchFailedNotice({
     agent: d.agent,
     number: Number(d.number),
     context: d.context,
     notify: d.notify ?? "",
     rejection: failed.cause,
-    attempts: failed.attempts
+    attempts: failed.attempts,
+    standing
   });
   const body = settlement?.write === true ? handoverRecordBody(settlement.record, notice) : withLLMContext("exclude", notice);
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
@@ -2690,23 +2804,30 @@ ${line}`));
     console.error(`${why}; not dispatching, because without the marker a second caller would dispatch too`);
     return withNotice(opts, { kind: "undetermined", why });
   }
+  const context = `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`;
+  const notify = resolveNotify(opts.repo, opts.parent);
+  let rejection;
   const outcome = dispatchRunner({
-    context: `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`,
+    context,
     agent,
     type: "issue",
     number: opts.parent,
-    notify: resolveNotify(opts.repo, opts.parent),
+    notify,
     repo: opts.repo,
     continuesChain: opts.continuesChain,
-    markerCommentId: markerId
+    markerCommentId: markerId,
+    onRejected: (failed) => {
+      rejection = failed;
+    }
   });
   const takeBackMarker = (why) => {
     const removed = gh("api", "--method", "DELETE", `repos/${opts.repo}/issues/comments/${markerId}`);
     if (removed.code === 0) {
       console.error(`${why}; the aggregation marker was removed so this can be retried`);
-    } else {
-      console.error(`${why}; AND the aggregation marker could not be removed (${removed.stderr.trim() || removed.stdout.trim()}), ` + `so nothing will retry: aggregate #${opts.parent} by hand`);
+      return true;
     }
+    console.error(`${why}; AND the aggregation marker could not be removed (${removed.stderr.trim() || removed.stdout.trim()}), ` + `so nothing will retry: aggregate #${opts.parent} by hand`);
+    return false;
   };
   const takeBackDispatchTag = () => {
     const { code, stdout, stderr } = gh("api", `repos/${opts.repo}/issues/comments/${markerId}`, "--method", "PATCH", "-f", `body=${markerLines.join(`
@@ -2725,7 +2846,8 @@ ${line}`));
     return { kind: "parent-busy" };
   if (outcome === "unconfirmed")
     return { kind: "dispatch-failed" };
-  takeBackMarker(`the dispatch of ${agent || "(no agent)"} onto #${opts.parent} failed`);
+  const markerRemoved = takeBackMarker(`the dispatch of ${agent || "(no agent)"} onto #${opts.parent} failed`);
+  withDispatchFailureNotice(opts, { agent, notify, context, rejection, markerRemoved });
   return { kind: "dispatch-failed" };
 }
 function withNotice(opts, result) {
@@ -2738,6 +2860,26 @@ function withNotice(opts, result) {
     gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", body);
   } catch {}
   return result;
+}
+function withDispatchFailureNotice(opts, failed) {
+  const retry = failed.markerRemoved ? "The aggregation marker was removed, so closing one of the sub-issues again retries this." : "The aggregation marker could not be removed, so no later close will retry this.";
+  const body = failed.rejection !== undefined ? dispatchFailedNotice({
+    agent: failed.agent,
+    number: opts.parent,
+    context: failed.context,
+    notify: failed.notify,
+    rejection: failed.rejection.cause,
+    attempts: failed.rejection.attempts,
+    advice: `${retry} Comment \`/${failed.agent}\` here to start the aggregation by hand.`
+  }) : [
+    `${mentionPrefix(failed.notify)}Atomaton: all sub-tasks of #${opts.parent} are complete, ` + `but no agent was started to aggregate them: this thread names no agent to re-invoke. ` + `Nothing was sent to GitHub, so there is no rejected call to quote.`,
+    "",
+    `${retry} Comment a \`/agent\` command here, naming the one that should aggregate, ` + `to start it by hand.`
+  ].join(`
+`);
+  try {
+    gh("issue", "comment", String(opts.parent), "--repo", opts.repo, "--body", withLLMContext("exclude", body));
+  } catch {}
 }
 
 // src/entrypoints/machinery/aggregate-sub-issues.ts

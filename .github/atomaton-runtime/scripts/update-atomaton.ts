@@ -2247,6 +2247,19 @@ function entryOf(comment) {
     at: comment.created_at
   };
 }
+function readRunWatchThread(repo, number) {
+  const listed = listComments(repo, number);
+  const entries = listed.map((comment) => ({
+    ...entryOf(comment),
+    createdAt: comment.created_at ?? "",
+    id: comment.id
+  }));
+  return {
+    dated: entries.map((entry) => ({ body: entry.body, createdAt: entry.createdAt })),
+    entries,
+    events: shapedThread(entries, readers).events
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -2443,24 +2456,46 @@ var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse de
 function classifyDispatchRejection(error) {
   return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
 }
+var LOST_RESPONSE = /HTTP 5[0-9][0-9](?![0-9])|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+function dispatchOutcomeUnknown(rejection) {
+  return LOST_RESPONSE.test(rejection);
+}
 function dispatchFailedNotice(failed) {
-  const { agent, number, context, notify, rejection, attempts } = failed;
+  const { agent, number, context, notify, rejection, attempts, standing, advice } = failed;
   const said = rejection.trim();
+  const unknown = dispatchOutcomeUnknown(rejection);
   return [
-    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
+    unknown ? `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` may have been started on #${number}: GitHub did not answer the dispatch call, so whether a run is on its way could not be told.` : `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because GitHub rejected the dispatch call.`,
     "",
     `What was about to happen: ${context}.`,
     "",
     ...attempts > 1 ? [
-      `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
+      unknown ? `It was tried ${attempts} times and no answer came back.` : `It was tried ${attempts} times without success. A rate limit or a 5xx is the kind of refusal that clears, and this one did not.`,
       ""
     ] : [],
     ...said === "" ? ["`gh` exited non-zero without printing a reason, so there is nothing to quote here."] : ["What `gh workflow run` answered, verbatim:", "", ...said.split(`
 `).map((line) => `> ${line}`.trimEnd())],
     "",
-    "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ...unknown ? standingLines(standing, agent) : [
+      failed.advice ?? "Nothing will retry this. Start it by hand: comment `/" + agent + "` on this issue."
+    ]
   ].join(`
 `);
+}
+function standingLines(standing, agent) {
+  if (standing === undefined || standing.kind === "unreadable") {
+    return [
+      "The thread could not be read, so whether a run is coming could not be told either: read it before asking again."
+    ];
+  }
+  if (standing.kind === "claimed") {
+    return [
+      `A run has taken the turn since (\`atomaton:took=${standing.ask}\`, run ${standing.run}), so nothing here needs starting by hand.`
+    ];
+  }
+  return [
+    `Nothing on this issue shows a claim yet. A run that was started claims the turn within seconds, so read the thread before commenting \`/${agent}\` \u2014 a second request would be a second run.`
+  ];
 }
 function dispatchUnconfirmedNotice(unconfirmed) {
   const { agent, number, context, notify } = unconfirmed;
@@ -2474,6 +2509,66 @@ function dispatchUnconfirmedNotice(unconfirmed) {
     "This is usually transient. Retry shortly by commenting `/`" + agent + "` on this issue."
   ].join(`
 `);
+}
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
 }
 
 // src/adapters/github/handover-record.ts
@@ -2855,11 +2950,28 @@ function settleHandover(d, ending) {
     return;
   }
 }
+function dispatchStandingAt(d, log) {
+  try {
+    const standing = readThreadStanding({
+      readers,
+      thread: () => readRunWatchThread(d.repo ?? "{owner}/{repo}", d.number).entries
+    });
+    if (!standing.readable)
+      return { kind: "unreadable" };
+    const claim = standing.openClaim;
+    return claim === undefined ? { kind: "empty" } : { kind: "claimed", ask: claim.ask, run: claim.run };
+  } catch (error) {
+    log(`${d.context}: could not read the thread on #${d.number} while writing the dispatch notice: ${error}`);
+    return { kind: "unreadable" };
+  }
+}
 function refuseRejectedDispatch(d, markerId, failed) {
   const log = d.log ?? ((message) => console.error(message));
   const ending = d.refusalEnding;
-  if (ending === undefined)
+  if (ending === undefined) {
+    d.onRejected?.(failed);
     return "failed";
+  }
   if (markerId !== undefined) {
     gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
   }
@@ -2868,13 +2980,15 @@ function refuseRejectedDispatch(d, markerId, failed) {
     log(`${d.context}: GitHub reported an error for the dispatch of ${d.agent} on #${d.number}, but the ask ` + `#${ending.answers} was ${settlement.why === "taken" ? "claimed" : "answered"} anyway, so nothing was declared failed`);
     return "failed";
   }
+  const standing = dispatchOutcomeUnknown(failed.cause) ? dispatchStandingAt(d, log) : undefined;
   const notice = dispatchFailedNotice({
     agent: d.agent,
     number: Number(d.number),
     context: d.context,
     notify: d.notify ?? "",
     rejection: failed.cause,
-    attempts: failed.attempts
+    attempts: failed.attempts,
+    standing
   });
   const body = settlement?.write === true ? handoverRecordBody(settlement.record, notice) : withLLMContext("exclude", notice);
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
@@ -3659,7 +3773,19 @@ function updateTitle(tag) {
   return `Take Atomaton ${tag} onto this tree`;
 }
 var MAX_LISTED = 15;
-function updateBody(report, conflictAgent = "") {
+function conflictParagraph(conflictAgent, resolution) {
+  const head = "This pull request does not merge on its own: the conflicted files above carry markers naming both sides.";
+  const workflowFiles = "One kind is not the agent's: a path under `.github/workflows/` cannot be written with its token, so " + "those markers are left for a person, and a pull request carrying both kinds is handled the same way.";
+  if (conflictAgent === "") {
+    return `${head} Comment on this pull request and ask an agent to resolve them \u2014 the checks will run on the resolved tree, and only then can this merge.`;
+  }
+  if (resolution !== undefined && resolution !== null && !resolution.started) {
+    return resolution.why === "kept" ? `${head} \`${conflictAgent}\` was not started: this update stopped at the kept paths above, and each ` + `of them needs a person's decision first. The markers stay \u2014 comment here once you have decided and an ` + `agent will resolve them, or resolve them yourself. ${workflowFiles}` : `${head} \`${conflictAgent}\` was to resolve them and could not be started \u2014 the run's log says why. ` + `The markers stay: comment here to ask an agent, or resolve them yourself. ${workflowFiles}`;
+  }
+  const started = resolution === undefined ? "will be started on it" : "has been started on it";
+  return `${head} \`${conflictAgent}\` ${started} to resolve them \u2014 the checks run on the resolved tree, and ` + `then it can merge. ${workflowFiles}`;
+}
+function updateBody(report, conflictAgent = "", resolution) {
   const { plan } = report;
   const lines = [
     "<!-- atomaton:update -->",
@@ -3692,13 +3818,13 @@ function updateBody(report, conflictAgent = "") {
   if (report.leftovers.length > 0) {
     lines.push("## Files upstream no longer ships", "", "Reported only \u2014 the manifest cannot tell these from files the adopter wrote,", "so nothing here deletes them on a guess:", "", ...report.leftovers.slice(0, MAX_LISTED).map((path) => `- \`${path}\``), ...report.leftovers.length > MAX_LISTED ? [`- \u2026and ${report.leftovers.length - MAX_LISTED} more`] : [], "");
   }
-  lines.push("## What happens next", "", report.conflicts.length > 0 ? conflictAgent !== "" ? `This pull request does not merge on its own: the conflicted files above carry markers naming both sides. \`${conflictAgent}\` is started on it to resolve them \u2014 the checks run on the resolved tree, and then it can merge. One kind is not the agent's: a path under \`.github/workflows/\` cannot be written with its token, so those markers are left for a person, and a pull request carrying both kinds is handled the same way.` : "This pull request does not merge on its own: the conflicted files above carry markers naming both sides. Comment on this pull request and ask an agent to resolve them \u2014 the checks will run on the resolved tree, and only then can this merge." : plan.kept.length > 0 ? "This pull request does not merge itself: the kept paths above are the plan declining to touch them without a person. Read them \u2014 each is a place this repository's words and the release disagree \u2014 and merge by hand when they read right, or ask an agent there to help." : "The repository's checks run on this pull request; when they pass, the update merges it and closes the notice.", "");
+  lines.push("## What happens next", "", report.conflicts.length > 0 ? conflictParagraph(conflictAgent, resolution) : plan.kept.length > 0 ? "This pull request does not merge itself: the kept paths above are the plan declining to touch them without a person. Read them \u2014 each is a place this repository's words and the release disagree \u2014 and merge by hand when they read right, or ask an agent there to help." : "The repository's checks run on this pull request; when they pass, the update merges it and closes the notice.", "");
   return `${lines.join(`
 `).trimEnd()}
 `;
 }
 function stopComment(report, prNumber, resolution = null) {
-  const next = resolution === null ? "Comment on that pull request and ask an agent to resolve them \u2014 nothing merges until someone does." : resolution.started ? `\`${resolution.agent}\` has been started on that pull request to resolve them. A conflicted ` + "path under `.github/workflows/` is left for a person, because an agent's token cannot write " + "a workflow file; a pull request carrying those alongside ordinary conflicts is handled the " + "same way. The checks run on " + "the resolved tree; the merge itself is a person's." : `\`${resolution.agent}\` was to be started on that pull request and could not be \u2014 the run's log says ` + "why. Comment there and ask an agent, or resolve them yourself; nothing merges until someone does.";
+  const next = resolution === null ? "Comment on that pull request and ask an agent to resolve them \u2014 nothing merges until someone does." : resolution.started ? `\`${resolution.agent}\` has been started on that pull request to resolve them. A conflicted ` + "path under `.github/workflows/` is left for a person, because an agent's token cannot write " + "a workflow file; a pull request carrying those alongside ordinary conflicts is handled the " + "same way. The checks run on " + "the resolved tree, and when they are green the reviewer is dispatched: the ordinary route carries " + "the pull request through review to the merge." : `\`${resolution.agent}\` was to be started on that pull request and could not be \u2014 the run's log says ` + "why. Comment there and ask an agent, or resolve them yourself; nothing merges until someone does.";
   return withLLMContext("exclude", [
     `Taking ${report.plan.target} stopped at a pull request: ${report.conflicts.length} file(s) changed on both sides.`,
     "",
@@ -3981,6 +4107,13 @@ function main() {
     }
   }
   if (!selfMerging && plan.kept.length > 0) {
+    if (conflicts.length > 0 && conflictAgent !== "") {
+      const stopped = { agent: conflictAgent, started: false, why: "kept" };
+      const rewritten = gh("pr", "edit", String(prNumber), "--repo", repo, "--body", updateBody(report, conflictAgent, stopped));
+      if (rewritten.code !== 0) {
+        log8(`WARN could not say in #${prNumber}'s body that no resolver was started: ` + `${rewritten.stderr.trim() || `gh exited ${rewritten.code}`}`);
+      }
+    }
     const said = keptComment(report, prNumber);
     if (notice !== null && notice !== 0) {
       const told = commentOnDetailed(repo, notice, said);
@@ -4002,6 +4135,12 @@ function main() {
     };
     if (resolution !== null && !resolution.started) {
       log8(`WARN could not start ${conflictAgent} on #${prNumber}; the pull request stands for a person`);
+    }
+    if (resolution !== null) {
+      const rewritten = gh("pr", "edit", String(prNumber), "--repo", repo, "--body", updateBody(report, conflictAgent, resolution));
+      if (rewritten.code !== 0) {
+        log8(`WARN could not record ${conflictAgent}'s outcome in #${prNumber}'s body: ${rewritten.stderr.trim() || `gh exited ${rewritten.code}`}`);
+      }
     }
     const said = stopComment(report, prNumber, resolution);
     if (notice !== null && notice !== 0) {

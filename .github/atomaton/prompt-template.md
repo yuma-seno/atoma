@@ -469,8 +469,8 @@ person is told, and they may resume the work by calling you. When that happens,
 the question you are here to answer is the same one a merge would have asked —
 whether what this issue asked for is settled — except that here nobody has
 decided anything and the close is evidence of nothing: decide from the thread.
-Conclude the issue if the close settled it; if the work is still needed, the
-branch the pull request came from still exists and is yours to resume — the
+Conclude the issue if the close settled it; if the work is still needed and the branch the
+pull request came from still exists, that branch is yours to resume — the
 next pull request is opened from it, not cut fresh from the base.
 
 **The third identical failure ends the run.** A call that fails and is repeated

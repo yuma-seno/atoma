@@ -826,18 +826,18 @@ var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be 
 // src/domain/work/handback.ts
 var NEWER_CLAIM = "a newer claim holds the turn";
 function handbackStands(state) {
-  if (state.thread === undefined) {
+  const { standing, anchor } = state;
+  if (!standing.readable) {
     return {
       stands: false,
       why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
     };
   }
-  if (state.nodeClosed) {
+  if (standing.nodeClosed) {
     return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
   }
-  const shaped = shapedThread(state.thread, state.readers);
-  if (state.checksScope !== "none" && state.checks !== undefined && state.checks.length > 0) {
-    const owned = state.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
+    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
     if (owned) {
       return {
         stands: false,
@@ -845,43 +845,106 @@ function handbackStands(state) {
       };
     }
   }
-  if (state.anchor.newest === undefined) {
-    if (state.justWritten)
-      return { stands: true };
+  if (anchor.newest === undefined) {
     return {
       stands: false,
       why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
     };
   }
-  const anchorIndex = shaped.comments.findIndex((entry) => entry.id === state.anchor.newest);
+  const { comments, readers } = standing;
+  const anchorIndex = comments.findIndex((entry) => entry.id === anchor.newest);
   if (anchorIndex < 0) {
     return { stands: true };
   }
-  const newest = newestEventEntry(shaped.comments, state.readers);
-  if (newest === undefined || newest.id !== state.anchor.newest) {
+  const newest = standing.newestTurnEvent;
+  const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
+  if (newestAt > anchorIndex) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
-  if (state.anchor.ask !== undefined) {
-    if (state.anchor.run !== undefined) {
-      const askEntry = shaped.comments.find((entry) => entry.id === state.anchor.ask);
+  if (anchor.ask !== undefined) {
+    if (anchor.run !== undefined) {
+      const askEntry = comments.find((entry) => entry.id === anchor.ask);
       if (askEntry !== undefined && !askEntry.quoted) {
-        const claim = state.readers.claim(askEntry.body);
-        if (claim !== undefined && claim.run !== state.anchor.run)
+        const claim = readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== anchor.run)
           return { stands: false, why: NEWER_CLAIM };
       }
     }
-    if (shaped.comments.some((entry) => state.readers.supersededAsk(entry.body) === state.anchor.ask)) {
+    if (comments.some((entry) => readers.supersededAsk(entry.body) === anchor.ask)) {
       return { stands: false, why: NEWER_CLAIM };
     }
   }
-  for (const entry of shaped.comments.slice(anchorIndex + 1)) {
+  for (const entry of comments.slice(anchorIndex + 1)) {
     if (entry.quoted)
       continue;
-    const claim = state.readers.claim(entry.body);
-    if (claim !== undefined && claim.run !== state.anchor.run)
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== anchor.run)
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
+}
+
+// src/domain/work/thread-standing.ts
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const shaped = shapedThread(thread, reads.readers);
+  const hold = newestHold(shaped.comments, reads.readers);
+  const newest = newestTurnEvent(shaped.comments, reads.readers);
+  return {
+    readable: true,
+    comments: shaped.comments,
+    readers: reads.readers,
+    holder: shaped.holder,
+    nodeClosed,
+    checks,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {}
+  };
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
+}
+function standingComments(standing) {
+  return standing.readable ? standing.comments : [];
 }
 
 // src/adapters/runner/config.ts
@@ -2042,6 +2105,38 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/entrypoints/machinery/lib/thread-standing.ts
+function threadStandingOn(source) {
+  const number = String(source.number);
+  return readThreadStanding({
+    readers,
+    thread: () => readThread(source.repo, number),
+    ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
+    ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {}
+  });
+}
+function readThread(repo, number) {
+  try {
+    return readRunWatchThread(repo, number).entries;
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
+    return;
+  }
+}
+function nodeIsClosed(repo, number) {
+  const state = readTargetState(number, repo);
+  return state.known && state.state !== "open";
+}
+function checksHaveConclusion(repo, number) {
+  const pr = readPullRequest(repo, Number(number), [
+    "headRefOid",
+    "baseRefName"
+  ]);
+  if (!pr.known)
+    return;
+  return checksOnHead(repo, pr.value);
+}
+
 // src/entrypoints/machinery/expire-checks-wait.ts
 var ref = defineScript(import.meta.url);
 var WHY = {
@@ -2076,24 +2171,20 @@ function checksWaitReturnRecord(head, takenDown) {
 }
 function checksWaitWrite(state) {
   const verdict = handbackStands({
-    thread: state.thread,
-    readers,
-    checks: state.checks,
+    standing: state.standing,
     checksScope: state.why === "no-conclusion" ? "passing" : "none",
-    nodeClosed: state.nodeClosed ?? false,
-    anchor: waitAnchor(state.thread, state.ask),
-    justWritten: state.why === "not-armed"
+    anchor: waitAnchor(state.standing, state.ask, state.why)
   });
   if (!verdict.stands)
     return { write: "none", why: verdict.why };
   const head = (state.head ?? "").trim();
-  const shaped = shapedThread(state.thread, readers);
-  return head && shaped.comments.some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record" } : { write: "notice" };
+  return head && standingComments(state.standing).some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record" } : { write: "notice" };
 }
-function waitAnchor(thread, ask) {
-  if (thread === undefined || ask === undefined)
-    return { newest: ask };
-  const ending = thread.find((entry) => entry.id === ask);
+function waitAnchor(standing, ask, why) {
+  if (ask === undefined) {
+    return why === "not-armed" && standing.readable && standing.newestTurnEvent !== undefined ? { newest: standing.newestTurnEvent.id } : {};
+  }
+  const ending = standingComments(standing).find((entry) => entry.id === ask);
   const identity = ending === undefined ? undefined : ENDED_TAG.readProse(ending.body);
   return {
     newest: ask,
@@ -2126,44 +2217,26 @@ function main() {
     process.exit(2);
   }
   const num = Number(number);
-  let thread;
-  try {
-    thread = readRunWatchThread(repo, num).entries;
-  } catch (e) {
-    console.error(`::warning::could not read the thread on #${num}: ${e.message}`);
-  }
-  const takenDown = thread === undefined ? undefined : takeDownDuringPark(thread);
-  let checks;
   let head = "";
-  let nodeClosed = false;
   try {
-    const pr = readPullRequest(repo, num, [
-      "state",
-      "headRefOid",
-      "baseRefName"
-    ]);
-    if (pr.known) {
+    const pr = readPullRequest(repo, num, ["headRefOid"]);
+    if (pr.known)
       head = (pr.value.headRefOid ?? "").trim();
-      if ((pr.value.state ?? "").toUpperCase() !== "OPEN") {
-        nodeClosed = true;
-      } else if (why === "no-conclusion")
-        checks = checksOnHead(repo, pr.value);
-    }
   } catch (e) {
-    console.error(`::warning::could not read #${num}'s state and checks: ${e.message}`);
+    console.error(`::warning::could not read #${num}'s head: ${e.message}`);
   }
+  const standing = threadStandingOn({ repo, number, checks: why === "no-conclusion" });
+  const takenDown = takeDownDuringPark(standingComments(standing));
   const askValue = (values.ask ?? "").trim();
   const decision = checksWaitWrite({
-    thread,
+    standing,
     ask: askValue ? Number(askValue) : undefined,
     head,
-    checks,
-    why,
-    nodeClosed
+    why
   });
   if (decision.write === "none") {
     console.error(`the expiry on #${num} stands down: ${decision.why}`);
-    if (nodeClosed) {
+    if (standing.nodeClosed) {
       applyTurnLabels("with-person", repo, number, { handoffCheck: false });
       console.error(`#${num} is closed; the labels came off and the expiry wrote no notice`);
     }
