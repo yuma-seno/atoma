@@ -169,9 +169,27 @@ debugging a run that looks like it ignored a setting:
   this provider the CLI hands over what the server sent.
 - `guess_severity_from_output` does nothing, because the server's log lines are read by
   the CLI rather than by atoma.
-- The hooks (`tool_allowlist`, `tool_denylist`, `before_tool`, `after_tool`) do not run:
-  a call the CLI makes never passes through atoma. That is the next piece of this
-  provider rather than a setting to work around.
+- `before_compaction` does not run: the CLI compacts its own context, and the session the
+  archive would copy is not atoma's.
+
+**Hooks.** A call the CLI makes never passes through atoma, so atoma's hook engine is not
+on this path. The hooks are carried into the CLI's own instead, through a generated
+`settings.json` passed with `--settings`: `tool_denylist`, `tool_allowlist` and
+`before_tool` become `PreToolUse`, `after_tool` becomes `PostToolUse`, and each handler is
+held to one server's tools (`mcp__<server>__.*`). The handler is `atoma claude-hook`, which
+translates the CLI's event into atoma's hook contract, runs the same scripts, and answers
+with `permissionDecision`. The order and the directions are the ones
+[tools-and-skills.md](tools-and-skills.md#hooks-and-failure-behavior) documents: denylist
+before allowlist before `before_tool`, and a before hook that cannot answer refuses the
+call where an after hook that cannot answer only costs its notice. A run whose tools file
+declares no hook gets no settings file and no `--settings`.
+
+Two differences are worth knowing. Atoma hides a denied tool from the model at
+registration, while the CLI is told about every tool its server advertises and refuses the
+call, so the model can see, and try, a tool that will be refused. And a hook that reads
+`payload.agent` gets `""`: the CLI names an agent only for a subagent, and this provider
+starts none, so the field arrives empty where atoma's own path would have named the agent
+running.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

@@ -158,6 +158,50 @@ pub enum Command {
 
     /// Generate a default atoma.toml configuration file
     Init,
+
+    /// Answer one hook event from Claude Code (internal; written by the claude-code
+    /// provider's generated settings and not meant to be typed)
+    #[command(hide = true)]
+    ClaudeHook(ClaudeHookArgs),
+}
+
+/// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which
+/// server, and with what the tools file declared.
+///
+/// Everything a decision needs is on this command line rather than read back from the
+/// tools file, so a hook process cannot disagree with the run that generated it. The
+/// fields are deliberately the tools file's own vocabulary — `--deny`, `--allow`,
+/// `--before`, `--after` — so a generated `settings.json` can be read against the file
+/// it came from.
+#[derive(clap::Args)]
+pub struct ClaudeHookArgs {
+    /// Which half of the contract: `before` refuses a call, `after` reports on one
+    #[arg(long, value_name = "before|after")]
+    pub phase: String,
+
+    /// The tool server whose hooks these are
+    #[arg(long, value_name = "NAME")]
+    pub server: String,
+
+    /// This server's tools keep their own names, with no `server__` prefix
+    #[arg(long)]
+    pub unprefixed: bool,
+
+    /// `tool_denylist` entries, held against the server's own tool names
+    #[arg(long = "deny", value_name = "PATTERN")]
+    pub deny: Vec<String>,
+
+    /// `tool_allowlist` entries, held against the server's own tool names
+    #[arg(long = "allow", value_name = "PATTERN")]
+    pub allow: Vec<String>,
+
+    /// `before_tool` scripts, in the order the tools file declared them
+    #[arg(long = "before", value_name = "SCRIPT")]
+    pub before: Vec<String>,
+
+    /// `after_tool` scripts, in the order the tools file declared them
+    #[arg(long = "after", value_name = "SCRIPT")]
+    pub after: Vec<String>,
 }
 
 /// `atoma run`'s arguments.
