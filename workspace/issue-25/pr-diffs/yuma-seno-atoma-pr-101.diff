@@ -1,5 +1,5 @@
 diff --git a/docs/configuration.md b/docs/configuration.md
-index 88bfe36..ca91661 100644
+index 88bfe36..de76d1c 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
 @@ -90,6 +90,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
@@ -10,7 +10,7 @@ index 88bfe36..ca91661 100644
  
  `openai` and `openai-responses` are one vendor reached two ways — chat completions
  and the Responses API — so they share a credential and an endpoint. That pair is also
-@@ -114,6 +115,17 @@ take no part in auto-detection: a run that talks to GitHub has one anyway, so
+@@ -114,6 +115,25 @@ take no part in auto-detection: a run that talks to GitHub has one anyway, so
  detecting Copilot from them would make every such run ambiguous. Select
  `github-copilot` explicitly to use them.
  
@@ -24,6 +24,14 @@ index 88bfe36..ca91661 100644
 +provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
 +request body to merge into and no header set to add to, so `atoma validate` refuses
 +both rather than letting them be ignored.
++
++A run with `provider: claude-code` does not complete yet. Atoma's tools are not
++passed into the CLI, so the first inference stops with an error naming them — the
++runner always offers its built-in `load_skill`, so no agent definition avoids this,
++and the refusal is deliberate rather than a gap in the configuration: a process
++started with `--permission-mode bypassPermissions` would otherwise answer with
++Claude Code's own built-in tools, including whatever content the run was given. That
++last step is a separate change.
 +
  Routers that attribute requests to an application receive Atoma's own name and
  repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
@@ -139,10 +147,10 @@ index 6084577..de4f6b1 100644
          let dir = tempfile::tempdir().unwrap();
 diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
 new file mode 100644
-index 0000000..91e1e2a
+index 0000000..5547be4
 --- /dev/null
 +++ b/src/infra/llm/claude_code.rs
-@@ -0,0 +1,831 @@
+@@ -0,0 +1,897 @@
 +//! `claude-code`: Claude Code's own CLI, run as a subprocess.
 +//!
 +//! One `chat_completion` is one `claude -p` process. There is no endpoint and no
@@ -157,13 +165,20 @@ index 0000000..91e1e2a
 +//! credential resolves to `anthropic` and never to this. Naming it is the only way to
 +//! get it: `provider: claude-code`, or `ATOMA_PROVIDER=claude-code`.
 +//!
-+//! # Two things it refuses rather than drops
++//! # Three things it refuses rather than drops
 +//!
 +//! `extra_body` and `extra_headers` have nowhere to go here: a subprocess takes an
 +//! argv and a pipe, so there is no body to merge into and no header set to add to.
 +//! `validate` refuses both for this provider, and so does this adapter — reaching it
 +//! with either means a definition that skipped validation, and honouring nothing
 +//! quietly is the failure this whole provider is written to avoid.
++//!
++//! Tool definitions are refused for a different reason: the CLI runs Claude Code's
++//! own agent loop, and until atoma's tools are passed into it, a process started with
++//! `--permission-mode bypassPermissions` would answer with whatever built-in tools it
++//! found in the content it was given. That refusal is what stands between this
++//! provider and executing scraped text, so it is not a placeholder to be relaxed
++//! quietly.
 +
 +use anyhow::{bail, Context, Result};
 +use async_trait::async_trait;
@@ -171,6 +186,7 @@ index 0000000..91e1e2a
 +use serde_json::Value;
 +use std::collections::HashMap;
 +use std::process::Stdio;
++use std::time::Duration;
 +use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 +
 +use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
@@ -230,11 +246,22 @@ index 0000000..91e1e2a
 +    binary: String,
 +    /// The variable the CLI reads it from, and the value.
 +    credential: (&'static str, String),
++    /// How long one `claude -p` may take, from `ATOMA_LLM_TIMEOUT`.
++    ///
++    /// A provider that hung up answers this in HTTP's own timeout; a process is not a
++    /// request, so without this the child outlives the run's own ceilings — `max_runtime`
++    /// and the stop file are only read between iterations — and a stalled CLI hangs a
++    /// run that both of them say should already have stopped.
++    ceiling: Duration,
 +}
 +
 +impl ClaudeCodeClient {
-+    pub fn new(binary: String, credential: (&'static str, String)) -> Self {
-+        ClaudeCodeClient { binary, credential }
++    pub fn new(binary: String, credential: (&'static str, String), ceiling: Duration) -> Self {
++        ClaudeCodeClient {
++            binary,
++            credential,
++            ceiling,
++        }
 +    }
 +
 +    /// Ask once: spawn, stream, and wait.
@@ -255,8 +282,11 @@ index 0000000..91e1e2a
 +        if tools.is_some() {
 +            bail!(
 +                "the claude-code provider cannot be given tool definitions: it runs Claude \
-+                 Code's own agent loop, so tools handed to it here would be sent and never \
-+                 called. Refused rather than dropped."
++                 Code's own agent loop, so atoma's tools would be declared and never called, \
++                 and the process would answer with the CLI's own tools instead. These come \
++                 from the runner, which always offers its built-in `load_skill` -- no agent \
++                 definition sets them, and nothing in one can turn them off. Refused rather \
++                 than dropped."
 +            );
 +        }
 +        if !extra_body.is_empty() {
@@ -293,8 +323,9 @@ index 0000000..91e1e2a
 +            .stdin(Stdio::piped())
 +            .stdout(Stdio::piped())
 +            .stderr(Stdio::piped())
-+            // A delta handler that refuses a token aborts this future, and the process
-+            // must not outlive the call that started it.
++            // Two things end this call before the child does -- a delta handler that
++            // refuses a token, and the ceiling below -- and neither may leave a process
++            // running with nobody reading its pipes.
 +            .kill_on_drop(true)
 +            .spawn()
 +            .with_context(|| {
@@ -326,39 +357,58 @@ index 0000000..91e1e2a
 +        });
 +
 +        let stdout = child.stdout.take().expect("stdout is piped");
-+        let mut lines = BufReader::new(stdout).lines();
-+        let mut result: Option<ResultMessage> = None;
-+        while let Some(line) = lines
-+            .next_line()
-+            .await
-+            .context("failed to read claude -p's output")?
-+        {
-+            let line = line.trim();
-+            if line.is_empty() {
-+                continue;
-+            }
-+            let event: Value = serde_json::from_str(line)
-+                .with_context(|| format!("claude -p emitted a line that is not JSON: {line}"))?;
++        let ceiling = self.ceiling;
++        let finished = tokio::time::timeout(ceiling, async move {
++            let mut lines = BufReader::new(stdout).lines();
++            let mut result: Option<ResultMessage> = None;
++            while let Some(line) = lines
++                .next_line()
++                .await
++                .context("failed to read claude -p's output")?
++            {
++                let line = line.trim();
++                if line.is_empty() {
++                    continue;
++                }
++                let event: Value = serde_json::from_str(line).with_context(|| {
++                    format!("claude -p emitted a line that is not JSON: {line}")
++                })?;
 +
-+            match event.get("type").and_then(Value::as_str) {
-+                Some("stream_event") => {
-+                    if let (Some(text), Some(handler)) = (text_delta(&event), on_delta.as_mut()) {
-+                        handler(text)?;
++                match event.get("type").and_then(Value::as_str) {
++                    Some("stream_event") => {
++                        if let (Some(text), Some(handler)) = (text_delta(&event), on_delta.as_mut())
++                        {
++                            handler(text)?;
++                        }
 +                    }
++                    // The last one wins. A task notification can start another turn
++                    // after a result, and the run ends on the answer to the final turn.
++                    Some("result") => {
++                        result = Some(
++                            serde_json::from_value(event)
++                                .context("failed to read claude -p's result message")?,
++                        );
++                    }
++                    _ => {}
 +                }
-+                // The last one wins. A task notification can start another turn after
-+                // a result, and the run ends on the answer to the final turn.
-+                Some("result") => {
-+                    result = Some(
-+                        serde_json::from_value(event)
-+                            .context("failed to read claude -p's result message")?,
-+                    );
-+                }
-+                _ => {}
 +            }
-+        }
 +
-+        let status = child.wait().await.context("claude -p did not exit")?;
++            let status = child.wait().await.context("claude -p did not exit")?;
++            Ok::<_, anyhow::Error>((status, result))
++        })
++        .await;
++
++        // A timed-out child is dropped with the future, and `kill_on_drop` is what
++        // makes that a kill rather than a process left running with nobody reading it.
++        let Ok(finished) = finished else {
++            bail!(
++                "claude -p did not finish within {}s, the ceiling one completion has \
++                 (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
++                 legitimately takes longer per turn.",
++                ceiling.as_secs()
++            );
++        };
++        let (status, result) = finished?;
 +        let stderr = stderr.await.unwrap_or_default();
 +        let stderr = stderr.trim();
 +
@@ -608,7 +658,6 @@ index 0000000..91e1e2a
 +}
 +
 +#[cfg(test)]
-+#[cfg(test)]
 +#[cfg(unix)]
 +mod tests {
 +    use super::*;
@@ -625,6 +674,11 @@ index 0000000..91e1e2a
 +    /// checked is the contract with another program: the flags on its command line,
 +    /// the bytes on its stdin, and what its stdout means.
 +    fn stub(dir: &Path, body: &str) -> ClaudeCodeClient {
++        stub_with_ceiling(dir, body, Duration::from_secs(30))
++    }
++
++    /// The same, with the ceiling a stalled-child test needs to be short.
++    fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
 +        let path = dir.join("claude");
 +        std::fs::write(
 +            &path,
@@ -641,6 +695,7 @@ index 0000000..91e1e2a
 +        ClaudeCodeClient::new(
 +            path.to_string_lossy().into_owned(),
 +            (API_KEY_VAR, "sk-test".to_string()),
++            ceiling,
 +        )
 +    }
 +
@@ -893,6 +948,24 @@ index 0000000..91e1e2a
 +        assert!(error.contains("missing authentication"), "{error}");
 +    }
 +
++    /// A CLI that never finishes is bounded. The run's own ceilings are read between
++    /// iterations, so a child left running here would hang a run that both of them say
++    /// should already have stopped.
++    #[tokio::test]
++    async fn a_stalled_process_is_killed_at_the_completion_ceiling() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub_with_ceiling(dir.path(), "sleep 30", Duration::from_millis(100));
++
++        let error = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect_err("a process that never answers is not an answer");
++
++        let error = error.to_string();
++        assert!(error.contains("ATOMA_LLM_TIMEOUT"), "{error}");
++        assert!(error.contains("killed"), "{error}");
++    }
++
 +    /// A binary that is not there is an error naming the variable that moves it, not
 +    /// a bare "No such file or directory".
 +    #[tokio::test]
@@ -900,6 +973,7 @@ index 0000000..91e1e2a
 +        let client = ClaudeCodeClient::new(
 +            "/nonexistent/claude".to_string(),
 +            (API_KEY_VAR, "sk-test".to_string()),
++            Duration::from_secs(30),
 +        );
 +
 +        let error = client
@@ -975,7 +1049,7 @@ index 0000000..91e1e2a
 +    }
 +}
 diff --git a/src/infra/llm/mod.rs b/src/infra/llm/mod.rs
-index 7126952..d412e50 100644
+index 7126952..9683c2d 100644
 --- a/src/infra/llm/mod.rs
 +++ b/src/infra/llm/mod.rs
 @@ -1,4 +1,5 @@
@@ -992,7 +1066,27 @@ index 7126952..d412e50 100644
  pub use copilot::CopilotClient;
  pub use openai::OpenAIClient;
  pub use openai_responses::OpenAIResponsesClient;
-@@ -92,6 +94,29 @@ pub trait Provider: Sync + std::fmt::Debug {
+@@ -33,6 +35,19 @@ fn resolve_timeout_secs(raw: Option<&str>) -> u64 {
+     crate::infra::timeouts::seconds_from(raw, DEFAULT_LLM_TIMEOUT_SECS)
+ }
+ 
++/// The ceiling on one completion, resolved once for every kind of provider.
++///
++/// Read from the environment rather than passed down, because two providers need it at
++/// two moments: an HTTP client is built with it, and a subprocess is bounded by it. A
++/// second copy of `std::env::var` at either place would be a second rule about what a
++/// blank or zero value means, and the two would eventually disagree about a ceiling
++/// that is documented as one setting.
++fn completion_ceiling() -> Duration {
++    Duration::from_secs(resolve_timeout_secs(
++        std::env::var("ATOMA_LLM_TIMEOUT").ok().as_deref(),
++    ))
++}
++
+ /// Everything Atoma knows about one provider.
+ ///
+ /// One interface, one instance per provider, the instances in `PROVIDERS`. A provider
+@@ -92,6 +107,29 @@ pub trait Provider: Sync + std::fmt::Debug {
      /// their own gateway needs to know.
      fn dialect(&self) -> &'static str;
  
@@ -1022,7 +1116,7 @@ index 7126952..d412e50 100644
      /// Build the client. How this provider is reached is entirely in here.
      async fn connect(
          &self,
-@@ -269,6 +294,96 @@ impl Provider for Anthropic {
+@@ -269,6 +307,97 @@ impl Provider for Anthropic {
      }
  }
  
@@ -1112,6 +1206,7 @@ index 7126952..d412e50 100644
 +        Ok(Box::new(ClaudeCodeClient::new(
 +            self.base_url(),
 +            claude_code::auth(credentials)?,
++            completion_ceiling(),
 +        )))
 +    }
 +}
@@ -1119,7 +1214,7 @@ index 7126952..d412e50 100644
  /// GitHub Copilot: chat completions, reached with a token exchanged from a GitHub
  /// credential.
  ///
-@@ -533,6 +648,7 @@ static PROVIDERS: &[&dyn Provider] = &[
+@@ -533,6 +662,7 @@ static PROVIDERS: &[&dyn Provider] = &[
          headers: router_attribution,
      },
      &Anthropic,
@@ -1127,7 +1222,7 @@ index 7126952..d412e50 100644
      &GitHubCopilot,
  ];
  
-@@ -546,13 +662,28 @@ static PROVIDERS: &[&dyn Provider] = &[
+@@ -546,13 +676,28 @@ static PROVIDERS: &[&dyn Provider] = &[
  pub fn describe_providers() -> String {
      let mut out = String::new();
      for provider in PROVIDERS {
@@ -1159,7 +1254,7 @@ index 7126952..d412e50 100644
          ));
      }
      out
-@@ -580,6 +711,14 @@ pub fn check_provider_name(name: &str) -> Result<()> {
+@@ -580,6 +725,14 @@ pub fn check_provider_name(name: &str) -> Result<()> {
      by_name(PROVIDERS, name).map(|_| ())
  }
  
@@ -1174,7 +1269,23 @@ index 7126952..d412e50 100644
  pub fn provider_credential_names() -> Vec<&'static str> {
      let mut names: Vec<&'static str> = PROVIDERS
          .iter()
-@@ -877,24 +1016,43 @@ mod tests {
+@@ -775,12 +928,11 @@ pub async fn build_llm_client(
+     credentials: &Credentials,
+     agent_headers: &HashMap<String, String>,
+ ) -> Result<Box<dyn LlmPort + Send + Sync>> {
+-    let raw_timeout = std::env::var("ATOMA_LLM_TIMEOUT").ok();
+-    let timeout_secs = resolve_timeout_secs(raw_timeout.as_deref());
+-    tracing::debug!("LLM request timeout: {}s", timeout_secs);
++    let ceiling = completion_ceiling();
++    tracing::debug!("LLM request timeout: {}s", ceiling.as_secs());
+ 
+     let http = reqwest::Client::builder()
+-        .timeout(Duration::from_secs(timeout_secs))
++        .timeout(ceiling)
+         .user_agent(format!(
+             "{}/{}",
+             env!("CARGO_PKG_NAME"),
+@@ -877,24 +1029,43 @@ mod tests {
  
      /// A line per provider is only an improvement if the lines cannot contradict each
      /// other, so what every provider must answer the same way is checked here.
@@ -1230,7 +1341,7 @@ index 7126952..d412e50 100644
          }
  
          let names: std::collections::BTreeSet<_> = PROVIDERS.iter().map(|p| p.name()).collect();
-@@ -904,10 +1062,14 @@ mod tests {
+@@ -904,10 +1075,14 @@ mod tests {
      /// One vendor reached two ways has to be reached at one place. When the two
      /// clients' defaults drifted apart, an OpenRouter key went to OpenAI and came back
      /// `401 invalid_api_key` — which reads like a bad secret and was a bad default.
@@ -1247,7 +1358,7 @@ index 7126952..d412e50 100644
                  if a.credential() == b.credential() {
                      assert_eq!(
                          a.default_base_url(),
-@@ -1052,6 +1214,24 @@ mod tests {
+@@ -1052,6 +1227,24 @@ mod tests {
          }
      }
  
