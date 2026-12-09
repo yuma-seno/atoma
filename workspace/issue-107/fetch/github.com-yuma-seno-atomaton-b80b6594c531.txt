@@ -1,0 +1,333 @@
+[Skip to content](#start-of-content)
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+-
+-
+-
+-
+-
+-
+
+## Navigation Menu
+
+[Sign in](/login?return_to=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton)
+
+[Sign in](/login?return_to=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton)
+
+[Sign up](/signup?ref_cta=Sign+up&ref_loc=header+logged+out&ref_page=%2F%3Cuser-name%3E%2F%3Crepo-name%3E&source=header-repo&source_repo=yuma-seno%2Fatomaton)Appearance settings
+
+ You signed in with another tab or window. Reload to refresh your session.
+ You signed out in another tab or window. Reload to refresh your session.
+ You switched accounts on another tab or window. Reload to refresh your session.
+
+ Dismiss alert
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+## Repository navigation
+
+-
+
+[image: yuma-seno]**[atomaton](/yuma-seno/atomaton)**
+
+Public
+
+- [Notifications](/login?return_to=%2Fyuma-seno%2Fatomaton)You must be signed in to change notification settings
+
+- [Fork0 (0)](/login?return_to=%2Fyuma-seno%2Fatomaton)
+
+- [Star0 (0)](/login?return_to=%2Fyuma-seno%2Fatomaton)You must be signed in to star a repository
+
+## About
+
+AI development templates that work on Github Actions (works with Atoma)
+
+[github.com/yuma-seno/atoma](https://github.com/yuma-seno/atoma)
+
+### Resources
+
+[Readme](#readme-ov-file)
+
+### Contributing
+
+[Contributing](#contributing-ov-file)
+
+[Activity](/yuma-seno/atomaton/activity)
+
+### Stars
+
+**0** stars
+
+### Watchers
+
+**0** watching
+
+### Forks
+
+[0 forks](/yuma-seno/atomaton/forks)
+
+[Report repository](/contact/report-content?content_url=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton&report=yuma-seno+%28user%29)
+
+[Branches](/yuma-seno/atomaton/branches)[Tags](/yuma-seno/atomaton/tags)
+
+Open more actions menu
+
+## Latest commit
+
+## History
+
+[1,514 Commits](/yuma-seno/atomaton/commits/main/)
+
+1,514 Commits
+
+## Folders and files
+
+NameNameLast commit message
+
+Last commit date
+
+[.github](/yuma-seno/atomaton/tree/main/.github)
+
+[.github](/yuma-seno/atomaton/tree/main/.github)
+
+[docs](/yuma-seno/atomaton/tree/main/docs)
+
+[docs](/yuma-seno/atomaton/tree/main/docs)
+
+[examples/workflows](/yuma-seno/atomaton/tree/main/examples/workflows)
+
+[examples/workflows](/yuma-seno/atomaton/tree/main/examples/workflows)
+
+[src](/yuma-seno/atomaton/tree/main/src)
+
+[src](/yuma-seno/atomaton/tree/main/src)
+
+[tests](/yuma-seno/atomaton/tree/main/tests)
+
+[tests](/yuma-seno/atomaton/tree/main/tests)
+
+[types](/yuma-seno/atomaton/tree/main/types)
+
+[types](/yuma-seno/atomaton/tree/main/types)
+
+[.gitattributes](/yuma-seno/atomaton/blob/main/.gitattributes)
+
+[.gitattributes](/yuma-seno/atomaton/blob/main/.gitattributes)
+
+[.gitignore](/yuma-seno/atomaton/blob/main/.gitignore)
+
+[.gitignore](/yuma-seno/atomaton/blob/main/.gitignore)
+
+[CONTRIBUTING.md](/yuma-seno/atomaton/blob/main/CONTRIBUTING.md)
+
+[CONTRIBUTING.md](/yuma-seno/atomaton/blob/main/CONTRIBUTING.md)
+
+[README.md](/yuma-seno/atomaton/blob/main/README.md)
+
+[README.md](/yuma-seno/atomaton/blob/main/README.md)
+
+[bun.lock](/yuma-seno/atomaton/blob/main/bun.lock)
+
+[bun.lock](/yuma-seno/atomaton/blob/main/bun.lock)
+
+[package.json](/yuma-seno/atomaton/blob/main/package.json)
+
+[package.json](/yuma-seno/atomaton/blob/main/package.json)
+
+[tsconfig.json](/yuma-seno/atomaton/blob/main/tsconfig.json)
+
+[tsconfig.json](/yuma-seno/atomaton/blob/main/tsconfig.json)
+
+[wac.config.ts](/yuma-seno/atomaton/blob/main/wac.config.ts)
+
+[wac.config.ts](/yuma-seno/atomaton/blob/main/wac.config.ts)
+
+## Repository files navigation
+
+# Atomaton
+
+Atomaton is a copyable GitHub Actions delivery system powered by
+[Atoma](https://github.com/yuma-seno/atoma), not Atoma core itself.
+
+An agent only ever starts because a repository member asked for it — by name, in an
+issue or a comment. Nothing starts from a GitHub event on its own, so a pull request
+from outside cannot spend your model budget.
+
+**`atomaton` is the one to ask.** It is the agent a person reaches first: describe
+what you want in an issue and it decides what that is — a question to answer, one
+leaf to do, or work to split into sub-issues and dispatch. `engineer` and `reviewer`
+are the agents it and each other hand work to; you rarely name them yourself.
+
+## What you get
+
+After adoption, naming an agent on an issue or pull request starts a run that:
+
+- restores that agent's session, so it remembers the issue across runs
+
+- runs Atoma with your configured agents, tools and skills
+
+- comments its result back on the issue or pull request
+
+- dispatches the next agent when one is asked for
+
+## Running it in five minutes
+
+The deliverable ships as a release asset. Extract it at your repository root — the
+archive holds `.github/`, so the files land where they belong:
+
+```
+cd /path/to/your-repo
+curl -fsSL -o atomaton-delivery.zip \
+ https://github.com/yuma-seno/atomaton/releases/latest/download/atomaton-delivery.zip
+unzip -o atomaton-delivery.zip
+rm atomaton-delivery.zip
+```
+
+Then commit it, and do everything in **[Setup](/yuma-seno/atomaton/blob/main/docs/setup.md)**, in order — a
+handful of repository settings and one credential, and the first run does not start
+without them. The one easiest to miss is the Actions event policy: GitHub now
+blocks `pull_request_target` by default in a public repository, and the two
+workflows that carry every pull request's entry and close listen on that event,
+so Setup has you allow it through a policy scoped to exactly those two workflow
+files.
+
+With those done, open an issue whose first non-blank line names an agent:
+
+```
+/atomaton
+
+Build a plan to split this task into sub-issues.
+
+```
+
+You have succeeded when `Atomaton Entry` routes to `atomaton-runner`, the issue carries
+`atomaton/in-progress` while the run is going, and the agent comments back.
+
+## Where to go next
+
+Everything below is indexed in [docs/README.md](/yuma-seno/atomaton/blob/main/docs/README.md), which says where a page lives and why.
+
+You want to
+Go to
+
+put this into a repository
+[Setup](/yuma-seno/atomaton/blob/main/docs/setup.md) — everything you do first, in order
+
+know what a setting does
+[What config.yaml accepts](/yuma-seno/atomaton/blob/main/docs/config/reference.md) — every key, and where its entry is
+
+do one specific thing
+[The map](/yuma-seno/atomaton/blob/main/docs/README.md) — a table indexed by what you want to change
+
+understand what it just did
+[What starts a run](/yuma-seno/atomaton/blob/main/docs/work/how-it-works/what-starts-a-run.md), and [when it breaks](/yuma-seno/atomaton/blob/main/docs/README.md) — the map indexes those by symptom
+
+write an MCP server for it
+[Writing a tool](/yuma-seno/atomaton/blob/main/docs/tools/tasks/write-a-tool.md)
+
+know why it is built this way
+[Environment-Driven Development](/yuma-seno/atomaton/blob/main/docs/method/edd.md) — the idea the whole system is an argument for
+
+change the template itself
+[CONTRIBUTING.md](/yuma-seno/atomaton/blob/main/CONTRIBUTING.md), then [Architecture](/yuma-seno/atomaton/blob/main/docs/template/architecture.md) — the layers, and where a module belongs
+
+Paths are conventions rather than settings, and `.github/atomaton/README.md` — which
+ships with the deliverable — says what each one holds and why.
+
+## What this costs you, and what bounds it
+
+Two pages answer that, and they answer it once:
+[what bounds a run, and who may start one](/yuma-seno/atomaton/blob/main/docs/work/boundaries.md), and
+[what the merge gate stops](/yuma-seno/atomaton/blob/main/docs/pull-requests/boundaries.md). What an agent's tools
+can and cannot reach is
+[a third](/yuma-seno/atomaton/blob/main/docs/tools/boundaries.md).
+
+## About
+
+AI development templates that work on Github Actions (works with Atoma)
+
+[github.com/yuma-seno/atoma](https://github.com/yuma-seno/atoma)
+
+### Resources
+
+[Readme](#readme-ov-file)
+
+### Contributing
+
+[Contributing](#contributing-ov-file)
+
+[Activity](/yuma-seno/atomaton/activity)
+
+### Stars
+
+**0** stars
+
+### Watchers
+
+**0** watching
+
+### Forks
+
+[0 forks](/yuma-seno/atomaton/forks)
+
+[Report repository](/contact/report-content?content_url=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton&report=yuma-seno+%28user%29)
+
+## Releases
+
+## Packages
+
+## Contributors
+
+## Languages
+
+ You can’t perform that action at this time.
