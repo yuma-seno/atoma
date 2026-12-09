@@ -2553,7 +2553,7 @@
     },
     {
       "role": "user",
-      "content": "Atomaton: All sub-tasks completed (last: #98). Re-invoking the parent's agent for aggregation.",
+      "content": "Atomaton: All sub-tasks completed (last: #98). Re-invoking the parent's agent for aggregation.\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-09T18:07:30Z",
@@ -2585,14 +2585,61 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#99→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "chatcmpl-tool-b575982a80d24fbe"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #99**\n\n#99 の受け入れ基準は、`atomaton/issue-25` にマージされた PR #104（head `a9609d0`）で満たされています。人の手に残るのは、実 CLI での matcher と `permissionDecision` の確認だけです。これは issue 本文が「マージ後の人が実行する」と定めていた項目で、CI では原理的に確かめられません。\n\n基準ごとの判定です。\n\n- **fmt / clippy / test が通る** — 満たしています。head `a9609d0` の `atomaton-check` は success で、この check は `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --locked` をこの順に実行します。\n- **(a) 各フック種別が settings.json の対応要素に写る** — 満たしています。`each_kind_of_hook_becomes_its_claude_counterpart` が実際の tools.yaml ローダを通して `PreToolUse` / `PostToolUse` の要素、matcher、ハンドラ引数を固定し、`the_run_hooks_reach_the_cli_as_settings` が `--settings` の受け渡しを確認します。\n- **(b) shim が CLI 形式を atoma 形式に変換し、`{\"allow\": false}` を `permissionDecision: deny` に翻訳する** — 満たしています。単体テストに加え、`tests/claude_hooks_test.rs` が `atoma claude-hook` を実プロセスとして走らせ、stdin のイベントと stdout の JSON を確認します。\n- **(c) before は拒否で止め、after は失敗しても通す** — 満たしています。終了コード 3・不正な JSON・無応答のいずれも before は `deny`、after は無出力で終了コード 0 です。\n- **フックが無い run は settings.json を作らない** — 満たしています。`a_run_with_no_hooks_has_no_settings` と、スタブの argv に `--settings` が無いことの確認で固定しています。\n- **`--bare` を使わない / `src/infra/hooks.rs` を変更しない** — 満たしています。マージされた差分の 8 ファイルに `hooks.rs` は含まれず、`--bare` はコメントと既存の不在アサートにしか現れません。\n- **`before_compaction` を省略したことをコメントに残す** — 満たしています。`src/infra/claude_hooks.rs` 冒頭の「What is not carried」が、省略は判断であって見落としではないと書いています。\n\n判断が要った点は 2 つあり、どちらも PR 本文とコードのコメントに書いてあります。issue の当初案にあった `if` 条件は生成していません。allowlist は「どれにも一致しない呼び出しを拒否する」判定で、ハンドラを走らせる条件の語彙では表せないためです。代わりにリストを shim の引数として渡し、`check_access` に判定させています。もう 1 つは差が 2 つ残ることです。拒否されたツールは atoma では登録時に隠れ、CLI では見えたまま呼び出しで拒否されます。`payload.agent` は空文字です。\n\n<details><summary>確認の根拠</summary>\n\n- PR #104 は `atomaton/issue-25` にマージ済みで、base は #25 のブランチです。クローズ条件が指定するブランチで観察できる状態にあります。\n- head `a9609d0` の check run は success 1 件（`atomaton-check`）。\n- マージされた差分は 8 ファイル、+1477 / −38。`src/infra/hooks.rs` への言及は 0 行、`.github/` 配下の変更もありません。\n- 1 回目の head `264cee9` は `cargo test --locked` が赤でした。原因はテストのフィクスチャにあり、`ETXTBSY`（別スレッドの fork が書きかけのスクリプトを継承する）と、stdin を読まない before スクリプトによる broken pipe でした。スクリプトを子プロセスに書かせる形に変え、フィクスチャが stdin を読むようにして解消し、修正後は `cargo test --locked` を 18 回連続で緑にしています。\n\n</details>\n\n作業中に見つけて起票した #103（atoma 自身の MCP 経路で prefixed サーバの `tool_allowlist` が全呼び出しを拒否する）は、この issue の範囲外なので未修正のままです。`run_before_hook` が stdin への書き込みエラーを拒否として扱う点も、`hooks.rs` が #25 の範囲なので変更していません。どちらも #25 の判断待ちです。\n\nLinked pull requests:\n- #104 claude-code: carry the run's tool hooks as Claude Code hooks (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T18:42:31Z",
+        "event_type": "issue_comment",
+        "id": 7561960378,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #99). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T18:42:33Z",
+        "event_type": "issue_comment",
+        "id": 7561961244,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b4c7b65992c6e970",
+          "type": "function",
+          "function": {
+            "name": "launch_sub_agent",
+            "arguments": "{\"tasks\": [{\"agent\": \"engineer\", \"issue\": 100}]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"dispatched\":[\"#100→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
+      "tool_call_id": "chatcmpl-tool-b4c7b65992c6e970"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 10,
+      "event_count": 12,
       "session_number": "25",
-      "snapshot_hash": "098b84ce37bc97c0022d3effa01a2e25b70f229c4382cd997f7e1a9bfea034f7",
+      "snapshot_hash": "b77da271bdae1593fde4d6190cda5d1bbf757bc83dbabbfe4f50a63f4ef91102",
       "type": "issue",
       "version": 1
     }
@@ -2784,6 +2831,21 @@
         }
       },
       "started": "2026-12-09T18:08:27Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-09T18:43:33Z",
+      "ended_because": "completed",
+      "iterations": 1,
+      "loop_recoveries": 0,
+      "messages": 274,
+      "seconds": 12,
+      "server_calls": {
+        "atomaton": {
+          "launch_sub_agent": 1
+        }
+      },
+      "started": "2026-12-09T18:43:21Z"
     }
   ]
 }
