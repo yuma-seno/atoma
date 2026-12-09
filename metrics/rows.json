@@ -664,41 +664,39 @@
   {
     "path": "sessions/issue-25/atomaton.json",
     "agent": "atomaton",
-    "messages": 241,
-    "calls": 105,
-    "failed": 1,
+    "messages": 229,
+    "calls": 99,
+    "failed": 0,
     "refused": 8,
     "skills": [],
-    "reported": true,
+    "reported": false,
     "tools": {
       "read": 12,
       "grep": 7,
       "fetch": 3,
-      "bash": 41,
+      "bash": 40,
       "create_root_issue": 1,
       "get_issue": 4,
-      "get_issue_comments": 8,
+      "get_issue_comments": 7,
       "get_pr": 2,
       "get_pr_diff": 1,
       "search_code": 1,
-      "get_check_runs": 3,
+      "get_check_runs": 2,
       "delegate": 1,
       "get_pr_reviews": 1,
-      "get_branch": 2,
+      "get_branch": 1,
       "create_sub_issue": 4,
       "launch_sub_agent": 4,
       "sync_branch": 1,
       "create_pr": 1,
       "edit": 4,
       "commit_and_push": 1,
-      "check_merge_readiness": 1,
-      "merge_pr": 1,
       "request_close_issue": 1
     },
     "acts": {
       "search": 20,
       "open": 2,
-      "other": 19
+      "other": 18
     },
     "runs": [
       {
@@ -949,30 +947,22 @@
       },
       {
         "compactions": 0,
-        "ended": "2026-12-09T19:34:23Z",
+        "ended": "2026-12-09T19:35:11Z",
         "ended_because": "completed",
-        "iterations": 9,
+        "iterations": 2,
         "loop_recoveries": 0,
-        "messages": 241,
-        "seconds": 98,
+        "messages": 229,
+        "seconds": 48,
         "server_calls": {
           "atomaton": {
             "request_close_issue": 1
           },
           "github": {
-            "check_merge_readiness": 1,
-            "get_branch": 1,
-            "get_check_runs": 1,
             "get_issue": 1,
-            "get_issue_comments": 1,
-            "get_pr": 1,
-            "merge_pr": 1
-          },
-          "shell": {
-            "bash": 1
+            "get_pr": 1
           }
         },
-        "started": "2026-12-09T19:32:45Z"
+        "started": "2026-12-09T19:34:23Z"
       }
     ]
   },
