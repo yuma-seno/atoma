@@ -2472,14 +2472,80 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#97→atomaton\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "call_4bb4e37fc47149ef99c1911e"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #97**\n\n#97 の受け入れ基準は #25 のブランチ `atomaton/issue-25` の head `5082795e`（PR #101 のマージ済みヘッド）で満たされており、閉じて問題ありません。\n\n| 受け入れ基準 | 結果 | 根拠 |\n| --- | --- | --- |\n| `cargo fmt --check` / `clippy -- -D warnings` / `test --locked` | 通過 | ブランチ head で 3 コマンドとも終了コード 0、lib テスト 418 件 |\n| (a) システムプロンプトとモデルが引数に載る | 確認 | `the_system_prompt_and_model_reach_the_process_arguments`。`--system-prompt` と `--model` を argv で照合し、`--bare` が無いことも同時に見ています |\n| (b) text 差分が `DeltaHandler` に届く | 確認 | `text_deltas_reach_the_handler`（順序まで）、`a_subagents_text_is_not_handed_to_the_handler` |\n| (c) result が usage・finish_reason 付きの `LlmResponse` になる | 確認 | `the_result_becomes_a_response_with_usage_and_a_finish_reason`、`an_absent_cache_figure_is_not_recorded_as_zero` |\n| (d) 異常終了が atoma のエラーになる | 確認 | `a_failing_process_is_reported_as_an_error`（終了コード 3 と stderr）、`an_error_result_is_reported_with_the_cli_reason` |\n| `describe_providers` と `atoma validate` に `claude-code` が出る | 確認 | `atoma --help` に `ANTHROPIC_API_KEY claude-code (claude-stream-json) by running /usr/local/bin/claude (ATOMA_CLAUDE_BIN overrides)`、`validate` は `✓ provider 'claude-code' is known` |\n| `extra_body` 付きの定義を `validate` が拒否する | 確認 | `provider: claude-code` + `extra_body` で終了コード 1、`does not accept extra_body` を表示。`extra_headers` も同様 |\n\n<details><summary>確認の手順と、テストを走らせたツリーの作り方</summary>\n\nこの run の作業ツリーは base ブランチ上にあり、ブランチの checkout はできないため、`atomaton/issue-25` の head から `src/infra/llm/claude_code.rs`、`src/infra/llm/mod.rs`、`src/application/validator.rs` を取得し、base のツリーに置いた複製で 3 コマンドとバイナリの確認を行いました。`PROVIDERS` の `&Anthropic` / `&ClaudeCode` / `&GitHubCopilot` の並び、`over_http` / `accepts_extra` の既定実装、`provider_accepts_extra` を使う validator のガードも、取得したファイル上で確認しています。\n\n</details>\n\n確かめていないことが二つ残ります。実 CLI を認証付きで起動していないので、`claude -p` が位置引数なしで stdin をプロンプトとして読むかは未検証です（PR 本文のスモーク手順がこれを確認します）。クレデンシャルの優先順位は単体テストのみで、`atoma run` からはたどれません。#98 がツールを渡すまで、`provider: claude-code` の run は最初の推論でツール拒否のエラーにより止まります。これは設計どおりで、`docs/configuration.md` と PR 本文に書いてあります。\n\nLinked pull requests:\n- #101 Add the claude-code provider: one `claude -p` process per completion (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T17:18:56Z",
+        "event_type": "issue_comment",
+        "id": 7559690513,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #97). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T17:19:00Z",
+        "event_type": "issue_comment",
+        "id": 7559692346,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ae87dee2983b7d12",
+          "type": "function",
+          "function": {
+            "name": "get_issue",
+            "arguments": "{\"issue_number\": 25}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"kind\":\"issue\",\"closedAt\":null,\"createdAt\":\"2026-11-09T19:32:05Z\",\"labels\":[{\"id\":\"LA_kwDOUuDyMM8AAAADEaNUkw\",\"name\":\"atomaton/in-progress\",\"description\":\"Issue is being worked on by an Atomaton agent\",\"color\":\"0366d6\"}],\"number\":25,\"state\":\"OPEN\",\"title\":\"Claude Codeをプロバイダとして追加したい\",\"body\":\"Claude Agent SDKのsessionStoreを使いつつ組み込みツールを無効にした状態で、こちら側から指定したツールだけを利用させれば実現できる気がする。\\n\\n他の API のような形というよりは、Claude Codeでそのまま動かしつつ、システムプロンプトなどをちゃんと伝えた上でセッションをこちらの形式と相互に変換できるようにした変換層を持つイメージ。サブプロセスとしてClaude Codeを薄くラップするようなイメージかな。\",\"total_comments\":17,\"children\":[{\"number\":97,\"title\":\"claude-code プロバイダのコア実装（サブプロセス包装・stream-json 取り込み）\",\"state\":\"done\"},{\"number\":98,\"title\":\"claude-code プロバイダへのツール渡し（MCP設定生成・組み込みツール無効化）\",\"state\":\"open\"},{\"number\":99,\"title\":\"ツールフックのClaude Code hooksへの移植（tools.yaml → settings.json 生成 + 契約shim）\",\"state\":\"open\"},{\"number\":100,\"title\":\"セッション継続（transcript保存・--resume パス渡し・provider_items ポインタ）\",\"state\":\"open\"}],\"pull_requests\":[]}",
+      "tool_call_id": "chatcmpl-tool-ae87dee2983b7d12"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ac9d02ff7eeb76c6",
+          "type": "function",
+          "function": {
+            "name": "launch_sub_agent",
+            "arguments": "{\"tasks\": [{\"agent\": \"engineer\", \"issue\": 98}]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"dispatched\":[\"#98→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
+      "tool_call_id": "chatcmpl-tool-ac9d02ff7eeb76c6"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 6,
+      "event_count": 8,
       "session_number": "25",
-      "snapshot_hash": "0ea2e35a1c3d764dfdbf960a8157d89265ebe8111811b46459d21d521e6d2901",
+      "snapshot_hash": "b722548de365552f7545345838908a7195f8fe8b9551187702da8b2636f16a2e",
       "type": "issue",
       "version": 1
     }
@@ -2638,6 +2704,24 @@
         }
       },
       "started": "2026-12-09T16:02:38Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-09T17:22:34Z",
+      "ended_because": "completed",
+      "iterations": 2,
+      "loop_recoveries": 0,
+      "messages": 264,
+      "seconds": 21,
+      "server_calls": {
+        "atomaton": {
+          "launch_sub_agent": 1
+        },
+        "github": {
+          "get_issue": 1
+        }
+      },
+      "started": "2026-12-09T17:22:13Z"
     }
   ]
 }
