@@ -2487,7 +2487,7 @@
     },
     {
       "role": "user",
-      "content": "Atomaton: All sub-tasks completed (last: #97). Re-invoking the parent's agent for aggregation.",
+      "content": "Atomaton: All sub-tasks completed (last: #97). Re-invoking the parent's agent for aggregation.\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-09T17:19:00Z",
@@ -2538,14 +2538,61 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#98→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "chatcmpl-tool-ac9d02ff7eeb76c6"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #98**\n\nIssue #98's acceptance criteria are met on the merged head, `a09ded4` on `atomaton/issue-25`.\n\n- **`cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked`** — all three pass. Measured on `f64515b`, whose tree the merge is: `a09ded4`'s parents are `5082795` and `f64515b`, the first an ancestor of the second, and its diff is exactly this pull request's five files (919/+39-). So the merged tree is the tree the three commands ran on — fmt and clippy clean, 427 lib tests plus the integration targets. There is no `atomaton-check` run on the checkpoint itself, because the shipped ruleset covers only the default branch; this is my measurement of that tree, not a CI result.\n- **(a) the generated config mirrors the tools file** — `the_config_mirrors_the_tools_file` builds it from a tools file through the real loader and asserts server names, `command`, ordered `args`, the credential expanded into `env`, `type: http` with `url`/`headers`, and `timeout: 3600000` from `request_timeout_secs: 3600`.\n- **server add/remove is followed** — `the_config_follows_what_the_tools_file_declares`.\n- **(b) the tools reach the model and a call's result comes back** — by this provider's mechanism rather than literally: the CLI is the agent loop, so definitions are not put in a request and the servers are (`--mcp-config` plus `--strict-mcp-config`). `tests/claude_code_tools_test.rs` proves the generated config is enough connection information to start a stub stdio MCP server, list `stub__echo` as `mcp__stub__echo` and call it; `a_tool_call_and_its_result_are_part_of_the_turn_that_answers` proves the turn — a `tool_use`, the `tool_result` that followed and the answer inside the CLI's loop come back as the answer, with tool traffic kept out of the delta handler.\n- **(c) the built-in tools are off** — `the_tools_are_reached_through_the_config_and_the_built_ins_are_off` reads the stub CLI's recorded argv: `--tools` with an empty value, `--strict-mcp-config`, `--mcp-config` with a value, and no per-tool permission flags, so the MCP tools are the set `--permission-mode bypassPermissions` lets run.\n- **hooks not ported, as the constraint asked** — they are not, and `docs/configuration.md` says they do not run on this provider.\n\nBoth round-1 findings are closed in what merged: the config file is written per completion and dropped when `ask` returns, so no soft stop (`process::exit(2)`, which runs no destructors) can leave it behind with a tools file's credentials in it; and `request_timeout_secs` carries as the entry's per-server `timeout`, while `max_output_chars`, `guess_severity_from_output` and the hooks are named where a person setting them looks.\n\nWhat is left is not this issue's to measure: a real `claude` binary accepting these flags and a real model choosing an MCP tool — no binary and no credential in CI, so that smoke test is a person's, with a small tools file and a run that calls one tool. Still open for #25, recorded on the pull request: each server now starts twice (the CLI's copy and atoma's own registry), a server's environment is decided by the CLI rather than by atoma's `spawn_process`, and `unprefixed` names reach the model as `mcp__server__tool`.\n\nLinked pull requests:\n- #102 claude-code: pass the run's tool servers through --mcp-config and turn the built-in tools off (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T18:07:27Z",
+        "event_type": "issue_comment",
+        "id": 7561021537,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #98). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T18:07:30Z",
+        "event_type": "issue_comment",
+        "id": 7561023032,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b575982a80d24fbe",
+          "type": "function",
+          "function": {
+            "name": "launch_sub_agent",
+            "arguments": "{\"tasks\": [{\"agent\": \"engineer\", \"issue\": 99}]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"dispatched\":[\"#99→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
+      "tool_call_id": "chatcmpl-tool-b575982a80d24fbe"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 8,
+      "event_count": 10,
       "session_number": "25",
-      "snapshot_hash": "b722548de365552f7545345838908a7195f8fe8b9551187702da8b2636f16a2e",
+      "snapshot_hash": "098b84ce37bc97c0022d3effa01a2e25b70f229c4382cd997f7e1a9bfea034f7",
       "type": "issue",
       "version": 1
     }
@@ -2722,6 +2769,21 @@
         }
       },
       "started": "2026-12-09T17:22:13Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-09T18:08:40Z",
+      "ended_because": "completed",
+      "iterations": 1,
+      "loop_recoveries": 0,
+      "messages": 269,
+      "seconds": 13,
+      "server_calls": {
+        "atomaton": {
+          "launch_sub_agent": 1
+        }
+      },
+      "started": "2026-12-09T18:08:27Z"
     }
   ]
 }
