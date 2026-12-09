@@ -446,6 +446,14 @@ async fn run_inner(
             })
             .collect::<Result<Vec<_>>>()?;
 
+        // Handed over before the registry starts anything: a provider that runs the
+        // tool calls itself (`claude-code`) writes these out for its subprocess, and
+        // one that does not has nothing to do -- the definitions in each request are
+        // its whole view of the tools. Here rather than at the first completion
+        // because a server the provider cannot represent is a configuration defect,
+        // and a run should say so before it spends a turn.
+        deps.llm.use_tool_servers(&tool_defs)?;
+
         // The compaction hooks (#12): the tools file's file-wide
         // `before_compaction` scripts. A session is the run's, not one server's,
         // so the scripts are gathered once here and de-duplicated -- a delivery
