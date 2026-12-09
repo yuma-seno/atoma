@@ -402,6 +402,114 @@ async fn test_a_run_without_a_session_file_hands_no_directory_over() {
     assert!(llm.session_dirs().is_empty());
 }
 
+/// The run hands its tool servers to the provider before the registry starts anything.
+///
+/// `claude-code` writes these out as the `--mcp-config` its subprocess reads, so this
+/// is the only line that connects a run to that provider's tools: the provider's own
+/// generation is checked against a stub CLI in `infra::llm::claude_code`, and without
+/// this a run could stop calling this and every test would stay green while the model
+/// received no tool at all.
+#[tokio::test]
+async fn test_the_run_hands_its_tool_servers_to_the_provider() {
+    let llm = MockLlmClient::new().enqueue_text("answered");
+
+    let agent_port = StubAgentDefPort {
+        agent_def: AgentDef {
+            mcp_servers: vec!["srv".to_string()],
+            ..minimal_agent("ToolsAgent")
+        },
+    };
+    let session_port = StubSessionPort;
+    let tool_def_port = SingleEntryToolDefPort::new("srv");
+    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
+
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    std::fs::write(&agent_path, "").unwrap();
+    let tools_path = dir.path().join("tools.yaml");
+    std::fs::write(&tools_path, "").unwrap();
+
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: None,
+            template_path: None,
+            tools_file: Some(tools_path),
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &agent_port,
+            session: &session_port,
+            tool_def: &tool_def_port,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &mcp_factory,
+        },
+        &mut atoma::application::runner::RunFacts::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
+
+    assert_eq!(
+        llm.tool_servers(),
+        vec!["srv".to_string()],
+        "the servers the agent names are the ones handed over"
+    );
+}
+
+/// A run with no tool servers hands none over: a provider that writes them out for a
+/// subprocess has nothing to write, and nothing else to be told.
+#[tokio::test]
+async fn test_a_run_without_a_tools_file_hands_no_servers_over() {
+    let llm = MockLlmClient::new().enqueue_text("answered");
+
+    let agent_port = StubAgentDefPort {
+        agent_def: minimal_agent("NoToolsAgent"),
+    };
+    let session_port = StubSessionPort;
+
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    std::fs::write(&agent_path, "").unwrap();
+
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: None,
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &agent_port,
+            session: &session_port,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &StubMcpFactory::new(MockMcpRegistry::new()),
+        },
+        &mut atoma::application::runner::RunFacts::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
+
+    assert!(llm.tool_servers().is_empty());
+}
+
 /// Tool call followed by final text response.
 #[tokio::test]
 async fn test_tool_call_then_text_response() {

@@ -7,12 +7,15 @@ use std::sync::Mutex;
 
 use atoma::domain::ports::{FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
 use atoma::domain::session::{Message, ToolCall, ToolCallFunction};
+use atoma::domain::tool::ToolDef;
 
 /// A mock LLM client that returns pre-queued responses in order.
 pub struct MockLlmClient {
     queue: Mutex<VecDeque<LlmResponse>>,
     /// The directories a run handed over with `use_session_dir`, in order.
     session_dirs: Mutex<Vec<PathBuf>>,
+    /// The server names a run handed over with `use_tool_servers`, in order.
+    tool_servers: Mutex<Vec<String>>,
 }
 
 impl MockLlmClient {
@@ -20,6 +23,7 @@ impl MockLlmClient {
         Self {
             queue: Mutex::new(VecDeque::new()),
             session_dirs: Mutex::new(Vec::new()),
+            tool_servers: Mutex::new(Vec::new()),
         }
     }
 
@@ -64,6 +68,11 @@ impl MockLlmClient {
     /// The directories the run handed over with `use_session_dir`, in the order it did.
     pub fn session_dirs(&self) -> Vec<PathBuf> {
         self.session_dirs.lock().unwrap().clone()
+    }
+
+    /// The server names the run handed over with `use_tool_servers`, in the order it did.
+    pub fn tool_servers(&self) -> Vec<String> {
+        self.tool_servers.lock().unwrap().clone()
     }
 
     /// Enqueue a tool_calls response.
@@ -114,6 +123,19 @@ impl LlmPort for MockLlmClient {
     /// wiring a run contributes.
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
         self.session_dirs.lock().unwrap().push(dir.to_path_buf());
+        Ok(())
+    }
+
+    /// Recorded rather than ignored: which servers a run has is what a provider that
+    /// runs the tool calls itself writes out for its subprocess, and that they arrive
+    /// before the registry starts anything is the whole of the wiring a run contributes.
+    /// Recording the names, not the defs: which server is which is all the wiring can
+    /// say wrong — an absent name here is the run that passed no tools over at all.
+    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
+        self.tool_servers
+            .lock()
+            .unwrap()
+            .extend(servers.iter().map(|def| def.name.clone()));
         Ok(())
     }
 }
