@@ -312,6 +312,11 @@ Hook rules:
 - `after_tool` is best effort:
   - failures are logged and do not fail the tool call.
 
+These rules are the run's whatever selects the provider. On `claude-code` they are
+enforced through Claude Code's own hook events rather than by atoma, which sees none of
+the calls — the same order and the same directions, carried by a generated settings file.
+See [configuration.md](configuration.md#provider-selection).
+
 Related env timeouts:
 
 - `ATOMA_HOOK_TIMEOUT` (default 30s)

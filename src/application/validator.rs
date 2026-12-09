@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::domain::ports::{AgentDefPort, ToolDefPort};
 use crate::domain::tool::{unknown_server_message, ToolDef};
-use crate::infra::llm::{check_credentials, check_provider_name};
+use crate::infra::llm::{check_credentials, check_provider_name, provider_accepts_extra};
 use crate::infra::template::unknown_placeholders;
 
 /// Validate an agent definition file and optional tools file.
@@ -140,6 +140,27 @@ pub fn validate(
                 match check_provider_name(name) {
                     Ok(()) => println!("  ✓ provider '{}' is known", name),
                     Err(e) => errors.push(format!("{}", e)),
+                }
+                // A provider that has nowhere to put either, refused as a whole rather
+                // than per key: `claude-code` runs a subprocess, so there is no request
+                // body to merge into and no header set to add to, and every key would
+                // be silently ignored. Where the rule lives is the provider's own
+                // answer, not a name written out here -- the same reason the reserved
+                // keys and headers above come from the adapters. An unknown name has
+                // already been reported above, so nothing is lost by ignoring that error.
+                if matches!(provider_accepts_extra(name), Ok(false)) {
+                    for (field, set) in [
+                        ("extra_body", !agent.extra_body.is_empty()),
+                        ("extra_headers", !agent.extra_headers.is_empty()),
+                    ] {
+                        if set {
+                            errors.push(format!(
+                                "provider '{name}' does not accept {field}: it is not reached \
+                                 over HTTP, so there is no request to apply it to. Remove it, or \
+                                 choose a provider that reads it."
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -555,6 +576,67 @@ mod tests {
     fn a_known_provider_passes_without_its_credential() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_agent(dir.path(), "solo", "provider: openai\n");
+        let result = validate(
+            path,
+            None,
+            None,
+            false,
+            &FileAgentDefAdapter,
+            &FileToolDefAdapter::default(),
+        );
+        assert!(result.is_ok(), "{:?}", result.err());
+    }
+
+    /// `claude-code` is a subprocess: there is no request body to merge `extra_body`
+    /// into and no header set to put `extra_headers` on, so either would be silently
+    /// ignored. Refused, and refused as the provider's answer rather than the field's:
+    /// the same definitions under a provider that reads them pass, which is what
+    /// isolates the rule from the two reserved-key checks above.
+    #[test]
+    fn a_claude_code_definition_cannot_set_extra_body_or_headers() {
+        for (field, body) in [
+            ("extra_body", "extra_body:\n  temperature: 0.2\n"),
+            ("extra_headers", "extra_headers:\n  X-Test: something\n"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let refused = write_agent(
+                dir.path(),
+                "solo",
+                &format!("provider: claude-code\n{body}"),
+            );
+            assert!(
+                validate(
+                    refused,
+                    None,
+                    None,
+                    false,
+                    &FileAgentDefAdapter,
+                    &FileToolDefAdapter::default()
+                )
+                .is_err(),
+                "{field} should be refused for claude-code"
+            );
+
+            let dir = tempfile::tempdir().unwrap();
+            let accepted = write_agent(dir.path(), "solo", &format!("provider: openai\n{body}"));
+            let result = validate(
+                accepted,
+                None,
+                None,
+                false,
+                &FileAgentDefAdapter,
+                &FileToolDefAdapter::default(),
+            );
+            assert!(result.is_ok(), "{field}: {:?}", result.err());
+        }
+    }
+
+    /// And a `claude-code` definition with nothing to drop is a definition that passes:
+    /// the guard is about the two settings, not about the provider.
+    #[test]
+    fn a_claude_code_definition_that_sets_neither_passes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_agent(dir.path(), "solo", "provider: claude-code\n");
         let result = validate(
             path,
             None,

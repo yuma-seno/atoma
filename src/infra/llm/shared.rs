@@ -1989,6 +1989,7 @@ mod user_image_tests {
 mod reasoning_history_tests {
     use super::*;
     use serde_json::json;
+    use std::collections::HashMap;
 
     /// A provider's `reasoning_content` must come back out in the next request.
     ///
@@ -2106,6 +2107,41 @@ mod reasoning_history_tests {
         assert!(
             rendered.contains("rs_1"),
             "the Responses API needs its items back: {rendered}"
+        );
+    }
+
+    /// An item another provider recorded does not reach a chat-completions request.
+    ///
+    /// The field is handed back whole, which is how the Responses API's reasoning
+    /// survives a turn. A session `claude-code` wrote carries its transcript pointer
+    /// there instead, and that names a path of atoma's that no chat-completions endpoint
+    /// has a meaning for — an unknown field a strict provider rejects. The untagged
+    /// items still go, so nothing else about the request changes.
+    #[test]
+    fn another_providers_items_are_not_sent() {
+        let message = Message {
+            provider_items: Some(vec![
+                json!({"type": "reasoning", "id": "rs_1"}),
+                json!({
+                    "provider": "claude-code",
+                    "session_id": "3f6b1a3e",
+                    "transcript": "claude-code/transcripts/3f6b1a3e.jsonl",
+                }),
+            ]),
+            ..Message::assistant(Some("done"), None)
+        };
+
+        let body = chat_completions_body("m", &[message], None, &HashMap::new())
+            .expect("a plain assistant message");
+        let sent = body["messages"][0].to_string();
+
+        assert!(
+            sent.contains("rs_1"),
+            "this dialect's own item still goes: {sent}"
+        );
+        assert!(
+            !sent.contains("claude-code") && !sent.contains("transcript"),
+            "another provider's pointer is not sent: {sent}"
         );
     }
 }

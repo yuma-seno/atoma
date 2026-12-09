@@ -84,6 +84,30 @@ pub struct Message {
     pub finish_reason: Option<FinishReason>,
 }
 
+/// The key an item in [`Message::provider_items`] uses to say which provider wrote it.
+///
+/// The field itself is opaque — one dialect's own items, in that dialect's own shape —
+/// so this is the one thing every dialect has to agree on, because a session outlives
+/// the provider that wrote it. Without it a provider cannot tell its own items from
+/// somebody else's, and a dialect that re-sends the field wholesale (the Responses one
+/// does, which is how reasoning items survive) would post a foreign item to an API that
+/// has never heard of it. `claude-code` records a transcript pointer there; that item
+/// reaching `POST /v1/responses` is a request the API cannot read.
+///
+/// An item without the key is the shape the field was added for — the Responses
+/// dialect's reasoning items, which is what every session written before this key
+/// carries — and it is read as the property of whoever is asking.
+pub const PROVIDER_ITEM_OWNER: &str = "provider";
+
+/// Which provider an item in [`Message::provider_items`] belongs to.
+///
+/// `None` for an item from before [`PROVIDER_ITEM_OWNER`] existed. A provider that
+/// reads items of its own tests for its name; one that hands the field back to an API
+/// it did not come from only does so for the untagged ones.
+pub fn provider_item_owner(item: &Value) -> Option<&str> {
+    item.get(PROVIDER_ITEM_OWNER).and_then(Value::as_str)
+}
+
 impl Message {
     pub fn system(content: &str) -> Self {
         Self {
@@ -201,11 +225,24 @@ impl Message {
     /// session and never part of a request: a chat-completions message body has no such
     /// field, so passing it on would be this program inventing a wire format and asking
     /// the provider to parse it.
+    ///
+    /// An item in `provider_items` that names a provider goes for the same reason when it
+    /// names another one: a session outlives the provider that wrote it, and what
+    /// `claude-code` keeps there is a path to its own transcript — a field of atoma's
+    /// that a chat-completions endpoint never asked for. The untagged items stay: they
+    /// belong to this dialect, where `openai-responses` reads its reasoning back. See
+    /// [`PROVIDER_ITEM_OWNER`].
     pub fn to_llm_value(&self) -> Value {
         let mut val = serde_json::to_value(self).expect("Message serialization is infallible");
         if let Some(obj) = val.as_object_mut() {
             obj.remove("atoma_metadata");
             obj.remove("finish_reason");
+            if let Some(items) = obj.get_mut("provider_items").and_then(Value::as_array_mut) {
+                items.retain(|item| provider_item_owner(item).is_none());
+                if items.is_empty() {
+                    obj.remove("provider_items");
+                }
+            }
         }
         val
     }

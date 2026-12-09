@@ -90,6 +90,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
+| `claude-code` | `ANTHROPIC_API_KEY` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
 
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
@@ -113,6 +114,123 @@ has to be asked for by name.
 take no part in auto-detection: a run that talks to GitHub has one anyway, so
 detecting Copilot from them would make every such run ambiguous. Select
 `github-copilot` explicitly to use them.
+
+`claude-code` is Claude Code's CLI run as a subprocess — one `claude -p` process per
+completion — rather than an endpoint. It is never auto-detected: it advertises
+`ANTHROPIC_API_KEY`, which `anthropic` advertises too and comes first for, so a run
+holding that credential resolves to `anthropic`. Select it with `provider:
+claude-code` or `ATOMA_PROVIDER=claude-code`, and set `ATOMA_CLAUDE_BIN` if the
+binary is not at `/usr/local/bin/claude`. `CLAUDE_CODE_OAUTH_TOKEN` is accepted in
+place of `ANTHROPIC_API_KEY` for a subscription. A definition that selects this
+provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
+request body to merge into and no header set to add to, so `atoma validate` refuses
+both rather than letting them be ignored.
+
+**Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and
+executes the calls; what atoma can tell it is where the servers are. Atoma writes the
+servers it resolved from the tools file into the JSON that `--mcp-config` names, and
+passes `--strict-mcp-config` so that `.mcp.json` in the working directory,
+`~/.claude.json` and any plugin are not loaded on top of them — a run's tools are the
+ones its tools file declares. `--tools ""` turns the CLI's built-in tools off; without
+it a `--permission-mode bypassPermissions` process would answer with Bash, Read and
+WebFetch, including on whatever content the run was given. That flag cannot remove
+`EndConversation` while an MCP tool remains, and it is accepted: it can only end the
+conversation. `--permission-mode bypassPermissions` is also what lets the MCP tools run
+without a permission prompt.
+
+Three things follow from who does the work, and they are worth knowing before an agent
+definition relies on this provider:
+
+1. **Atoma's in-process tools do not arrive.** `load_skill` is answered by atoma itself
+   and no MCP server offers it, so a `claude-code` run cannot call it. The run names the
+   tools it could not carry in one warning and continues — the system prompt still lists
+   the skills, so an agent whose instructions say to load one will spend a turn finding
+   out.
+2. **A tool server is started by the CLI, not by atoma.** What it inherits is decided
+   there, and atoma's rule that a server receives only the credentials its entry names
+   (above) is a property of atoma's own `spawn_process`, which is not on this path.
+3. **A server with `unprefixed` is reached as `mcp__<server>__<tool>`.** Claude Code
+   names every MCP tool after the server it came from, and nothing on its side removes
+   that prefix — so the bare `read`/`grep`/`bash` names that setting buys elsewhere are
+   not what the model sees here.
+
+A tool server atoma starts and then speaks HTTP to is refused for this provider: the
+CLI can start a command and speak stdio to it, or connect to a url, not both, and
+writing one of the two would be a server whose transport was silently lost.
+
+**Per-server settings.** `request_timeout_secs` becomes the MCP entry's `timeout`, in
+milliseconds. It is the nearest thing rather than the same thing: Claude Code applies
+that clock to one tool call, where atoma applies it to every request to the server.
+Nothing else in a server's entry carries, and the difference is worth knowing before
+debugging a run that looks like it ignored a setting:
+
+- `max_output_chars` has no counterpart — a result reaches the model whole. atoma's
+  limit exists because a third-party server cannot know anyone's context window, and on
+  this provider the CLI hands over what the server sent.
+- `guess_severity_from_output` does nothing, because the server's log lines are read by
+  the CLI rather than by atoma.
+- `before_compaction` does not run: the CLI compacts its own context, and the session the
+  archive would copy is not atoma's.
+
+**Hooks.** A call the CLI makes never passes through atoma, so atoma's hook engine is not
+on this path. The hooks are carried into the CLI's own instead, through a generated
+`settings.json` passed with `--settings`: `tool_denylist`, `tool_allowlist` and
+`before_tool` become `PreToolUse`, `after_tool` becomes `PostToolUse`, and each handler is
+held to one server's tools (`mcp__<server>__.*`). The handler is `atoma claude-hook`, which
+translates the CLI's event into atoma's hook contract, runs the same scripts, and answers
+with `permissionDecision`. The order and the directions are the ones
+[tools-and-skills.md](tools-and-skills.md#hooks-and-failure-behavior) documents: denylist
+before allowlist before `before_tool`, and a before hook that cannot answer refuses the
+call where an after hook that cannot answer only costs its notice. A run whose tools file
+declares no hook gets no settings file and no `--settings`.
+
+Two differences are worth knowing. Atoma hides a denied tool from the model at
+registration, while the CLI is told about every tool its server advertises and refuses the
+call, so the model can see, and try, a tool that will be refused. And a hook that reads
+`payload.agent` gets `""`: the CLI names an agent only for a subagent, and this provider
+starts none, so the field arrives empty where atoma's own path would have named the agent
+running.
+
+**Session continuation.** The CLI keeps the conversation it answered — including the tool
+calls it made — as newline-delimited JSON under its config directory. That file is the
+CLI's format and stays that way: atoma reads none of it, and `session.json`'s `messages`
+carries the answers as it does for every provider. What atoma carries besides them is a
+pointer, in the `provider_items` of the answer that ended a turn:
+
+```json
+{"provider": "claude-code", "session_id": "3f6b1a3e-…", "transcript": "claude-code/transcripts/3f6b1a3e-….jsonl"}
+```
+
+The run sets `CLAUDE_CONFIG_DIR` to `<session directory>/claude-code/config`, and keeps
+the transcript the CLI wrote as `<session directory>/claude-code/transcripts/<id>.jsonl`.
+Both are inside the session's own directory, so the transcript sits beside the session it
+belongs to rather than in `~/.claude`, and the recorded path is relative to that directory
+rather than to the machine it was written on. Whether the directory then travels is the
+caller's business: atomaton's own session save copies `session.json` alone (#107), so a
+session the machinery restores keeps the pointer and finds no transcript until that
+carries the directory too.
+
+A run handed such a session — `--in-session` naming one a `claude-code` run wrote — passes
+the transcript to the CLI as `--resume <absolute path>`. By path rather than by session
+id, which is what keeps atoma from depending on where the CLI files its sessions; the
+absolute form is made from the pointer and this run's session directory. A turn that
+resumes sends only the messages the CLI does not already have, because everything up to
+the end of that transcript is already in its context. A first turn — a new session, or one
+another provider wrote — sends the whole conversation, as every provider does.
+
+Two consequences worth knowing. The transcript is the CLI's, so atoma's context budget and
+compaction do not reach it; the CLI compacts its own context (which is also why
+`before_compaction` does not run, above). And sessions are not portable across providers
+in the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere
+else. A session that changed provider over its life is still fine — the chat-completions
+body drops the items tagged for another provider before the request is built, the
+Responses input sends only the untagged items (which is where its own reasoning lives),
+and this provider ignores entries it did not write, so each starts from what it can use. A pointer whose transcript has gone is the one error: the run
+stops naming the path rather than starting a new CLI session silently.
+
+CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
+outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
+credential.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

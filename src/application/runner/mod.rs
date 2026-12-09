@@ -7,7 +7,7 @@ mod report;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::application::tools::RuntimeTools;
@@ -413,6 +413,15 @@ async fn run_inner(
     let out_path = out_session.or(in_session);
     facts.session_path = out_path.clone();
 
+    // Handed over before the first turn: `claude-code` keeps its own transcript beside
+    // the session rather than in `messages`, and the file's directory is the only place
+    // that belongs to this session. Every other provider does nothing here. A run with
+    // no session file hands nothing over, because there is nowhere a transcript could
+    // be kept that would travel with the session.
+    if let Some(dir) = out_path.as_deref().and_then(Path::parent) {
+        deps.llm.use_session_dir(dir)?;
+    }
+
     // 3. Connect to MCP servers and discover tools
     //
     // The compaction hooks (#12) live in the tools file, so they are gathered here,
@@ -445,6 +454,14 @@ async fn run_inner(
                 })
             })
             .collect::<Result<Vec<_>>>()?;
+
+        // Handed over before the registry starts anything: a provider that runs the
+        // tool calls itself (`claude-code`) writes these out for its subprocess, and
+        // one that does not has nothing to do -- the definitions in each request are
+        // its whole view of the tools. Here rather than at the first completion
+        // because a server the provider cannot represent is a configuration defect,
+        // and a run should say so before it spends a turn.
+        deps.llm.use_tool_servers(&tool_defs)?;
 
         // The compaction hooks (#12): the tools file's file-wide
         // `before_compaction` scripts. A session is the run's, not one server's,

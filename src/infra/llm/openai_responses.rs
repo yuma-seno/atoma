@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
-use crate::domain::session::{Message, ToolCall, ToolCallFunction};
+use crate::domain::session::{provider_item_owner, Message, ToolCall, ToolCallFunction};
 use crate::infra::llm::shared::{
     merge_extra_body, report_unread_usage, send_json_with_retry, send_sse_with_retry,
     tool_function, ProviderReply,
@@ -498,7 +498,19 @@ fn messages_to_input(messages: &[Message]) -> Result<Vec<Value>> {
             "assistant" => {
                 // First, because that is the order they arrived in: the model reasons,
                 // then says something or calls something. The API checks the order.
-                out.extend(msg.provider_items.iter().flatten().cloned());
+                //
+                // Only the untagged ones: an item that names a provider is that
+                // provider's own handle, and this API has no way to read it. Atoma's
+                // `claude-code` provider keeps a transcript pointer there, and a session
+                // it wrote reaching this endpoint would otherwise post it. See
+                // `domain::session::PROVIDER_ITEM_OWNER`.
+                out.extend(
+                    msg.provider_items
+                        .iter()
+                        .flatten()
+                        .filter(|item| provider_item_owner(item).is_none())
+                        .cloned(),
+                );
                 if let Some(text) = msg.content.as_ref().and_then(Value::as_str) {
                     if !text.is_empty() {
                         out.push(serde_json::json!({
@@ -733,6 +745,38 @@ mod tests {
         assert_eq!(
             input[0]["output"][1]["image_url"],
             "data:image/png;base64,AAAA"
+        );
+    }
+
+    /// An item another provider tagged is not this API's to receive.
+    ///
+    /// `provider_items` is opaque and handed back whole, which is how a reasoning item
+    /// survives a turn. A session `claude-code` wrote carries a transcript pointer in
+    /// the same field, and that is not an item `/v1/responses` can read — so the tagged
+    /// ones stay behind and the untagged ones still go.
+    #[test]
+    fn another_providers_items_are_not_sent() {
+        let mut assistant = Message::assistant(Some("the answer"), None);
+        assistant.provider_items = Some(vec![
+            json!({"type": "reasoning", "id": "rs_1"}),
+            json!({
+                "provider": "claude-code",
+                "session_id": "3f6b1a3e",
+                "transcript": "/sessions/claude-code/transcripts/3f6b1a3e.jsonl",
+            }),
+        ]);
+
+        let input = messages_to_input(&[assistant]).expect("a plain assistant message");
+
+        assert!(
+            input.iter().any(|item| item["id"] == json!("rs_1")),
+            "this dialect's own item is still handed back: {input:?}"
+        );
+        assert!(
+            !input
+                .iter()
+                .any(|item| item["provider"] == json!("claude-code")),
+            "another provider's item is not sent: {input:?}"
         );
     }
 

@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod claude_code;
 pub mod copilot;
 pub mod openai;
 pub mod openai_responses;
@@ -13,6 +14,7 @@ use crate::domain::ports::LlmPort;
 use crate::infra::credentials::Credentials;
 
 pub use anthropic::AnthropicClient;
+pub use claude_code::ClaudeCodeClient;
 pub use copilot::CopilotClient;
 pub use openai::OpenAIClient;
 pub use openai_responses::OpenAIResponsesClient;
@@ -31,6 +33,19 @@ const DEFAULT_LLM_TIMEOUT_SECS: u64 = 300;
 /// from the environment and only this one trimmed its input or refused zero.
 fn resolve_timeout_secs(raw: Option<&str>) -> u64 {
     crate::infra::timeouts::seconds_from(raw, DEFAULT_LLM_TIMEOUT_SECS)
+}
+
+/// The ceiling on one completion, resolved once for every kind of provider.
+///
+/// Read from the environment rather than passed down, because two providers need it at
+/// two moments: an HTTP client is built with it, and a subprocess is bounded by it. A
+/// second copy of `std::env::var` at either place would be a second rule about what a
+/// blank or zero value means, and the two would eventually disagree about a ceiling
+/// that is documented as one setting.
+fn completion_ceiling() -> Duration {
+    Duration::from_secs(resolve_timeout_secs(
+        std::env::var("ATOMA_LLM_TIMEOUT").ok().as_deref(),
+    ))
 }
 
 /// Everything Atoma knows about one provider.
@@ -91,6 +106,29 @@ pub trait Provider: Sync + std::fmt::Debug {
     /// `/responses`" unanswered, which is what an operator pointing a base URL at
     /// their own gateway needs to know.
     fn dialect(&self) -> &'static str;
+
+    /// Whether requests reach this provider over HTTP.
+    ///
+    /// Every provider here does but `claude-code`, which runs a subprocess: for it
+    /// `default_base_url` is the binary and `base_url_var` the variable that moves it.
+    /// That is the same question the two answer everywhere else — where does this go,
+    /// and what moves it — but the answers are not both URLs, so the checks that hold
+    /// HTTP providers to an `https://` default and a `*_BASE_URL` ask this first
+    /// rather than interpreting the value.
+    fn over_http(&self) -> bool {
+        true
+    }
+
+    /// Whether a definition may hand this provider `extra_body` and `extra_headers`.
+    ///
+    /// Every provider here reads both. `claude-code` reads neither — its request is an
+    /// argv and a pipe — so a definition that set one would be silently ignored, and
+    /// `validate` refuses it. On the trait rather than as a provider name in the
+    /// validator, which is where the reserved keys and headers already live and for the
+    /// same reason: a rule about one provider belongs to that provider.
+    fn accepts_extra(&self) -> bool {
+        true
+    }
 
     /// Build the client. How this provider is reached is entirely in here.
     async fn connect(
@@ -265,6 +303,97 @@ impl Provider for Anthropic {
             self.base_url(),
             self.api_key(credentials)?,
             merged_headers(self, agent_headers),
+        )))
+    }
+}
+
+/// Claude Code's CLI, run as a subprocess rather than reached over HTTP.
+///
+/// Its own type because almost everything about it is its own: there is no endpoint,
+/// no request body, no header set, and it is the one provider auto-detection must
+/// never answer with. The adapter that runs the process is
+/// [`claude_code::ClaudeCodeClient`].
+///
+/// **It has to be named.** It advertises `ANTHROPIC_API_KEY`, exactly as `anthropic`
+/// does, and `anthropic` comes first in `PROVIDERS` — so a run holding that credential
+/// resolves to `anthropic` and this one is only ever reached through `provider:
+/// claude-code` or `ATOMA_PROVIDER`. That is deliberate rather than incidental: two
+/// ways to spend the same key must not be one automatic choice, and the error this
+/// provider gives when its credential is missing says so.
+#[derive(Debug)]
+struct ClaudeCode;
+
+#[async_trait]
+impl Provider for ClaudeCode {
+    fn name(&self) -> &'static str {
+        claude_code::NAME
+    }
+
+    /// The one auto-detection may read, and the one this provider advertises.
+    ///
+    /// `anthropic` advertises it too and is registered first, which is what keeps
+    /// this provider out of auto-detection without a special case in `detect`.
+    fn credential(&self) -> &'static str {
+        claude_code::API_KEY_VAR
+    }
+
+    /// The binary, because a subprocess is where this provider's requests go.
+    fn default_base_url(&self) -> &'static str {
+        claude_code::DEFAULT_BINARY
+    }
+
+    fn base_url_var(&self) -> &'static str {
+        claude_code::BINARY_VAR
+    }
+
+    fn dialect(&self) -> &'static str {
+        "claude-stream-json"
+    }
+
+    fn over_http(&self) -> bool {
+        false
+    }
+
+    /// Neither, which `validate` refuses a definition for naming.
+    fn accepts_extra(&self) -> bool {
+        false
+    }
+
+    /// A blank `ATOMA_CLAUDE_BIN` is no override, which `base_url`'s default does not
+    /// say on its own.
+    fn base_url(&self) -> String {
+        claude_code::binary_from(std::env::var(claude_code::BINARY_VAR).ok().as_deref())
+    }
+
+    /// Both, so the union that keeps credentials out of tool servers covers them.
+    ///
+    /// `api_key` is not overridden: resolving the pair is `claude_code::auth`, which
+    /// `connect` calls because it needs the variable's name as well as its value.
+    fn credential_names(&self) -> Vec<&'static str> {
+        vec![self.credential(), claude_code::OAUTH_VAR]
+    }
+
+    async fn connect(
+        &self,
+        _http: reqwest::Client,
+        credentials: &Credentials,
+        agent_headers: &HashMap<String, String>,
+    ) -> Result<Box<dyn LlmPort + Send + Sync>> {
+        // `validate` refuses this too. Refused here as well, because `validate` is a
+        // command somebody runs and a run is not a place it happened: a header that
+        // reached no request would be the silently-dropped setting this provider's
+        // two refusals exist to prevent.
+        if !agent_headers.is_empty() {
+            anyhow::bail!(
+                "the claude-code provider does not accept extra_headers ({}): it runs a \
+                 subprocess, so there is no request to put a header on.",
+                agent_headers.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        Ok(Box::new(ClaudeCodeClient::new(
+            self.base_url(),
+            claude_code::auth(credentials)?,
+            completion_ceiling(),
         )))
     }
 }
@@ -533,6 +662,7 @@ static PROVIDERS: &[&dyn Provider] = &[
         headers: router_attribution,
     },
     &Anthropic,
+    &ClaudeCode,
     &GitHubCopilot,
 ];
 
@@ -546,13 +676,28 @@ static PROVIDERS: &[&dyn Provider] = &[
 pub fn describe_providers() -> String {
     let mut out = String::new();
     for provider in PROVIDERS {
+        // A sentence either way, and no empty field: a subprocess has no endpoint, and
+        // printing one would read as an unset default rather than as a different kind
+        // of provider.
+        let reached = if provider.over_http() {
+            format!(
+                "at {} unless {} says otherwise",
+                provider.default_base_url(),
+                provider.base_url_var()
+            )
+        } else {
+            format!(
+                "by running {} ({} overrides)",
+                provider.base_url(),
+                provider.base_url_var()
+            )
+        };
         out.push_str(&format!(
-            "  {:<22} {} ({}), at {} unless {} says otherwise\n",
+            "  {:<22} {} ({}) {}\n",
             provider.credential(),
             provider.name(),
             provider.dialect(),
-            provider.default_base_url(),
-            provider.base_url_var(),
+            reached,
         ));
     }
     out
@@ -578,6 +723,14 @@ pub fn describe_providers() -> String {
 /// the candidates, which is the part that makes it actionable.
 pub fn check_provider_name(name: &str) -> Result<()> {
     by_name(PROVIDERS, name).map(|_| ())
+}
+
+/// Whether the named provider reads `extra_body` and `extra_headers`.
+///
+/// Goes through `by_name` for the same reason `check_provider_name` does: an unknown
+/// name gets the error that lists the candidates rather than a second opinion.
+pub fn provider_accepts_extra(name: &str) -> Result<bool> {
+    by_name(PROVIDERS, name).map(|provider| provider.accepts_extra())
 }
 
 pub fn provider_credential_names() -> Vec<&'static str> {
@@ -775,12 +928,11 @@ pub async fn build_llm_client(
     credentials: &Credentials,
     agent_headers: &HashMap<String, String>,
 ) -> Result<Box<dyn LlmPort + Send + Sync>> {
-    let raw_timeout = std::env::var("ATOMA_LLM_TIMEOUT").ok();
-    let timeout_secs = resolve_timeout_secs(raw_timeout.as_deref());
-    tracing::debug!("LLM request timeout: {}s", timeout_secs);
+    let ceiling = completion_ceiling();
+    tracing::debug!("LLM request timeout: {}s", ceiling.as_secs());
 
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
+        .timeout(ceiling)
         .user_agent(format!(
             "{}/{}",
             env!("CARGO_PKG_NAME"),
@@ -877,24 +1029,43 @@ mod tests {
 
     /// A line per provider is only an improvement if the lines cannot contradict each
     /// other, so what every provider must answer the same way is checked here.
+    ///
+    /// Two answers are not the same question for a provider that is not reached over
+    /// HTTP: `claude-code` runs a binary, so what its requests go through is a path and
+    /// what moves it is not a `*_BASE_URL`. Each kind is held to its own shape rather
+    /// than both to one, and neither branch is skipped.
     #[test]
     fn every_provider_answers_the_same_questions() {
         for provider in PROVIDERS {
             assert!(!provider.name().is_empty());
             assert!(!provider.credential().is_empty());
-            assert!(
-                provider.default_base_url().starts_with("https://"),
-                "{} points at {}",
-                provider.name(),
-                provider.default_base_url()
-            );
-            assert!(
-                provider.base_url_var().ends_with("_BASE_URL"),
-                "{} moves its endpoint with {}",
-                provider.name(),
-                provider.base_url_var()
-            );
             assert!(!provider.dialect().is_empty());
+            if provider.over_http() {
+                assert!(
+                    provider.default_base_url().starts_with("https://"),
+                    "{} points at {}",
+                    provider.name(),
+                    provider.default_base_url()
+                );
+                assert!(
+                    provider.base_url_var().ends_with("_BASE_URL"),
+                    "{} moves its endpoint with {}",
+                    provider.name(),
+                    provider.base_url_var()
+                );
+            } else {
+                assert!(
+                    provider.base_url().starts_with('/'),
+                    "{} is not reached over HTTP and does not run an absolute path either: {}",
+                    provider.name(),
+                    provider.base_url()
+                );
+                assert!(
+                    !provider.base_url_var().is_empty(),
+                    "{} can be moved by nothing",
+                    provider.name()
+                );
+            }
         }
 
         let names: std::collections::BTreeSet<_> = PROVIDERS.iter().map(|p| p.name()).collect();
@@ -904,10 +1075,14 @@ mod tests {
     /// One vendor reached two ways has to be reached at one place. When the two
     /// clients' defaults drifted apart, an OpenRouter key went to OpenAI and came back
     /// `401 invalid_api_key` — which reads like a bad secret and was a bad default.
+    ///
+    /// Among the providers reached over HTTP. `claude-code` shares
+    /// `ANTHROPIC_API_KEY` with `anthropic` and is a different way to spend it, not a
+    /// second default for the same one.
     #[test]
     fn providers_sharing_a_credential_agree_on_where_it_is_sent() {
-        for a in PROVIDERS {
-            for b in PROVIDERS {
+        for a in PROVIDERS.iter().filter(|p| p.over_http()) {
+            for b in PROVIDERS.iter().filter(|p| p.over_http()) {
                 if a.credential() == b.credential() {
                     assert_eq!(
                         a.default_base_url(),
@@ -1050,6 +1225,24 @@ mod tests {
                 provider.name()
             );
         }
+    }
+
+    /// The two surfaces a person meets a provider by name: the help text and
+    /// `atoma validate`'s list of known names. And the one it must never come out of
+    /// on its own — `anthropic` advertises the same credential and is registered
+    /// first, which is the whole of the rule.
+    #[test]
+    fn claude_code_is_a_provider_you_can_name_and_never_one_you_are_given() {
+        assert!(describe_providers().contains("claude-code"));
+        assert!(check_provider_name("claude-code").is_ok());
+
+        let detected = detect(PROVIDERS, |name| name == "ANTHROPIC_API_KEY").expect("one");
+        assert_eq!(detected.name(), "anthropic");
+
+        // Its fallback credential names a subscription, and it must be stripped from
+        // tool servers like every other name a provider reads.
+        let listed = provider_credential_names();
+        assert!(listed.contains(&"CLAUDE_CODE_OAUTH_TOKEN"), "{listed:?}");
     }
 
     /// The union that keeps provider keys out of tool servers is built from this, so
