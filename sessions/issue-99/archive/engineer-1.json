@@ -1,0 +1,32 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #99: ツールフックのClaude Code hooksへの移植（tools.yaml → settings.json 生成 + 契約shim）\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #25\n\n**Sub-issue of:** #25（claude-codeコア実装の子Issueに依存）\n\n## スコープ\n\natomaのツールフック（`tools.yaml` のallowlist/denylist/before_tool/after_tool）をClaude Codeのhooks機構へ移植する。#25スレッドで決定済みの方針: atomaのhooksコードは変更せず、**設定の生成と契約の仲介**で等価にする。\n\n- `tools.yaml` のフック設定からClaude Codeのsettings.json（`PreToolUse` / `PostToolUse`）を生成し、`--settings` で渡す。denylist/allowlistはmatcher（`mcp__server__tool` 形式）+ `if` 条件へ、before/afterスクリプトはコマンドハンドラへ。\n- 契約の仲介shim: atomaのフックスクリプトは独自の入出力契約（stdinに `{\"agent\",\"tool\",\"arguments\"}`、出力 `{\"allow\":...}`）を持つ（src/infra/hooks.rs:134-192）。Claude Codeのhook入力（`tool_name`、`tool_input`、`session_id`付きJSON）をatoma契約に整形して呼び出し、`permissionDecision`（allow/deny）に翻訳するshimをatomaが生成・同梱する。\n- fail-closed/fail-openの再現: beforeに相当する `PreToolUse` は拒否で止め、afterに相当する `PostToolUse` は失敗しても呼び出しを壊さない。Claude Codeの終了コード規約（exit 0 + JSONで判定、PreToolUseのスキーマ違反はブロック）と向きが合うことをテストで確認する。\n\n## 制約\n\n- **`--bare` は使わない**（bareモードではhooksが走らないことがドキュメントに明記されているため。コア実装もこれに従っている前提）。\n- atomaの `src/infra/hooks.rs` のコード自体は変更しない。このプロバイダ経由のrunでは、フック実行はClaude Code内で完結しatomaのMCP呼び出し経路（src/infra/mcp.rs:1546 `call_tool_with_hooks`）は通らない——それがこの移植の前提。\n- `before_compaction` フックは対象外（`PreCompact` での再現は #25 スレッドで「省略可」の判断済み。省略する場合はその旨をコメントに書く）。\n- 生成されたsettings.jsonのmatcher構文の実Claudeでの動作確認はマージ後の人が実行する（CIではスタブで契約を検証）。\n\n## 受け入れ基準\n\n- `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` が通る。\n- テストで: (a) tools.yamlの各フック種別がsettings.jsonの対応する要素に写る、(b) shimがClaude Code形式の入力をatoma形式に変換し、atomaフックの `{\"allow\": false, \"reason\": ...}` を `permissionDecision: deny` に翻訳する、(c) shimがフック異常終了時にbeforeはブロック・afterは通過という向きを保つ。\n- フックが宣言されていないrunではsettings.jsonが生成されない（または空hooksで生成されない）。\n\n## クローズ条件\n\n上記が、このIssueのブランチ（#25のブランチ）にマージ済みのPRヘッドで観察できること。\n\n## 関連\n\n- #25（設計スレッドの対応表: denylist/allowlist→matcher+if、before→PreToolUse、after→PostToolUse）\n- 依存: claude-codeコア実装の子Issue",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-99",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T16:13:51Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "This run was started by the `atomaton` agent, which is waiting on your result. When you finish, report back to it: end your response with a line holding nothing but `/atomaton`, followed by what you concluded and what it should do next. Do not end with a plain comment and no such line -- the agent that started you would never be told the work is done."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "79d58dcf9c2511cd0b2e8ed634ae1849e28bac0ce2baa91c096ee1c32036de36",
+      "event_count": 1,
+      "agent": "engineer"
+    }
+  }
+}
