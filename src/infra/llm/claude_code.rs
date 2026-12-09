@@ -43,6 +43,30 @@
 //! `claude_tool_name` holds together. Atoma's own in-process tools (`load_skill`) have
 //! no server behind them and cannot be given to the CLI at all — those are named once,
 //! in a warning, rather than dropped in silence.
+//!
+//! # The transcript is the history, and atoma carries its path
+//!
+//! The CLI keeps the conversation it answered as newline-delimited JSON under its
+//! config directory. That file is its own format and stays that way: nothing here
+//! parses it, and `session.json`'s `messages` carries the answers as every provider's
+//! does. What atoma carries besides them is the path, in `Message::provider_items` —
+//! one entry, `{"provider": "claude-code", "session_id": …, "transcript": …}` — so a run
+//! handed that session can give the CLI back its own history with `--resume <path>`: by
+//! path rather than by session id, which is what keeps this from depending on where the
+//! CLI files its sessions under `$HOME`.
+//!
+//! `CLAUDE_CONFIG_DIR` is pointed at a directory inside the run's session directory, so
+//! the transcript is written where somebody keeping the session already keeps it. Each
+//! completion keeps the transcript the CLI just wrote at a path atoma chose, and a turn
+//! that resumes sends only what the CLI does not already have.
+//!
+//! A session is resumable by this provider and no other. An entry tagged with another
+//! provider is left alone here, and the chat-completions adapters never read
+//! `provider_items` at all while the Responses adapter sends only the untagged items —
+//! so a session that changed provider over its life starts a fresh CLI session rather
+//! than failing. A `claude-code` pointer whose transcript has gone is the other
+//! answer: an error, because a pointer that is there and names nothing is somebody
+//! losing history rather than a session beginning.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -58,10 +82,14 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
-use crate::domain::session::Message;
+use crate::domain::session::{provider_item_owner, Message, PROVIDER_ITEM_OWNER};
 use crate::domain::tool::ToolDef;
 use crate::infra::claude_hooks;
 use crate::infra::credentials::Credentials;
+
+/// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner
+/// this provider tags its `provider_items` entries with.
+pub const NAME: &str = "claude-code";
 
 /// Where the CLI is installed unless an operator says otherwise.
 pub const DEFAULT_BINARY: &str = "/usr/local/bin/claude";
@@ -74,6 +102,18 @@ pub const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
 /// The subscription credential the CLI also accepts, as `api_key`'s fallback.
 pub const OAUTH_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+
+/// The variable that moves the CLI's own config directory.
+const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
+
+/// The directory this provider keeps under the run's session directory: the CLI's own
+/// state in `config/`, and the transcripts atoma hands back in `transcripts/`.
+const SESSION_DIR_NAME: &str = "claude-code";
+
+/// The key a `provider_items` entry keeps the transcript's path under, and the key it
+/// keeps the CLI's own name for the session under.
+const TRANSCRIPT_KEY: &str = "transcript";
+const SESSION_ID_KEY: &str = "session_id";
 
 /// The binary to run, given what the environment holds for [`BINARY_VAR`].
 ///
@@ -132,6 +172,29 @@ pub struct ClaudeCodeClient {
     /// time, and a warning repeated on each of a run's turns is a warning people learn
     /// to skip.
     warned_uncarried: AtomicBool,
+    /// Where this run's session is kept, once the runner has said. `None` means the run
+    /// keeps no session file: then this provider keeps no transcript either, resumes
+    /// nothing, and records no pointer.
+    session: OnceLock<SessionStore>,
+}
+
+/// Where a session's transcripts live, inside the directory atoma keeps the session in.
+struct SessionStore {
+    /// The directory the run's session file lives in. A pointer is recorded relative to
+    /// it, so the transcript is part of what a session is rather than of where this
+    /// machine put it.
+    dir: PathBuf,
+    /// `CLAUDE_CONFIG_DIR`: the CLI's own state, so the transcript it writes lands
+    /// inside the session rather than in `~/.claude`, where nothing would know to keep
+    /// it with the session it belongs to.
+    config: PathBuf,
+    /// The transcripts atoma hands back: one file per session, at a path atoma chose.
+    ///
+    /// A copy rather than the CLI's own file, because that one is filed under a
+    /// directory named for the working directory — a name this provider would otherwise
+    /// have to work out, and one that says where a run happened rather than which
+    /// session it was.
+    transcripts: PathBuf,
 }
 
 /// What the CLI is told about the run's servers, and where the names came from.
@@ -156,6 +219,7 @@ impl ClaudeCodeClient {
             ceiling,
             servers: OnceLock::new(),
             warned_uncarried: AtomicBool::new(false),
+            session: OnceLock::new(),
         }
     }
 
@@ -298,6 +362,33 @@ impl ClaudeCodeClient {
             command.arg("--system-prompt").arg(system);
         }
 
+        // The history the CLI already has, from the last message that recorded one.
+        // `--resume` with a path is documented, and a path rather than a session id is
+        // what keeps this from depending on where the CLI files its sessions: the path
+        // recorded is one atoma chose, inside the run's session directory, and it is
+        // made absolute here.
+        let resume = match (resume_point(messages), self.session.get()) {
+            (Some((recorded, index)), Some(store)) => Some((store.resolved(recorded), index)),
+            (Some((recorded, _)), None) => bail!(
+                "claude-code: this session's last answer continues in the transcript \
+                 {recorded}, and this run has no session directory to find it in. Pass \
+                 --in-session or --out-session naming the session this continues."
+            ),
+            (None, _) => None,
+        };
+        if let Some((transcript, _)) = resume.as_ref() {
+            if !transcript.is_file() {
+                bail!(
+                    "the claude-code session continues in the transcript at {}, and that \
+                     file is not there. A transcript removed from the session, or a \
+                     session whose provider changed, cannot be resumed: run without \
+                     --in-session to start again, or put the file back.",
+                    transcript.display()
+                );
+            }
+            command.arg("--resume").arg(transcript);
+        }
+
         // Both cleared first, then the one this run resolved: a value inherited from
         // the environment would otherwise sit beside the chosen one and the CLI, not
         // this adapter, would decide which wins.
@@ -305,6 +396,13 @@ impl ClaudeCodeClient {
             .env_remove(API_KEY_VAR)
             .env_remove(OAUTH_VAR)
             .env(self.credential.0, &self.credential.1);
+
+        // Inside the session directory rather than `~/.claude`: the transcript the CLI
+        // writes is then in the place a caller keeps the session in, and the next turn
+        // of this run reads it back from there.
+        if let Some(session) = self.session.get() {
+            command.env(CONFIG_DIR_VAR, &session.config);
+        }
 
         let mut child = command
             .stdin(Stdio::piped())
@@ -325,7 +423,12 @@ impl ClaudeCodeClient {
         // The prompt goes through a task rather than being written before the read
         // begins: a conversation larger than the pipe buffer would deadlock against a
         // child that has not started draining it.
-        let prompt = render_prompt(messages);
+        //
+        // On a resumed turn only what the CLI does not already have: everything up to
+        // and including the message whose transcript is being continued is in that
+        // transcript, and sending it again would put the conversation twice in a context
+        // the CLI has already paid for.
+        let prompt = render_prompt(&messages[resume.map_or(0, |(_, index)| index + 1)..]);
         let mut stdin = child.stdin.take().expect("stdin is piped");
         tokio::spawn(async move {
             // A child that died before reading makes this fail with a broken pipe,
@@ -416,7 +519,7 @@ impl ClaudeCodeClient {
                     )
                 );
             }
-            return Ok(result.into_response());
+            return Ok(self.answered(result));
         }
 
         bail!(
@@ -426,6 +529,30 @@ impl ClaudeCodeClient {
                 stderr,
             )
         )
+    }
+
+    /// The response for a completion that answered, with the pointer a later turn or
+    /// run resumes from.
+    ///
+    /// The transcript is kept before the pointer is recorded, and a transcript that
+    /// could not be kept leaves the message without one: a path that names nothing
+    /// would turn the next run's resume into an error about a file atoma itself failed
+    /// to write.
+    fn answered(&self, result: ResultMessage) -> LlmResponse {
+        let session_id = result.session_id.clone();
+        let mut response = result.into_response();
+        let kept = match (self.session.get(), session_id) {
+            (Some(store), Some(session_id)) => store
+                .keep_transcript(&session_id)
+                .map(|kept| (store, kept, session_id)),
+            _ => None,
+        };
+        if let (Some(choice), Some((store, kept, session_id))) =
+            (response.choices.first_mut(), kept)
+        {
+            choice.message.provider_items = Some(vec![pointer(store, &kept, &session_id)]);
+        }
+        response
     }
 }
 
@@ -440,6 +567,183 @@ fn with_stderr(message: String, stderr: &str) -> String {
     } else {
         format!("{message}: {stderr}")
     }
+}
+
+impl SessionStore {
+    /// The store for a run whose session file lives in `dir`.
+    ///
+    /// Both directories are created here, before the first turn: an unwritable session
+    /// directory is worth failing on now rather than after a completion has been paid
+    /// for and its transcript cannot be kept.
+    fn for_dir(dir: &Path) -> Result<Self> {
+        let dir = absolute(dir)?;
+        let root = dir.join(SESSION_DIR_NAME);
+        let store = SessionStore {
+            dir,
+            config: root.join("config"),
+            transcripts: root.join("transcripts"),
+        };
+        for path in [&store.config, &store.transcripts] {
+            std::fs::create_dir_all(path)
+                .with_context(|| format!("claude-code: could not create {}", path.display()))?;
+        }
+        Ok(store)
+    }
+
+    /// Keep this completion's transcript, and say where it is now.
+    ///
+    /// `None`, with a warning, when there is nothing to keep or it would not copy. A
+    /// turn that answered is not failed over the record of it: the session then has no
+    /// pointer, which is the state every session was in before this existed, and a
+    /// later `--in-session` run starts a fresh CLI session instead of resuming one.
+    fn keep_transcript(&self, session_id: &str) -> Option<PathBuf> {
+        let Some(name) = file_name_of(session_id) else {
+            tracing::warn!(
+                session = session_id,
+                "claude-code: the CLI named a session that is not a file name; this \
+                 session's transcript is not kept and it will not resume"
+            );
+            return None;
+        };
+        let kept = self.transcripts.join(format!("{name}.jsonl"));
+        if let Some(written) = self.cli_transcript(name) {
+            // Which of the two a resumed CLI appends to is checked against the real CLI
+            // after merge (docs/configuration.md says so), so take the newer rather than
+            // assume: a stale CLI copy must not overwrite the turns added to atoma's.
+            if written_is_newer_than(&written, &kept) {
+                if let Err(error) = std::fs::copy(&written, &kept) {
+                    tracing::warn!(
+                        %error,
+                        transcript = %kept.display(),
+                        "claude-code: could not keep this completion's transcript; the \
+                         session will not resume"
+                    );
+                    return None;
+                }
+            }
+        }
+        kept.is_file().then_some(kept)
+    }
+
+    /// The path to record for `transcript`: relative to the session directory.
+    ///
+    /// A session outlives the machine it was written on -- it is restored into a fresh
+    /// container as often as not -- so an absolute path in `session.json` would name a
+    /// directory the next run does not have. The absolute form is made where it is
+    /// needed, by [`SessionStore::resolved`].
+    fn recorded(&self, transcript: &Path) -> String {
+        transcript
+            .strip_prefix(&self.dir)
+            .unwrap_or(transcript)
+            .to_string_lossy()
+            .into_owned()
+    }
+
+    /// The file a recorded path names, in this run's session directory and absolute.
+    ///
+    /// `join` leaves an absolute path alone, so a pointer somebody wrote by hand still
+    /// resolves. What `--resume` is given is this, never the recorded form: the CLI is
+    /// another process and a relative path would be relative to its own working
+    /// directory.
+    fn resolved(&self, recorded: &str) -> PathBuf {
+        self.dir.join(recorded)
+    }
+
+    /// The transcript the CLI filed for `session_id`, before any copy of atoma's.
+    ///
+    /// The one place this provider reads the CLI's on-disk layout, and it reads no
+    /// content: the CLI files a session under a directory named for the working
+    /// directory, so the file is looked for one level down rather than its name worked
+    /// out. What comes back is copied away from it, so a layout that moves costs the
+    /// next completion's copy and nothing else.
+    fn cli_transcript(&self, name: &str) -> Option<PathBuf> {
+        let file = format!("{name}.jsonl");
+        let projects = std::fs::read_dir(self.config.join("projects")).ok()?;
+        projects
+            .flatten()
+            .map(|entry| entry.path().join(&file))
+            .find(|candidate| candidate.is_file())
+    }
+}
+
+/// `dir` as an absolute path.
+///
+/// `--resume` and `CLAUDE_CONFIG_DIR` both name a place a subprocess is sent to, and a
+/// relative path is relative to wherever that process was started.
+fn absolute(dir: &Path) -> Result<PathBuf> {
+    if dir.is_absolute() {
+        return Ok(dir.to_path_buf());
+    }
+    let cwd =
+        std::env::current_dir().context("claude-code: could not read the working directory")?;
+    Ok(cwd.join(dir))
+}
+
+/// The CLI's session id, as a file name.
+///
+/// The id is joined into a path and comes from another program: a value carrying `/` or
+/// `..` would name a file outside the session directory. A uuid is letters, digits and
+/// dashes, and anything else is not a name this knows how to keep.
+fn file_name_of(session_id: &str) -> Option<&str> {
+    (!session_id.is_empty()
+        && session_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    .then_some(session_id)
+}
+
+/// Whether `written` is at least as new as `kept`, and therefore the one to copy from.
+///
+/// A file that is not there has no stamp: `kept` absent means anything is newer than it,
+/// `written` absent means nothing is.
+fn written_is_newer_than(written: &Path, kept: &Path) -> bool {
+    let stamp = |path: &Path| {
+        std::fs::metadata(path)
+            .and_then(|meta| meta.modified())
+            .ok()
+    };
+    match (stamp(written), stamp(kept)) {
+        (Some(written), Some(kept)) => written >= kept,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// The `provider_items` entry that names the transcript continuing this session.
+///
+/// `provider_items` is where a provider keeps what only it understands, and this is what
+/// this provider understands: the path `--resume` takes as an argument, and the CLI's own
+/// name for the session beside it so a person reading `session.json` can tell which one
+/// it is. The format inside the file is the CLI's and stays that way — nothing here reads
+/// it. See [`crate::domain::session::PROVIDER_ITEM_OWNER`] for the tag that keeps this
+/// entry out of another dialect's request.
+fn pointer(store: &SessionStore, transcript: &Path, session_id: &str) -> Value {
+    serde_json::json!({
+        PROVIDER_ITEM_OWNER: NAME,
+        SESSION_ID_KEY: session_id,
+        TRANSCRIPT_KEY: store.recorded(transcript),
+    })
+}
+
+/// The transcript this turn continues, as it was recorded, and where the CLI's own
+/// history ends in `messages`.
+///
+/// The last message that recorded one wins: a run's later turns record their own, and
+/// the one worth resuming is the newest. `None` is a session this provider has not
+/// written — a first run, or one written by another provider, which is not a failure:
+/// the CLI starts fresh and the messages carry the conversation, as they always did.
+fn resume_point(messages: &[Message]) -> Option<(&str, usize)> {
+    for (index, message) in messages.iter().enumerate().rev() {
+        for item in message.provider_items.iter().flatten().rev() {
+            if provider_item_owner(item) != Some(NAME) {
+                continue;
+            }
+            if let Some(transcript) = item.get(TRANSCRIPT_KEY).and_then(Value::as_str) {
+                return Some((transcript, index));
+            }
+        }
+    }
+    None
 }
 
 #[async_trait]
@@ -468,6 +772,18 @@ impl LlmPort for ClaudeCodeClient {
 
     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
         self.remember_tool_servers(servers)
+    }
+
+    fn use_session_dir(&self, dir: &Path) -> Result<()> {
+        let store = SessionStore::for_dir(dir)?;
+        tracing::info!(
+            "claude-code: this run's transcripts are kept under {}",
+            store.transcripts.display()
+        );
+        // The guard above is the only other writer, so this cannot lose; a loser would
+        // simply drop the second directory it was handed.
+        let _ = self.session.set(store);
+        Ok(())
     }
 }
 
@@ -756,6 +1072,13 @@ struct ResultMessage {
     errors: Vec<String>,
     #[serde(default)]
     usage: Option<UsageMessage>,
+    /// The CLI's own name for the session it answered in.
+    ///
+    /// Kept because it is what the transcript is filed under, so it is where the copy
+    /// atoma keeps starts from — and because it reads next to that path in
+    /// `session.json`, which is what a person checking a resumable session looks at.
+    #[serde(default)]
+    session_id: Option<String>,
 }
 
 /// The token counts the `result` message reports.
@@ -827,6 +1150,8 @@ mod tests {
 
     const ARGS: &str = "args";
     const STDIN: &str = "stdin";
+    /// Where a stub records the `CLAUDE_CONFIG_DIR` the CLI was run with.
+    const CONFIG_DIR: &str = "config-dir";
 
     /// A tools file with both arrangements, and one server whose `env` routes a
     /// credential.
@@ -911,6 +1236,63 @@ warehouse:
     }
 
     const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}"#;
+
+    /// A session id of the shape the CLI reports, and a result message that carries one.
+    const SESSION: &str = "3f6b1a3e-7c1d-4a2b-8f00-0c1d2e3f4a5b";
+
+    fn result_for(session_id: &str) -> String {
+        serde_json::json!({
+            "type": "result",
+            "subtype": "success",
+            "is_error": false,
+            "result": "Hello",
+            "session_id": session_id,
+        })
+        .to_string()
+    }
+
+    /// What the CLI does with the config directory it is given: it files the session it
+    /// just answered under `projects/<working directory>/<session>.jsonl`.
+    ///
+    /// A stub that said it had a session and left no file would be a CLI that does not
+    /// exist, and the transcript is the whole of what a resume reads.
+    fn files_a_transcript(dir: &Path, session_id: &str) -> String {
+        format!(
+            "mkdir -p \"$CLAUDE_CONFIG_DIR/projects/-a-working-directory\"\n\
+             printf '%s\\n' '{{\"type\":\"user\",\"text\":\"the first question\"}}' > \
+             \"$CLAUDE_CONFIG_DIR/projects/-a-working-directory/{session_id}.jsonl\"\n\
+             printf '%s' \"$CLAUDE_CONFIG_DIR\" > '{dir}/{config}'\n",
+            dir = dir.display(),
+            config = CONFIG_DIR,
+        )
+    }
+
+    /// The transcript a response points at, and the session id it names beside it.
+    fn pointed_at(response: &LlmResponse) -> (PathBuf, String) {
+        let item = response.choices[0]
+            .message
+            .provider_items
+            .as_ref()
+            .expect("the answer points at its transcript")[0]
+            .clone();
+        assert_eq!(item[PROVIDER_ITEM_OWNER], NAME, "{item}");
+        (
+            PathBuf::from(item[TRANSCRIPT_KEY].as_str().unwrap_or_default()),
+            item[SESSION_ID_KEY]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    }
+
+    /// A message carrying the pointer a restored session has, recorded the way a run
+    /// records it: relative to the session directory.
+    fn pointing_at(session_dir: &Path, transcript: &Path, session_id: &str) -> Message {
+        let store = SessionStore::for_dir(session_dir).expect("a session directory");
+        let mut message = Message::assistant(Some("the earlier answer"), None);
+        message.provider_items = Some(vec![pointer(&store, transcript, session_id)]);
+        message
+    }
 
     /// The flags, the model, and the prompt replacement. `--bare` is asserted absent
     /// because it is the flag that would refuse the `--settings` the run's hooks travel
@@ -1677,5 +2059,253 @@ done
         assert!(error.contains(OAUTH_VAR), "{error}");
         assert!(error.contains("provider: claude-code"), "{error}");
         assert!(error.contains("auto-detection"), "{error}");
+    }
+
+    /// A completion's transcript is kept inside the run's session directory, and the
+    /// answer points at it — the entry a later `--in-session` run resumes from.
+    #[tokio::test]
+    async fn a_completion_keeps_its_transcript_and_points_at_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let result = result_for(SESSION);
+        // The transcript is written by the shell, then the answer is printed: `says`
+        // is a heredoc, so what runs before it has to be outside it.
+        let client = stub(
+            dir.path(),
+            &format!(
+                "{}\n{}",
+                files_a_transcript(dir.path(), SESSION),
+                says(&[&result])
+            ),
+        );
+        client
+            .use_session_dir(&session_dir)
+            .expect("the session directory is writable");
+
+        let response = client
+            .chat_completion(
+                "m",
+                &[
+                    Message::system("the system prompt"),
+                    Message::user("the first question"),
+                ],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        // The CLI wrote into the session directory, not into `~/.claude`.
+        assert_eq!(
+            recorded(dir.path(), CONFIG_DIR),
+            session_dir
+                .join(SESSION_DIR_NAME)
+                .join("config")
+                .to_string_lossy(),
+            "the CLI is told where its config directory is"
+        );
+
+        let (transcript, session_id) = pointed_at(&response);
+        assert_eq!(session_id, SESSION);
+        assert_eq!(
+            transcript,
+            PathBuf::from(SESSION_DIR_NAME)
+                .join("transcripts")
+                .join(format!("{SESSION}.jsonl")),
+            "the pointer is relative to the session directory, so the session carries it"
+        );
+        let kept = std::fs::read_to_string(session_dir.join(&transcript))
+            .expect("the pointer names a file in the session directory");
+        assert!(
+            kept.contains("the first question"),
+            "the CLI's own bytes, kept as they were: {kept:?}"
+        );
+    }
+
+    /// The CLI is told where to write its own state, which is what puts the transcript
+    /// where somebody keeping the session already looks.
+    #[tokio::test]
+    async fn a_run_without_a_session_directory_keeps_no_transcript() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&result_for(SESSION)]));
+
+        let response = client
+            .chat_completion("m", &[Message::user("hello")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            response.choices[0].message.provider_items.is_none(),
+            "a run with no session file has nowhere to keep a transcript"
+        );
+    }
+
+    /// A restored session resumes the transcript the last message points at, by absolute
+    /// path, and sends only what the CLI does not already have.
+    #[tokio::test]
+    async fn a_restored_session_resumes_the_transcript_by_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        // What an earlier run of this provider left behind, where its pointer says.
+        let earlier = session_dir
+            .join(SESSION_DIR_NAME)
+            .join("transcripts")
+            .join("8a1b2c3d.jsonl");
+        std::fs::create_dir_all(earlier.parent().unwrap()).unwrap();
+        std::fs::write(
+            &earlier,
+            "{\"type\":\"user\",\"text\":\"the first question\"}\n",
+        )
+        .unwrap();
+
+        let result = result_for(SESSION);
+        // The transcript is written by the shell, then the answer is printed: `says`
+        // is a heredoc, so what runs before it has to be outside it.
+        let client = stub(
+            dir.path(),
+            &format!(
+                "{}\n{}",
+                files_a_transcript(dir.path(), SESSION),
+                says(&[&result])
+            ),
+        );
+        client.use_session_dir(&session_dir).unwrap();
+
+        let messages = vec![
+            Message::system("the system prompt"),
+            Message::user("the first question"),
+            pointing_at(&session_dir, &earlier, "8a1b2c3d"),
+            Message::user("the next question"),
+        ];
+        let _ = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--resume", earlier.to_string_lossy().as_ref()]),
+            "the transcript is resumed by path: {args:?}"
+        );
+
+        let stdin = recorded(dir.path(), STDIN);
+        assert!(stdin.contains("the next question"), "{stdin:?}");
+        assert!(
+            !stdin.contains("the first question"),
+            "the CLI already has the history before the pointer: {stdin:?}"
+        );
+    }
+
+    /// A pointer whose transcript has gone is an error naming the path, not a silent
+    /// fresh start: nobody starts a session by losing one.
+    #[tokio::test]
+    async fn a_pointer_to_a_transcript_that_is_gone_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let gone = session_dir
+            .join(SESSION_DIR_NAME)
+            .join("transcripts")
+            .join("weeks-ago.jsonl");
+        let client = stub(dir.path(), &says(&[&result_for(SESSION)]));
+        client.use_session_dir(&session_dir).unwrap();
+
+        let error = client
+            .chat_completion(
+                "m",
+                &[
+                    Message::user("the first question"),
+                    pointing_at(&session_dir, &gone, "8a1b2c3d"),
+                    Message::user("the next question"),
+                ],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect_err("a transcript that is not there cannot be resumed")
+            .to_string();
+
+        assert!(error.contains(&*gone.to_string_lossy()), "{error}");
+        assert!(error.contains("--in-session"), "{error}");
+        assert!(
+            recorded(dir.path(), ARGS).is_empty(),
+            "no process is started for a session that cannot be resumed"
+        );
+    }
+
+    /// A pointer in a run with no session directory says so rather than starting fresh:
+    /// the pointer cannot be resolved, and a caller that asked to continue a session
+    /// would otherwise be given a new one without being told.
+    #[tokio::test]
+    async fn a_pointer_with_no_session_directory_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&result_for(SESSION)]));
+        let elsewhere = dir.path().join("elsewhere");
+
+        let error = client
+            .chat_completion(
+                "m",
+                &[
+                    Message::user("the first question"),
+                    pointing_at(&elsewhere, &elsewhere.join("x.jsonl"), "8a1b2c3d"),
+                    Message::user("the next question"),
+                ],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect_err("a pointer needs a directory to resolve against")
+            .to_string();
+
+        assert!(error.contains("--in-session"), "{error}");
+    }
+
+    /// Another dialect's items are not a transcript this provider can continue: the
+    /// chat-completions and Responses items a session may carry are left alone and this
+    /// one starts a fresh CLI session.
+    #[tokio::test]
+    async fn another_providers_items_do_not_resume_this_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&result_for(SESSION)]));
+        client.use_session_dir(dir.path()).unwrap();
+
+        let mut foreign = Message::assistant(Some("an answer from elsewhere"), None);
+        foreign.provider_items = Some(vec![
+            serde_json::json!({"type": "reasoning", "id": "rs_1"}),
+            serde_json::json!({"provider": "openai-responses", "id": "rs_2"}),
+        ]);
+        let messages = vec![Message::user("the first question"), foreign];
+
+        let _ = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            !args.contains(&"--resume".to_string()),
+            "nothing this provider wrote is there to resume: {args:?}"
+        );
+        let stdin = recorded(dir.path(), STDIN);
+        assert!(
+            stdin.contains("the first question"),
+            "a fresh session is given the conversation atoma holds: {stdin:?}"
+        );
+    }
+
+    /// A session id the CLI reports is joined into a path, so a value that is not a file
+    /// name is refused rather than followed.
+    #[test]
+    fn a_session_id_that_is_not_a_file_name_is_not_kept() {
+        assert_eq!(file_name_of(SESSION), Some(SESSION));
+        assert_eq!(file_name_of(""), None);
+        assert_eq!(file_name_of("../../etc/passwd"), None);
+        assert_eq!(file_name_of("a/b"), None);
     }
 }

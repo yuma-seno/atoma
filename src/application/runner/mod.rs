@@ -7,7 +7,7 @@ mod report;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::application::tools::RuntimeTools;
@@ -412,6 +412,15 @@ async fn run_inner(
     // it.
     let out_path = out_session.or(in_session);
     facts.session_path = out_path.clone();
+
+    // Handed over before the first turn: `claude-code` keeps its own transcript beside
+    // the session rather than in `messages`, and the file's directory is the only place
+    // that belongs to this session. Every other provider does nothing here. A run with
+    // no session file hands nothing over, because there is nowhere a transcript could
+    // be kept that would travel with the session.
+    if let Some(dir) = out_path.as_deref().and_then(Path::parent) {
+        deps.llm.use_session_dir(dir)?;
+    }
 
     // 3. Connect to MCP servers and discover tools
     //

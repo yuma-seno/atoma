@@ -326,7 +326,7 @@ struct ClaudeCode;
 #[async_trait]
 impl Provider for ClaudeCode {
     fn name(&self) -> &'static str {
-        "claude-code"
+        claude_code::NAME
     }
 
     /// The one auto-detection may read, and the one this provider advertises.

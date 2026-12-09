@@ -84,6 +84,30 @@ pub struct Message {
     pub finish_reason: Option<FinishReason>,
 }
 
+/// The key an item in [`Message::provider_items`] uses to say which provider wrote it.
+///
+/// The field itself is opaque — one dialect's own items, in that dialect's own shape —
+/// so this is the one thing every dialect has to agree on, because a session outlives
+/// the provider that wrote it. Without it a provider cannot tell its own items from
+/// somebody else's, and a dialect that re-sends the field wholesale (the Responses one
+/// does, which is how reasoning items survive) would post a foreign item to an API that
+/// has never heard of it. `claude-code` records a transcript pointer there; that item
+/// reaching `POST /v1/responses` is a request the API cannot read.
+///
+/// An item without the key is the shape the field was added for — the Responses
+/// dialect's reasoning items, which is what every session written before this key
+/// carries — and it is read as the property of whoever is asking.
+pub const PROVIDER_ITEM_OWNER: &str = "provider";
+
+/// Which provider an item in [`Message::provider_items`] belongs to.
+///
+/// `None` for an item from before [`PROVIDER_ITEM_OWNER`] existed. A provider that
+/// reads items of its own tests for its name; one that hands the field back to an API
+/// it did not come from only does so for the untagged ones.
+pub fn provider_item_owner(item: &Value) -> Option<&str> {
+    item.get(PROVIDER_ITEM_OWNER).and_then(Value::as_str)
+}
+
 impl Message {
     pub fn system(content: &str) -> Self {
         Self {

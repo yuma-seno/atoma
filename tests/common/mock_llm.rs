@@ -2,6 +2,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use atoma::domain::ports::{FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
@@ -10,12 +11,15 @@ use atoma::domain::session::{Message, ToolCall, ToolCallFunction};
 /// A mock LLM client that returns pre-queued responses in order.
 pub struct MockLlmClient {
     queue: Mutex<VecDeque<LlmResponse>>,
+    /// The directories a run handed over with `use_session_dir`, in order.
+    session_dirs: Mutex<Vec<PathBuf>>,
 }
 
 impl MockLlmClient {
     pub fn new() -> Self {
         Self {
             queue: Mutex::new(VecDeque::new()),
+            session_dirs: Mutex::new(Vec::new()),
         }
     }
 
@@ -55,6 +59,11 @@ impl MockLlmClient {
         };
         self.queue.lock().unwrap().push_back(response);
         self
+    }
+
+    /// The directories the run handed over with `use_session_dir`, in the order it did.
+    pub fn session_dirs(&self) -> Vec<PathBuf> {
+        self.session_dirs.lock().unwrap().clone()
     }
 
     /// Enqueue a tool_calls response.
@@ -98,6 +107,14 @@ impl LlmPort for MockLlmClient {
         queue
             .pop_front()
             .ok_or_else(|| anyhow::anyhow!("MockLlmClient: no more responses queued"))
+    }
+
+    /// Recorded rather than ignored: where a run keeps its session is what a provider
+    /// that keeps state of its own needs, and that it arrives is the whole of the
+    /// wiring a run contributes.
+    fn use_session_dir(&self, dir: &Path) -> Result<()> {
+        self.session_dirs.lock().unwrap().push(dir.to_path_buf());
+        Ok(())
     }
 }
 

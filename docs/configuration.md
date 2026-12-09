@@ -191,6 +191,45 @@ call, so the model can see, and try, a tool that will be refused. And a hook tha
 starts none, so the field arrives empty where atoma's own path would have named the agent
 running.
 
+**Session continuation.** The CLI keeps the conversation it answered — including the tool
+calls it made — as newline-delimited JSON under its config directory. That file is the
+CLI's format and stays that way: atoma reads none of it, and `session.json`'s `messages`
+carries the answers as it does for every provider. What atoma carries besides them is a
+pointer, in the `provider_items` of the answer that ended a turn:
+
+```json
+{"provider": "claude-code", "session_id": "3f6b1a3e-…", "transcript": "claude-code/transcripts/3f6b1a3e-….jsonl"}
+```
+
+The run sets `CLAUDE_CONFIG_DIR` to `<session directory>/claude-code/config`, and keeps
+the transcript the CLI wrote as `<session directory>/claude-code/transcripts/<id>.jsonl`.
+Both are inside the session's own directory, so the transcript travels with the session:
+nothing is written to `~/.claude`, and a session restored into a fresh container still
+carries its history. The recorded path is relative to that directory for the same
+reason.
+
+A run handed such a session — `--in-session` naming one a `claude-code` run wrote — passes
+the transcript to the CLI as `--resume <absolute path>`. By path rather than by session
+id, which is what keeps atoma from depending on where the CLI files its sessions; the
+absolute form is made from the pointer and this run's session directory. A turn that
+resumes sends only the messages the CLI does not already have, because everything up to
+the end of that transcript is already in its context. A first turn — a new session, or one
+another provider wrote — sends the whole conversation, as every provider does.
+
+Two consequences worth knowing. The transcript is the CLI's, so atoma's context budget and
+compaction do not reach it; the CLI compacts its own context (which is also why
+`before_compaction` does not run, above). And sessions are not portable across providers
+in the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere
+else. A session that changed provider over its life is still fine — the chat-completions
+adapters never read `provider_items`, the Responses adapter sends only the untagged items
+(which is where its own reasoning lives), and this provider ignores entries it did not
+write, so each starts from what it can use. A pointer whose transcript has gone is the one error: the run
+stops naming the path rather than starting a new CLI session silently.
+
+CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
+outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
+credential.
+
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
 the question they answer is which application is asking, and that is this one
