@@ -1585,7 +1585,10 @@ impl McpRegistry {
             // whenever `hooks` is. Bailing rather than skipping keeps the check
             // fail-closed if that ever stops holding.
             let bare = bare_tool.as_deref().with_context(|| {
-                format!("No route recorded for tool '{}', so no name to check", prefixed_name)
+                format!(
+                    "No route recorded for tool '{}', so no name to check",
+                    prefixed_name
+                )
             })?;
             hooks::check_access(h, bare)?;
 
