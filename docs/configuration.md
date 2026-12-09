@@ -90,6 +90,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
+| `claude-code` | `ANTHROPIC_API_KEY` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
 
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
@@ -113,6 +114,17 @@ has to be asked for by name.
 take no part in auto-detection: a run that talks to GitHub has one anyway, so
 detecting Copilot from them would make every such run ambiguous. Select
 `github-copilot` explicitly to use them.
+
+`claude-code` is Claude Code's CLI run as a subprocess — one `claude -p` process per
+completion — rather than an endpoint. It is never auto-detected: it advertises
+`ANTHROPIC_API_KEY`, which `anthropic` advertises too and comes first for, so a run
+holding that credential resolves to `anthropic`. Select it with `provider:
+claude-code` or `ATOMA_PROVIDER=claude-code`, and set `ATOMA_CLAUDE_BIN` if the
+binary is not at `/usr/local/bin/claude`. `CLAUDE_CODE_OAUTH_TOKEN` is accepted in
+place of `ANTHROPIC_API_KEY` for a subscription. A definition that selects this
+provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
+request body to merge into and no header set to add to, so `atoma validate` refuses
+both rather than letting them be ignored.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
