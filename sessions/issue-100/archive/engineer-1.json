@@ -1,0 +1,32 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #100: セッション継続（transcript保存・--resume パス渡し・provider_items ポインタ）\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #25\n\n**Sub-issue of:** #25（claude-codeコア実装の子Issueに依存）\n\n## スコープ\n\nclaude-codeプロバイダのrunについて、セッションの保存・復元・継続を実装する。#25スレッドで決定済みの方針: **履歴は変換せず素通し**、atomaが持ち回るのはポインタ。\n\n- `CLAUDE_CONFIG_DIR` をatoma管理下のディレクトリ（セッションディレクトリ配下）に向け、transcriptの書き出し先を既知にする。\n- ラン終了時にtranscript（Claude CodeのJSONL、非公開形式のまま）をatomaのセッションと共に保存する。`session.json` の `messages` には最終応答だけが通常どおり載る（コア実装が既にそうする）。\n- セッションへのポインタを `Message.provider_items`（方言が次回必要とする項目のためのopaqueフィールド、src/domain/session.rs:51）に記録する。記録するのはtranscriptファイルのパス（とセッションID）。\n- `--in-session` で復元されたランは、`provider_items` からtranscriptを復元し `--resume` に**絶対パス**で渡す（セッションIDではなくパス。CLIリファレンスに明記された機能。`~/.claude` のレイアウトに依存しないため）。\n- 他プロバイダとの混在規約: claude-codeで書かれたセッションはclaude-codeでのみresume可能。`provider_items` にclaude-code由来の項目があるセッションを別プロバイダで実行した場合の挙動（無視して新規スタート、またはエラー）は実装者が決め、コメントとドキュメントに書くこと。\n\n## 制約\n\n- Claude CodeのJSONL内部形式をパース・生成するコードを書かない。ファイルはopaqueとしてコピーするだけ。\n- 保存・復元はatomaの `SessionPort` / persistence層（src/infra/persistence）の流儀に合わせる。\n- 実環境での「transcriptを別ディレクトリに保存して `--resume` にパス渡しで復元できるか」の確認はマージ後の人が実行する（CIではスタブで検証）。\n\n## 受け入れ基準\n\n- `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` が通る。\n- テストで: (a) ラン終了時にtranscriptがatomaのセッションディレクトリに保存され、`provider_items` にパスが記録される、(b) `--in-session` で復元したランが `--resume` にそのパスを渡す（スタブclaudeが受けた引数で確認）、(c) transcriptが存在しないセッションの復元が明確なエラーになる。\n- claude-code以外のプロバイダでclaude-code由来の `provider_items` を持つセッションを読んでも、他プロバイダの動作が壊れない（フィールドは無視される）。\n\n## クローズ条件\n\n上記が、このIssueのブランチ（#25のブランチ）にマージ済みのPRヘッドで観察できること。\n\n## 関連\n\n- #25（設計スレッド: 「変換は双方向とも薄い」「履歴の変換はしない」の根拠）\n- 依存: claude-codeコア実装の子Issue",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-100",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T16:13:55Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "This run was started by the `atomaton` agent, which is waiting on your result. When you finish, report back to it: end your response with a line holding nothing but `/atomaton`, followed by what you concluded and what it should do next. Do not end with a plain comment and no such line -- the agent that started you would never be told the work is done."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "4ea33b87fcd437b2565dd2afdce846d3cd747f713683edbd93eca294ce96ce2f",
+      "event_count": 1,
+      "agent": "engineer"
+    }
+  }
+}
