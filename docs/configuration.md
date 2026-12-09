@@ -126,6 +126,14 @@ provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
 request body to merge into and no header set to add to, so `atoma validate` refuses
 both rather than letting them be ignored.
 
+A run with `provider: claude-code` does not complete yet. Atoma's tools are not
+passed into the CLI, so the first inference stops with an error naming them — the
+runner always offers its built-in `load_skill`, so no agent definition avoids this,
+and the refusal is deliberate rather than a gap in the configuration: a process
+started with `--permission-mode bypassPermissions` would otherwise answer with
+Claude Code's own built-in tools, including whatever content the run was given. That
+last step is a separate change.
+
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
 the question they answer is which application is asking, and that is this one

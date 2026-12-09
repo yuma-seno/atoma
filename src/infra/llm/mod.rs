@@ -35,6 +35,19 @@ fn resolve_timeout_secs(raw: Option<&str>) -> u64 {
     crate::infra::timeouts::seconds_from(raw, DEFAULT_LLM_TIMEOUT_SECS)
 }
 
+/// The ceiling on one completion, resolved once for every kind of provider.
+///
+/// Read from the environment rather than passed down, because two providers need it at
+/// two moments: an HTTP client is built with it, and a subprocess is bounded by it. A
+/// second copy of `std::env::var` at either place would be a second rule about what a
+/// blank or zero value means, and the two would eventually disagree about a ceiling
+/// that is documented as one setting.
+fn completion_ceiling() -> Duration {
+    Duration::from_secs(resolve_timeout_secs(
+        std::env::var("ATOMA_LLM_TIMEOUT").ok().as_deref(),
+    ))
+}
+
 /// Everything Atoma knows about one provider.
 ///
 /// One interface, one instance per provider, the instances in `PROVIDERS`. A provider
@@ -380,6 +393,7 @@ impl Provider for ClaudeCode {
         Ok(Box::new(ClaudeCodeClient::new(
             self.base_url(),
             claude_code::auth(credentials)?,
+            completion_ceiling(),
         )))
     }
 }
@@ -914,12 +928,11 @@ pub async fn build_llm_client(
     credentials: &Credentials,
     agent_headers: &HashMap<String, String>,
 ) -> Result<Box<dyn LlmPort + Send + Sync>> {
-    let raw_timeout = std::env::var("ATOMA_LLM_TIMEOUT").ok();
-    let timeout_secs = resolve_timeout_secs(raw_timeout.as_deref());
-    tracing::debug!("LLM request timeout: {}s", timeout_secs);
+    let ceiling = completion_ceiling();
+    tracing::debug!("LLM request timeout: {}s", ceiling.as_secs());
 
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
+        .timeout(ceiling)
         .user_agent(format!(
             "{}/{}",
             env!("CARGO_PKG_NAME"),

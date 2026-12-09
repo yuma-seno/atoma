@@ -12,13 +12,20 @@
 //! credential resolves to `anthropic` and never to this. Naming it is the only way to
 //! get it: `provider: claude-code`, or `ATOMA_PROVIDER=claude-code`.
 //!
-//! # Two things it refuses rather than drops
+//! # Three things it refuses rather than drops
 //!
 //! `extra_body` and `extra_headers` have nowhere to go here: a subprocess takes an
 //! argv and a pipe, so there is no body to merge into and no header set to add to.
 //! `validate` refuses both for this provider, and so does this adapter — reaching it
 //! with either means a definition that skipped validation, and honouring nothing
 //! quietly is the failure this whole provider is written to avoid.
+//!
+//! Tool definitions are refused for a different reason: the CLI runs Claude Code's
+//! own agent loop, and until atoma's tools are passed into it, a process started with
+//! `--permission-mode bypassPermissions` would answer with whatever built-in tools it
+//! found in the content it was given. That refusal is what stands between this
+//! provider and executing scraped text, so it is not a placeholder to be relaxed
+//! quietly.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
@@ -26,6 +33,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
 use std::process::Stdio;
+use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
@@ -85,11 +93,22 @@ pub struct ClaudeCodeClient {
     binary: String,
     /// The variable the CLI reads it from, and the value.
     credential: (&'static str, String),
+    /// How long one `claude -p` may take, from `ATOMA_LLM_TIMEOUT`.
+    ///
+    /// A provider that hung up answers this in HTTP's own timeout; a process is not a
+    /// request, so without this the child outlives the run's own ceilings — `max_runtime`
+    /// and the stop file are only read between iterations — and a stalled CLI hangs a
+    /// run that both of them say should already have stopped.
+    ceiling: Duration,
 }
 
 impl ClaudeCodeClient {
-    pub fn new(binary: String, credential: (&'static str, String)) -> Self {
-        ClaudeCodeClient { binary, credential }
+    pub fn new(binary: String, credential: (&'static str, String), ceiling: Duration) -> Self {
+        ClaudeCodeClient {
+            binary,
+            credential,
+            ceiling,
+        }
     }
 
     /// Ask once: spawn, stream, and wait.
@@ -110,8 +129,11 @@ impl ClaudeCodeClient {
         if tools.is_some() {
             bail!(
                 "the claude-code provider cannot be given tool definitions: it runs Claude \
-                 Code's own agent loop, so tools handed to it here would be sent and never \
-                 called. Refused rather than dropped."
+                 Code's own agent loop, so atoma's tools would be declared and never called, \
+                 and the process would answer with the CLI's own tools instead. These come \
+                 from the runner, which always offers its built-in `load_skill` -- no agent \
+                 definition sets them, and nothing in one can turn them off. Refused rather \
+                 than dropped."
             );
         }
         if !extra_body.is_empty() {
@@ -148,8 +170,9 @@ impl ClaudeCodeClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            // A delta handler that refuses a token aborts this future, and the process
-            // must not outlive the call that started it.
+            // Two things end this call before the child does -- a delta handler that
+            // refuses a token, and the ceiling below -- and neither may leave a process
+            // running with nobody reading its pipes.
             .kill_on_drop(true)
             .spawn()
             .with_context(|| {
@@ -181,39 +204,58 @@ impl ClaudeCodeClient {
         });
 
         let stdout = child.stdout.take().expect("stdout is piped");
-        let mut lines = BufReader::new(stdout).lines();
-        let mut result: Option<ResultMessage> = None;
-        while let Some(line) = lines
-            .next_line()
-            .await
-            .context("failed to read claude -p's output")?
-        {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let event: Value = serde_json::from_str(line)
-                .with_context(|| format!("claude -p emitted a line that is not JSON: {line}"))?;
+        let ceiling = self.ceiling;
+        let finished = tokio::time::timeout(ceiling, async move {
+            let mut lines = BufReader::new(stdout).lines();
+            let mut result: Option<ResultMessage> = None;
+            while let Some(line) = lines
+                .next_line()
+                .await
+                .context("failed to read claude -p's output")?
+            {
+                let line = line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let event: Value = serde_json::from_str(line).with_context(|| {
+                    format!("claude -p emitted a line that is not JSON: {line}")
+                })?;
 
-            match event.get("type").and_then(Value::as_str) {
-                Some("stream_event") => {
-                    if let (Some(text), Some(handler)) = (text_delta(&event), on_delta.as_mut()) {
-                        handler(text)?;
+                match event.get("type").and_then(Value::as_str) {
+                    Some("stream_event") => {
+                        if let (Some(text), Some(handler)) = (text_delta(&event), on_delta.as_mut())
+                        {
+                            handler(text)?;
+                        }
                     }
+                    // The last one wins. A task notification can start another turn
+                    // after a result, and the run ends on the answer to the final turn.
+                    Some("result") => {
+                        result = Some(
+                            serde_json::from_value(event)
+                                .context("failed to read claude -p's result message")?,
+                        );
+                    }
+                    _ => {}
                 }
-                // The last one wins. A task notification can start another turn after
-                // a result, and the run ends on the answer to the final turn.
-                Some("result") => {
-                    result = Some(
-                        serde_json::from_value(event)
-                            .context("failed to read claude -p's result message")?,
-                    );
-                }
-                _ => {}
             }
-        }
 
-        let status = child.wait().await.context("claude -p did not exit")?;
+            let status = child.wait().await.context("claude -p did not exit")?;
+            Ok::<_, anyhow::Error>((status, result))
+        })
+        .await;
+
+        // A timed-out child is dropped with the future, and `kill_on_drop` is what
+        // makes that a kill rather than a process left running with nobody reading it.
+        let Ok(finished) = finished else {
+            bail!(
+                "claude -p did not finish within {}s, the ceiling one completion has \
+                 (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
+                 legitimately takes longer per turn.",
+                ceiling.as_secs()
+            );
+        };
+        let (status, result) = finished?;
         let stderr = stderr.await.unwrap_or_default();
         let stderr = stderr.trim();
 
@@ -463,7 +505,6 @@ impl UsageMessage {
 }
 
 #[cfg(test)]
-#[cfg(test)]
 #[cfg(unix)]
 mod tests {
     use super::*;
@@ -480,6 +521,11 @@ mod tests {
     /// checked is the contract with another program: the flags on its command line,
     /// the bytes on its stdin, and what its stdout means.
     fn stub(dir: &Path, body: &str) -> ClaudeCodeClient {
+        stub_with_ceiling(dir, body, Duration::from_secs(30))
+    }
+
+    /// The same, with the ceiling a stalled-child test needs to be short.
+    fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
         let path = dir.join("claude");
         std::fs::write(
             &path,
@@ -496,6 +542,7 @@ mod tests {
         ClaudeCodeClient::new(
             path.to_string_lossy().into_owned(),
             (API_KEY_VAR, "sk-test".to_string()),
+            ceiling,
         )
     }
 
@@ -748,6 +795,24 @@ mod tests {
         assert!(error.contains("missing authentication"), "{error}");
     }
 
+    /// A CLI that never finishes is bounded. The run's own ceilings are read between
+    /// iterations, so a child left running here would hang a run that both of them say
+    /// should already have stopped.
+    #[tokio::test]
+    async fn a_stalled_process_is_killed_at_the_completion_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub_with_ceiling(dir.path(), "sleep 30", Duration::from_millis(100));
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("a process that never answers is not an answer");
+
+        let error = error.to_string();
+        assert!(error.contains("ATOMA_LLM_TIMEOUT"), "{error}");
+        assert!(error.contains("killed"), "{error}");
+    }
+
     /// A binary that is not there is an error naming the variable that moves it, not
     /// a bare "No such file or directory".
     #[tokio::test]
@@ -755,6 +820,7 @@ mod tests {
         let client = ClaudeCodeClient::new(
             "/nonexistent/claude".to_string(),
             (API_KEY_VAR, "sk-test".to_string()),
+            Duration::from_secs(30),
         );
 
         let error = client
