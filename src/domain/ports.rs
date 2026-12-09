@@ -153,6 +153,23 @@ pub trait LlmPort: Send + Sync {
         let _ = servers;
         Ok(())
     }
+
+    /// Hand this run's session directory to a provider that keeps state beside it.
+    ///
+    /// A provider reached over HTTP keeps nothing here: its history is the `messages` it
+    /// is given, and a run that lost them has nothing left to resume from. The default
+    /// therefore does nothing, which is the whole answer for every provider but one.
+    ///
+    /// `claude-code` is that one. The CLI writes its own transcript — the history it
+    /// builds on, in a format this repository does not read — so the run says where it
+    /// may write rather than leaving it to `$HOME`, where the file would not travel with
+    /// the session it belongs to. `dir` is the directory the run's session file lives
+    /// in, and a run with no session file passes nothing: the provider then keeps
+    /// nothing and starts fresh at its first completion.
+    fn use_session_dir(&self, dir: &Path) -> Result<()> {
+        let _ = dir;
+        Ok(())
+    }
 }
 
 /// Why a completion stopped.
