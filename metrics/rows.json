@@ -2999,28 +2999,31 @@
   {
     "path": "sessions/issue-99/engineer.json",
     "agent": "engineer",
-    "messages": 199,
-    "calls": 106,
-    "failed": 1,
+    "messages": 233,
+    "calls": 114,
+    "failed": 2,
     "refused": 5,
     "skills": [
       "japanese"
     ],
-    "reported": false,
+    "reported": true,
     "tools": {
-      "read": 13,
-      "bash": 68,
-      "write": 2,
-      "edit": 18,
+      "edit": 21,
+      "bash": 80,
+      "write": 1,
+      "read": 2,
       "get_issue": 1,
       "load_skill": 1,
       "create_root_issue": 1,
-      "commit_and_push": 1,
-      "create_pr": 1
+      "commit_and_push": 2,
+      "create_pr": 1,
+      "get_check_runs": 2,
+      "update_pr": 1,
+      "check_merge_readiness": 1
     },
     "acts": {
-      "other": 57,
-      "edit": 11
+      "other": 67,
+      "edit": 13
     },
     "runs": [
       {
@@ -3057,6 +3060,31 @@
           }
         },
         "started": "2026-12-09T18:09:29Z"
+      },
+      {
+        "compactions": 1,
+        "ended": "2026-12-09T18:39:05Z",
+        "ended_because": "completed",
+        "iterations": 37,
+        "loop_recoveries": 0,
+        "messages": 233,
+        "seconds": 439,
+        "server_calls": {
+          "files": {
+            "edit": 3,
+            "read": 1
+          },
+          "github": {
+            "check_merge_readiness": 1,
+            "commit_and_push": 1,
+            "get_check_runs": 2,
+            "update_pr": 1
+          },
+          "shell": {
+            "bash": 28
+          }
+        },
+        "started": "2026-12-09T18:31:46Z"
       }
     ]
   },
