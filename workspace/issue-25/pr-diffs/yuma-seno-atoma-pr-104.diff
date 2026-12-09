@@ -1,8 +1,8 @@
 diff --git a/docs/configuration.md b/docs/configuration.md
-index ab81501..6b7c689 100644
+index ab81501..f0270ca 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
-@@ -169,9 +169,24 @@ debugging a run that looks like it ignored a setting:
+@@ -169,9 +169,27 @@ debugging a run that looks like it ignored a setting:
    this provider the CLI hands over what the server sent.
  - `guess_severity_from_output` does nothing, because the server's log lines are read by
    the CLI rather than by atoma.
@@ -24,9 +24,12 @@ index ab81501..6b7c689 100644
 +call where an after hook that cannot answer only costs its notice. A run whose tools file
 +declares no hook gets no settings file and no `--settings`.
 +
-+One difference is worth knowing: atoma hides a denied tool from the model at registration,
-+while the CLI is told about every tool its server advertises and refuses the call. The
-+model can therefore see, and try, a tool that will be refused.
++Two differences are worth knowing. Atoma hides a denied tool from the model at
++registration, while the CLI is told about every tool its server advertises and refuses the
++call, so the model can see, and try, a tool that will be refused. And a hook that reads
++`payload.agent` gets `""`: the CLI names an agent only for a subagent, and this provider
++starts none, so the field arrives empty where atoma's own path would have named the agent
++running.
  
  Routers that attribute requests to an application receive Atoma's own name and
  repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
@@ -103,10 +106,10 @@ index 7e3a3ee..c18328a 100644
  /// `atoma run`'s arguments.
 diff --git a/src/infra/claude_hooks.rs b/src/infra/claude_hooks.rs
 new file mode 100644
-index 0000000..0c161c3
+index 0000000..14ccc24
 --- /dev/null
 +++ b/src/infra/claude_hooks.rs
-@@ -0,0 +1,928 @@
+@@ -0,0 +1,924 @@
 +//! The tools file's hooks, carried into Claude Code's own hook mechanism.
 +//!
 +//! atoma always ran these hooks itself: `infra::hooks` spawns a script, hands it a
@@ -161,10 +164,11 @@ index 0000000..0c161c3
 +//! optional. Omitting it is the decision, not an oversight: the archive it would make is
 +//! of a session atoma does not hold.
 +//!
-+//! One difference remains and cannot be closed here: atoma hides a denied tool from the
-+//! model at registration, while the CLI is told about every tool its server advertises
-+//! and refuses the call instead. The outcome at the call is the same; the model can see,
-+//! and try, a tool that will be refused.
++//! What the two sides do differently is at the edges of a call. Atoma hides a denied tool
++//! from the model at registration, while the CLI is told about every tool its server
++//! advertises and refuses the call instead — the same outcome at the call, and a tool the
++//! model can see and try before being refused. And a hook reading `payload.agent` gets an
++//! empty string here: see [`Called::payload`] for what the CLI does and does not say.
 +
 +use anyhow::{Context, Result};
 +use serde_json::{json, Map, Value};
@@ -403,9 +407,6 @@ index 0000000..0c161c3
 +            if let Err(error) = stdout.flush().await {
 +                tracing::warn!(%error, "claude-code: could not flush a hook answer");
 +            }
-+            if let Err(error) = stdout.flush().await {
-+                tracing::warn!(%error, "claude-code: could not flush a hook answer");
-+            }
 +        }
 +        0
 +    }
@@ -576,18 +577,11 @@ index 0000000..0c161c3
 +mod tests {
 +    use super::*;
 +    use crate::infra::credentials::Credentials;
-+    use std::os::unix::fs::PermissionsExt;
 +
 +    /// A script the tools file can name, and that a hook run can execute.
 +    fn script(dir: &Path, name: &str, body: &str) -> String {
 +        let path = dir.join(name);
-+        // Written aside and renamed into place: a file still open for writing fails to
-+        // exec with ETXTBSY when another test's child inherited that descriptor across its
-+        // fork, and this module's tests spawn both.
-+        let scratch = dir.join(format!("{name}.tmp"));
-+        std::fs::write(&scratch, format!("#!/bin/sh\n{body}\n")).unwrap();
-+        std::fs::rename(&scratch, &path).unwrap();
-+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
++        crate::infra::test_scripts::write(&path, &format!("#!/bin/sh\n{body}\n"));
 +        path.to_string_lossy().into_owned()
 +    }
 +
@@ -849,11 +843,15 @@ index 0000000..0c161c3
 +    async fn the_lists_decide_before_any_before_script_runs() {
 +        let dir = tempfile::tempdir().unwrap();
 +        let marker = dir.path().join("ran");
++        // It reads its stdin first, the way a hook that runs once per call does:
++        // `run_before_hook` writes the payload before it waits, and a script that has
++        // already exited turns that write into a broken pipe, which the before phase
++        // counts as a refusal.
 +        let records = script(
 +            dir.path(),
 +            "record.sh",
 +            &format!(
-+                "printf ran > '{}'; printf '{{\"allow\": true}}'",
++                "cat > /dev/null; printf ran > '{}'; printf '{{\"allow\": true}}'",
 +                marker.display()
 +            ),
 +        );
@@ -884,7 +882,8 @@ index 0000000..0c161c3
 +        let answer = shim.answer(&event("read_file", json!({}))).await.unwrap();
 +        assert_eq!(
 +            answer.pointer("/hookSpecificOutput/permissionDecision"),
-+            Some(&Value::from("allow"))
++            Some(&Value::from("allow")),
++            "{answer}"
 +        );
 +        assert!(
 +            marker.exists(),
@@ -1036,7 +1035,7 @@ index 0000000..0c161c3
 +    }
 +}
 diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
-index 4baaa7b..6aa53b2 100644
+index 4baaa7b..c698c07 100644
 --- a/src/infra/llm/claude_code.rs
 +++ b/src/infra/llm/claude_code.rs
 @@ -60,6 +60,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -1229,30 +1228,29 @@ index 4baaa7b..6aa53b2 100644
              path.display()
          )
      })?;
-@@ -854,8 +881,13 @@ warehouse:
+@@ -854,18 +881,16 @@ warehouse:
      /// The same, with the ceiling a stalled-child test needs to be short.
      fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
          let path = dir.join("claude");
-+        // Written aside and renamed into place. A file that is open for writing anywhere in
-+        // the process fails to exec with ETXTBSY if another test's child inherited that
-+        // descriptor across its own fork, and tests here run in one process: the window is
-+        // small and it is not zero.
-+        let scratch = dir.join("claude.tmp");
-         std::fs::write(
--            &path,
-+            &scratch,
-             format!(
+-        std::fs::write(
++        crate::infra::test_scripts::write(
+             &path,
+-            format!(
++            &format!(
                  "#!/bin/sh\n\
                   printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
-@@ -865,6 +897,7 @@ warehouse:
+                  cat > '{dir}/{STDIN}'\n\
+                  {body}\n",
+                 dir = dir.display(),
              ),
-         )
-         .unwrap();
-+        std::fs::rename(&scratch, &path).unwrap();
-         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+-        )
+-        .unwrap();
+-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
++        );
          ClaudeCodeClient::new(
              path.to_string_lossy().into_owned(),
-@@ -888,8 +921,8 @@ warehouse:
+             (API_KEY_VAR, "sk-test".to_string()),
+@@ -888,8 +913,8 @@ warehouse:
      const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}"#;
  
      /// The flags, the model, and the prompt replacement. `--bare` is asserted absent
@@ -1263,7 +1261,7 @@ index 4baaa7b..6aa53b2 100644
      #[tokio::test]
      async fn the_system_prompt_and_model_reach_the_process_arguments() {
          let dir = tempfile::tempdir().unwrap();
-@@ -1272,6 +1305,10 @@ warehouse:
+@@ -1272,6 +1297,10 @@ warehouse:
              !args.iter().any(|arg| arg == "--mcp-config"),
              "there is nothing to point at: {args:?}"
          );
@@ -1274,19 +1272,17 @@ index 4baaa7b..6aa53b2 100644
          assert!(
              args.iter().any(|arg| arg == "--strict-mcp-config"),
              "{args:?}"
-@@ -1279,6 +1316,94 @@ warehouse:
+@@ -1279,6 +1308,92 @@ warehouse:
          assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
      }
  
 +    /// A tools file that gates its tools, with a script the loader can find.
 +    fn hooked_tools(dir: &Path) -> String {
 +        let guard = dir.join("guard.sh");
-+        std::fs::write(
++        crate::infra::test_scripts::write(
 +            &guard,
 +            "#!/bin/sh\ncat > /dev/null\nprintf '{\"allow\": true}'\n",
-+        )
-+        .unwrap();
-+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
++        );
 +        format!(
 +            "\
 +stub:
@@ -1370,7 +1366,7 @@ index 4baaa7b..6aa53b2 100644
      /// what came back.
      ///
 diff --git a/src/infra/mod.rs b/src/infra/mod.rs
-index 80b93c9..8f0e5d4 100644
+index 80b93c9..470929b 100644
 --- a/src/infra/mod.rs
 +++ b/src/infra/mod.rs
 @@ -1,3 +1,4 @@
@@ -1378,6 +1374,51 @@ index 80b93c9..8f0e5d4 100644
  pub mod config;
  pub mod credentials;
  pub mod hooks;
+@@ -10,3 +11,44 @@ pub mod persistence;
+ pub mod process_protection;
+ pub mod template;
+ pub mod timeouts;
++
++/// Writing a script a test is about to execute.
++///
++/// A process has one file-descriptor table, so a `fork` on *any* thread inherits a file
++/// another test still has open for writing, and `exec` of that file fails with `ETXTBSY`
++/// (`Text file busy`) until the inheriting child reaches its own exec. The window is small
++/// and it is not zero: with enough tests spawning at once it fails several runs in ten,
++/// and it lands on whichever test had the shortest gap between writing its script and
++/// running it.
++///
++/// The descriptor never has to be in this process's table. A child writes the file and
++/// exits; a fork here then inherits nothing of it.
++#[cfg(test)]
++pub(crate) mod test_scripts {
++    use std::io::Write;
++    use std::path::Path;
++
++    /// Write `body` to `path` and make it executable, from a child process.
++    pub(crate) fn write(path: &Path, body: &str) {
++        let mut child = std::process::Command::new("/bin/sh")
++            .arg("-c")
++            .arg("cat > \"$1\" && chmod 755 \"$1\"")
++            .arg("sh")
++            .arg(path)
++            .stdin(std::process::Stdio::piped())
++            .spawn()
++            .expect("the writer of the script starts");
++        child
++            .stdin
++            .take()
++            .expect("stdin is piped")
++            .write_all(body.as_bytes())
++            .expect("the script reaches the writer");
++        let status = child.wait().expect("the writer finishes");
++        assert!(
++            status.success(),
++            "the writer of {} failed: {status}",
++            path.display()
++        );
++    }
++}
 diff --git a/src/main.rs b/src/main.rs
 index 881f379..bc63380 100644
 --- a/src/main.rs
@@ -1443,10 +1484,10 @@ index 881f379..bc63380 100644
  
 diff --git a/tests/claude_hooks_test.rs b/tests/claude_hooks_test.rs
 new file mode 100644
-index 0000000..11f8281
+index 0000000..4341e97
 --- /dev/null
 +++ b/tests/claude_hooks_test.rs
-@@ -0,0 +1,242 @@
+@@ -0,0 +1,258 @@
 +//! The generated hook handler, run the way Claude Code runs it.
 +//!
 +//! `settings.json` names this binary with `claude-hook` and the run's hooks as arguments,
@@ -1460,22 +1501,38 @@ index 0000000..11f8281
 +
 +use serde_json::{json, Value};
 +use std::io::Write;
-+use std::os::unix::fs::PermissionsExt;
 +use std::path::{Path, PathBuf};
 +use std::process::{Command, Stdio};
 +
 +const ATOMA: &str = env!("CARGO_BIN_EXE_atoma");
 +
 +/// An executable script for a hook to spawn.
++///
++/// Written by a child process, so this one never holds the file open for writing: a
++/// process has one descriptor table, and a `fork` on another thread inherits what is open
++/// there, after which `exec` of that file fails with `ETXTBSY` until the inheriting child
++/// reaches its own exec. These tests spawn and write at the same time.
 +fn script(dir: &Path, name: &str, body: &str) -> String {
 +    let path = dir.join(name);
-+    // Written aside and renamed into place: these tests run in one process and each spawns
-+    // a child, so a script still open for writing here can meet a descriptor another
-+    // test's fork inherited and fail to exec with ETXTBSY.
-+    let scratch = dir.join(format!("{name}.tmp"));
-+    std::fs::write(&scratch, format!("#!/bin/sh\n{body}\n")).unwrap();
-+    std::fs::rename(&scratch, &path).unwrap();
-+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
++    let mut child = Command::new("/bin/sh")
++        .arg("-c")
++        .arg("cat > \"$1\" && chmod 755 \"$1\"")
++        .arg("sh")
++        .arg(&path)
++        .stdin(Stdio::piped())
++        .spawn()
++        .expect("the writer of the script starts");
++    child
++        .stdin
++        .take()
++        .expect("stdin is piped")
++        .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
++        .expect("the script reaches the writer");
++    assert!(
++        child.wait().expect("the writer finishes").success(),
++        "the writer of {} failed",
++        path.display()
++    );
 +    path.to_string_lossy().into_owned()
 +}
 +
