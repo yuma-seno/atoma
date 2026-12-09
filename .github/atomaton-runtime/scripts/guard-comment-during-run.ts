@@ -120,8 +120,9 @@ function splitConcatenatedJson(text) {
 }
 
 // src/adapters/github/comments.ts
-function commentOn(repo, number, body) {
-  return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
 }
 
 // src/domain/work/agent-name.ts
@@ -335,6 +336,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -631,6 +634,14 @@ function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -826,6 +837,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -1169,7 +1181,7 @@ function main() {
     console.error(`Warning: failed to delete comment #${values["comment-id"]} on #${values.number}: ${delErr || delOut}`);
   }
   const mention = mentionPrefix(values.commenter);
-  commentOn(repo, values.number, noticeBody({
+  const notice = commentOnDetailed(repo, values.number, noticeBody({
     mention,
     several,
     commands,
@@ -1183,6 +1195,10 @@ function main() {
     commentId: values["comment-id"]
   }));
   writeStepOutput({ blocked: true });
+  if (!notice.ok) {
+    console.error(`::error::comment #${values["comment-id"]} on #${values.number} was removed ` + `(${several ? "more than one command" : "in-progress guard"}), but the notice telling ` + `${values.commenter || "(unknown)"} could not be posted: ${notice.stderr || notice.stdout}`);
+    process.exit(1);
+  }
   console.error(`Deleted comment #${values["comment-id"]} on #${values.number} ` + `(${several ? "more than one command" : "in-progress guard"}) and notified ${values.commenter || "(unknown)"}.`);
 }
 if (import.meta.main)

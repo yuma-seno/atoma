@@ -30,21 +30,23 @@ function addresseeOf(resolution) {
 // src/domain/work/turn.ts
 function endingOf(signals) {
   const next = signals.directive === undefined ? undefined : { agent: signals.directive };
+  const held = workOpenUnder(signals) ? { openUnder: true } : {};
+  const stillComing = signals.chainContinues || signals.chainContinuesUnread === true;
   if (!signals.succeeded || signals.endedBecause === "failed")
-    return { ended: "failed" };
+    return { ended: "failed", ...held };
   if (signals.endedBecause === "loop")
-    return { ended: "looped" };
+    return { ended: "looped", ...held };
   if (signals.endedBecause === "stopped")
-    return { ended: "stopped" };
+    return { ended: "stopped", ...held };
   if (signals.endedBecause === "iterations" || signals.endedBecause === "runtime" || signals.endedBecause === "context_limit")
-    return { ended: "spent" };
-  if (signals.parked)
-    return { ended: "parked" };
+    return { ended: "spent", ...held };
   if (signals.loopLimitReached)
-    return { ended: "chain-over", ...next ? { next } : {} };
+    return { ended: "chain-over", ...next ? { next } : {}, ...held };
   if (next)
-    return { ended: "handed-off", next, ...signals.chainContinues ? { continues: true } : {} };
-  const continues = signals.chainContinues ? { continues: true } : {};
+    return { ended: "handed-off", next, ...stillComing ? { continues: true } : {} };
+  if (workOpenUnder(signals))
+    return { ended: "parked" };
+  const continues = stillComing ? { continues: true } : {};
   if (!signals.merged && (signals.readinessUnread === true || waitingOnChecks(signals.readinessBlockers)))
     return { ended: "awaiting-checks", ...continues };
   if (!signals.reported)
@@ -58,9 +60,14 @@ function waitingOnChecks(blockers) {
   return blockers.every((kind) => CHECKS_NOT_YET_LANDED.includes(kind));
 }
 function shouldReleaseGuard(ending) {
+  if (ending.openUnder === true)
+    return false;
   if (ending.continues === true)
     return false;
   return ending.ended !== "handed-off" && ending.ended !== "parked" && ending.ended !== "awaiting-checks";
+}
+function workOpenUnder(signals) {
+  return signals.openUnderUnread === true || (signals.openUnder ?? 0) > 0;
 }
 function armsChecksWait(ending) {
   return ending.ended === "awaiting-checks";
@@ -165,7 +172,9 @@ function main() {
       "ended-because": { type: "string" },
       "loop-limit-reached": { type: "string" },
       "chain-continues": { type: "string" },
-      parked: { type: "string" },
+      "chain-continues-unread": { type: "string" },
+      "open-under": { type: "string" },
+      "open-under-unread": { type: "string" },
       "readiness-blockers": { type: "string" },
       "readiness-unread": { type: "string" },
       merged: { type: "string" },
@@ -177,12 +186,17 @@ function main() {
     console.error("decide-turn-ending: --outcome missing/empty -- treating as a failed turn (releases the guard)");
   }
   const directive = addresseeOf(agentResolver()(values.directive ?? ""));
+  const parsedOpenUnder = Number.parseInt(values["open-under"] ?? "", 10);
+  const openUnder = Number.isFinite(parsedOpenUnder) ? parsedOpenUnder : undefined;
+  const openUnderUnread = isTrue(values["open-under-unread"]);
   const ending = endingOf({
     succeeded: values.outcome === "success",
     endedBecause: values["ended-because"] ?? "",
     loopLimitReached: isTrue(values["loop-limit-reached"]),
     chainContinues: isTrue(values["chain-continues"]),
-    parked: isTrue(values.parked),
+    chainContinuesUnread: isTrue(values["chain-continues-unread"]),
+    openUnder,
+    openUnderUnread,
     directive,
     reported: isTrue(values.reported),
     readinessBlockers: (values["readiness-blockers"] ?? "").split(",").map((kind) => kind.trim()).filter(Boolean),
@@ -196,7 +210,8 @@ function main() {
     should_release: String(shouldReleaseGuard(ending)),
     dispatch_to: dispatched === undefined ? "" : addresseeName(dispatched.agent),
     chain_over_to: refused === undefined ? "" : addresseeName(refused.agent),
-    arm_checks: String(armsChecksWait(ending))
+    arm_checks: String(armsChecksWait(ending)),
+    held_by_open_work: String(workOpenUnder({ openUnder, openUnderUnread }))
   };
   writeStepOutput(published);
   console.error(`decide-turn-ending: outcome=${values.outcome ?? "(missing)"} -> ` + Object.entries(published).map(([key, value]) => `${key}=${value || "(none)"}`).join(" "));

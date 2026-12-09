@@ -266,6 +266,15 @@ answer is complete.
 whoever reads it. No preamble, no account of what you looked at, and no restating
 what the machinery's own comment already says.
 
+**When the comment is what a person is left with** — nothing runs after this turn
+— it carries two things: how far the work got, and what the person is asked to do
+about it. The breakdown is already on the thread and on the pull request — which
+sub-issues and pull requests carried it, how many tests there are, what CI says,
+how the design was reached — and repeating it here is what buries the request. A
+comment whose deliverable is the judgement itself — an audit, a review, a verdict
+on acceptance criteria — is not this: it keeps its criterion-by-criterion table
+and its folded evidence.
+
 **When the issue asked for something written** — an explanation, an answer, a
 review, a measurement — that is the comment itself, written once, where a person
 reads it. It is not an account of having written it, and it is not one part among

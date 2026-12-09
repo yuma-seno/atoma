@@ -137,19 +137,39 @@ import { dirname, join, relative } from "path";
 var DATA_BRANCH = "atomaton-data";
 function gitIn(cwd, ...args) {
   const proc = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" });
-  return { code: proc.exitCode ?? 1, stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "" };
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function discardWorktree(worktreeDir) {
+  gitRun("worktree", "remove", "--force", worktreeDir);
+  try {
+    rmSync(worktreeDir, { recursive: true, force: true });
+  } catch {}
 }
 function saveSession(targetPath, content, commitMessage) {
   if (gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code !== 0) {
     gitRun("config", "user.email", "action@github.com");
     gitRun("config", "user.name", "GitHub Actions");
     const commit = gitRun("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${DATA_BRANCH} session store`).stdout;
-    gitRun("push", "origin", `${commit}:refs/heads/${DATA_BRANCH}`);
+    const created = gitRun("push", "origin", `${commit}:refs/heads/${DATA_BRANCH}`);
+    if (created.code !== 0) {
+      return `could not create ${DATA_BRANCH}: ${created.stderr || created.stdout || "(no output)"}`;
+    }
   }
-  gitRun("fetch", "origin", DATA_BRANCH);
+  const fetched = gitRun("fetch", "origin", DATA_BRANCH);
+  if (fetched.code !== 0) {
+    return `could not fetch ${DATA_BRANCH}: ${fetched.stderr || fetched.stdout || "(no output)"}`;
+  }
   const worktreeDir = mkdtempSync(join(tmpdir(), "atomaton-data-wt-"));
-  gitRun("worktree", "add", worktreeDir, `origin/${DATA_BRANCH}`);
-  let saved = false;
+  const added = gitRun("worktree", "add", worktreeDir, `origin/${DATA_BRANCH}`);
+  if (added.code !== 0) {
+    discardWorktree(worktreeDir);
+    return `could not check out ${DATA_BRANCH}: ${added.stderr || added.stdout || "(no output)"}`;
+  }
+  let why;
   try {
     gitIn(worktreeDir, "config", "user.email", "action@github.com");
     gitIn(worktreeDir, "config", "user.name", "GitHub Actions");
@@ -161,22 +181,21 @@ function saveSession(targetPath, content, commitMessage) {
       writeFileSync(fullTarget, content);
       gitIn(worktreeDir, "add", targetPath);
       if (gitIn(worktreeDir, "diff", "--cached", "--quiet").code === 0) {
-        saved = true;
-        break;
+        return;
       }
       gitIn(worktreeDir, "commit", "-m", commitMessage);
-      if (gitIn(worktreeDir, "push", "origin", `HEAD:${DATA_BRANCH}`).code === 0) {
-        saved = true;
-        break;
+      const pushed = gitIn(worktreeDir, "push", "origin", `HEAD:${DATA_BRANCH}`);
+      if (pushed.code === 0) {
+        return;
       }
+      why = `could not push to ${DATA_BRANCH}: ${pushed.stderr || pushed.stdout || "(no output)"}`;
       console.error(`Push attempt ${attempt} failed (concurrent push) -- resetting and retrying with a fresh pull...`);
       Bun.sleepSync(attempt * 2000);
     }
   } finally {
-    gitRun("worktree", "remove", "--force", worktreeDir);
-    rmSync(worktreeDir, { recursive: true, force: true });
+    discardWorktree(worktreeDir);
   }
-  return saved;
+  return why ?? `could not write ${targetPath} to ${DATA_BRANCH}`;
 }
 
 // src/domain/work/search-streak.ts
@@ -199,6 +218,18 @@ import { readFileSync } from "fs";
 
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
 
 // src/domain/work/pr-validation.ts
 var PASSING = new Set(["success", "skipped", "neutral"]);
@@ -273,10 +304,6 @@ var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
 
 // src/domain/delivery/check-jobs.ts
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
-
-// src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
 // src/domain/delivery/deploy-jobs.ts
 function refPatternProblem(pattern) {
@@ -391,6 +418,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1012,12 +1040,14 @@ function main() {
     console.log(report);
     return;
   }
-  if (!saveSession(ROWS_PATH, `${JSON.stringify(rowsOf(sessions), null, 2)}
-`, `atomaton: metric rows from ${sessions.length} sessions`)) {
-    log("could not write the rows; the report is unaffected");
+  const rowsWhy = saveSession(ROWS_PATH, `${JSON.stringify(rowsOf(sessions), null, 2)}
+`, `atomaton: metric rows from ${sessions.length} sessions`);
+  if (rowsWhy !== undefined) {
+    log(`could not write the rows; the report is unaffected: ${rowsWhy}`);
   }
-  if (!saveSession(REPORT_PATH, report, `atomaton: metrics from ${sessions.length} sessions`)) {
-    log("could not write the report; the run is unaffected");
+  const reportWhy = saveSession(REPORT_PATH, report, `atomaton: metrics from ${sessions.length} sessions`);
+  if (reportWhy !== undefined) {
+    log(`could not write the report; the run is unaffected: ${reportWhy}`);
   }
 }
 if (import.meta.main)

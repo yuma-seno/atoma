@@ -5,6 +5,9 @@
 import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 import { parseArgs } from "util";
 
+// src/adapters/github/ending-comment.ts
+import { existsSync, readFileSync, writeFileSync } from "fs";
+
 // src/adapters/github/gh.ts
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -121,7 +124,6 @@ function splitConcatenatedJson(text) {
 }
 
 // src/adapters/github/ending-comment.ts
-import { existsSync, readFileSync, writeFileSync } from "fs";
 function readEndingComment(path) {
   if (!path || !existsSync(path))
     return;
@@ -497,6 +499,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -615,6 +619,14 @@ function actorFrom(declaresMachinery) {
 // src/adapters/github/actor.ts
 function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
 }
 
 // src/domain/work/parked-parent.ts
@@ -747,6 +759,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -1148,6 +1161,93 @@ ${body}${delimiter}
 `;
 }
 
+// src/adapters/github/comments.ts
+function commentOnWithIdDetailed(repo, number, body) {
+  const result = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  const id = result.code === 0 ? result.stdout.trim() || null : null;
+  return { ...result, ok: result.code === 0, id };
+}
+var READ_BACK_DELAYS_MS = [500, 1000, 2000];
+function commentOnVerified(repo, number, body) {
+  const posted = commentOnWithIdDetailed(repo, number, body);
+  const id = posted.id;
+  if (id === null) {
+    const why = posted.stderr.trim() || posted.stdout.trim();
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `the comment on #${number} was not posted${why === "" ? "" : `: ${why}`}`,
+      ok: false,
+      id: null,
+      readBack: "",
+      readOk: false,
+      readError: why
+    };
+  }
+  const wanted = body.trim();
+  let readBack = "";
+  let readOk = false;
+  let readError = "";
+  for (let attempt = 0;; attempt += 1) {
+    const read = ghRead("api", `repos/${repo}/issues/comments/${id}`, "--jq", ".body");
+    readOk = read.code === 0;
+    readBack = read.code === 0 ? read.stdout : "";
+    readError = read.code === 0 ? "" : read.stderr.trim() || read.stdout.trim() || `exit ${read.code}`;
+    if (read.code === 0 && readBack.trim() === wanted) {
+      return { code: 0, stdout: id, stderr: "", ok: true, id, readBack, readOk: true, readError: "" };
+    }
+    const delay = READ_BACK_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    Bun.sleepSync(delay);
+  }
+  return {
+    code: 1,
+    stdout: id,
+    stderr: `the comment on #${number} did not read back as it was written`,
+    ok: false,
+    id,
+    readBack,
+    readOk,
+    readError
+  };
+}
+
+// src/entrypoints/machinery/lib/posted-comment.ts
+async function postCommentVerified(args) {
+  const repo = args.repo.trim();
+  if (repo === "") {
+    throw new Error(`could not post ${args.what}: no repository to post to`);
+  }
+  const posted = commentOnVerified(repo, args.number, args.body);
+  if (posted.ok) {
+    if (posted.id === null) {
+      throw new Error(`could not post ${args.what}: the post answered ok with no id to read back`);
+    }
+    return { id: posted.id, body: posted.readBack };
+  }
+  if (posted.id === null) {
+    throw new Error(`could not post ${args.what}: ${posted.stderr}`);
+  }
+  if (!posted.readOk) {
+    throw new Error(`${args.what} never read back on #${args.number} (comment ${posted.id}): ${posted.readError}`);
+  }
+  throw new Error(`${args.what} did not read back as written: comment ${posted.id} was accepted ` + `with a different body (${describeMismatch(args.body.trim(), posted.readBack.trim())})`);
+}
+function describeMismatch(wrote, read) {
+  const want = wrote.split(`
+`);
+  const got = read.split(`
+`);
+  for (let line = 0;line < Math.max(want.length, got.length); line += 1) {
+    if (want[line] === got[line])
+      continue;
+    const show = (text) => text === undefined ? "(nothing)" : JSON.stringify(text.length > 80 ? `${text.slice(0, 77)}...` : text);
+    return `line ${line + 1}: wrote ${show(want[line])}, read ${show(got[line])}`;
+  }
+  return "the same lines, differing only in trailing whitespace";
+}
+
 // src/entrypoints/machinery/lib/post-result/ending.ts
 function endedTag(ending) {
   switch (ending.ended) {
@@ -1162,8 +1262,9 @@ function endedTag(ending) {
       return "waiting";
     case "awaiting-checks":
       return "waiting";
-    case "failed":
     case "chain-over":
+      return "refused";
+    case "failed":
     case "no-report":
     case "finished":
       return "done";
@@ -1204,6 +1305,8 @@ function shouldMentionOnCompletion(signals) {
     return false;
   if (signals.ending.ended === "awaiting-checks")
     return false;
+  if (signals.ending.ended === "parked")
+    return false;
   if (signals.agentCalledHuman && signals.ending.ended === "finished")
     return false;
   if (signals.isSubIssue && signals.issueClosed)
@@ -1214,21 +1317,23 @@ function shouldMentionOnCompletion(signals) {
 // src/domain/work/turn.ts
 function endingOf(signals) {
   const next = signals.directive === undefined ? undefined : { agent: signals.directive };
+  const held = workOpenUnder(signals) ? { openUnder: true } : {};
+  const stillComing = signals.chainContinues || signals.chainContinuesUnread === true;
   if (!signals.succeeded || signals.endedBecause === "failed")
-    return { ended: "failed" };
+    return { ended: "failed", ...held };
   if (signals.endedBecause === "loop")
-    return { ended: "looped" };
+    return { ended: "looped", ...held };
   if (signals.endedBecause === "stopped")
-    return { ended: "stopped" };
+    return { ended: "stopped", ...held };
   if (signals.endedBecause === "iterations" || signals.endedBecause === "runtime" || signals.endedBecause === "context_limit")
-    return { ended: "spent" };
-  if (signals.parked)
-    return { ended: "parked" };
+    return { ended: "spent", ...held };
   if (signals.loopLimitReached)
-    return { ended: "chain-over", ...next ? { next } : {} };
+    return { ended: "chain-over", ...next ? { next } : {}, ...held };
   if (next)
-    return { ended: "handed-off", next, ...signals.chainContinues ? { continues: true } : {} };
-  const continues = signals.chainContinues ? { continues: true } : {};
+    return { ended: "handed-off", next, ...stillComing ? { continues: true } : {} };
+  if (workOpenUnder(signals))
+    return { ended: "parked" };
+  const continues = stillComing ? { continues: true } : {};
   if (!signals.merged && (signals.readinessUnread === true || waitingOnChecks(signals.readinessBlockers)))
     return { ended: "awaiting-checks", ...continues };
   if (!signals.reported)
@@ -1240,6 +1345,9 @@ function waitingOnChecks(blockers) {
   if (blockers === undefined || blockers.length === 0)
     return false;
   return blockers.every((kind) => CHECKS_NOT_YET_LANDED.includes(kind));
+}
+function workOpenUnder(signals) {
+  return signals.openUnderUnread === true || (signals.openUnder ?? 0) > 0;
 }
 
 // src/entrypoints/machinery/lib/post-result/footer.ts
@@ -1254,11 +1362,11 @@ function buildFooter(args) {
   if (args.endedBecause === "stopped") {
     const saved = "\u23F8\uFE0F _Stopped on request. **The session is saved.**";
     if (args.target !== undefined && isMerged(args.target)) {
-      lines.push(`${saved} The work this pull request carried is merged already, so there is ` + `nothing here to resume._`);
+      lines.push(`${saved} This pull request is merged already, so there is nothing to resume._`);
     } else if (args.target !== undefined && args.target.known && args.target.state !== "open") {
-      lines.push(`${saved} That thread is closed, so there is nothing left to resume here \u2014 ` + `reopen it to continue._`);
+      lines.push(`${saved} That thread is closed \u2014 reopen it to continue._`);
     } else {
-      lines.push(`${saved} Comment \`!resume\` to continue from here, or \`/${args.agent}\` ` + `with an instruction on the following lines._`);
+      lines.push(`${saved} Comment \`!resume\` to continue, or \`/${args.agent}\` ` + `with an instruction below._`);
     }
   } else if (reachedLimit(args.endedBecause)) {
     lines.push(`\u26A0\uFE0F _The run ${howItWasCutShort(args.endedBecause)}. Comment \`/${args.agent}\` to continue._`);
@@ -1307,7 +1415,7 @@ ${parent}`);
   if (ending.ended === "no-report") {
     return `@${args.notify} \u2014 **${args.agent}** ended without writing a report. Nothing interrupted it ` + `and nothing runs next; it simply left no closing text, so there is nothing here to review. ` + `What it did is in its saved session.`;
   }
-  return `@${args.notify} \u2014 **${args.agent}** task completed. No agent will be automatically executed next. Please review the results or provide instructions for the next step.`;
+  return `@${args.notify} \u2014 **${args.agent}** task completed. No agent runs next; review the results or say what to do.`;
 }
 function continuation(args, resume) {
   if (args.target === undefined)
@@ -1327,11 +1435,14 @@ function endingHere(args) {
     endedBecause: args.endedBecause ?? "",
     loopLimitReached: false,
     chainContinues: isTrue(args.chainContinues),
+    chainContinuesUnread: args.chainContinuesUnread === true,
     directive: args.directive,
     reported: args.reported === true,
     readinessBlockers: args.readinessBlockers,
     readinessUnread: args.readinessUnread === true,
-    merged: args.merged === true
+    merged: args.merged === true,
+    openUnder: args.openUnder,
+    openUnderUnread: args.openUnderUnread === true
   });
 }
 function makesCompletionMention(signals) {
@@ -1363,11 +1474,11 @@ function buildCommentBody(args) {
     lines.push(...loopAbortLines(args.loopAbort).map((line) => redact(line)), "");
   }
   if (args.endingInvalid === true) {
-    lines.push("> [!WARNING]", "> This run's closing message called more than one thing, so none of its calls", "> was made: nothing it named is started or notified. It was asked to write the", "> message again. Below is what it wrote.", "");
+    lines.push("> [!WARNING]", "> This run's closing message called more than one thing, so none of its calls", "> was made and nothing it named was started or notified. Below is what it wrote.", "");
   } else if (args.salvaged === true) {
-    lines.push("> [!WARNING]", "> This run ended before it wrote a report. Below is the last thing it said,", "> from the middle of the work \u2014 not a conclusion, and not a summary of what it found.", "");
+    lines.push("> [!WARNING]", "> This run ended before it wrote a report. Below is the last thing it said,", "> from the middle of the work \u2014 not a conclusion.", "");
   } else if (args.wroteNothing === true) {
-    lines.push("> [!WARNING]", "> This run ended before it said anything at all, so there is no report below \u2014", "> not even a partial one. What it had done is in its saved session.", "");
+    lines.push("> [!WARNING]", "> This run ended before it said anything at all, so there is no report below;", "> what it had done is in its saved session.", "");
   }
   if (args.output.trim() !== "")
     lines.push(withoutTags(args.output), "");
@@ -1627,7 +1738,8 @@ function handbackStands(state) {
   }
   const newest = standing.newestTurnEvent;
   const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
-  if (newestAt > anchorIndex) {
+  const moved = newest !== undefined && newestAt > anchorIndex && ownStartMarker(comments, readers, anchor, anchorIndex) !== newest.id;
+  if (moved) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
   if (anchor.ask !== undefined) {
@@ -1651,6 +1763,33 @@ function handbackStands(state) {
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
+}
+function ownStartMarker(comments, readers, anchor, from) {
+  if (anchor.ask === undefined || anchor.run === undefined || anchor.run <= 0)
+    return;
+  let marker;
+  let claimed = 0;
+  for (let index = from + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && (claim.ask !== anchor.ask || claim.run !== anchor.run))
+      return;
+    if (readers.isMachineryHold(entry.body))
+      return;
+    if (eventOf(entry, readers) === undefined) {
+      if (claim !== undefined && marker !== undefined)
+        claimed += 1;
+      continue;
+    }
+    if (marker !== undefined || !readers.isDispatchMarker(entry.body))
+      return;
+    marker = entry.id;
+    if (claim !== undefined)
+      claimed += 1;
+  }
+  return marker !== undefined && claimed > 0 ? marker : undefined;
 }
 
 // src/domain/work/pr-validation.ts
@@ -1876,6 +2015,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -2007,7 +2147,7 @@ function colourForStepFailure(stepFailed, atomaFailed, note) {
   console.error(note ?? "The machinery failed, not the agent; the notice healed the thread, but the run stays red.");
   process.exitCode = 1;
 }
-function main() {
+async function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
@@ -2017,11 +2157,14 @@ function main() {
       notify: { type: "string" },
       directive: { type: "string" },
       "chain-continues": { type: "string" },
+      "chain-continues-unread": { type: "string" },
       "ended-because": { type: "string" },
       reported: { type: "string" },
       "readiness-blockers": { type: "string" },
       "readiness-unread": { type: "string" },
       merged: { type: "string" },
+      "open-under": { type: "string" },
+      "open-under-unread": { type: "string" },
       "messages-before": { type: "string" },
       "run-url": { type: "string" },
       changed: { type: "string" },
@@ -2102,15 +2245,19 @@ function main() {
   const called = calledHumans(output, callable);
   const facts = nodeFacts(values.number, values.type, cutShort(values["ended-because"]));
   const directive = addresseeOf(agentResolver()(values.directive ?? ""));
+  const openUnderCount = Number.parseInt(values["open-under"] ?? "", 10);
   const mentionSignals = {
     notify: values.notify,
     directive,
     chainContinues: values["chain-continues"],
+    chainContinuesUnread: isTrue(values["chain-continues-unread"]),
     endedBecause,
     reported: isTrue(values.reported),
     readinessBlockers: (values["readiness-blockers"] ?? "").split(",").map((kind) => kind.trim()).filter(Boolean),
     readinessUnread: isTrue(values["readiness-unread"]),
     merged: isTrue(values.merged),
+    openUnder: Number.isFinite(openUnderCount) ? openUnderCount : undefined,
+    openUnderUnread: isTrue(values["open-under-unread"]),
     agentCalledHuman: called.length === 1,
     isSubIssue: facts.isSubIssue,
     issueClosed: facts.issueClosed
@@ -2162,11 +2309,15 @@ function main() {
     excerpt: failed ? logExcerptFrom(values["logs-file"]) : undefined,
     loopAbort: loopAbortFromSession(readSession(values.session))
   });
-  const { code, stdout, stderr } = gh("api", `repos/${process.env.GITHUB_REPOSITORY}/issues/${values.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  if (code !== 0) {
-    throw new Error(`Failed to post result comment: ${stderr || stdout}`);
-  }
-  const commentId = stdout.trim();
+  const posted = await postCommentVerified({
+    repo: process.env.GITHUB_REPOSITORY ?? "",
+    number: values.number,
+    body,
+    what: `the result comment on #${values.number}`
+  }).catch((e) => {
+    throw new Error(`Failed to post result comment: ${e instanceof Error ? e.message : String(e)}`);
+  });
+  const commentId = posted.id;
   writeStepOutput({
     comment_id: commentId,
     notified: makesCompletionMention(mentionSignals)

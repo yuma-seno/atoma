@@ -27,6 +27,11 @@ function lastAssistantMessage(session) {
   return;
 }
 
+// src/entrypoints/machinery/lib/post-result/ending.ts
+function reachedLimit(endedBecause) {
+  return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
+}
+
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
 import { fileURLToPath } from "url";
@@ -119,8 +124,9 @@ function main() {
     ending = exitCode === "0" ? "completed" : "failed";
     console.error(`read-run-ending: no record in the session; taking "${ending}" from exit ${exitCode || "(none)"}`);
   }
-  writeStepOutput({ ended_because: ending, reported });
-  console.error(`read-run-ending: ended_because=${ending} reported=${reported}`);
+  const limit = reachedLimit(ending);
+  writeStepOutput({ ended_because: ending, reported, limit_reached: limit });
+  console.error(`read-run-ending: ended_because=${ending} reported=${reported} limit_reached=${limit}`);
 }
 if (import.meta.main)
   main();

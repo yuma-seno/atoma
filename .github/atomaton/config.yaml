@@ -219,6 +219,19 @@ chain:
     launched: atomaton/launched
 
 
+# The pass that runs every half hour and looks for a turn nobody is taking up: an
+# agent was asked for and started nothing, or a run ended and the next one never
+# began. It re-dispatches the agent the thread asks for, a few times, and then tells
+# a person instead. It never touches a node a person is holding, nor one whose run
+# is queued or running.
+#
+#   on   the pass runs. Also what an unset key means.
+#   off  it reads the threads and starts nothing.
+patrol:
+  # `on` (default) or `off`.
+  mode: on
+
+
 # The agents a workflow starts when no issue or pull request can name one.
 #
 # Almost every run is started by something that already knows who it wants: a
