@@ -61,10 +61,10 @@
 //! that resumes sends only what the CLI does not already have.
 //!
 //! A session is resumable by this provider and no other. An entry tagged with another
-//! provider is left alone here, and the chat-completions adapters never read
-//! `provider_items` at all while the Responses adapter sends only the untagged items —
-//! so a session that changed provider over its life starts a fresh CLI session rather
-//! than failing. A `claude-code` pointer whose transcript has gone is the other
+//! provider is left alone here, and both other dialects drop one on their side -- the
+//! chat-completions body removes it before the request is built, the Responses input
+//! sends only the untagged items -- so a session that changed provider over its life
+//! starts a fresh CLI session rather than failing. A `claude-code` pointer whose transcript has gone is the other
 //! answer: an error, because a pointer that is there and names nothing is somebody
 //! losing history rather than a session beginning.
 

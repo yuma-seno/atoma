@@ -203,10 +203,12 @@ pointer, in the `provider_items` of the answer that ended a turn:
 
 The run sets `CLAUDE_CONFIG_DIR` to `<session directory>/claude-code/config`, and keeps
 the transcript the CLI wrote as `<session directory>/claude-code/transcripts/<id>.jsonl`.
-Both are inside the session's own directory, so the transcript travels with the session:
-nothing is written to `~/.claude`, and a session restored into a fresh container still
-carries its history. The recorded path is relative to that directory for the same
-reason.
+Both are inside the session's own directory, so the transcript sits beside the session it
+belongs to rather than in `~/.claude`, and the recorded path is relative to that directory
+rather than to the machine it was written on. Whether the directory then travels is the
+caller's business: atomaton's own session save copies `session.json` alone (#107), so a
+session the machinery restores keeps the pointer and finds no transcript until that
+carries the directory too.
 
 A run handed such a session — `--in-session` naming one a `claude-code` run wrote — passes
 the transcript to the CLI as `--resume <absolute path>`. By path rather than by session
@@ -221,9 +223,9 @@ compaction do not reach it; the CLI compacts its own context (which is also why
 `before_compaction` does not run, above). And sessions are not portable across providers
 in the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere
 else. A session that changed provider over its life is still fine — the chat-completions
-adapters never read `provider_items`, the Responses adapter sends only the untagged items
-(which is where its own reasoning lives), and this provider ignores entries it did not
-write, so each starts from what it can use. A pointer whose transcript has gone is the one error: the run
+body drops the items tagged for another provider before the request is built, the
+Responses input sends only the untagged items (which is where its own reasoning lives),
+and this provider ignores entries it did not write, so each starts from what it can use. A pointer whose transcript has gone is the one error: the run
 stops naming the path rather than starting a new CLI session silently.
 
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept

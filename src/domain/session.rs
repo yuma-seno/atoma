@@ -225,11 +225,24 @@ impl Message {
     /// session and never part of a request: a chat-completions message body has no such
     /// field, so passing it on would be this program inventing a wire format and asking
     /// the provider to parse it.
+    ///
+    /// An item in `provider_items` that names a provider goes for the same reason when it
+    /// names another one: a session outlives the provider that wrote it, and what
+    /// `claude-code` keeps there is a path to its own transcript — a field of atoma's
+    /// that a chat-completions endpoint never asked for. The untagged items stay: they
+    /// belong to this dialect, where `openai-responses` reads its reasoning back. See
+    /// [`PROVIDER_ITEM_OWNER`].
     pub fn to_llm_value(&self) -> Value {
         let mut val = serde_json::to_value(self).expect("Message serialization is infallible");
         if let Some(obj) = val.as_object_mut() {
             obj.remove("atoma_metadata");
             obj.remove("finish_reason");
+            if let Some(items) = obj.get_mut("provider_items").and_then(Value::as_array_mut) {
+                items.retain(|item| provider_item_owner(item).is_none());
+                if items.is_empty() {
+                    obj.remove("provider_items");
+                }
+            }
         }
         val
     }
