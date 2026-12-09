@@ -15,24 +15,22 @@
   {
     "path": "sessions/issue-100/engineer.json",
     "agent": "engineer",
-    "messages": 258,
-    "calls": 132,
+    "messages": 235,
+    "calls": 114,
     "failed": 3,
-    "refused": 1,
+    "refused": 0,
     "skills": [],
-    "reported": false,
+    "reported": true,
     "tools": {
-      "bash": 76,
-      "get_pr_diff": 1,
-      "read": 20,
-      "fetch": 1,
-      "edit": 31,
-      "commit_and_push": 2,
-      "create_pr": 1
+      "edit": 33,
+      "bash": 65,
+      "read": 11,
+      "commit_and_push": 3,
+      "create_pr": 1,
+      "update_pr": 1
     },
     "acts": {
-      "other": 66,
-      "open": 1,
+      "other": 56,
       "edit": 9
     },
     "runs": [
@@ -66,6 +64,28 @@
           }
         },
         "started": "2026-12-09T18:44:18Z"
+      },
+      {
+        "compactions": 1,
+        "ended": "2026-12-09T19:06:39Z",
+        "ended_because": "completed",
+        "iterations": 20,
+        "loop_recoveries": 0,
+        "messages": 235,
+        "seconds": 180,
+        "server_calls": {
+          "files": {
+            "edit": 2
+          },
+          "github": {
+            "commit_and_push": 1,
+            "update_pr": 1
+          },
+          "shell": {
+            "bash": 16
+          }
+        },
+        "started": "2026-12-09T19:03:39Z"
       }
     ]
   },
@@ -3567,6 +3587,63 @@
           }
         },
         "started": "2026-12-09T18:09:29Z"
+      }
+    ]
+  },
+  {
+    "path": "sessions/pr-106/archive/engineer-1.json",
+    "agent": "engineer",
+    "messages": 263,
+    "calls": 132,
+    "failed": 3,
+    "refused": 1,
+    "skills": [],
+    "reported": false,
+    "tools": {
+      "bash": 76,
+      "get_pr_diff": 1,
+      "read": 20,
+      "fetch": 1,
+      "edit": 31,
+      "commit_and_push": 2,
+      "create_pr": 1
+    },
+    "acts": {
+      "other": 66,
+      "open": 1,
+      "edit": 9
+    },
+    "runs": [
+      {
+        "compactions": 1,
+        "ended": "2026-12-09T18:54:58Z",
+        "ended_because": "completed",
+        "iterations": 144,
+        "loop_recoveries": 0,
+        "messages": 258,
+        "seconds": 640,
+        "server_calls": {
+          "files": {
+            "edit": 31,
+            "list": 1,
+            "read": 24
+          },
+          "github": {
+            "commit_and_push": 2,
+            "create_pr": 1,
+            "get_branch": 1,
+            "get_issue": 3,
+            "get_pr_diff": 4,
+            "list_prs": 1
+          },
+          "shell": {
+            "bash": 99
+          },
+          "web": {
+            "fetch": 4
+          }
+        },
+        "started": "2026-12-09T18:44:18Z"
       }
     ]
   },
