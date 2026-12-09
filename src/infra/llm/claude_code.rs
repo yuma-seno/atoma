@@ -60,6 +60,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
 use crate::domain::session::Message;
 use crate::domain::tool::ToolDef;
+use crate::infra::claude_hooks;
 use crate::infra::credentials::Credentials;
 
 /// Where the CLI is installed unless an operator says otherwise.
@@ -136,9 +137,12 @@ pub struct ClaudeCodeClient {
 /// What the CLI is told about the run's servers, and where the names came from.
 struct HandedServers {
     /// The `{"mcpServers": …}` body, written to a file per completion rather than kept
-    /// in one for the run. See [`WrittenConfig`] for why that lifetime is the only one
+    /// in one for the run. See [`WrittenFile`] for why that lifetime is the only one
     /// that holds.
     config: Value,
+    /// The `{"hooks": …}` body carrying the run's tool hooks as Claude Code hooks, or
+    /// `None` when no server declares any. See [`crate::infra::claude_hooks`].
+    settings: Option<Value>,
     /// The same servers, kept for the one thing that cannot be read back out of the
     /// body: telling atoma's tool names from Claude Code's.
     servers: Vec<ToolDef>,
@@ -159,23 +163,33 @@ impl ClaudeCodeClient {
     ///
     /// Failure here is a server the CLI cannot be told about, which is a configuration
     /// defect: the caller gets it before the run spends a turn, rather than as a run
-    /// whose tools silently did nothing.
+    /// whose tools silently did nothing. That includes a tools file whose hooks exist
+    /// but cannot be handed over — a run whose lists would not be enforced is a run
+    /// that should not start.
     fn remember_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
-        // Nothing to generate, and `--mcp-config` is not passed: a run with no tool
-        // servers has no MCP tools, which is a different arrangement from a run whose
-        // servers all failed to load and worth keeping distinguishable.
+        // Nothing to generate, and neither `--mcp-config` nor `--settings` is passed: a
+        // run with no tool servers has no MCP tools to gate, which is a different
+        // arrangement from a run whose servers all failed to load and worth keeping
+        // distinguishable.
         if servers.is_empty() || self.servers.get().is_some() {
             return Ok(());
         }
         let config = mcp_config(servers)?;
+        let settings = claude_hooks::settings(servers)?;
         tracing::info!(
             "claude-code: {} tool server(s) will be given to the CLI with --mcp-config",
             servers.len()
         );
+        if settings.is_some() {
+            tracing::info!(
+                "claude-code: the run's tool hooks are given to the CLI with --settings"
+            );
+        }
         // The guard above is the only other writer, so this cannot lose; a loser would
         // simply drop the body it generated.
         let _ = self.servers.set(HandedServers {
             config,
+            settings,
             servers: servers.to_vec(),
         });
         Ok(())
@@ -238,12 +252,16 @@ impl ClaudeCodeClient {
             self.warn_about_uncarried(definitions);
         }
 
-        // Written for this completion, not for the run: see [`WrittenConfig`]. Bound
-        // here so it lives exactly as long as the child that reads it.
-        let config = match self.servers.get() {
-            Some(handed) => Some(WrittenConfig::write(&handed.config)?),
-            None => None,
-        };
+        // Written for this completion, not for the run: see [`WrittenFile`]. Bound here
+        // so each lives exactly as long as the child that reads it.
+        let handed = self.servers.get();
+        let config = handed
+            .map(|handed| WrittenFile::write("mcp-config", &handed.config))
+            .transpose()?;
+        let settings = handed
+            .and_then(|handed| handed.settings.as_ref())
+            .map(|body| WrittenFile::write("settings", body))
+            .transpose()?;
 
         let mut command = tokio::process::Command::new(&self.binary);
         command
@@ -268,8 +286,14 @@ impl ClaudeCodeClient {
         if let Some(config) = config.as_ref() {
             command.arg("--mcp-config").arg(config.path());
         }
-        // Not `--bare`: bare mode is exactly what refuses `--settings`, and passing
-        // the atoma hooks through it is the next piece of this provider.
+        // The run's hooks, in the CLI's own mechanism: see `infra::claude_hooks` for the
+        // mapping and for the shim the handlers run. Absent when the tools file declares
+        // no hook, in which case nothing is written and nothing is passed.
+        if let Some(settings) = settings.as_ref() {
+            command.arg("--settings").arg(settings.path());
+        }
+        // Not `--bare`: bare mode is exactly what refuses `--settings`, and that is the
+        // flag the run's hooks travel in.
         if let Some(system) = system_prompt(messages) {
             command.arg("--system-prompt").arg(system);
         }
@@ -447,7 +471,8 @@ impl LlmPort for ClaudeCodeClient {
     }
 }
 
-/// The `--mcp-config` file for one completion, removed when this is dropped.
+/// One file a completion hands the CLI (`--mcp-config`, `--settings`), removed when
+/// this is dropped.
 ///
 /// Written per completion rather than once per run, and that is the whole point. A run's
 /// ordinary endings include `std::process::exit` — the soft stops are an iteration
@@ -456,20 +481,22 @@ impl LlmPort for ClaudeCodeClient {
 /// therefore a file that outlives it, holding what the tools file routes to each server:
 /// credentials, as often as not.
 ///
-/// This one lives exactly as long as the child that reads it. `ask` ends before the run
-/// decides anything, so nothing that ends a run can reach it.
+/// These live exactly as long as the child that reads them. `ask` ends before the run
+/// decides anything, so nothing that ends a run can reach them.
 ///
 /// A process killed with SIGKILL mid-completion can still leave one behind, and no
 /// arrangement of files prevents that: it is one file, named for its pid and the clock,
 /// readable only by this user.
-struct WrittenConfig {
+struct WrittenFile {
     path: PathBuf,
 }
 
-impl WrittenConfig {
-    fn write(config: &Value) -> Result<Self> {
-        let path = unique_config_path()?;
-        write_private(&path, &config.to_string())?;
+impl WrittenFile {
+    /// Write `body` to a new file named for `kind`, so a leftover says which flag it was
+    /// for.
+    fn write(kind: &str, body: &Value) -> Result<Self> {
+        let path = unique_path(kind)?;
+        write_private(&path, &body.to_string())?;
         Ok(Self { path })
     }
 
@@ -478,7 +505,7 @@ impl WrittenConfig {
     }
 }
 
-impl Drop for WrittenConfig {
+impl Drop for WrittenFile {
     fn drop(&mut self) {
         // Best effort. Removal is not allowed to turn an ending into an error, and a
         // file that could not be removed is worth a line rather than a failure.
@@ -486,7 +513,7 @@ impl Drop for WrittenConfig {
             tracing::warn!(
                 path = %self.path.display(),
                 %error,
-                "could not remove the claude-code MCP config; it stays readable to this user until it is deleted"
+                "could not remove a file this completion wrote for the claude CLI; it stays readable to this user until it is deleted"
             );
         }
     }
@@ -572,19 +599,19 @@ fn definition_name(definition: &Value) -> Option<&str> {
     definition.pointer("/function/name").and_then(Value::as_str)
 }
 
-/// A path in the temp directory nothing else holds.
+/// A path in the temp directory nothing else holds, for a file of `kind`.
 ///
 /// The pid alone is not enough — a pid is reused, and `/tmp` outlives the processes
 /// that wrote there — so the nanosecond clock is in the name as well and the file is
 /// created with `create_new`, which is also what refuses a symlink planted at a
 /// predictable path.
-fn unique_config_path() -> Result<PathBuf> {
+fn unique_path(kind: &str) -> Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
     Ok(std::env::temp_dir().join(format!(
-        "atoma-claude-mcp-{}-{nanos}.json",
+        "atoma-claude-{kind}-{}-{nanos}.json",
         std::process::id()
     )))
 }
@@ -605,7 +632,7 @@ fn write_private(path: &Path, body: &str) -> Result<()> {
     }
     let mut file = options.open(path).with_context(|| {
         format!(
-            "failed to write the claude-code MCP config at {}",
+            "failed to write the file this completion hands the subprocess at {}",
             path.display()
         )
     })?;
@@ -854,8 +881,13 @@ warehouse:
     /// The same, with the ceiling a stalled-child test needs to be short.
     fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
         let path = dir.join("claude");
+        // Written aside and renamed into place. A file that is open for writing anywhere in
+        // the process fails to exec with ETXTBSY if another test's child inherited that
+        // descriptor across its own fork, and tests here run in one process: the window is
+        // small and it is not zero.
+        let scratch = dir.join("claude.tmp");
         std::fs::write(
-            &path,
+            &scratch,
             format!(
                 "#!/bin/sh\n\
                  printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
@@ -865,6 +897,7 @@ warehouse:
             ),
         )
         .unwrap();
+        std::fs::rename(&scratch, &path).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         ClaudeCodeClient::new(
             path.to_string_lossy().into_owned(),
@@ -888,8 +921,8 @@ warehouse:
     const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}"#;
 
     /// The flags, the model, and the prompt replacement. `--bare` is asserted absent
-    /// because it is the flag that would refuse the `--settings` a later change passes
-    /// the atoma hooks through.
+    /// because it is the flag that would refuse the `--settings` the run's hooks travel
+    /// in.
     #[tokio::test]
     async fn the_system_prompt_and_model_reach_the_process_arguments() {
         let dir = tempfile::tempdir().unwrap();
@@ -1273,9 +1306,101 @@ warehouse:
             "there is nothing to point at: {args:?}"
         );
         assert!(
+            !args.iter().any(|arg| arg == "--settings"),
+            "there are no hooks to carry either: {args:?}"
+        );
+        assert!(
             args.iter().any(|arg| arg == "--strict-mcp-config"),
             "{args:?}"
         );
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
+    }
+
+    /// A tools file that gates its tools, with a script the loader can find.
+    fn hooked_tools(dir: &Path) -> String {
+        let guard = dir.join("guard.sh");
+        std::fs::write(
+            &guard,
+            "#!/bin/sh\ncat > /dev/null\nprintf '{\"allow\": true}'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        format!(
+            "\
+stub:
+  command: npx
+  args: []
+  hooks:
+    tool_denylist: [\"write*\"]
+    before_tool: {guard}
+",
+            guard = guard.display()
+        )
+    }
+
+    /// The run's hooks reach the CLI as its own hook settings, and the file they travel in
+    /// lives for the completion like the config does.
+    ///
+    /// What this pins is the handover: the flag, the value, and the body inside it. What
+    /// the CLI then does with a `PreToolUse` hook is the CLI's to do, and the contract the
+    /// handler answers in is covered in `infra::claude_hooks` and by
+    /// `tests/claude_hooks_test.rs` running this binary.
+    #[tokio::test]
+    async fn the_run_hooks_reach_the_cli_as_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        // The stub copies the file it was pointed at, so the body is read back rather
+        // than the path assumed to hold anything.
+        let copier = format!(
+            r#"prev=
+for arg in "$@"; do
+  [ "$prev" = "--settings" ] && cp "$arg" '{dir}/settings'
+  prev="$arg"
+done
+"#,
+            dir = dir.path().display(),
+        );
+        let client = stub(dir.path(), &format!("{copier}{}", says(&[RESULT])));
+        client
+            .use_tool_servers(&servers(dir.path(), &hooked_tools(dir.path())))
+            .expect("the servers are representable");
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let given: Value = serde_json::from_str(&recorded(dir.path(), "settings"))
+            .expect("the CLI was given a JSON settings body");
+        let matcher = given
+            .pointer("/hooks/PreToolUse/0/matcher")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert_eq!(matcher, "mcp__stub__.*", "{given}");
+        let command = given
+            .pointer("/hooks/PreToolUse/0/hooks/0/command")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        assert!(
+            command.contains("claude-hook --phase before --server 'stub'"),
+            "{command}"
+        );
+        assert!(command.contains("--deny 'write*'"), "{command}");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--settings")
+            .unwrap_or_else(|| panic!("no --settings in {args:?}"));
+        let path = PathBuf::from(&args[at + 1]);
+        assert!(
+            !path.exists(),
+            "the completion takes its hooks with it: {}",
+            path.display()
+        );
+        // The built-ins are still off: a hook is not a permission for the CLI's own tools.
         assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
     }
 

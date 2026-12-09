@@ -1,3 +1,4 @@
+pub mod claude_hooks;
 pub mod config;
 pub mod credentials;
 pub mod hooks;
