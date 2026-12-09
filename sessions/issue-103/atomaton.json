@@ -825,7 +825,7 @@
       "content": "```diff\ndiff --git a/src/infra/mcp.rs b/src/infra/mcp.rs\nindex 62ca4ef..9a0be19 100644\n--- a/src/infra/mcp.rs\n+++ b/src/infra/mcp.rs\n@@ -1565,22 +1565,32 @@ impl McpRegistry {\n         // was ever found under it, and every hook that server declared -- including its\n         // denylist and allowlist -- was skipped without a word. `routes` already holds\n         // the answer, put there by the same loop that registered the tool.\n-        let hooks = self\n-            .routes\n-            .get(prefixed_name)\n+        let route = self.routes.get(prefixed_name);\n+        let hooks = route\n             .and_then(|route| self.hooks.get(&route.server))\n             .cloned();\n-\n         // Which server this reaches, kept for the result. Taken here rather than asked\n         // for on the way out because a call that fails still reached a server, and the\n         // registry is the only place that knows which.\n-        let server = self\n-            .routes\n-            .get(prefixed_name)\n-            .map(|route| route.server.clone());\n+        let server = route.map(|route| route.server.clone());\n+        // The name the server advertised, which is what the lists hold and what\n+        // `check_access` takes -- the same name registration-time filtering matched, so\n+        // a tool a list lets through at registration is not refused here for the\n+        // `server__` prefix the call itself is named with. The prefixed name stays in\n+        // the hook payloads, where the model's own spelling is what a hook reads.\n+        let bare_tool = route.map(|route| route.tool.clone());\n \n         if let Some(ref h) = hooks {\n-            hooks::check_access(h, prefixed_name)?;\n+            // `hooks` and `bare_tool` both come from the same route, so this is Some\n+            // whenever `hooks` is. Bailing rather than skipping keeps the check\n+            // fail-closed if that ever stops holding.\n+            let bare = bare_tool.as_deref().with_context(|| {\n+                format!(\n+                    \"No route recorded for tool '{}', so no name to check\",\n+                    prefixed_name\n+                )\n+            })?;\n+            hooks::check_access(h, bare)?;\n \n             for script in &h.before_tool {\n                 let payload = serde_json::json!({\n@@ -2190,3 +2200,76 @@ mod finding_line_tests {\n         assert!(found[0].machine_line().ends_with(\" tools=\"), \"{found:?}\");\n     }\n }\n+\n+#[cfg(test)]\n+mod call_time_access_tests {\n+    use super::{McpRegistry, Route};\n+    use crate::domain::tool::Hooks;\n+    use std::collections::HashMap;\n+\n+    /// A registry with the route table and hooks the registration loop would have\n+    /// built, and no connections: the access check runs before the call does, so the\n+    /// call reaching a missing server is exactly what \"past the check\" reads as.\n+    fn registry(routes: Vec<(&str, &str, &str)>, allow: &[&str]) -> McpRegistry {\n+        McpRegistry {\n+            connections: HashMap::new(),\n+            routes: routes\n+                .into_iter()\n+                .map(|(prefixed, server, tool)| {\n+                    (\n+                        prefixed.to_string(),\n+                        Route {\n+                            server: server.to_string(),\n+                            tool: tool.to_string(),\n+                        },\n+                    )\n+                })\n+                .collect(),\n+            tools: Vec::new(),\n+            hooks: [(\n+                \"stub\".to_string(),\n+                Hooks {\n+                    tool_allowlist: allow.iter().map(|s| s.to_string()).collect(),\n+                    ..Default::default()\n+                },\n+            )]\n+            .into_iter()\n+            .collect(),\n+        }\n+    }\n+\n+    /// The lists hold the name the server advertised, so `echo` in the allowlist has\n+    /// to let a call for `stub__echo` through the check -- and into whatever comes\n+    /// next, which here is a missing server rather than the list refusing it.\n+    #[tokio::test]\n+    async fn an_allowlist_written_in_bare_names_gates_the_advertised_name() {\n+        let registry = registry(vec![(\"stub__echo\", \"stub\", \"echo\")], &[\"echo\"]);\n+        let err = registry\n+            .call_tool_with_hooks(\"agent\", \"stub__echo\", &serde_json::json!({}))\n+            .await\n+            .expect_err(\"no connection, so the call cannot succeed\");\n+        assert!(\n+            !err.to_string().contains(\"not permitted by the allowlist\"),\n+            \"the allowlist refused a tool it allows by the name it is written in: {err}\"\n+        );\n+        assert!(\n+            err.to_string().contains(\"Unknown MCP server: stub\"),\n+            \"expected the call to have passed the check and missed only the server: {err}\"\n+        );\n+    }\n+\n+    /// A tool the allowlist does not name is still refused at call time, and the\n+    /// refusal names the advertised name, the same one registration matched.\n+    #[tokio::test]\n+    async fn an_allowlist_that_does_not_name_the_tool_refuses_it_by_that_name() {\n+        let registry = registry(vec![(\"stub__echo\", \"stub\", \"echo\")], &[\"other\"]);\n+        let err = registry\n+            .call_tool_with_hooks(\"agent\", \"stub__echo\", &serde_json::json!({}))\n+            .await\n+            .expect_err(\"the allowlist does not name this tool\");\n+        assert!(\n+            err.to_string().contains(\"Tool 'echo' is not permitted\"),\n+            \"expected the refusal to name the advertised name: {err}\"\n+        );\n+    }\n+}\n```",
       "atoma_metadata": {
         "author": "github",
-        "created_at": "2026-12-09T18:36:10Z",
+        "created_at": "2026-12-09T18:39:55Z",
         "event_type": "pr_diff",
         "id": "pr-105-diff",
         "layer": "github-context",
@@ -968,22 +968,99 @@
     {
       "role": "assistant",
       "content": "PR #105 をマージしました。Required チェック `atomaton-check` がグリーンで、マージ可能状態（CLEAN、blocker なし）でした。\n\nマージまでに起きたこと: 一回目の CI は `cargo fmt --check` のみで落ちました（レビュアーの指摘どおり、fail-closed ガード内の `format!` の一行が幅超過。それ以外の差分変更はなし）。整形して再プッシュし、`cargo fmt --check`・`cargo clippy -- -D warnings`・`cargo test --locked` をクリーンなツリーで確認のうえマージしました。404 件の lib テストと統合テスト一式がすべて通っています。\n\n実質的な変更は最初のコミットのままです: `call_tool_with_hooks` が `check_access` に `route.tool`（サーバが広告する名前）を渡すようになり、allowlist に裸の名前で書いたツールが呼び出し時に拒否されなくなりました。denylist は登録時フィルタのままで変更ありません。`hooks.rs` は触っていません。\n\n#103 側では、マージした内容が issue の要求を満たすかの判定が次のランで行われます。",
-      "reasoning_content": "Merged. Parent issue #103 gets reinvoked — that's the next run. My session continues here? The result says reinvoked_agent: atomaton — the parent will be reinvoked. For this run (PR run), the outcome after merge is: report. The post-merge question (\"does what merged satisfy #103\") is the parent issue's reinvocation, not mine here.\n\nSo my closing message: report the merge. Nothing more to call. The parent issue #103 will be re-invoked on me to judge against its criteria — but that happens on a new run on #103, not here. End with a plain report.",
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7561891355,
-        "agent": "atomaton"
+        "agent": "atomaton",
+        "github_comment_id": 7561891355
+      },
+      "reasoning_content": "Merged. Parent issue #103 gets reinvoked — that's the next run. My session continues here? The result says reinvoked_agent: atomaton — the parent will be reinvoked. For this run (PR run), the outcome after merge is: report. The post-merge question (\"does what merged satisfy #103\") is the parent issue's reinvocation, not mine here.\n\nSo my closing message: report the merge. Nothing more to call. The parent issue #103 will be re-invoked on me to judge against its criteria — but that happens on a new run on #103, not here. End with a plain report.",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T18:39:38Z",
+        "event_type": "issue_comment",
+        "id": 7561884228,
+        "layer": "github-context",
+        "source": "github"
       }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-95541fc04c52c33b",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"git branch --show-current; git log --oneline -3; grep -n \\\"hooks::check_access\\\" src/infra/mcp.rs\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Judge what merged against #103's ask. The issue asked: fix the call-time access check to use the advertised name. The fix is on the branch the PR merged into — the parent of #103's branch? #103 is a root issue (no parent mentioned; it was reported from #99 but is a standalone issue). PR #105 merged into... base was configured base branch. Let me verify the fix is present on the branch #103's work lands on. #103 is the issue itself; its close condition is the default branch? #103 is a root issue, so PR targeted the configured base branch (main). Verify main has the fix.\n\nAcceptance criteria from the issue:\n1. call-time check_access receives the bare advertised name (route.tool) — done, one-line fix.\n2. hooks.rs unchanged (#25 constraint) — confirmed.\n3. before_tool/after_tool payloads keep prefixed name — confirmed in diff.\n4. Reproduction no longer occurs — verified with e2e stub.\n\nVerify on merged head quickly: grep main's current worktree (worktree is now on main after merge? The working directory checkout — after merge, the local checkout may still be on the PR branch. Let me just check git log/status).",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"main\\na75d925 Merge pull request #105 from yuma-seno/atomaton/issue-103\\n1593:            hooks::check_access(h, bare)?;\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":217}",
+      "tool_call_id": "chatcmpl-tool-95541fc04c52c33b"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-94ae25a41677a63b",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"limit\": 20, \"offset\": 1583, \"path\": \"src/infra/mcp.rs\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Fix is on main (a75d925 merged). Confirm the fix commit content on main: line 1593 `check_access(h, bare)` — bare comes from route.tool. Verify quickly around that line to confirm bare derives from route.tool.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/mcp.rs lines 1583-1602 of 2275\n\n1583\t        if let Some(ref h) = hooks {\n1584\t            // `hooks` and `bare_tool` both come from the same route, so this is Some\n1585\t            // whenever `hooks` is. Bailing rather than skipping keeps the check\n1586\t            // fail-closed if that ever stops holding.\n1587\t            let bare = bare_tool.as_deref().with_context(|| {\n1588\t                format!(\n1589\t                    \"No route recorded for tool '{}', so no name to check\",\n1590\t                    prefixed_name\n1591\t                )\n1592\t            })?;\n1593\t            hooks::check_access(h, bare)?;\n1594\t\n1595\t            for script in &h.before_tool {\n1596\t                let payload = serde_json::json!({\n1597\t                    \"agent\": agent_name,\n1598\t                    \"tool\": prefixed_name,\n1599\t                    \"arguments\": arguments,\n1600\t                });\n1601\t                hooks::run_before_hook(script, payload).await?;\n1602\t            }\n\n[673 more lines. Continue with read(path: \"src/infra/mcp.rs:1603\"), or add offset: 1603 to this call.]",
+      "tool_call_id": "chatcmpl-tool-94ae25a41677a63b"
+    },
+    {
+      "role": "assistant",
+      "content": "#103 が求めた内容は、マージされた PR #105 ですべて満たされています。\n\n- **呼び出し時の検査が広告名で行われる** — 達成。`src/infra/mcp.rs:1593` で `check_access` が `route.tool`（サーバが広告する名前）を受け取ります。hooks のルックアップと同じ `Route` レコードから取っているので、リストが想定するサーバの名前と一致します。issue が指摘した「allowlist に載っていても必ず拒否される」が解消されています。\n- **denylist が今も守られている** — 達成。登録時フィルタ（`mcp.rs` の `access_denial_reason` による絞り込み）は変更しておらず、denylist に書いたツールは route テーブルに載りません。\n- **`before_tool` / `after_tool` の payload は `server__tool` のまま** — 達成。`mcp.rs:1596-1600` と after 側も `prefixed_name` を渡したままです。\n- **`hooks.rs` を変更しない（#25 の制約）** — 達成。diff は `src/infra/mcp.rs` だけです。\n- **再現しないことの確認** — 達成。実際の stdio MCP スタブでの e2e 確認で、`tool_allowlist: [\"echo\"]` では呼び出しが完遂（`OK: echoed`）、`tool_denylist: [\"echo\"]` では以前と同じ `Unknown tool 'stub__echo'` でした。回帰テスト 2 件（allowlist を通ること、allowlist にないツールが広告名で拒否されること）を mcp.rs に残してあり、どちらも修正前に赤・修正後に緑を確認しました。CI（`atomaton-check`）も最終ヘッドでグリーンです。\n\nPR の本文にあった一時的な e2e テストは、issue 側の先例に従ってリポジトリに残していません。",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-90b3ea4ac822fa39",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\": \"PR #105 merged, and what merged satisfies the issue. `McpRegistry::call_tool_with_hooks` now passes `check_access` the advertised tool name (`route.tool`, src/infra/mcp.rs:1593) instead of the prefixed call name, so a allowlist written in bare names — the form `hooks.rs:42-48` documents and registration-time filtering already matched — no longer refuses every call it should allow. The denylist path is untouched and still filters at registration; the `before_tool`/`after_tool` payloads still carry the prefixed name; `hooks.rs` was not changed, as #25 requires.\\n\\nVerified with the issue's own shape of reproduction: a real stdio MCP stub advertising one `echo` tool — `tool_allowlist: [\\\"echo\\\"]` let the call complete (`OK: echoed`); `tool_denylist: [\\\"echo\\\"]` still answered `Unknown tool 'stub__echo'`. Two regression tests in `call_time_access_tests` pin both directions (red before the fix, green after), and `atomaton-check` is green on the merged head.\"}"
+          }
+        }
+      ],
+      "reasoning_content": "The fix is on main. Issue #103 asked exactly this fix. Judging:\n\n- Call-time check uses advertised name: met (mcp.rs:1593, bare from route.tool, same Route record the hooks lookup reads).\n- hooks.rs unchanged per #25: met (grep confirmed no check_access changes; diff touched only mcp.rs).\n- Hook payloads keep prefixed name: met (1596-1600, 1609-1613).\n- Reproduction no longer occurs: met — verified by e2e stub (allowlisted call completed `OK: echoed`; denylist unchanged) and the two regression tests now passing.\n\nConclude the issue with request_close_issue.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Issue #103 is concluded: your conclusion is on the issue. #103 is not a tracked sub-issue; nothing to aggregate. Nothing else is yours to do here.",
+      "tool_call_id": "chatcmpl-tool-90b3ea4ac822fa39"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 6,
-      "snapshot_hash": "2656e17a0abac638a6ac39a9a7c77de788b95c34890741ed5bc0b69bf2e0e380",
-      "version": 1,
+      "event_count": 7,
+      "session_number": "103",
+      "snapshot_hash": "de0d5a94f5f4c879197c2dfa29088f80fde481c33e8d2c5137deec44ca6f3c53",
       "type": "issue",
-      "session_number": "103"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -1046,6 +1123,27 @@
         }
       },
       "started": "2026-12-09T18:38:55Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-09T18:40:53Z",
+      "ended_because": "completed",
+      "iterations": 3,
+      "loop_recoveries": 0,
+      "messages": 106,
+      "seconds": 31,
+      "server_calls": {
+        "atomaton": {
+          "request_close_issue": 1
+        },
+        "files": {
+          "read": 1
+        },
+        "shell": {
+          "bash": 1
+        }
+      },
+      "started": "2026-12-09T18:40:22Z"
     }
   ]
 }
