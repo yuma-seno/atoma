@@ -4,101 +4,6 @@
 // src/entrypoints/machinery/report-cancelled-run.ts
 import { parseArgs } from "util";
 
-// src/adapters/github/gh.ts
-function run(cmd, env) {
-  const proc = Bun.spawnSync({
-    cmd,
-    stdout: "pipe",
-    stderr: "pipe",
-    ...env === undefined ? {} : { env }
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
-}
-function ghCommand() {
-  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
-}
-function gh(...args) {
-  return runGh(args);
-}
-var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
-function refuseDispatch(args) {
-  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
-  const rest = args.find((arg) => REST_DISPATCH.test(arg));
-  if (!runs && rest === undefined)
-    return;
-  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
-  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
-}
-function runGh(args, env) {
-  refuseDispatch(args);
-  return run([...ghCommand(), ...args], env);
-}
-function ghRead(...args) {
-  return retryRead(args, () => gh(...args));
-}
-var READ_RETRY_DELAY_MS = [2000, 6000];
-function retryRead(argv, attempt) {
-  let result = attempt();
-  for (const delay of READ_RETRY_DELAY_MS) {
-    if (result.code === 0 || !looksTransient(result))
-      return result;
-    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
-    Bun.sleepSync(delay);
-    result = attempt();
-  }
-  return result;
-}
-function looksTransient(result) {
-  const text = `${result.stderr} ${result.stdout}`;
-  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
-    return true;
-  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
-}
-function mustSucceed(result, what) {
-  if (result.code !== 0)
-    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
-}
-function splitConcatenatedJson(text) {
-  const results = [];
-  let depth = 0;
-  let start = -1;
-  let inString = false;
-  let escaped = false;
-  for (let i = 0;i < text.length; i++) {
-    const c = text[i];
-    if (inString) {
-      if (escaped)
-        escaped = false;
-      else if (c === "\\")
-        escaped = true;
-      else if (c === '"')
-        inString = false;
-      continue;
-    }
-    if (c === '"') {
-      inString = true;
-      continue;
-    }
-    if (c === "{" || c === "[") {
-      if (depth === 0)
-        start = i;
-      depth++;
-    } else if (c === "}" || c === "]") {
-      depth--;
-      if (depth === 0 && start !== -1) {
-        results.push(JSON.parse(text.slice(start, i + 1)));
-        start = -1;
-      }
-    }
-  }
-  return results;
-}
-
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -306,6 +211,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -336,6 +243,188 @@ function turnHeader(h) {
 function turnCommentBody(h) {
   return [...turnHeader(h), withoutTags(h.body)].join(`
 `);
+}
+
+// src/adapters/github/gh.ts
+function run(cmd, env) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function ghCommand() {
+  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
+  return fake ? [process.execPath, fake] : ["gh"];
+}
+function gh(...args) {
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
+}
+function ghRead(...args) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = attempt();
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+function splitConcatenatedJson(text) {
+  const results = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0;i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped)
+        escaped = false;
+      else if (c === "\\")
+        escaped = true;
+      else if (c === '"')
+        inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 0)
+        start = i;
+      depth++;
+    } else if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        results.push(JSON.parse(text.slice(start, i + 1)));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
+
+// src/adapters/github/comments.ts
+function commentOnWithIdDetailed(repo, number, body) {
+  const result = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  const id = result.code === 0 ? result.stdout.trim() || null : null;
+  return { ...result, ok: result.code === 0, id };
+}
+var READ_BACK_DELAYS_MS = [500, 1000, 2000];
+function commentOnVerified(repo, number, body) {
+  const posted = commentOnWithIdDetailed(repo, number, body);
+  const id = posted.id;
+  if (id === null) {
+    const why = posted.stderr.trim() || posted.stdout.trim();
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `the comment on #${number} was not posted${why === "" ? "" : `: ${why}`}`,
+      ok: false,
+      id: null,
+      readBack: "",
+      readOk: false,
+      readError: why
+    };
+  }
+  const wanted = body.trim();
+  let readBack = "";
+  let readOk = false;
+  let readError = "";
+  for (let attempt = 0;; attempt += 1) {
+    const read = ghRead("api", `repos/${repo}/issues/comments/${id}`, "--jq", ".body");
+    readOk = read.code === 0;
+    readBack = read.code === 0 ? read.stdout : "";
+    readError = read.code === 0 ? "" : read.stderr.trim() || read.stdout.trim() || `exit ${read.code}`;
+    if (read.code === 0 && readBack.trim() === wanted) {
+      return { code: 0, stdout: id, stderr: "", ok: true, id, readBack, readOk: true, readError: "" };
+    }
+    const delay = READ_BACK_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    Bun.sleepSync(delay);
+  }
+  return {
+    code: 1,
+    stdout: id,
+    stderr: `the comment on #${number} did not read back as it was written`,
+    ok: false,
+    id,
+    readBack,
+    readOk,
+    readError
+  };
+}
+
+// src/entrypoints/machinery/lib/posted-comment.ts
+async function postCommentVerified(args) {
+  const repo = args.repo.trim();
+  if (repo === "") {
+    throw new Error(`could not post ${args.what}: no repository to post to`);
+  }
+  const posted = commentOnVerified(repo, args.number, args.body);
+  if (posted.ok) {
+    if (posted.id === null) {
+      throw new Error(`could not post ${args.what}: the post answered ok with no id to read back`);
+    }
+    return { id: posted.id, body: posted.readBack };
+  }
+  if (posted.id === null) {
+    throw new Error(`could not post ${args.what}: ${posted.stderr}`);
+  }
+  if (!posted.readOk) {
+    throw new Error(`${args.what} never read back on #${args.number} (comment ${posted.id}): ${posted.readError}`);
+  }
+  throw new Error(`${args.what} did not read back as written: comment ${posted.id} was accepted ` + `with a different body (${describeMismatch(args.body.trim(), posted.readBack.trim())})`);
+}
+function describeMismatch(wrote, read) {
+  const want = wrote.split(`
+`);
+  const got = read.split(`
+`);
+  for (let line = 0;line < Math.max(want.length, got.length); line += 1) {
+    if (want[line] === got[line])
+      continue;
+    const show = (text) => text === undefined ? "(nothing)" : JSON.stringify(text.length > 80 ? `${text.slice(0, 77)}...` : text);
+    return `line ${line + 1}: wrote ${show(want[line])}, read ${show(got[line])}`;
+  }
+  return "the same lines, differing only in trailing whitespace";
 }
 
 // src/adapters/github/pull-request.ts
@@ -479,6 +568,14 @@ function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -602,6 +699,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -725,7 +823,8 @@ function handbackStands(state) {
   }
   const newest = standing.newestTurnEvent;
   const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
-  if (newestAt > anchorIndex) {
+  const moved = newest !== undefined && newestAt > anchorIndex && ownStartMarker(comments, readers, anchor, anchorIndex) !== newest.id;
+  if (moved) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
   if (anchor.ask !== undefined) {
@@ -749,6 +848,33 @@ function handbackStands(state) {
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
+}
+function ownStartMarker(comments, readers, anchor, from) {
+  if (anchor.ask === undefined || anchor.run === undefined || anchor.run <= 0)
+    return;
+  let marker;
+  let claimed = 0;
+  for (let index = from + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && (claim.ask !== anchor.ask || claim.run !== anchor.run))
+      return;
+    if (readers.isMachineryHold(entry.body))
+      return;
+    if (eventOf(entry, readers) === undefined) {
+      if (claim !== undefined && marker !== undefined)
+        claimed += 1;
+      continue;
+    }
+    if (marker !== undefined || !readers.isDispatchMarker(entry.body))
+      return;
+    marker = entry.id;
+    if (claim !== undefined)
+      claimed += 1;
+  }
+  return marker !== undefined && claimed > 0 ? marker : undefined;
 }
 
 // src/domain/work/pr-validation.ts
@@ -991,6 +1117,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1159,7 +1286,7 @@ function cancelledNotice(agent) {
     ...recoveryLines(agent)
   ];
 }
-function main() {
+async function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
@@ -1195,15 +1322,20 @@ function main() {
     body: cancelledNotice(values.agent).join(`
 `)
   });
-  const posted = gh("api", `repos/${process.env.GITHUB_REPOSITORY}/issues/${values.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  if (posted.code !== 0) {
-    console.error(`::error::could not post the cancelled run's ending on #${values.number}: ` + `${posted.stderr || posted.stdout}`);
+  const posted = await postCommentVerified({
+    repo: process.env.GITHUB_REPOSITORY ?? "",
+    number: values.number,
+    body,
+    what: `the cancelled run's ending on #${values.number}`
+  }).catch((e) => {
+    console.error(`::error::${e instanceof Error ? e.message : String(e)}`);
     process.exitCode = 1;
     return;
-  }
-  const commentId = posted.stdout.trim();
-  writeStepOutput({ comment_id: commentId });
-  console.error(`Posted comment ID: ${commentId}`);
+  });
+  if (posted === undefined)
+    return;
+  writeStepOutput({ comment_id: posted.id });
+  console.error(`Posted comment ID: ${posted.id}`);
 }
 if (import.meta.main)
   main();

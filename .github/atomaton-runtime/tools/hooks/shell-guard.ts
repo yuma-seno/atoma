@@ -67,12 +67,14 @@ var OTHER_HOSTS = {
 };
 var ROUTING_RULES = {
   agent: {
+    claude: "claude CLI is disabled: it belongs to atoma's claude-code provider, and an agent's shell is not a route to it.",
     gh: "gh CLI is disabled. Use the github tools -- create_pr, create_sub_issue, merge_pr and the rest -- for GitHub operations.",
     curl: "curl is disabled. Use fetch, which returns the page as text.",
     wget: "wget is disabled. Use fetch.",
     ...OTHER_HOSTS
   },
   delegate: {
+    claude: "claude is disabled here too: it belongs to atoma's claude-code provider, which a delegated run does not call.",
     gh: "gh is disabled here. A delegated run holds no GitHub tool and no GitHub credential. Report what you were looking for; the caller decides where it is read.",
     curl: "curl is disabled here. A delegated run has no fetch tool: report the URL and what it should answer, and the caller fetches or decides otherwise.",
     wget: "wget is disabled here. A delegated run has no fetch tool: report the URL and what it should answer, and the caller fetches or decides otherwise.",

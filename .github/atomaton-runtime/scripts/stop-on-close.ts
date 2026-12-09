@@ -211,6 +211,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -219,8 +221,10 @@ function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
 }
+var STOP_REQUEST_NOTICE = "Atomaton: stop requested.";
 function stopRequestTagsOnly() {
-  return withLLMContext("exclude", STOP_TAG.write("requested"));
+  return withLLMContext("exclude", [STOP_TAG.write("requested"), STOP_REQUEST_NOTICE].join(`
+`));
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -264,13 +268,20 @@ function stopOnCloseNotice(number, running) {
   ].join(`
 `);
 }
-function closedTheTreeNotice(closed, stopped) {
+function closedTheTreeNotice(args) {
+  const list = (nodes) => nodes.map((n) => `#${n}`).join(", ");
   const lines = [];
-  if (closed.length > 0) {
-    lines.push("", `The work under it is closed too: ${closed.map((n) => `#${n}`).join(", ")}.`);
+  if (args.closed.length > 0) {
+    lines.push("", `The work under it is closed too: ${list(args.closed)}.`);
   }
-  if (stopped.length > 0) {
-    lines.push("", `Runs were going on ${stopped.map((n) => `#${n}`).join(", ")}, and each has been asked to stop.`);
+  if (args.unclosed.length > 0) {
+    lines.push("", `Atomaton could not close ${list(args.unclosed)}, which is still open. Closing it by hand does what this ` + "could not.");
+  }
+  if (args.stopped.length > 0) {
+    lines.push("", `Runs were going on ${list(args.stopped)}, and each has been asked to stop.`);
+  }
+  if (args.unreached.length > 0) {
+    lines.push("", `The stop could not reach ${list(args.unreached)}: nothing there was asked to stop, so whatever is running ` + "there is still going.");
   }
   return lines.join(`
 `);
@@ -447,6 +458,56 @@ function splitConcatenatedJson(text) {
 function commentOn(repo, number, body) {
   return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
 }
+function commentOnWithIdDetailed(repo, number, body) {
+  const result = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  const id = result.code === 0 ? result.stdout.trim() || null : null;
+  return { ...result, ok: result.code === 0, id };
+}
+var READ_BACK_DELAYS_MS = [500, 1000, 2000];
+function commentOnVerified(repo, number, body) {
+  const posted = commentOnWithIdDetailed(repo, number, body);
+  const id = posted.id;
+  if (id === null) {
+    const why = posted.stderr.trim() || posted.stdout.trim();
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `the comment on #${number} was not posted${why === "" ? "" : `: ${why}`}`,
+      ok: false,
+      id: null,
+      readBack: "",
+      readOk: false,
+      readError: why
+    };
+  }
+  const wanted = body.trim();
+  let readBack = "";
+  let readOk = false;
+  let readError = "";
+  for (let attempt = 0;; attempt += 1) {
+    const read = ghRead("api", `repos/${repo}/issues/comments/${id}`, "--jq", ".body");
+    readOk = read.code === 0;
+    readBack = read.code === 0 ? read.stdout : "";
+    readError = read.code === 0 ? "" : read.stderr.trim() || read.stdout.trim() || `exit ${read.code}`;
+    if (read.code === 0 && readBack.trim() === wanted) {
+      return { code: 0, stdout: id, stderr: "", ok: true, id, readBack, readOk: true, readError: "" };
+    }
+    const delay = READ_BACK_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    Bun.sleepSync(delay);
+  }
+  return {
+    code: 1,
+    stdout: id,
+    stderr: `the comment on #${number} did not read back as it was written`,
+    ok: false,
+    id,
+    readBack,
+    readOk,
+    readError
+  };
+}
 
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
@@ -606,6 +667,14 @@ function readControl(name, modifier) {
   };
 }
 
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -729,6 +798,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -1000,10 +1070,11 @@ function readWorkTree(repo, root) {
   }
   return { nodes, problems };
 }
-function stopAcross(args) {
+function across(args) {
   const { repo, root, all, request, problems } = args;
   const stopped = [];
   const suppressed = [];
+  const propagation = { reached: [], unreached: [], closed: [], unclosed: [] };
   const requester = requesterLookup(repo, request.actor);
   const rootRunning = all.find((node) => node.number === root)?.running === true;
   const anyRunning = all.some((node) => node.running);
@@ -1013,21 +1084,6 @@ function stopAcross(args) {
     requester: rootRequester,
     aRunReports: rootRequester !== "" && all.some((node) => node.running && sameLogin(rootRequester, requester(node.number)))
   });
-  const rootBody = rootRepeats ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt;
-  let rootOutcome;
-  if (rootBody === "") {
-    suppressed.push(root);
-    rootOutcome = "suppressed";
-  } else if (!commentOn(repo, root, rootBody)) {
-    problems.push(`could not post the stop request on #${root}`);
-    rootOutcome = "failed";
-  } else {
-    if (rootRepeats)
-      suppressed.push(root);
-    if (rootRunning)
-      stopped.push(root);
-    rootOutcome = rootRepeats ? "suppressed" : "posted";
-  }
   for (const node of nodesToStop(descendants(all, root))) {
     const quiet = receiptRepeatsRunReport({
       actor: request.actor,
@@ -1038,34 +1094,58 @@ function stopAcross(args) {
 `));
     if (commentOn(repo, node.number, body)) {
       stopped.push(node.number);
+      propagation.reached.push(node.number);
       if (quiet)
         suppressed.push(node.number);
     } else {
+      propagation.unreached.push(node.number);
       problems.push(`could not post the stop request on #${node.number}`);
     }
   }
-  return { stopped, suppressed, root: rootOutcome, problems };
+  if (args.closes) {
+    for (const node of nodesToClose(descendants(all, root))) {
+      const closeIt = node.kind === "pr" ? gh("pr", "close", String(node.number), "--repo", repo) : gh("issue", "close", String(node.number), "--repo", repo);
+      if (closeIt.code === 0)
+        propagation.closed.push(node.number);
+      else {
+        propagation.unclosed.push(node.number);
+        problems.push(`could not close #${node.number}`);
+      }
+    }
+  }
+  const unreported = propagation.unreached.length > 0 || propagation.unclosed.length > 0;
+  const receiptLeftOff = rootRepeats && !unreported;
+  const rootBody = receiptLeftOff ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt(propagation);
+  let rootOutcome;
+  if (rootBody === "") {
+    suppressed.push(root);
+    rootOutcome = "suppressed";
+  } else {
+    const posted = commentOnVerified(repo, root, rootBody);
+    if (!posted.ok) {
+      problems.push(posted.id === null ? `could not post the stop request on #${root}` : `the stop request on #${root} did not read back as it was written`);
+      rootOutcome = posted.id === null ? "failed" : "unverified";
+    } else {
+      if (receiptLeftOff)
+        suppressed.push(root);
+      if (rootRunning)
+        stopped.push(root);
+      rootOutcome = receiptLeftOff ? "suppressed" : "posted";
+    }
+  }
+  return { stopped, suppressed, root: rootOutcome, problems, closed: propagation.closed };
 }
 function closeSubtreeUnder(repo, root, request) {
   const { nodes, problems } = readWorkTree(repo, root);
-  const all = subtree(nodes, root);
-  const result = stopAcross({
+  return across({
     repo,
     root,
-    all,
+    all: subtree(nodes, root),
     request,
     reached: closeReachedNotice,
+    closes: true,
     problems
   });
-  const closed = [];
-  for (const node of nodesToClose(descendants(all, root))) {
-    const closeIt = node.kind === "pr" ? gh("pr", "close", String(node.number), "--repo", repo) : gh("issue", "close", String(node.number), "--repo", repo);
-    if (closeIt.code === 0)
-      closed.push(node.number);
-    else
-      result.problems.push(`could not close #${node.number}`);
-  }
-  return { ...result, closed };
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -1099,7 +1179,12 @@ function stopOnCloseBody(args) {
   const lines = [LLM_CONTEXT_TAG.write("exclude")];
   if (args.rootRunning)
     lines.push(STOP_TAG.write("requested"));
-  lines.push(stopOnCloseNotice(args.number, args.rootRunning), closedTheTreeNotice(args.closed, args.stopped));
+  lines.push(stopOnCloseNotice(args.number, args.rootRunning), closedTheTreeNotice({
+    closed: args.closed,
+    unclosed: args.unclosed,
+    stopped: args.stopped,
+    unreached: args.unreached
+  }));
   return lines.join(`
 `);
 }
@@ -1139,18 +1224,20 @@ function main() {
     return;
   }
   const result = closeSubtreeUnder(repo, root, {
-    receipt: stopOnCloseBody({
+    receipt: (propagation) => stopOnCloseBody({
       number: root,
       rootRunning,
-      closed: toClose.map((n) => n.number),
-      stopped: nodesToStop(under).map((n) => n.number)
+      closed: propagation.closed,
+      unclosed: propagation.unclosed,
+      stopped: propagation.reached,
+      unreached: propagation.unreached
     }),
     actor: closer
   });
   result.problems.push(...readProblems);
   for (const problem of result.problems)
     console.error(`::warning::${problem}`);
-  if (result.root === "failed")
+  if (result.root === "failed" || result.root === "unverified")
     process.exit(1);
   console.error(`#${root} was closed by ${closer || "(unknown)"}. ` + `Stopped: ${result.stopped.map((n) => `#${n}`).join(", ") || "none"}. ` + `Closed under it: ${result.closed.map((n) => `#${n}`).join(", ") || "none"}.` + (result.suppressed.length > 0 ? ` Receipt left off on ${result.suppressed.map((n) => `#${n}`).join(", ")}: the run's own report reaches the same person.` : ""));
 }

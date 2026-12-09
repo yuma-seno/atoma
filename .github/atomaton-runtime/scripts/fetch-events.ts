@@ -424,6 +424,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -510,6 +512,14 @@ function actorFrom(declaresMachinery) {
 // src/adapters/github/actor.ts
 function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
 }
 
 // src/domain/work/handover.ts
@@ -635,6 +645,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -720,18 +731,20 @@ function repoParts() {
     throw new Error(`GITHUB_REPOSITORY is not set or malformed: "${repo}"`);
   return [owner, name];
 }
-function contextList(what, ...args) {
+function contextList(unread, what, ...args) {
   try {
     return ghPaginated(...args);
   } catch (error) {
+    unread.push(what);
     console.error(`::warning::Could not fetch ${what}: ${error.message}. Continuing without it \u2014 the run has less context than usual.`);
     return [];
   }
 }
-function threadComments(what, repo, number) {
+function threadComments(unread, what, repo, number) {
   try {
     return listComments(repo, number);
   } catch (error) {
+    unread.push(what);
     console.error(`::warning::Could not fetch ${what}: ${error.message}. Continuing without it \u2014 the run has less context than usual.`);
     return [];
   }
@@ -743,7 +756,7 @@ function requiredJson(what, ...args) {
   }
   return JSON.parse(stdout);
 }
-function fetchIssueEvents(owner, repo, issueNum, openedType, commentType, idPrefix) {
+function fetchIssueEvents(unread, owner, repo, issueNum, openedType, commentType, idPrefix) {
   const issue = requiredJson(`issue #${issueNum}`, "api", `repos/${owner}/${repo}/issues/${issueNum}`);
   const found = parentIssueOf(`${owner}/${repo}`, issueNum);
   const parentLine = found.known && found.parent > 0 ? `**Sub-issue of:** #${found.parent}
@@ -760,7 +773,7 @@ ${issue.body ?? ""}`,
     author_type: issue.user.type,
     created_at: issue.created_at
   };
-  const comments = threadComments(`comments on #${issueNum}`, `${owner}/${repo}`, issueNum);
+  const comments = threadComments(unread, `comments on #${issueNum}`, `${owner}/${repo}`, issueNum);
   const kept = keptCommentIds(comments);
   const commentEvents = comments.filter((c) => kept.has(c.id)).map((c) => ({
     id: c.id,
@@ -772,7 +785,7 @@ ${issue.body ?? ""}`,
   }));
   return [openedEvent, ...commentEvents];
 }
-function fetchPrEvents(owner, repo, number, maxDiffChars) {
+function fetchPrEvents(unread, owner, repo, number, maxDiffChars) {
   const read = readPullRequestObject(`${owner}/${repo}`, number);
   if (!read.known) {
     throw new Error(`Could not fetch pull request #${number}, which a run cannot proceed without: ${read.why}`);
@@ -796,6 +809,8 @@ function fetchPrEvents(owner, repo, number, maxDiffChars) {
     created_at: pr.created_at
   });
   const diffRead = readPullRequestDiff(`${owner}/${repo}`, number);
+  if (!diffRead.known)
+    unread.push(`diff of #${number}`);
   const diff = diffRead.known ? diffRead.diff : "";
   if (diff) {
     const truncated = diff.slice(0, maxDiffChars);
@@ -813,7 +828,7 @@ function fetchPrEvents(owner, repo, number, maxDiffChars) {
       created_at: pr.updated_at
     });
   }
-  const prComments = threadComments(`comments on #${number}`, `${owner}/${repo}`, number);
+  const prComments = threadComments(unread, `comments on #${number}`, `${owner}/${repo}`, number);
   const keptPrComments = keptCommentIds(prComments);
   events.push(...prComments.filter((comment) => keptPrComments.has(comment.id)).map((comment) => ({
     id: comment.id,
@@ -823,7 +838,7 @@ function fetchPrEvents(owner, repo, number, maxDiffChars) {
     author_type: comment.user?.type,
     created_at: comment.created_at ?? ""
   })));
-  const reviews = contextList(`reviews on #${number}`, "api", `repos/${owner}/${repo}/pulls/${number}/reviews`);
+  const reviews = contextList(unread, `reviews on #${number}`, "api", `repos/${owner}/${repo}/pulls/${number}/reviews`);
   events.push(...reviews.filter((review) => review.submitted_at != null).map((review) => ({
     id: `pr-review-${review.id}`,
     event_type: "pr_review",
@@ -834,7 +849,7 @@ ${review.body ?? ""}`,
     author_type: review.user.type,
     created_at: review.submitted_at
   })));
-  const inlineComments = contextList(`inline review comments on #${number}`, "api", `repos/${owner}/${repo}/pulls/${number}/comments`);
+  const inlineComments = contextList(unread, `inline review comments on #${number}`, "api", `repos/${owner}/${repo}/pulls/${number}/comments`);
   events.push(...inlineComments.map((comment) => ({
     id: comment.id,
     event_type: "pr_review_comment",
@@ -854,54 +869,59 @@ function linkedPrNumbers(owner, repo, issueNumber) {
   }
   return prs.filter((pr) => PARENT_ISSUE_TAG.readProse(pr.body ?? "") === issueNumber).map((pr) => pr.number);
 }
-function tryLinkedPrNumbers(owner, repo, issueNumber) {
+function tryLinkedPrNumbers(unread, owner, repo, issueNumber) {
   try {
     return linkedPrNumbers(owner, repo, issueNumber);
   } catch {
+    unread.push(`linked PR search for Issue #${issueNumber}`);
     console.error(`::warning::Could not search linked PRs for Issue #${issueNumber}; using the available context.`);
     return [];
   }
 }
-function appendPrEvents(events, owner, repo, prNumber, maxDiffChars) {
+function appendPrEvents(events, unread, owner, repo, prNumber, maxDiffChars) {
   try {
-    events.push(...fetchPrEvents(owner, repo, prNumber, maxDiffChars).events);
+    events.push(...fetchPrEvents(unread, owner, repo, prNumber, maxDiffChars).events);
   } catch {
+    unread.push(`linked PR #${prNumber}`);
     console.error(`::warning::Could not fetch linked PR #${prNumber}; skipping it.`);
   }
 }
 function fetchEvents(type, number, maxDiffChars) {
   const [owner, repo] = repoParts();
+  const unread = [];
   if (type === "issue") {
-    const events = fetchIssueEvents(owner, repo, number, "issue_opened", "issue_comment", "issue");
-    for (const prNumber of tryLinkedPrNumbers(owner, repo, number)) {
-      appendPrEvents(events, owner, repo, prNumber, maxDiffChars);
+    const events = fetchIssueEvents(unread, owner, repo, number, "issue_opened", "issue_comment", "issue");
+    for (const prNumber of tryLinkedPrNumbers(unread, owner, repo, number)) {
+      appendPrEvents(events, unread, owner, repo, prNumber, maxDiffChars);
     }
     events.sort((a, b) => a.created_at.localeCompare(b.created_at));
-    return { events, sessionType: "issue", sessionNumber: number };
+    return { events, sessionType: "issue", sessionNumber: number, complete: unread.length === 0 };
   }
-  const prResult = fetchPrEvents(owner, repo, number, maxDiffChars);
+  const prResult = fetchPrEvents(unread, owner, repo, number, maxDiffChars);
   let events = [...prResult.events];
   if (prResult.parentIssue) {
     try {
-      events = fetchIssueEvents(owner, repo, prResult.parentIssue, "issue_opened", "issue_comment", "issue");
-      const relatedPrNumbers = new Set([number, ...tryLinkedPrNumbers(owner, repo, prResult.parentIssue)]);
+      events = fetchIssueEvents(unread, owner, repo, prResult.parentIssue, "issue_opened", "issue_comment", "issue");
+      const relatedPrNumbers = new Set([number, ...tryLinkedPrNumbers(unread, owner, repo, prResult.parentIssue)]);
       for (const relatedPrNumber of relatedPrNumbers) {
         if (relatedPrNumber === number)
           events.push(...prResult.events);
         else
-          appendPrEvents(events, owner, repo, relatedPrNumber, maxDiffChars);
+          appendPrEvents(events, unread, owner, repo, relatedPrNumber, maxDiffChars);
       }
     } catch {
+      unread.push(`linked Issue #${prResult.parentIssue}`);
       console.error(`::warning::Linked Issue #${prResult.parentIssue} not found or inaccessible \u2014 using PR-local context.`);
       events.sort((a, b) => a.created_at.localeCompare(b.created_at));
-      return { events, sessionType: "pr", sessionNumber: number };
+      return { events, sessionType: "pr", sessionNumber: number, complete: unread.length === 0 };
     }
   }
   events.sort((a, b) => a.created_at.localeCompare(b.created_at));
   return {
     events,
     sessionType: prResult.parentIssue ? "issue" : "pr",
-    sessionNumber: prResult.parentIssue ?? number
+    sessionNumber: prResult.parentIssue ?? number,
+    complete: unread.length === 0
   };
 }
 function main() {
@@ -919,7 +939,7 @@ function main() {
     process.exit(2);
   }
   const maxDiffChars = Number(values["max-diff-chars"] ?? 30000);
-  const { events, sessionType, sessionNumber } = fetchEvents(values.type, Number(values.number), maxDiffChars);
+  const { events, sessionType, sessionNumber, complete } = fetchEvents(values.type, Number(values.number), maxDiffChars);
   const withoutBookkeeping = events.map((event) => {
     if (event.event_type === "pr_diff")
       return event;
@@ -931,7 +951,7 @@ function main() {
     };
   });
   writeFileSync(values.out, JSON.stringify(withoutBookkeeping, null, 2));
-  writeStepOutput({ session_type: sessionType, session_number: sessionNumber });
+  writeStepOutput({ session_type: sessionType, session_number: sessionNumber, context_complete: String(complete) });
   console.error(`Fetched ${events.length} events \u2192 ${values.out}`);
 }
 if (import.meta.main)

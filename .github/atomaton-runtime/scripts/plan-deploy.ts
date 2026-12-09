@@ -500,6 +500,18 @@ function pathPatternProblem(pattern) {
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+
 // src/domain/work/pr-validation.ts
 var PASSING = new Set(["success", "skipped", "neutral"]);
 
@@ -524,10 +536,6 @@ function resolveChecks(section) {
   return resolveDeclaredJobs(container.jobs, CHECKS);
 }
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
-
-// src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
 // src/domain/work/filed-issue.ts
 var AGENT_ISSUE_OFF = "off";
@@ -670,6 +678,10 @@ var MERGE_POLICIES = ["auto", "manual"];
 function isMergePolicy(value) {
   return typeof value === "string" && MERGE_POLICIES.includes(value);
 }
+var PATROL_MODES = ["on", "off"];
+function isPatrolMode(value) {
+  return typeof value === "string" && PATROL_MODES.includes(value);
+}
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
@@ -718,6 +730,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -810,6 +823,11 @@ function configProblems(facts) {
   const policy = merge.policy;
   if (policy !== undefined && !isMergePolicy(policy)) {
     problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const patrol = isRecord4(config.patrol) ? config.patrol : {};
+  const patrolMode = patrol.mode;
+  if (patrolMode !== undefined && !isPatrolMode(patrolMode)) {
+    problems.push(`\`patrol.mode\` is '${String(patrolMode)}', which is not a mode. ` + `Set ${PATROL_MODES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {

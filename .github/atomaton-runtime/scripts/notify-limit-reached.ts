@@ -369,6 +369,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -459,6 +461,14 @@ function actorFrom(declaresMachinery) {
 // src/adapters/github/actor.ts
 function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
 }
 
 // src/domain/work/handover.ts
@@ -584,6 +594,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -672,6 +683,58 @@ function readOrUndefined(read) {
   }
 }
 
+// src/adapters/github/comments.ts
+function commentOnWithIdDetailed(repo, number, body) {
+  const result = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  const id = result.code === 0 ? result.stdout.trim() || null : null;
+  return { ...result, ok: result.code === 0, id };
+}
+var READ_BACK_DELAYS_MS = [500, 1000, 2000];
+function commentOnVerified(repo, number, body) {
+  const posted = commentOnWithIdDetailed(repo, number, body);
+  const id = posted.id;
+  if (id === null) {
+    const why = posted.stderr.trim() || posted.stdout.trim();
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `the comment on #${number} was not posted${why === "" ? "" : `: ${why}`}`,
+      ok: false,
+      id: null,
+      readBack: "",
+      readOk: false,
+      readError: why
+    };
+  }
+  const wanted = body.trim();
+  let readBack = "";
+  let readOk = false;
+  let readError = "";
+  for (let attempt = 0;; attempt += 1) {
+    const read = ghRead("api", `repos/${repo}/issues/comments/${id}`, "--jq", ".body");
+    readOk = read.code === 0;
+    readBack = read.code === 0 ? read.stdout : "";
+    readError = read.code === 0 ? "" : read.stderr.trim() || read.stdout.trim() || `exit ${read.code}`;
+    if (read.code === 0 && readBack.trim() === wanted) {
+      return { code: 0, stdout: id, stderr: "", ok: true, id, readBack, readOk: true, readError: "" };
+    }
+    const delay = READ_BACK_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    Bun.sleepSync(delay);
+  }
+  return {
+    code: 1,
+    stdout: id,
+    stderr: `the comment on #${number} did not read back as it was written`,
+    ok: false,
+    id,
+    readBack,
+    readOk,
+    readError
+  };
+}
+
 // src/domain/work/handback.ts
 var NEWER_CLAIM = "a newer claim holds the turn";
 function handbackStands(state) {
@@ -707,7 +770,8 @@ function handbackStands(state) {
   }
   const newest = standing.newestTurnEvent;
   const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
-  if (newestAt > anchorIndex) {
+  const moved = newest !== undefined && newestAt > anchorIndex && ownStartMarker(comments, readers, anchor, anchorIndex) !== newest.id;
+  if (moved) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
   if (anchor.ask !== undefined) {
@@ -731,6 +795,33 @@ function handbackStands(state) {
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
+}
+function ownStartMarker(comments, readers, anchor, from) {
+  if (anchor.ask === undefined || anchor.run === undefined || anchor.run <= 0)
+    return;
+  let marker;
+  let claimed = 0;
+  for (let index = from + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && (claim.ask !== anchor.ask || claim.run !== anchor.run))
+      return;
+    if (readers.isMachineryHold(entry.body))
+      return;
+    if (eventOf(entry, readers) === undefined) {
+      if (claim !== undefined && marker !== undefined)
+        claimed += 1;
+      continue;
+    }
+    if (marker !== undefined || !readers.isDispatchMarker(entry.body))
+      return;
+    marker = entry.id;
+    if (claim !== undefined)
+      claimed += 1;
+  }
+  return marker !== undefined && claimed > 0 ? marker : undefined;
 }
 
 // src/domain/work/pr-validation.ts
@@ -973,6 +1064,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1103,14 +1195,57 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
-// src/entrypoints/machinery/notify-limit-reached.ts
-var ref = defineScript(import.meta.url);
-function howItStopped(endedBecause) {
+// src/entrypoints/machinery/lib/post-result/ending.ts
+function howItWasCutShort(endedBecause) {
+  if (endedBecause === "stopped")
+    return "was stopped";
   if (endedBecause === "loop")
     return "got stuck repeating itself";
+  if (endedBecause === "failed")
+    return "did not finish";
+  if (endedBecause === "context_limit")
+    return "ran out of context";
   return endedBecause === "iterations" ? "ran out of iterations" : "ran out of time";
 }
-function main() {
+
+// src/entrypoints/machinery/lib/posted-comment.ts
+async function postCommentVerified(args) {
+  const repo = args.repo.trim();
+  if (repo === "") {
+    throw new Error(`could not post ${args.what}: no repository to post to`);
+  }
+  const posted = commentOnVerified(repo, args.number, args.body);
+  if (posted.ok) {
+    if (posted.id === null) {
+      throw new Error(`could not post ${args.what}: the post answered ok with no id to read back`);
+    }
+    return { id: posted.id, body: posted.readBack };
+  }
+  if (posted.id === null) {
+    throw new Error(`could not post ${args.what}: ${posted.stderr}`);
+  }
+  if (!posted.readOk) {
+    throw new Error(`${args.what} never read back on #${args.number} (comment ${posted.id}): ${posted.readError}`);
+  }
+  throw new Error(`${args.what} did not read back as written: comment ${posted.id} was accepted ` + `with a different body (${describeMismatch(args.body.trim(), posted.readBack.trim())})`);
+}
+function describeMismatch(wrote, read) {
+  const want = wrote.split(`
+`);
+  const got = read.split(`
+`);
+  for (let line = 0;line < Math.max(want.length, got.length); line += 1) {
+    if (want[line] === got[line])
+      continue;
+    const show = (text) => text === undefined ? "(nothing)" : JSON.stringify(text.length > 80 ? `${text.slice(0, 77)}...` : text);
+    return `line ${line + 1}: wrote ${show(want[line])}, read ${show(got[line])}`;
+  }
+  return "the same lines, differing only in trailing whitespace";
+}
+
+// src/entrypoints/machinery/notify-limit-reached.ts
+var ref = defineScript(import.meta.url);
+async function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
@@ -1142,9 +1277,14 @@ function main() {
       return;
     }
   }
-  const stopped = howItStopped(values["ended-because"]);
+  const stopped = howItWasCutShort(values["ended-because"]);
   const notice = values.notify ? `@${values.notify} Atomaton: \`${values.agent}\` ${stopped}. Review the issue and comment \`/${values.agent}\` to retry.` : `Atomaton: \`${values.agent}\` ${stopped}. Comment \`/${values.agent}\` to retry.`;
-  gh("issue", "comment", values.number, "--body", withLLMContext("exclude", notice));
+  await postCommentVerified({
+    repo: process.env.GITHUB_REPOSITORY ?? "",
+    number: values.number,
+    body: withLLMContext("exclude", notice),
+    what: `the limit notice on #${values.number}`
+  });
 }
 if (import.meta.main)
   main();

@@ -41,7 +41,12 @@ function appendSessionMessage(script, path, decide) {
   if (append === undefined)
     return;
   session.messages = [...session.messages ?? [], { role: "user", content: append.content }];
-  writeFileSync(path, JSON.stringify(session, null, 2));
+  const serialized = JSON.stringify(session, null, 2);
+  writeFileSync(path, serialized);
+  const readBack = readFileSync(path, "utf8");
+  if (readBack !== serialized) {
+    throw new Error(`${script}: ${path} does not hold the message just appended (wrote ${serialized.length} bytes, read back ${readBack.length})`);
+  }
   console.error(`${script}: ${append.done}`);
 }
 

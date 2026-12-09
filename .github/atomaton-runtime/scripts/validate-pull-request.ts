@@ -173,165 +173,82 @@ function addresseeOf(resolution) {
   return resolution.kind === "resolved" ? resolution.addressee : undefined;
 }
 
-// src/domain/work/handback.ts
-var NEWER_CLAIM = "a newer claim holds the turn";
-function handbackStands(state) {
-  const { standing, anchor } = state;
-  if (!standing.readable) {
-    return {
-      stands: false,
-      why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
-    };
-  }
-  if (standing.nodeClosed) {
-    return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
-  }
-  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
-    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
-    if (owned) {
-      return {
-        stands: false,
-        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
-      };
-    }
-  }
-  if (anchor.newest === undefined) {
-    return {
-      stands: false,
-      why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
-    };
-  }
-  const { comments, readers } = standing;
-  const anchorIndex = comments.findIndex((entry) => entry.id === anchor.newest);
-  if (anchorIndex < 0) {
-    return { stands: true };
-  }
-  const newest = standing.newestTurnEvent;
-  const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
-  if (newestAt > anchorIndex) {
-    return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
-  }
-  if (anchor.ask !== undefined) {
-    if (anchor.run !== undefined) {
-      const askEntry = comments.find((entry) => entry.id === anchor.ask);
-      if (askEntry !== undefined && !askEntry.quoted) {
-        const claim = readers.claim(askEntry.body);
-        if (claim !== undefined && claim.run !== anchor.run)
-          return { stands: false, why: NEWER_CLAIM };
-      }
-    }
-    if (comments.some((entry) => readers.supersededAsk(entry.body) === anchor.ask)) {
-      return { stands: false, why: NEWER_CLAIM };
-    }
-  }
-  for (const entry of comments.slice(anchorIndex + 1)) {
-    if (entry.quoted)
-      continue;
-    const claim = readers.claim(entry.body);
-    if (claim !== undefined && claim.run !== anchor.run)
-      return { stands: false, why: NEWER_CLAIM };
-  }
-  return { stands: true };
-}
-
-// src/domain/work/pr-validation.ts
-var PASSING = new Set(["success", "skipped", "neutral"]);
-function conclusionPassed(conclusion) {
-  return PASSING.has((conclusion ?? "").trim().toLowerCase());
-}
-function contextsPassed(verdict) {
-  return verdict === "passed";
-}
-function handTo(agent) {
-  return agent === undefined ? {} : { next: { agent } };
-}
-function askFor(engineerAgent) {
-  return engineerAgent === undefined ? "" : ` Comment /${addresseeName(engineerAgent)} on this pull request to ask for it.`;
-}
-function decideValidationOutcome(input) {
-  const { conclusion, reviewerAgent, engineerAgent } = input;
-  const hold = input.hold ?? { kind: "with-person" };
-  const callWaiting = hold.kind === "free" || hold.kind === "parked";
-  const next = callWaiting ? handTo(reviewerAgent) : {};
-  const handedOn = next.next !== undefined;
-  const dispatchRefused = (input.dispatchRefused ?? "").trim();
-  if (dispatchRefused) {
-    return {
-      verdict: "dispatch-refused",
-      ...next,
-      summary: handedOn ? dispatchRefused : `${dispatchRefused}${askFor(engineerAgent)}`
-    };
-  }
-  const deliverableProblems = input.deliverableProblems ?? [];
-  if (deliverableProblems.length > 0) {
-    const count = `${deliverableProblems.length} problem${deliverableProblems.length === 1 ? "" : "s"}`;
-    const headline = `.github/atomaton/ is not internally consistent (${count}), so CI was not run.`;
-    return {
-      verdict: "deliverable-invalid",
-      ...next,
-      summary: handedOn ? headline : `${headline}${askFor(engineerAgent)}`
-    };
-  }
-  const normalised = conclusion.trim().toLowerCase();
-  const passed = conclusionPassed(conclusion);
-  if (passed) {
-    if (handedOn) {
-      return { verdict: "passed", ...next, summary: `CI concluded ${normalised}.` };
-    }
-    const because = {
-      free: "the thread names no agent to start",
-      parked: "the thread names no agent to start",
-      "in-flight": "a run already holds this pull request, and its own report is the thread's next word",
-      chain: "the thread's newest word handed the work to another agent, and that call is the chain's to carry",
-      "with-person": "the thread's newest word handed the turn back to a person",
-      unreadable: "the thread could not be read to rule out a run in flight"
-    };
-    return {
-      verdict: "passed",
-      summary: `CI concluded ${normalised}, and nothing was dispatched: ${because[hold.kind]}.`
-    };
-  }
-  if (!normalised) {
-    const lead = "CI never reported a conclusion.";
-    const clause = "Nothing was dispatched; a human should look.";
-    return {
-      verdict: "no-conclusion",
-      handOver: { lead, clause },
-      summary: `${lead} ${clause}`
-    };
-  }
-  if (handedOn) {
-    return { verdict: "failed", ...next, summary: `CI concluded ${normalised}.` };
-  }
-  const lead = `CI concluded ${normalised}.`;
-  const clause = `Nobody was dispatched to fix it.${askFor(engineerAgent)}`;
-  return {
-    verdict: "failed",
-    handOver: { lead, clause },
-    summary: `${lead} ${clause}`
-  };
-}
-function handsToPerson(outcome, hold) {
-  const mayStart = hold.kind === "free" || hold.kind === "parked";
-  return outcome.verdict === "passed" && outcome.next === undefined && mayStart;
-}
-function failureBrief(handOver, standing, anchor) {
-  const decided = `${handOver.lead} ${handOver.clause}`.trim();
-  if (anchor.newest === undefined)
-    return decided;
-  const verdict = handbackStands({ standing, checksScope: "none", anchor });
-  if (verdict.stands)
-    return decided;
-  if (!standing.readable) {
-    return `${handOver.lead} Whether a run is on its way could not be read from the thread, so read it before asking for another.`;
-  }
-  const claim = standing.openClaim;
-  return claim !== undefined ? `${handOver.lead} A run already holds the turn (\`atomaton:took=${claim.ask}\`, run ${claim.run}), so this validation started nobody.` : `${handOver.lead} A newer turn is on the thread since this verdict, so this validation started nobody.`;
-}
-
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/control-commands.ts
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+function isControlCommand(name) {
+  return CONTROL_COMMAND_NAMES.includes(name);
+}
+function controlLabel(name) {
+  return name ? `!${name}` : "";
+}
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+function parseCommentCommand(body) {
+  if (!body)
+    return NOTHING;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      return parsed;
+  }
+  return NOTHING;
+}
+function commandLabel(command) {
+  return command.command.error !== "" ? command.line : command.command.control ? controlLabel(command.command.control) : `/${command.command.agent}`;
+}
+function commandsIn(body) {
+  const found = [];
+  if (!body)
+    return found;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      found.push({ line: rawLine.trim(), command: parsed });
+  }
+  return found;
+}
+function parseCommandLine(rawLine) {
+  const line = rawLine.trim();
+  const bangMatch = CONTROL_RE.exec(line);
+  if (bangMatch && isControlCommand(bangMatch[1])) {
+    return readControl(bangMatch[1], bangMatch[2]);
+  }
+  const commandMatch = COMMAND_RE.exec(line);
+  if (commandMatch) {
+    const name = commandMatch[1];
+    const modifier = commandMatch[2]?.trim() ?? "";
+    if (!modifier)
+      return { ...NOTHING, agent: name };
+    if (modifier === "recover")
+      return { ...NOTHING, agent: name, sessionMode: "recover" };
+    return {
+      ...NOTHING,
+      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
+    };
+  }
+  const dispatchMatch = DISPATCH_RE.exec(line);
+  if (dispatchMatch)
+    return { ...NOTHING, agent: dispatchMatch[1] };
+  return;
+}
+function readControl(name, modifier) {
+  if (!modifier)
+    return { ...NOTHING, control: name };
+  return {
+    ...NOTHING,
+    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+  };
+}
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -450,6 +367,335 @@ function mentionPrefix(login) {
   return name ? `@${name} ` : "";
 }
 
+// src/domain/work/handover.ts
+function holderOf(state) {
+  if (state === "claimed")
+    return "agent";
+  if (state === "wrapped-up")
+    return "person";
+  return "machine";
+}
+
+// src/domain/work/thread.ts
+function eventOf(entry, readers) {
+  if (entry.quoted)
+    return;
+  const ending = readers.ending(entry.body);
+  if (ending !== "")
+    return ending;
+  if (readers.wrappedUp(entry.body))
+    return "wrapped-up";
+  if (readers.requestedAgent(entry.body) !== "")
+    return "asked";
+  if (readers.isMachineryHold(entry.body))
+    return "asked";
+  return;
+}
+function handoverAfter(event) {
+  switch (event) {
+    case "asked":
+    case "handed-off":
+      return "unclaimed";
+    case "waiting":
+      return "claimed";
+    case "wrapped-up":
+      return "wrapped-up";
+    default:
+      return;
+  }
+}
+function whoseTurn(events) {
+  const handover = handoverAfter(events[events.length - 1]);
+  if (handover === undefined)
+    return "person";
+  return holderOf(handover) === "person" ? "person" : "agent";
+}
+function isRequest(body, readers) {
+  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
+}
+function askStanding(comments, readers, askId) {
+  const claimedAsks = new Set;
+  const answeredAsks = new Set;
+  const supersededAsks = new Set;
+  for (const entry of comments) {
+    const superseded = readers.supersededAsk(entry.body);
+    if (superseded !== undefined)
+      supersededAsks.add(superseded);
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined)
+      claimedAsks.add(claim.ask);
+    const answer = readers.answeredAsk(entry.body);
+    if (answer !== undefined && answer > 0)
+      answeredAsks.add(answer);
+  }
+  if (claimedAsks.has(askId))
+    return "claimed";
+  if (answeredAsks.has(askId))
+    return "answered";
+  if (supersededAsks.has(askId))
+    return "superseded";
+  let newerAsk = false;
+  let actedOnSomethingElse = false;
+  for (const entry of comments) {
+    if (entry.quoted || entry.id <= askId)
+      continue;
+    if (isRequest(entry.body, readers)) {
+      newerAsk = true;
+      continue;
+    }
+    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
+      actedOnSomethingElse = true;
+    }
+  }
+  if (newerAsk)
+    return "newer-ask";
+  return actedOnSomethingElse ? "moved-past" : "newest";
+}
+function shapedThread(comments, readers) {
+  const kept = [];
+  const events = [];
+  let openClaim;
+  let openClaimRun;
+  for (const entry of comments) {
+    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
+      continue;
+    kept.push(entry);
+    if (!entry.quoted) {
+      const event = eventOf(entry, readers);
+      const claim = readers.claim(entry.body);
+      if (claim !== undefined) {
+        openClaim = claim.ask;
+        openClaimRun = claim.run;
+      } else if (openClaim !== undefined) {
+        const answered = readers.answeredAsk(entry.body);
+        if (answered !== undefined && answered === openClaim && event !== "waiting")
+          openClaim = undefined;
+      }
+      if (event !== undefined)
+        events.push(event);
+    }
+  }
+  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
+  const holding = holderOf(handover);
+  return {
+    comments: kept,
+    events,
+    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
+    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
+  };
+}
+function latestRequestedAgent(body, comments, readers) {
+  const { comments: kept } = shapedThread(comments, readers);
+  for (let index = kept.length - 1;index >= 0; index -= 1) {
+    const entry = kept[index];
+    if (entry.quoted)
+      continue;
+    const agent = readers.requestedAgent(entry.body);
+    if (agent !== "")
+      return agent;
+  }
+  return readers.requestedAgent(body);
+}
+function threadHold(events, openClaim) {
+  const newest = events[events.length - 1];
+  if (openClaim !== undefined) {
+    return newest === "waiting" ? { kind: "parked" } : { kind: "in-flight" };
+  }
+  if (newest === undefined || newest === "asked")
+    return { kind: "free" };
+  if (newest === "waiting")
+    return { kind: "parked" };
+  if (newest === "handed-off")
+    return { kind: "chain" };
+  return { kind: "with-person" };
+}
+
+// src/domain/work/handback.ts
+var NEWER_CLAIM = "a newer claim holds the turn";
+function handbackStands(state) {
+  const { standing, anchor } = state;
+  if (!standing.readable) {
+    return {
+      stands: false,
+      why: "the thread could not be read, so whether this handover is still the newest word could not be judged"
+    };
+  }
+  if (standing.nodeClosed) {
+    return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
+  }
+  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
+    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
+    if (owned) {
+      return {
+        stands: false,
+        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+      };
+    }
+  }
+  if (anchor.newest === undefined) {
+    return {
+      stands: false,
+      why: "the handover names no anchor on the thread, so it cannot be identified as the thread's newest word"
+    };
+  }
+  const { comments, readers } = standing;
+  const anchorIndex = comments.findIndex((entry) => entry.id === anchor.newest);
+  if (anchorIndex < 0) {
+    return { stands: true };
+  }
+  const newest = standing.newestTurnEvent;
+  const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
+  const moved = newest !== undefined && newestAt > anchorIndex && ownStartMarker(comments, readers, anchor, anchorIndex) !== newest.id;
+  if (moved) {
+    return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
+  }
+  if (anchor.ask !== undefined) {
+    if (anchor.run !== undefined) {
+      const askEntry = comments.find((entry) => entry.id === anchor.ask);
+      if (askEntry !== undefined && !askEntry.quoted) {
+        const claim = readers.claim(askEntry.body);
+        if (claim !== undefined && claim.run !== anchor.run)
+          return { stands: false, why: NEWER_CLAIM };
+      }
+    }
+    if (comments.some((entry) => readers.supersededAsk(entry.body) === anchor.ask)) {
+      return { stands: false, why: NEWER_CLAIM };
+    }
+  }
+  for (const entry of comments.slice(anchorIndex + 1)) {
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && claim.run !== anchor.run)
+      return { stands: false, why: NEWER_CLAIM };
+  }
+  return { stands: true };
+}
+function ownStartMarker(comments, readers, anchor, from) {
+  if (anchor.ask === undefined || anchor.run === undefined || anchor.run <= 0)
+    return;
+  let marker;
+  let claimed = 0;
+  for (let index = from + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && (claim.ask !== anchor.ask || claim.run !== anchor.run))
+      return;
+    if (readers.isMachineryHold(entry.body))
+      return;
+    if (eventOf(entry, readers) === undefined) {
+      if (claim !== undefined && marker !== undefined)
+        claimed += 1;
+      continue;
+    }
+    if (marker !== undefined || !readers.isDispatchMarker(entry.body))
+      return;
+    marker = entry.id;
+    if (claim !== undefined)
+      claimed += 1;
+  }
+  return marker !== undefined && claimed > 0 ? marker : undefined;
+}
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
+function conclusionPassed(conclusion) {
+  return PASSING.has((conclusion ?? "").trim().toLowerCase());
+}
+function contextsPassed(verdict) {
+  return verdict === "passed";
+}
+function handTo(agent) {
+  return agent === undefined ? {} : { next: { agent } };
+}
+function askFor(engineerAgent) {
+  return engineerAgent === undefined ? "" : ` Comment /${addresseeName(engineerAgent)} on this pull request to ask for it.`;
+}
+function decideValidationOutcome(input) {
+  const { conclusion, reviewerAgent, engineerAgent } = input;
+  const hold = input.hold ?? { kind: "with-person" };
+  const callWaiting = hold.kind === "free" || hold.kind === "parked";
+  const next = callWaiting ? handTo(reviewerAgent) : {};
+  const handedOn = next.next !== undefined;
+  const dispatchRefused = (input.dispatchRefused ?? "").trim();
+  if (dispatchRefused) {
+    return {
+      verdict: "dispatch-refused",
+      ...next,
+      summary: handedOn ? dispatchRefused : `${dispatchRefused}${askFor(engineerAgent)}`
+    };
+  }
+  const deliverableProblems = input.deliverableProblems ?? [];
+  if (deliverableProblems.length > 0) {
+    const count = `${deliverableProblems.length} problem${deliverableProblems.length === 1 ? "" : "s"}`;
+    const headline = `.github/atomaton/ is not internally consistent (${count}), so CI was not run.`;
+    return {
+      verdict: "deliverable-invalid",
+      ...next,
+      summary: handedOn ? headline : `${headline}${askFor(engineerAgent)}`
+    };
+  }
+  const normalised = conclusion.trim().toLowerCase();
+  const passed = conclusionPassed(conclusion);
+  if (passed) {
+    if (handedOn) {
+      return { verdict: "passed", ...next, summary: `CI concluded ${normalised}.` };
+    }
+    const because = {
+      free: "the thread names no agent to start",
+      parked: "the thread names no agent to start",
+      "in-flight": "a run already holds this pull request, and its own report is the thread's next word",
+      chain: "the thread's newest word handed the work to another agent, and that call is the chain's to carry",
+      "with-person": "the thread's newest word handed the turn back to a person",
+      unreadable: "the thread could not be read to rule out a run in flight"
+    };
+    return {
+      verdict: "passed",
+      summary: `CI concluded ${normalised}, and nothing was dispatched: ${because[hold.kind]}.`
+    };
+  }
+  if (!normalised) {
+    const lead = "CI never reported a conclusion.";
+    const clause = "Nothing was dispatched; a human should look.";
+    return {
+      verdict: "no-conclusion",
+      handOver: { lead, clause },
+      summary: `${lead} ${clause}`
+    };
+  }
+  if (handedOn) {
+    return { verdict: "failed", ...next, summary: `CI concluded ${normalised}.` };
+  }
+  const lead = `CI concluded ${normalised}.`;
+  const clause = `Nobody was dispatched to fix it.${askFor(engineerAgent)}`;
+  return {
+    verdict: "failed",
+    handOver: { lead, clause },
+    summary: `${lead} ${clause}`
+  };
+}
+function handsToPerson(outcome, hold) {
+  const mayStart = hold.kind === "free" || hold.kind === "parked";
+  return outcome.verdict === "passed" && outcome.next === undefined && mayStart;
+}
+function failureBrief(handOver, standing, anchor) {
+  const decided = `${handOver.lead} ${handOver.clause}`.trim();
+  if (anchor.newest === undefined)
+    return decided;
+  const verdict = handbackStands({ standing, checksScope: "none", anchor });
+  if (verdict.stands)
+    return decided;
+  if (!standing.readable) {
+    return `${handOver.lead} Whether a run is on its way could not be read from the thread, so read it before asking for another.`;
+  }
+  const claim = standing.openClaim;
+  return claim !== undefined ? `${handOver.lead} A run already holds the turn (\`atomaton:took=${claim.ask}\`, run ${claim.run}), so this validation started nobody.` : `${handOver.lead} A newer turn is on the thread since this verdict, so this validation started nobody.`;
+}
+
 // src/adapters/github/tags.ts
 var TAG_PREFIX = `atomaton:`;
 var EVERY_TAG_PATTERN = [];
@@ -540,6 +786,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -1116,6 +1364,10 @@ var MERGE_POLICIES = ["auto", "manual"];
 function isMergePolicy(value) {
   return typeof value === "string" && MERGE_POLICIES.includes(value);
 }
+var PATROL_MODES = ["on", "off"];
+function isPatrolMode(value) {
+  return typeof value === "string" && PATROL_MODES.includes(value);
+}
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
@@ -1164,6 +1416,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1256,6 +1509,11 @@ function configProblems(facts) {
   const policy = merge.policy;
   if (policy !== undefined && !isMergePolicy(policy)) {
     problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const patrol = isRecord4(config.patrol) ? config.patrol : {};
+  const patrolMode = patrol.mode;
+  if (patrolMode !== undefined && !isPatrolMode(patrolMode)) {
+    problems.push(`\`patrol.mode\` is '${String(patrolMode)}', which is not a mode. ` + `Set ${PATROL_MODES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
@@ -1592,79 +1850,6 @@ function lockVerdict(args) {
   return freshness === "fresh" ? "hold" : "release";
 }
 
-// src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
-function isControlCommand(name) {
-  return CONTROL_COMMAND_NAMES.includes(name);
-}
-function controlLabel(name) {
-  return name ? `!${name}` : "";
-}
-
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
-function parseCommentCommand(body) {
-  if (!body)
-    return NOTHING;
-  for (const rawLine of body.split(`
-`)) {
-    const parsed = parseCommandLine(rawLine);
-    if (parsed !== undefined)
-      return parsed;
-  }
-  return NOTHING;
-}
-function commandLabel(command) {
-  return command.command.error !== "" ? command.line : command.command.control ? controlLabel(command.command.control) : `/${command.command.agent}`;
-}
-function commandsIn(body) {
-  const found = [];
-  if (!body)
-    return found;
-  for (const rawLine of body.split(`
-`)) {
-    const parsed = parseCommandLine(rawLine);
-    if (parsed !== undefined)
-      found.push({ line: rawLine.trim(), command: parsed });
-  }
-  return found;
-}
-function parseCommandLine(rawLine) {
-  const line = rawLine.trim();
-  const bangMatch = CONTROL_RE.exec(line);
-  if (bangMatch && isControlCommand(bangMatch[1])) {
-    return readControl(bangMatch[1], bangMatch[2]);
-  }
-  const commandMatch = COMMAND_RE.exec(line);
-  if (commandMatch) {
-    const name = commandMatch[1];
-    const modifier = commandMatch[2]?.trim() ?? "";
-    if (!modifier)
-      return { ...NOTHING, agent: name };
-    if (modifier === "recover")
-      return { ...NOTHING, agent: name, sessionMode: "recover" };
-    return {
-      ...NOTHING,
-      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
-    };
-  }
-  const dispatchMatch = DISPATCH_RE.exec(line);
-  if (dispatchMatch)
-    return { ...NOTHING, agent: dispatchMatch[1] };
-  return;
-}
-function readControl(name, modifier) {
-  if (!modifier)
-    return { ...NOTHING, control: name };
-  return {
-    ...NOTHING,
-    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
-  };
-}
-
 // src/domain/work/actor.ts
 function actorFrom(declaresMachinery) {
   return declaresMachinery ? "machinery" : "person";
@@ -1675,149 +1860,12 @@ function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
 
-// src/domain/work/handover.ts
-function holderOf(state) {
-  if (state === "claimed")
-    return "agent";
-  if (state === "wrapped-up")
-    return "person";
-  return "machine";
-}
-
-// src/domain/work/thread.ts
-function eventOf(entry, readers) {
-  if (entry.quoted)
-    return;
-  const ending = readers.ending(entry.body);
-  if (ending !== "")
-    return ending;
-  if (readers.wrappedUp(entry.body))
-    return "wrapped-up";
-  if (readers.requestedAgent(entry.body) !== "")
-    return "asked";
-  if (readers.isMachineryHold(entry.body))
-    return "asked";
-  return;
-}
-function handoverAfter(event) {
-  switch (event) {
-    case "asked":
-    case "handed-off":
-      return "unclaimed";
-    case "waiting":
-      return "claimed";
-    case "wrapped-up":
-      return "wrapped-up";
-    default:
-      return;
-  }
-}
-function whoseTurn(events) {
-  const handover = handoverAfter(events[events.length - 1]);
-  if (handover === undefined)
-    return "person";
-  return holderOf(handover) === "person" ? "person" : "agent";
-}
-function isRequest(body, readers) {
-  return readers.requestedAgent(body) !== "" || readers.isDispatchMarker(body);
-}
-function askStanding(comments, readers, askId) {
-  const claimedAsks = new Set;
-  const answeredAsks = new Set;
-  const supersededAsks = new Set;
-  for (const entry of comments) {
-    const superseded = readers.supersededAsk(entry.body);
-    if (superseded !== undefined)
-      supersededAsks.add(superseded);
-    if (entry.quoted)
-      continue;
-    const claim = readers.claim(entry.body);
-    if (claim !== undefined)
-      claimedAsks.add(claim.ask);
-    const answer = readers.answeredAsk(entry.body);
-    if (answer !== undefined && answer > 0)
-      answeredAsks.add(answer);
-  }
-  if (claimedAsks.has(askId))
-    return "claimed";
-  if (answeredAsks.has(askId))
-    return "answered";
-  if (supersededAsks.has(askId))
-    return "superseded";
-  let newerAsk = false;
-  let actedOnSomethingElse = false;
-  for (const entry of comments) {
-    if (entry.quoted || entry.id <= askId)
-      continue;
-    if (isRequest(entry.body, readers)) {
-      newerAsk = true;
-      continue;
-    }
-    if (readers.claim(entry.body) !== undefined || readers.answeredAsk(entry.body) !== undefined || readers.ending(entry.body) !== "") {
-      actedOnSomethingElse = true;
-    }
-  }
-  if (newerAsk)
-    return "newer-ask";
-  return actedOnSomethingElse ? "moved-past" : "newest";
-}
-function shapedThread(comments, readers) {
-  const kept = [];
-  const events = [];
-  let openClaim;
-  let openClaimRun;
-  for (const entry of comments) {
-    if (entry.isHuman && (openClaim !== undefined || whoseTurn(events) === "agent"))
-      continue;
-    kept.push(entry);
-    if (!entry.quoted) {
-      const event = eventOf(entry, readers);
-      const claim = readers.claim(entry.body);
-      if (claim !== undefined) {
-        openClaim = claim.ask;
-        openClaimRun = claim.run;
-      } else if (openClaim !== undefined) {
-        const answered = readers.answeredAsk(entry.body);
-        if (answered !== undefined && answered === openClaim && event !== "waiting")
-          openClaim = undefined;
-      }
-      if (event !== undefined)
-        events.push(event);
-    }
-  }
-  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
-  const holding = holderOf(handover);
-  return {
-    comments: kept,
-    events,
-    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
-    ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
-  };
-}
-function latestRequestedAgent(body, comments, readers) {
-  const { comments: kept } = shapedThread(comments, readers);
-  for (let index = kept.length - 1;index >= 0; index -= 1) {
-    const entry = kept[index];
-    if (entry.quoted)
-      continue;
-    const agent = readers.requestedAgent(entry.body);
-    if (agent !== "")
-      return agent;
-  }
-  return readers.requestedAgent(body);
-}
-function threadHold(events, openClaim) {
-  const newest = events[events.length - 1];
-  if (openClaim !== undefined) {
-    return newest === "waiting" ? { kind: "parked" } : { kind: "in-flight" };
-  }
-  if (newest === undefined || newest === "asked")
-    return { kind: "free" };
-  if (newest === "waiting")
-    return { kind: "parked" };
-  if (newest === "handed-off")
-    return { kind: "chain" };
-  return { kind: "with-person" };
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
 }
 
 // src/adapters/github/thread.ts
@@ -1866,6 +1914,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }

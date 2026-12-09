@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/restore-agent-session.ts
-import { writeFileSync as writeFileSync2 } from "fs";
+import { readFileSync, writeFileSync as writeFileSync2 } from "fs";
 import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
@@ -59,18 +59,41 @@ function nextArchiveSessionPath(type, number, agent, existingNames) {
   return `${sessionDir(type, number)}/${ARCHIVE_DIR}/${agent}-${nextNumber}.json`;
 }
 function restoreSession(targetPath) {
-  if (gitRun("fetch", "origin", DATA_BRANCH, "--depth=1").code !== 0) {
-    return;
+  const head = gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH);
+  if (head.code !== 0) {
+    if (head.code === 2)
+      return { kind: "absent" };
+    return {
+      kind: "failed",
+      why: `could not reach ${DATA_BRANCH}: ${head.stderr || head.stdout || `git exited ${head.code}`}`
+    };
   }
-  if (gitRun("cat-file", "-e", `origin/${DATA_BRANCH}:${targetPath}`).code !== 0) {
-    return;
+  const fetched = gitRun("fetch", "origin", DATA_BRANCH, "--depth=1");
+  if (fetched.code !== 0) {
+    return {
+      kind: "failed",
+      why: `could not fetch ${DATA_BRANCH}: ${fetched.stderr || fetched.stdout || "(no output)"}`
+    };
   }
-  const shown = gitRun("show", `origin/${DATA_BRANCH}:${targetPath}`);
-  return shown.code === 0 ? shown.stdout : undefined;
+  const ref = `origin/${DATA_BRANCH}:${targetPath}`;
+  if (gitRun("cat-file", "-e", ref).code !== 0)
+    return { kind: "absent" };
+  const shown = gitRun("show", ref);
+  if (shown.code !== 0) {
+    return {
+      kind: "failed",
+      why: `could not read ${ref}: ${shown.stderr || shown.stdout || "(no output)"}`
+    };
+  }
+  return { kind: "found", content: shown.stdout };
 }
 function gitIn(cwd, ...args) {
   const proc = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" });
-  return { code: proc.exitCode ?? 1, stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "" };
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
 }
 function archiveSession(type, number, agent, content) {
   if (gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code !== 0)
@@ -137,7 +160,14 @@ function defineScript(importMetaUrl) {
 var ref = defineScript(import.meta.url);
 function findAgentSession(type, number, agent, load = restoreSession) {
   const target = sessionTargetPath(type, number, agent);
-  return { target, content: load(target) };
+  return { target, ...load(target) };
+}
+function writeRestoredSession(out, content) {
+  writeFileSync2(out, content);
+  const readBack = readFileSync(out, "utf8");
+  if (readBack !== content) {
+    throw new Error(`the restored session did not read back from ${out}; not starting a run from a half-written history`);
+  }
 }
 function main() {
   const { values } = parseArgs({
@@ -154,20 +184,24 @@ function main() {
     console.error("usage: restore-agent-session.ts --type issue|pr --number N --agent NAME --out session.json");
     process.exit(2);
   }
-  const { target, content } = findAgentSession(values.type, values.number, values.agent);
+  const restored = findAgentSession(values.type, values.number, values.agent);
+  const { target } = restored;
+  if (restored.kind === "failed") {
+    throw new Error(`could not read the stored session at atomaton-data:${target}: ${restored.why}. ` + "Not starting from an empty session: that would rebuild this run without its history and save the thinner one back over it.");
+  }
   if (values["session-mode"] === "recover") {
-    if (content === undefined) {
+    if (restored.kind === "absent") {
       console.error(`No existing session at ${target}; recovery will start fresh without an archive.`);
       return;
     }
-    const archivedPath = archiveSession(values.type, values.number, values.agent, content);
+    const archivedPath = archiveSession(values.type, values.number, values.agent, restored.content);
     if (!archivedPath)
       throw new Error(`Failed to archive existing session before recovery: ${target}`);
     console.error(`Archived session to atomaton-data:${archivedPath}; starting fresh.`);
     return;
   }
-  if (content !== undefined) {
-    writeFileSync2(values.out, content);
+  if (restored.kind === "found") {
+    writeRestoredSession(values.out, restored.content);
     console.error(`Restored session: ${target}`);
   } else {
     console.error(`No existing session at ${target}, starting fresh.`);

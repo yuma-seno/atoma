@@ -416,6 +416,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -612,6 +614,14 @@ function readControl(name, modifier) {
   };
 }
 
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -745,6 +755,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -858,7 +869,8 @@ function handbackStands(state) {
   }
   const newest = standing.newestTurnEvent;
   const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
-  if (newestAt > anchorIndex) {
+  const moved = newest !== undefined && newestAt > anchorIndex && ownStartMarker(comments, readers, anchor, anchorIndex) !== newest.id;
+  if (moved) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
   if (anchor.ask !== undefined) {
@@ -882,6 +894,33 @@ function handbackStands(state) {
       return { stands: false, why: NEWER_CLAIM };
   }
   return { stands: true };
+}
+function ownStartMarker(comments, readers, anchor, from) {
+  if (anchor.ask === undefined || anchor.run === undefined || anchor.run <= 0)
+    return;
+  let marker;
+  let claimed = 0;
+  for (let index = from + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && (claim.ask !== anchor.ask || claim.run !== anchor.run))
+      return;
+    if (readers.isMachineryHold(entry.body))
+      return;
+    if (eventOf(entry, readers) === undefined) {
+      if (claim !== undefined && marker !== undefined)
+        claimed += 1;
+      continue;
+    }
+    if (marker !== undefined || !readers.isDispatchMarker(entry.body))
+      return;
+    marker = entry.id;
+    if (claim !== undefined)
+      claimed += 1;
+  }
+  return marker !== undefined && claimed > 0 ? marker : undefined;
 }
 
 // src/domain/work/thread-standing.ts
@@ -1497,6 +1536,10 @@ var MERGE_POLICIES = ["auto", "manual"];
 function isMergePolicy(value) {
   return typeof value === "string" && MERGE_POLICIES.includes(value);
 }
+var PATROL_MODES = ["on", "off"];
+function isPatrolMode(value) {
+  return typeof value === "string" && PATROL_MODES.includes(value);
+}
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
@@ -1545,6 +1588,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1637,6 +1681,11 @@ function configProblems(facts) {
   const policy = merge.policy;
   if (policy !== undefined && !isMergePolicy(policy)) {
     problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const patrol = isRecord4(config.patrol) ? config.patrol : {};
+  const patrolMode = patrol.mode;
+  if (patrolMode !== undefined && !isPatrolMode(patrolMode)) {
+    problems.push(`\`patrol.mode\` is '${String(patrolMode)}', which is not a mode. ` + `Set ${PATROL_MODES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
@@ -2052,6 +2101,7 @@ function checksOnHead(repo, pr) {
 }
 
 // src/entrypoints/machinery/lib/turn-labels.ts
+var VERIFY_DELAYS_MS = [1000, 2000, 4000];
 function applyTurnLabels(phase, repo, number, options = {}) {
   const inProgress = getLabel("in_progress");
   const waitingForPerson = getLabel("waiting_for_person");
@@ -2059,13 +2109,6 @@ function applyTurnLabels(phase, repo, number, options = {}) {
   const create = (label, color, description) => gh("label", "create", label, "--force", "-c", color, "-d", description, ...repo ? ["--repo", repo] : []);
   const state = readTargetState(number, repo);
   const present = state.known ? new Set(state.labels ?? []) : undefined;
-  const remove = (label) => {
-    if (present !== undefined && !present.has(label))
-      return;
-    const removed = edit("--remove-label", label);
-    if (removed.code !== 0)
-      console.error(`::warning::could not remove '${label}' from #${number}`);
-  };
   let effective = phase;
   if (phase === "closed") {
     if (state.known && state.state === "open")
@@ -2076,26 +2119,46 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     console.error(`#${number} is closed; the turn labels come off and neither goes on (#352)`);
     effective = "closed";
   }
-  if (effective === "closed") {
-    remove(waitingForPerson);
-    remove(inProgress);
-    return;
+  const onto = effective === "running" ? { label: inProgress, color: "0366d6", description: "Issue is being worked on by an Atomaton agent" } : effective === "with-person" ? { label: waitingForPerson, color: "fbca04", description: "The turn is with a person on this issue or pull request" } : undefined;
+  const target = onto === undefined ? [] : [onto.label];
+  if (onto !== undefined)
+    create(onto.label, onto.color, onto.description);
+  const ofInterest = [inProgress, waitingForPerson];
+  const move = (worn) => {
+    for (const label of ofInterest) {
+      if (target.includes(label)) {
+        mustSucceed(edit("--add-label", label), `add '${label}' to #${number}`);
+      } else if (worn === undefined || worn.has(label)) {
+        mustSucceed(edit("--remove-label", label), `remove '${label}' from #${number}`);
+      }
+    }
+  };
+  const wearer = (worn) => ofInterest.filter((label) => worn.has(label));
+  const settled = (worn) => ofInterest.every((label) => worn.has(label) === target.includes(label));
+  let worn = present;
+  let why = "";
+  for (let attempt = 0;; attempt += 1) {
+    move(worn);
+    const readBack = readTargetState(number, repo);
+    if (readBack.known) {
+      worn = new Set(readBack.labels ?? []);
+      if (settled(worn)) {
+        if (state.known && options.handoffCheck !== false)
+          ensureMergeableAtHandoff(state.kind, repo, number);
+        return;
+      }
+      why = `#${number} wears ${wearer(worn).map((label) => `'${label}'`).join(" and ") || "neither turn label"}, and '${effective}' is ${target.length > 0 ? `'${target[0]}' alone` : "neither label"}`;
+    } else {
+      worn = undefined;
+      why = `the labels on #${number} could not be read back (${readBack.why})`;
+    }
+    const delay = VERIFY_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    console.error(`::warning::${why}; trying the move again`);
+    Bun.sleepSync(delay);
   }
-  if (effective === "running") {
-    create(inProgress, "0366d6", "Issue is being worked on by an Atomaton agent");
-    const added = edit("--add-label", inProgress);
-    if (added.code !== 0)
-      console.error(`::warning::could not add '${inProgress}' to #${number}`);
-    remove(waitingForPerson);
-    return;
-  }
-  create(waitingForPerson, "fbca04", "The turn is with a person on this issue or pull request");
-  remove(inProgress);
-  const added = edit("--add-label", waitingForPerson);
-  if (added.code !== 0)
-    console.error(`::warning::could not add '${waitingForPerson}' to #${number}`);
-  if (state.known && options.handoffCheck !== false)
-    ensureMergeableAtHandoff(state.kind, repo, number);
+  throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts

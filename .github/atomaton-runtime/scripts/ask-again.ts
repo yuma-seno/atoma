@@ -284,8 +284,15 @@ async function main() {
     budgetSecs: Number(values["budget-secs"])
   });
   if (secondExit === 0 && existsSync(outputAgain) && readFileSync(outputAgain, "utf8").length > 0) {
-    rmSync(output, { force: true });
-    copyFileSync(outputAgain, output);
+    const again = readFileSync(outputAgain, "utf8");
+    const first = (existsSync(output) ? readFileSync(output, "utf8") : "").replace(/\s+$/, "");
+    if (reask === "stalled" && first.length > 0) {
+      writeFileSync(output, `${first}
+
+${again}`);
+    } else {
+      writeFileSync(output, again);
+    }
     rmSync(outputAgain, { force: true });
     exitCode = "0";
     sibling("check-ending.ts", checkArgs);

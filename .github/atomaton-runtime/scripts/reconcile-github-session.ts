@@ -163,7 +163,7 @@ function deletedGithubMessage(message) {
     atoma_metadata: { ...message.atoma_metadata, deleted: true }
   };
 }
-function reconcilePersistedGithubContext(session, messages, fetchedEventKeys) {
+function reconcilePersistedGithubContext(session, messages, fetchedEventKeys, complete) {
   const incomingByKey = new Map(messages.map((message) => [githubEventKey(message), message]));
   const seen = new Set;
   const reconciled = [];
@@ -178,7 +178,7 @@ function reconcilePersistedGithubContext(session, messages, fetchedEventKeys) {
       reconciled.push(replacement);
       seen.add(key);
     } else if (!fetchedEventKeys.has(key) && !seen.has(key)) {
-      reconciled.push(deletedGithubMessage(message));
+      reconciled.push(complete ? deletedGithubMessage(message) : message);
       seen.add(key);
     }
   }
@@ -191,10 +191,12 @@ function reconcilePersistedGithubContext(session, messages, fetchedEventKeys) {
   }
   return { ...session, messages: reconciled };
 }
-function mergeGithubContext(session, messages, fetchedEventKeys = new Set(messages.map((message) => githubEventKey(message)))) {
+function mergeGithubContext(session, messages, options = {}) {
+  const fetchedEventKeys = options.fetchedEventKeys ?? new Set(messages.map((message) => githubEventKey(message)));
+  const complete = options.complete ?? false;
   const existingMessages = session.messages ?? [];
   if (session.metadata?.github_context?.version === 1) {
-    return reconcilePersistedGithubContext(session, messages, fetchedEventKeys);
+    return reconcilePersistedGithubContext(session, messages, fetchedEventKeys, complete);
   }
   const firstHistoryIndex = existingMessages.findIndex((message) => message.role !== "system");
   const insertionIndex = firstHistoryIndex === -1 ? existingMessages.length : firstHistoryIndex;
@@ -285,12 +287,12 @@ function snapshotHashForEvents(events) {
 function previousSnapshotHash(session) {
   return session.metadata?.github_context?.snapshot_hash;
 }
-function reconcileGithubSession(session, events, agentName, vision = false) {
+function reconcileGithubSession(session, events, agentName, options = {}) {
   const ownCommentIds = buildOwnCommentIds(session, agentName);
   const filteredEvents = filterEventsForAgent(events, agentName, ownCommentIds);
   const currentHash = snapshotHashForEvents(filteredEvents);
   const previousHash = previousSnapshotHash(session);
-  const contextMessages = filteredEvents.map((event) => eventToUserMessage(event, vision));
+  const contextMessages = filteredEvents.map((event) => eventToUserMessage(event, options.vision ?? false));
   const fetchedEventKeys = new Set(events.map(githubEventKeyFromEvent));
   let changedCount;
   if (previousHash === currentHash)
@@ -299,7 +301,7 @@ function reconcileGithubSession(session, events, agentName, vision = false) {
     changedCount = filteredEvents.length;
   else
     changedCount = 1;
-  const mergedSession = mergeGithubContext(session, contextMessages, fetchedEventKeys);
+  const mergedSession = mergeGithubContext(session, contextMessages, { fetchedEventKeys, complete: options.complete });
   mergedSession.metadata = {
     ...mergedSession.metadata,
     github_context: {
@@ -325,7 +327,8 @@ function main() {
       "agent-name": { type: "string" },
       "agent-def": { type: "string" },
       session: { type: "string" },
-      out: { type: "string" }
+      out: { type: "string" },
+      "context-complete": { type: "string" }
     }
   });
   if (!values.events || !values["agent-name"] || !values.session || !values.out) {
@@ -334,7 +337,10 @@ function main() {
   }
   const session = existsSync(values.session) ? JSON.parse(readFileSync(values.session, "utf8")) : { messages: [] };
   const events = JSON.parse(readFileSync(values.events, "utf8"));
-  const { mergedSession, changedCount, snapshotHash, eventCount } = reconcileGithubSession(session, events, values["agent-name"], agentReadsImages(values["agent-def"]));
+  const { mergedSession, changedCount, snapshotHash, eventCount } = reconcileGithubSession(session, events, values["agent-name"], {
+    vision: agentReadsImages(values["agent-def"]),
+    complete: values["context-complete"] === "true"
+  });
   writeFileSync(values.out, JSON.stringify(mergedSession, null, 2) + `
 `);
   writeStepOutput({

@@ -346,6 +346,8 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
@@ -354,8 +356,10 @@ function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
 }
+var STOP_REQUEST_NOTICE = "Atomaton: stop requested.";
 function stopRequestTagsOnly() {
-  return withLLMContext("exclude", STOP_TAG.write("requested"));
+  return withLLMContext("exclude", [STOP_TAG.write("requested"), STOP_REQUEST_NOTICE].join(`
+`));
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -441,57 +445,6 @@ function readControl(name, modifier) {
     ...NOTHING,
     error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
   };
-}
-
-// src/domain/work/work-tree.ts
-var MAX_DEPTH = 10;
-function subtree(nodes, root) {
-  const byParent = new Map;
-  const byNumber = new Map;
-  for (const node of nodes) {
-    byNumber.set(node.number, node);
-    if (node.parent === undefined)
-      continue;
-    const siblings = byParent.get(node.parent) ?? [];
-    siblings.push(node);
-    byParent.set(node.parent, siblings);
-  }
-  const start = byNumber.get(root);
-  if (!start)
-    return [];
-  const found = [start];
-  const seen = new Set([root]);
-  let frontier = [root];
-  for (let depth = 0;depth < MAX_DEPTH && frontier.length > 0; depth += 1) {
-    const next = [];
-    for (const parent of frontier) {
-      for (const child of byParent.get(parent) ?? []) {
-        if (seen.has(child.number))
-          continue;
-        seen.add(child.number);
-        found.push(child);
-        next.push(child.number);
-      }
-    }
-    frontier = next;
-  }
-  return found;
-}
-function nodesToStop(nodes) {
-  return nodes.filter((node) => node.running);
-}
-function descendants(nodes, root) {
-  return nodes.filter((node) => node.number !== root);
-}
-function stopReachedNotice(root) {
-  return [
-    `Atomaton: a stop on #${root} reached this work, so the run here has been asked to stop.`,
-    "",
-    "It stops after its current step, so it may take a minute, and it will report here when it has.",
-    "",
-    `To pick the work back up, comment \`!resume\` on #${root} \u2014 that restarts everything this stop held, rather than this piece alone.`
-  ].join(`
-`);
 }
 
 // src/adapters/github/run-status.ts
@@ -630,6 +583,14 @@ function actorFrom(declaresMachinery) {
 // src/adapters/github/actor.ts
 function actorOfUserType(type) {
   return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
 }
 
 // src/domain/work/handover.ts
@@ -827,6 +788,7 @@ function entryOf(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && QUOTES_TAG.has(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
@@ -1003,7 +965,8 @@ function handbackStands(state) {
   }
   const newest = standing.newestTurnEvent;
   const newestAt = newest === undefined ? -1 : comments.findIndex((entry) => entry.id === newest.id);
-  if (newestAt > anchorIndex) {
+  const moved = newest !== undefined && newestAt > anchorIndex && ownStartMarker(comments, readers, anchor, anchorIndex) !== newest.id;
+  if (moved) {
     return { stands: false, why: "the thread's newest turn event is newer than this handover's own word" };
   }
   if (anchor.ask !== undefined) {
@@ -1028,6 +991,33 @@ function handbackStands(state) {
   }
   return { stands: true };
 }
+function ownStartMarker(comments, readers, anchor, from) {
+  if (anchor.ask === undefined || anchor.run === undefined || anchor.run <= 0)
+    return;
+  let marker;
+  let claimed = 0;
+  for (let index = from + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined && (claim.ask !== anchor.ask || claim.run !== anchor.run))
+      return;
+    if (readers.isMachineryHold(entry.body))
+      return;
+    if (eventOf(entry, readers) === undefined) {
+      if (claim !== undefined && marker !== undefined)
+        claimed += 1;
+      continue;
+    }
+    if (marker !== undefined || !readers.isDispatchMarker(entry.body))
+      return;
+    marker = entry.id;
+    if (claim !== undefined)
+      claimed += 1;
+  }
+  return marker !== undefined && claimed > 0 ? marker : undefined;
+}
 
 // src/adapters/github/handover-record.ts
 function handoverRecordBody(record, body) {
@@ -1042,6 +1032,56 @@ function commentOn(repo, number, body) {
 function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
   return { ...result, ok: result.code === 0 };
+}
+function commentOnWithIdDetailed(repo, number, body) {
+  const result = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  const id = result.code === 0 ? result.stdout.trim() || null : null;
+  return { ...result, ok: result.code === 0, id };
+}
+var READ_BACK_DELAYS_MS = [500, 1000, 2000];
+function commentOnVerified(repo, number, body) {
+  const posted = commentOnWithIdDetailed(repo, number, body);
+  const id = posted.id;
+  if (id === null) {
+    const why = posted.stderr.trim() || posted.stdout.trim();
+    return {
+      code: 1,
+      stdout: "",
+      stderr: `the comment on #${number} was not posted${why === "" ? "" : `: ${why}`}`,
+      ok: false,
+      id: null,
+      readBack: "",
+      readOk: false,
+      readError: why
+    };
+  }
+  const wanted = body.trim();
+  let readBack = "";
+  let readOk = false;
+  let readError = "";
+  for (let attempt = 0;; attempt += 1) {
+    const read = ghRead("api", `repos/${repo}/issues/comments/${id}`, "--jq", ".body");
+    readOk = read.code === 0;
+    readBack = read.code === 0 ? read.stdout : "";
+    readError = read.code === 0 ? "" : read.stderr.trim() || read.stdout.trim() || `exit ${read.code}`;
+    if (read.code === 0 && readBack.trim() === wanted) {
+      return { code: 0, stdout: id, stderr: "", ok: true, id, readBack, readOk: true, readError: "" };
+    }
+    const delay = READ_BACK_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    Bun.sleepSync(delay);
+  }
+  return {
+    code: 1,
+    stdout: id,
+    stderr: `the comment on #${number} did not read back as it was written`,
+    ok: false,
+    id,
+    readBack,
+    readOk,
+    readError
+  };
 }
 
 // src/adapters/github/parent-issue.ts
@@ -1154,6 +1194,60 @@ function sameLogin(a, b) {
 }
 function receiptRepeatsRunReport(subject) {
   return subject.aRunReports && sameLogin(subject.actor, subject.requester);
+}
+
+// src/domain/work/work-tree.ts
+var MAX_DEPTH = 10;
+function subtree(nodes, root) {
+  const byParent = new Map;
+  const byNumber = new Map;
+  for (const node of nodes) {
+    byNumber.set(node.number, node);
+    if (node.parent === undefined)
+      continue;
+    const siblings = byParent.get(node.parent) ?? [];
+    siblings.push(node);
+    byParent.set(node.parent, siblings);
+  }
+  const start = byNumber.get(root);
+  if (!start)
+    return [];
+  const found = [start];
+  const seen = new Set([root]);
+  let frontier = [root];
+  for (let depth = 0;depth < MAX_DEPTH && frontier.length > 0; depth += 1) {
+    const next = [];
+    for (const parent of frontier) {
+      for (const child of byParent.get(parent) ?? []) {
+        if (seen.has(child.number))
+          continue;
+        seen.add(child.number);
+        found.push(child);
+        next.push(child.number);
+      }
+    }
+    frontier = next;
+  }
+  return found;
+}
+function nodesToStop(nodes) {
+  return nodes.filter((node) => node.running);
+}
+function nodesToClose(nodes) {
+  return nodes.filter((node) => node.state === "open");
+}
+function descendants(nodes, root) {
+  return nodes.filter((node) => node.number !== root);
+}
+function stopReachedNotice(root) {
+  return [
+    `Atomaton: a stop on #${root} reached this work, so the run here has been asked to stop.`,
+    "",
+    "It stops after its current step, so it may take a minute, and it will report here when it has.",
+    "",
+    `To pick the work back up, comment \`!resume\` on #${root} \u2014 that restarts everything this stop held, rather than this piece alone.`
+  ].join(`
+`);
 }
 
 // src/adapters/github/work-tree.ts
@@ -1289,10 +1383,11 @@ function readWorkTree(repo, root) {
   }
   return { nodes, problems };
 }
-function stopAcross(args) {
+function across(args) {
   const { repo, root, all, request, problems } = args;
   const stopped = [];
   const suppressed = [];
+  const propagation = { reached: [], unreached: [], closed: [], unclosed: [] };
   const requester = requesterLookup(repo, request.actor);
   const rootRunning = all.find((node) => node.number === root)?.running === true;
   const anyRunning = all.some((node) => node.running);
@@ -1302,21 +1397,6 @@ function stopAcross(args) {
     requester: rootRequester,
     aRunReports: rootRequester !== "" && all.some((node) => node.running && sameLogin(rootRequester, requester(node.number)))
   });
-  const rootBody = rootRepeats ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt;
-  let rootOutcome;
-  if (rootBody === "") {
-    suppressed.push(root);
-    rootOutcome = "suppressed";
-  } else if (!commentOn(repo, root, rootBody)) {
-    problems.push(`could not post the stop request on #${root}`);
-    rootOutcome = "failed";
-  } else {
-    if (rootRepeats)
-      suppressed.push(root);
-    if (rootRunning)
-      stopped.push(root);
-    rootOutcome = rootRepeats ? "suppressed" : "posted";
-  }
   for (const node of nodesToStop(descendants(all, root))) {
     const quiet = receiptRepeatsRunReport({
       actor: request.actor,
@@ -1327,22 +1407,56 @@ function stopAcross(args) {
 `));
     if (commentOn(repo, node.number, body)) {
       stopped.push(node.number);
+      propagation.reached.push(node.number);
       if (quiet)
         suppressed.push(node.number);
     } else {
+      propagation.unreached.push(node.number);
       problems.push(`could not post the stop request on #${node.number}`);
     }
   }
-  return { stopped, suppressed, root: rootOutcome, problems };
+  if (args.closes) {
+    for (const node of nodesToClose(descendants(all, root))) {
+      const closeIt = node.kind === "pr" ? gh("pr", "close", String(node.number), "--repo", repo) : gh("issue", "close", String(node.number), "--repo", repo);
+      if (closeIt.code === 0)
+        propagation.closed.push(node.number);
+      else {
+        propagation.unclosed.push(node.number);
+        problems.push(`could not close #${node.number}`);
+      }
+    }
+  }
+  const unreported = propagation.unreached.length > 0 || propagation.unclosed.length > 0;
+  const receiptLeftOff = rootRepeats && !unreported;
+  const rootBody = receiptLeftOff ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt(propagation);
+  let rootOutcome;
+  if (rootBody === "") {
+    suppressed.push(root);
+    rootOutcome = "suppressed";
+  } else {
+    const posted = commentOnVerified(repo, root, rootBody);
+    if (!posted.ok) {
+      problems.push(posted.id === null ? `could not post the stop request on #${root}` : `the stop request on #${root} did not read back as it was written`);
+      rootOutcome = posted.id === null ? "failed" : "unverified";
+    } else {
+      if (receiptLeftOff)
+        suppressed.push(root);
+      if (rootRunning)
+        stopped.push(root);
+      rootOutcome = receiptLeftOff ? "suppressed" : "posted";
+    }
+  }
+  return { stopped, suppressed, root: rootOutcome, problems, closed: propagation.closed };
 }
 function requestStopAcross(repo, root, request) {
   const { nodes, problems } = readWorkTree(repo, root);
-  return stopAcross({
+  return across({
     repo,
     root,
     all: subtree(nodes, root),
     request,
     reached: stopReachedNotice,
+    closes: false,
     problems
   });
 }
@@ -1897,6 +2011,10 @@ var MERGE_POLICIES = ["auto", "manual"];
 function isMergePolicy(value) {
   return typeof value === "string" && MERGE_POLICIES.includes(value);
 }
+var PATROL_MODES = ["on", "off"];
+function isPatrolMode(value) {
+  return typeof value === "string" && PATROL_MODES.includes(value);
+}
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
@@ -1945,6 +2063,7 @@ var CONFIG_SCHEMA = {
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
+    patrol: { children: { mode: null } },
     agents: { children: { on_config_finding: null, on_update_conflict: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -2037,6 +2156,11 @@ function configProblems(facts) {
   const policy = merge.policy;
   if (policy !== undefined && !isMergePolicy(policy)) {
     problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
+  }
+  const patrol = isRecord4(config.patrol) ? config.patrol : {};
+  const patrolMode = patrol.mode;
+  if (patrolMode !== undefined && !isPatrolMode(patrolMode)) {
+    problems.push(`\`patrol.mode\` is '${String(patrolMode)}', which is not a mode. ` + `Set ${PATROL_MODES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
   }
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
@@ -2557,6 +2681,7 @@ function checksOnHead(repo, pr) {
 }
 
 // src/entrypoints/machinery/lib/turn-labels.ts
+var VERIFY_DELAYS_MS = [1000, 2000, 4000];
 function applyTurnLabels(phase, repo, number, options = {}) {
   const inProgress = getLabel("in_progress");
   const waitingForPerson = getLabel("waiting_for_person");
@@ -2564,13 +2689,6 @@ function applyTurnLabels(phase, repo, number, options = {}) {
   const create = (label, color, description) => gh("label", "create", label, "--force", "-c", color, "-d", description, ...repo ? ["--repo", repo] : []);
   const state = readTargetState(number, repo);
   const present = state.known ? new Set(state.labels ?? []) : undefined;
-  const remove = (label) => {
-    if (present !== undefined && !present.has(label))
-      return;
-    const removed = edit("--remove-label", label);
-    if (removed.code !== 0)
-      console.error(`::warning::could not remove '${label}' from #${number}`);
-  };
   let effective = phase;
   if (phase === "closed") {
     if (state.known && state.state === "open")
@@ -2581,26 +2699,46 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     console.error(`#${number} is closed; the turn labels come off and neither goes on (#352)`);
     effective = "closed";
   }
-  if (effective === "closed") {
-    remove(waitingForPerson);
-    remove(inProgress);
-    return;
+  const onto = effective === "running" ? { label: inProgress, color: "0366d6", description: "Issue is being worked on by an Atomaton agent" } : effective === "with-person" ? { label: waitingForPerson, color: "fbca04", description: "The turn is with a person on this issue or pull request" } : undefined;
+  const target = onto === undefined ? [] : [onto.label];
+  if (onto !== undefined)
+    create(onto.label, onto.color, onto.description);
+  const ofInterest = [inProgress, waitingForPerson];
+  const move = (worn) => {
+    for (const label of ofInterest) {
+      if (target.includes(label)) {
+        mustSucceed(edit("--add-label", label), `add '${label}' to #${number}`);
+      } else if (worn === undefined || worn.has(label)) {
+        mustSucceed(edit("--remove-label", label), `remove '${label}' from #${number}`);
+      }
+    }
+  };
+  const wearer = (worn) => ofInterest.filter((label) => worn.has(label));
+  const settled = (worn) => ofInterest.every((label) => worn.has(label) === target.includes(label));
+  let worn = present;
+  let why = "";
+  for (let attempt = 0;; attempt += 1) {
+    move(worn);
+    const readBack = readTargetState(number, repo);
+    if (readBack.known) {
+      worn = new Set(readBack.labels ?? []);
+      if (settled(worn)) {
+        if (state.known && options.handoffCheck !== false)
+          ensureMergeableAtHandoff(state.kind, repo, number);
+        return;
+      }
+      why = `#${number} wears ${wearer(worn).map((label) => `'${label}'`).join(" and ") || "neither turn label"}, and '${effective}' is ${target.length > 0 ? `'${target[0]}' alone` : "neither label"}`;
+    } else {
+      worn = undefined;
+      why = `the labels on #${number} could not be read back (${readBack.why})`;
+    }
+    const delay = VERIFY_DELAYS_MS[attempt];
+    if (delay === undefined)
+      break;
+    console.error(`::warning::${why}; trying the move again`);
+    Bun.sleepSync(delay);
   }
-  if (effective === "running") {
-    create(inProgress, "0366d6", "Issue is being worked on by an Atomaton agent");
-    const added = edit("--add-label", inProgress);
-    if (added.code !== 0)
-      console.error(`::warning::could not add '${inProgress}' to #${number}`);
-    remove(waitingForPerson);
-    return;
-  }
-  create(waitingForPerson, "fbca04", "The turn is with a person on this issue or pull request");
-  remove(inProgress);
-  const added = edit("--add-label", waitingForPerson);
-  if (added.code !== 0)
-    console.error(`::warning::could not add '${waitingForPerson}' to #${number}`);
-  if (state.known && options.handoffCheck !== false)
-    ensureMergeableAtHandoff(state.kind, repo, number);
+  throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -2670,16 +2808,16 @@ function strandedAskExit(standing, nowMs) {
 function strandedAskNotice(record) {
   return handoverRecordBody(record, "Atomaton: the request this node was waiting on never reached a run \u2014 your stop ended the wait. " + "Nothing is running on this node. Comment again to start new work.");
 }
-function stopRequestedNotice(commenter, deleted, alsoReached, extra) {
+function stopRequestedNotice(commenter, reached, unreached, extra) {
   const whose = commenter ? `${commenter}'s` : "The";
-  const quoted = extra !== undefined && deleted && extra.original !== "";
+  const quoted = extra !== undefined && extra.original !== "";
   const lines = [
     LLM_CONTEXT_TAG.write("exclude"),
     ...quoted ? [QUOTES_TAG.write(Number(extra.commentId))] : [],
     STOP_TAG.write("requested"),
-    "Atomaton: stop requested.",
+    STOP_REQUEST_NOTICE,
     "",
-    deleted ? `${whose} \`!stop\` comment was removed so it does not become part of the agent's context.` : `${whose} \`!stop\` comment could not be removed, so it may end up in the agent's context.`
+    `${whose} \`!stop\` comment is removed once this receipt is posted, so it does not become part of the agent's context.`
   ];
   if (extra && extra.commands.length > 0) {
     const named = extra.commands.map((line) => `\`${line}\``).join(", ");
@@ -2689,10 +2827,21 @@ function stopRequestedNotice(commenter, deleted, alsoReached, extra) {
   if (extra && quoted) {
     lines.push("", ...preservedCommentBlock(extra.original));
   }
-  if (alsoReached.length > 0) {
-    lines.push("", `It also reached the work running on ${alsoReached.map((n) => `#${n}`).join(", ")}, ` + "which is under this issue. `!resume` here brings all of it back.");
+  if (reached.length > 0) {
+    lines.push("", `It also reached the work running on ${reached.map((n) => `#${n}`).join(", ")}, ` + "which is under this issue. `!resume` here brings all of it back.");
+  }
+  if (unreached.length > 0) {
+    lines.push("", `The stop could not reach ${unreached.map((n) => `#${n}`).join(", ")}: nothing there was asked to stop, ` + "so whatever is running there is still going. The issue is still yours to close, which stops it the " + "way closing anything does.");
   }
   return lines.join(`
+`);
+}
+function stopCommentKeptNotice(commenter) {
+  const whose = commenter ? `${commenter}'s` : "The";
+  return [
+    LLM_CONTEXT_TAG.write("exclude"),
+    `${whose} \`!stop\` comment could not be removed, so it may end up in the agent's context. ` + "The stop itself was requested."
+  ].join(`
 `);
 }
 function ownRunId() {
@@ -2717,14 +2866,7 @@ function main() {
   const original = process.env.ATOMATON_COMMENT_BODY ?? "";
   const others = commandsAfterStop(original);
   const extra = others.length > 0 ? { commands: others, original, commentId: values["comment-id"] } : undefined;
-  const { code: delCode, stdout: delOut, stderr: delErr } = gh("api", "--method", "DELETE", `repos/${repo}/issues/comments/${values["comment-id"]}`);
-  const deleted = delCode === 0;
-  if (!deleted) {
-    console.error(`Warning: failed to delete comment #${values["comment-id"]} on #${number}: ${delErr || delOut}`);
-  }
   const root = Number(number);
-  const { nodes } = readWorkTree(repo, root);
-  const under = nodesToStop(descendants(subtree(nodes, root), root)).map((node) => node.number);
   let park;
   try {
     park = parkExit(openClaimOn(repo, number));
@@ -2743,18 +2885,41 @@ function main() {
   }
   const commenter = values.commenter ?? "";
   const result = requestStopAcross(repo, root, {
-    receipt: stopRequestedNotice(commenter, deleted, under, extra),
+    receipt: (propagation) => stopRequestedNotice(commenter, propagation.reached, propagation.unreached, extra),
     actor: commenter,
     rootReceiptOnlyRepeats: extra === undefined
   });
   for (const problem of result.problems)
     console.error(`::warning::${problem}`);
-  if (result.root === "failed")
+  if (result.root === "failed") {
+    console.error(`::error::nothing was posted on #${root}, so the stop request did not reach it; ` + `comment #${values["comment-id"]} is left in place, where its text still exists`);
     process.exit(1);
+  }
+  if (result.root === "unverified") {
+    console.error(`::error::the receipt on #${root} was posted but did not read back as it was written, so ` + `comment #${values["comment-id"]} is left in place`);
+    if (!commentOn(repo, number, stopCommentKeptNotice(commenter))) {
+      console.error(`::error::#${number} could not be told that comment #${values["comment-id"]} stayed; the ` + "receipt on the thread still says the removal followed it");
+    }
+    process.exit(1);
+  }
+  let failed = false;
+  const { code: delCode, stdout: delOut, stderr: delErr } = gh("api", "--method", "DELETE", `repos/${repo}/issues/comments/${values["comment-id"]}`);
+  if (delCode !== 0) {
+    console.error(`::warning::failed to delete comment #${values["comment-id"]} on #${number}: ${delErr || delOut}`);
+    if (!commentOn(repo, number, stopCommentKeptNotice(commenter))) {
+      console.error(`::error::comment #${values["comment-id"]} could not be removed and #${number} could not be told so; ` + "it may end up in the agent's context with nothing on the thread saying why");
+      failed = true;
+    }
+  }
   if (park !== undefined) {
-    gh("issue", "comment", String(number), "--body", parkEndedNotice(park));
-    applyTurnLabels("with-person", repo, String(number));
-    console.error(`#${number} was parked; the stop ended the park and returned the turn.`);
+    const ending = gh("issue", "comment", String(number), "--body", parkEndedNotice(park));
+    if (ending.code !== 0) {
+      console.error(`::error::could not post the ending on #${number}, so the park still holds the node: ${ending.stderr || ending.stdout}`);
+      failed = true;
+    } else {
+      applyTurnLabels("with-person", repo, String(number));
+      console.error(`#${number} was parked; the stop ended the park and returned the turn.`);
+    }
   } else if (stranded !== undefined) {
     const verdict = handbackStands({
       standing: threadStandingOn({ repo, number }),
@@ -2762,14 +2927,21 @@ function main() {
       anchor: { newest: stranded.ask, ask: stranded.ask, run: 0 }
     });
     if (verdict.stands) {
-      gh("issue", "comment", String(number), "--body", strandedAskNotice(stranded));
-      applyTurnLabels("with-person", repo, String(number));
-      console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
+      const record = gh("issue", "comment", String(number), "--body", strandedAskNotice(stranded));
+      if (record.code !== 0) {
+        console.error(`::error::could not post the record on #${number}, so the wait it settles is still standing: ${record.stderr || record.stdout}`);
+        failed = true;
+      } else {
+        applyTurnLabels("with-person", repo, String(number));
+        console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
+      }
     } else {
       console.error(`#${number}'s stranded-ask handback stands down: ${verdict.why}`);
     }
   }
   console.error(`Stop requested across #${root}: ${result.stopped.length ? result.stopped.map((n) => `#${n}`).join(", ") : "no run was holding anything"}` + (result.suppressed.length > 0 ? `. Receipt left off on ${result.suppressed.map((n) => `#${n}`).join(", ")}: the run's own report reaches the same person.` : ""));
+  if (failed)
+    process.exit(1);
 }
 if (import.meta.main)
   main();
@@ -2778,6 +2950,7 @@ export {
   parkEndedNotice,
   parkExit,
   ref,
+  stopCommentKeptNotice,
   stopRequestedNotice,
   strandedAskExit,
   strandedAskNotice

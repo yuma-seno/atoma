@@ -56,7 +56,11 @@ function nextArchiveSessionPath(type, number, agent, existingNames) {
 }
 function gitIn(cwd, ...args) {
   const proc = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" });
-  return { code: proc.exitCode ?? 1, stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "" };
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
 }
 function archiveSession(type, number, agent, content) {
   if (gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code !== 0)
