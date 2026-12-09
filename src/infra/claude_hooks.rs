@@ -52,10 +52,11 @@
 //! optional. Omitting it is the decision, not an oversight: the archive it would make is
 //! of a session atoma does not hold.
 //!
-//! One difference remains and cannot be closed here: atoma hides a denied tool from the
-//! model at registration, while the CLI is told about every tool its server advertises
-//! and refuses the call instead. The outcome at the call is the same; the model can see,
-//! and try, a tool that will be refused.
+//! What the two sides do differently is at the edges of a call. Atoma hides a denied tool
+//! from the model at registration, while the CLI is told about every tool its server
+//! advertises and refuses the call instead — the same outcome at the call, and a tool the
+//! model can see and try before being refused. And a hook reading `payload.agent` gets an
+//! empty string here: see [`Called::payload`] for what the CLI does and does not say.
 
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
@@ -294,9 +295,6 @@ impl Shim {
             if let Err(error) = stdout.flush().await {
                 tracing::warn!(%error, "claude-code: could not flush a hook answer");
             }
-            if let Err(error) = stdout.flush().await {
-                tracing::warn!(%error, "claude-code: could not flush a hook answer");
-            }
         }
         0
     }
@@ -467,18 +465,11 @@ fn denied(reason: String) -> Value {
 mod tests {
     use super::*;
     use crate::infra::credentials::Credentials;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A script the tools file can name, and that a hook run can execute.
     fn script(dir: &Path, name: &str, body: &str) -> String {
         let path = dir.join(name);
-        // Written aside and renamed into place: a file still open for writing fails to
-        // exec with ETXTBSY when another test's child inherited that descriptor across its
-        // fork, and this module's tests spawn both.
-        let scratch = dir.join(format!("{name}.tmp"));
-        std::fs::write(&scratch, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::rename(&scratch, &path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::infra::test_scripts::write(&path, &format!("#!/bin/sh\n{body}\n"));
         path.to_string_lossy().into_owned()
     }
 
@@ -740,11 +731,15 @@ quiet:
     async fn the_lists_decide_before_any_before_script_runs() {
         let dir = tempfile::tempdir().unwrap();
         let marker = dir.path().join("ran");
+        // It reads its stdin first, the way a hook that runs once per call does:
+        // `run_before_hook` writes the payload before it waits, and a script that has
+        // already exited turns that write into a broken pipe, which the before phase
+        // counts as a refusal.
         let records = script(
             dir.path(),
             "record.sh",
             &format!(
-                "printf ran > '{}'; printf '{{\"allow\": true}}'",
+                "cat > /dev/null; printf ran > '{}'; printf '{{\"allow\": true}}'",
                 marker.display()
             ),
         );
@@ -775,7 +770,8 @@ quiet:
         let answer = shim.answer(&event("read_file", json!({}))).await.unwrap();
         assert_eq!(
             answer.pointer("/hookSpecificOutput/permissionDecision"),
-            Some(&Value::from("allow"))
+            Some(&Value::from("allow")),
+            "{answer}"
         );
         assert!(
             marker.exists(),

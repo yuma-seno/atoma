@@ -11,22 +11,38 @@
 
 use serde_json::{json, Value};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 const ATOMA: &str = env!("CARGO_BIN_EXE_atoma");
 
 /// An executable script for a hook to spawn.
+///
+/// Written by a child process, so this one never holds the file open for writing: a
+/// process has one descriptor table, and a `fork` on another thread inherits what is open
+/// there, after which `exec` of that file fails with `ETXTBSY` until the inheriting child
+/// reaches its own exec. These tests spawn and write at the same time.
 fn script(dir: &Path, name: &str, body: &str) -> String {
     let path = dir.join(name);
-    // Written aside and renamed into place: these tests run in one process and each spawns
-    // a child, so a script still open for writing here can meet a descriptor another
-    // test's fork inherited and fail to exec with ETXTBSY.
-    let scratch = dir.join(format!("{name}.tmp"));
-    std::fs::write(&scratch, format!("#!/bin/sh\n{body}\n")).unwrap();
-    std::fs::rename(&scratch, &path).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("cat > \"$1\" && chmod 755 \"$1\"")
+        .arg("sh")
+        .arg(&path)
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("the writer of the script starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin is piped")
+        .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+        .expect("the script reaches the writer");
+    assert!(
+        child.wait().expect("the writer finishes").success(),
+        "the writer of {} failed",
+        path.display()
+    );
     path.to_string_lossy().into_owned()
 }
 

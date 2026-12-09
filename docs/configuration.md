@@ -184,9 +184,12 @@ before allowlist before `before_tool`, and a before hook that cannot answer refu
 call where an after hook that cannot answer only costs its notice. A run whose tools file
 declares no hook gets no settings file and no `--settings`.
 
-One difference is worth knowing: atoma hides a denied tool from the model at registration,
-while the CLI is told about every tool its server advertises and refuses the call. The
-model can therefore see, and try, a tool that will be refused.
+Two differences are worth knowing. Atoma hides a denied tool from the model at
+registration, while the CLI is told about every tool its server advertises and refuses the
+call, so the model can see, and try, a tool that will be refused. And a hook that reads
+`payload.agent` gets `""`: the CLI names an agent only for a subagent, and this provider
+starts none, so the field arrives empty where atoma's own path would have named the agent
+running.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

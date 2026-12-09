@@ -881,24 +881,16 @@ warehouse:
     /// The same, with the ceiling a stalled-child test needs to be short.
     fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
         let path = dir.join("claude");
-        // Written aside and renamed into place. A file that is open for writing anywhere in
-        // the process fails to exec with ETXTBSY if another test's child inherited that
-        // descriptor across its own fork, and tests here run in one process: the window is
-        // small and it is not zero.
-        let scratch = dir.join("claude.tmp");
-        std::fs::write(
-            &scratch,
-            format!(
+        crate::infra::test_scripts::write(
+            &path,
+            &format!(
                 "#!/bin/sh\n\
                  printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
                  cat > '{dir}/{STDIN}'\n\
                  {body}\n",
                 dir = dir.display(),
             ),
-        )
-        .unwrap();
-        std::fs::rename(&scratch, &path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         ClaudeCodeClient::new(
             path.to_string_lossy().into_owned(),
             (API_KEY_VAR, "sk-test".to_string()),
@@ -1319,12 +1311,10 @@ warehouse:
     /// A tools file that gates its tools, with a script the loader can find.
     fn hooked_tools(dir: &Path) -> String {
         let guard = dir.join("guard.sh");
-        std::fs::write(
+        crate::infra::test_scripts::write(
             &guard,
             "#!/bin/sh\ncat > /dev/null\nprintf '{\"allow\": true}'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&guard, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         format!(
             "\
 stub:
