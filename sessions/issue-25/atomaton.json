@@ -2600,7 +2600,7 @@
     },
     {
       "role": "user",
-      "content": "Atomaton: All sub-tasks completed (last: #99). Re-invoking the parent's agent for aggregation.",
+      "content": "Atomaton: All sub-tasks completed (last: #99). Re-invoking the parent's agent for aggregation.\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-09T18:42:33Z",
@@ -2632,14 +2632,100 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#100→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "chatcmpl-tool-b4c7b65992c6e970"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #100**\n\n受け入れ基準 (a)〜(d) と `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` は、#25 のブランチにマージされた PR #106 のヘッドで満たされています。このIssueは完了として閉じます。\n\nマージされたのは `atomaton/issue-25` のヘッド `7438d078` で、変更は10ファイル、意図した範囲だけです。そのマージコミットのツリー（`e063c0b5`）は、検証を実行した `4bbc943` のツリーと同じで、その `4bbc943` に対する `atomaton-check` は success でした。\n\n- (a) ラン終了時に transcript が atoma のセッションディレクトリへ保存され、`provider_items` にパスが記録される — 満たしています。`CLAUDE_CONFIG_DIR` を `<セッションディレクトリ>/claude-code/config` に向け、CLI が書いた transcript を各完了のあとに `<セッションディレクトリ>/claude-code/transcripts/<セッションID>.jsonl` へコピーし、応答メッセージの `provider_items` に `{\"provider\":\"claude-code\",\"session_id\":…,\"transcript\":…}` を残します。`session.json` の `messages` は従来どおり最終応答だけです。\n- (b) `--in-session` で復元したランが `--resume` にそのパスを渡す — 満たしています。スタブの argv に `--resume <絶対パス>` が並び、stdin にはポインタより後のメッセージだけが届くことをテストで確かめています。\n- (c) transcript が無いセッションの復元が明確なエラーになる — 満たしています。探した絶対パスを名指しし、`--in-session` を外す選択肢を示し、プロセスは起動しません。\n- (d) claude-code 以外のプロバイダが claude-code 由来の `provider_items` を持っていても壊れない — 満たしています。chat-completions 本文と Responses 入力のどちらも、他プロバイダの印が付いた項目を落とし、印の無い項目（Responses の reasoning）はそのまま通します。レビューで見つかった穴（`to_llm_value` が `provider_items` を素通ししていた）はこの往復で塞ぎました。混在時の規約（無視して新規 CLI セッションで始める、transcript が無いときだけエラー）は `src/infra/llm/claude_code.rs` のモジュールdoc、`src/domain/session.rs` の `PROVIDER_ITEM_OWNER`、`docs/configuration.md` の「Session continuation」に書いています。\n\nIssue の文言からは設計上2点ずらしています。\n\n記録するのはセッションディレクトリからの相対パスで、`--resume` に渡��ときに絶対パスへ直しています。Issue が求めているのはパスを記録して `--resume` に絶対パスで渡すことで、後半はそのとおりです。ただ保存の時点で絶対パスにすると、セッションを別のコンテナへ復元したときに存在しないディレクトリを指します。セッションと一緒に運べるのは相対パスだけなので、こちらにしました。\n\n保存の担い手は `SessionPort` ではなく、既定で何もしない `LlmPort::use_session_dir` です。transcript は CLI がいつ何を書いたかをプロバイダしか知らないため、セッションの永続化層には置けません。ポインタもプロバイダ固有の項目なので、この形にしました。\n\n確かめていないことが2つあります。実物の CLI が `~/.claude` の外に置いた transcript を `--resume <パス>` で復元できるかは、資格情報が要るのでマージ後の人による確認です。もう1つ、atomaton 上ではまだ端から端まで動きません。保存・復元が `session.json` 1ファイルしか運ばないため、復元したランはポインタだけがあって実体が無く、上の (c) のエラーで止まります。これは #107 として起票済みで、ランタイム側を直すか (c) の基準を変えるかの判断待ちです。\n\n<details><summary>根拠: マージ内容、テスト、確かめ方</summary>\n\n変更された10ファイルは docs/configuration.md、src/application/runner/mod.rs、src/domain/ports.rs、src/domain/session.rs、src/infra/llm/{claude_code,mod,openai_responses,shared}.rs、tests/common/mock_llm.rs、tests/integration_test.rs です。\n\n追加したテストは `a_completion_keeps_its_transcript_and_points_at_it`、`a_restored_session_resumes_the_transcript_by_path`、`a_pointer_to_a_transcript_that_is_gone_is_an_error`、`a_run_without_a_session_directory_keeps_no_transcript`、`a_pointer_with_no_session_directory_is_an_error`、`a_session_id_that_is_not_a_file_name_is_not_kept`、`another_providers_items_do_not_resume_this_one`、`shared::reasoning_history_tests::another_providers_items_are_not_sent`、`openai_responses::tests::another_providers_items_are_not_sent`、`test_the_run_hands_the_session_directory_to_the_provider`、`test_a_run_without_a_session_file_hands_no_directory_over` です。\n\nテストが空回りしていないことは、守りを壊して確かめました。`resume_point` を `None` に固定すると復元系の2件が落ち、`to_llm_value` の `retain` を外すと chat-completions の1件が落ちます。どちらも戻して green です。\n\nローカルでは8つのテストターゲットが通り、lib は449件でした。マージ後にブランチへ入ったコミットのツリーが、その検証したツリーと同じであることを API のツリー sha で確認しています。\n\n</details>\n\nLinked pull requests:\n- #106 claude-code: continue a session across runs by its transcript path (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T19:11:21Z",
+        "event_type": "issue_comment",
+        "id": 7562730093,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #100). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T19:11:24Z",
+        "event_type": "issue_comment",
+        "id": 7562731225,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-87e84c506ccfd057",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"git -C /home/runner/work/atoma/atoma branch --show-current; git -C /home/runner/work/atoma/atoma status --short | head -5; git -C /home/runner/work/atoma/atoma log --oneline -6\"}"
+          }
+        }
+      ],
+      "reasoning_content": "All 4 children (#97, #98, #99, #100) are closed with merged PRs (#101, #102, #104, #106) into atomaton/issue-25. Now I'm re-invoked on #25 for aggregation. Per the role: \"If no pending work remains, inspect completed results and verify they satisfy the parent outcome. ... Deliver the accumulated work. Each child merged into this issue's own branch — call create_pr(...) to open that branch's pull request, or hand the delivery to /engineer when it needs work first.\"\n\nSo the next step: create_pr for #25's branch (atomaton/issue-25) targeting main, with reviewer. The user earlier said \"勝手にマージしないで、レビューしたい\" for #93's PR. For this feature PR — #25 is the feature itself. The user hasn't explicitly said review for this one, but the governed paths are only .github/**. The children's PRs were auto-merged presumably. For the parent PR delivering to main... The user has been reviewing throughout; the previous #96 experience shows .github changes need person. This PR is Rust code — merge policy auto.\n\nBut wait: there are open follow-up issues mentioned: #103 (atoma's own MCP route prefixed allowlist bug — outside #25 scope but decision pending), #107 (runtime carries only session.json so restored run fails with transcript-missing error — decision pending on runtime side or criteria change). Also the parent PR should decide reviewer. Given the user wants review of the whole thing? They said earlier for #93 \"勝手にマージしないで\" — that was about #93. For this PR, the machinery dispatches reviewer once CI passes if I pass reviewer=\"reviewer\". The user reviews at the end anyway via merge policy? The repo's merge policy: auto = an agent may merge. The user might want to review the overall delivery. Hmm.\n\nAlso: should the PR be created now, or do the leftover issues (#103, #107) block? They're recorded as decision-pending, not part of #25's acceptance. The parent's ask: \"Claude Codeをプロバイダとして追加したい\" — the provider is now implemented on the branch with tools, hooks, sessions. Delivery = create_pr from atomaton/issue-25 to main.\n\nBefore creating the PR, I should verify branch state: does the branch need sync? Let me check the branch exists and maybe get check runs on head. check_merge_readiness can dispatch CI. Let me just create the PR with reviewer — \"reviewer\" agent dispatches once CI passes. Given the user's pattern of wanting to review important things, maybe pass reviewer=\"\"? For #93 they explicitly wanted person review. For this, they haven't said. The default flow: reviewer=\"reviewer\" (the reviewer agent reviews for merge-blocking defects). The person can still review after. I'll go with the reviewer agent — that's the normal path, and the person merges (governed paths only cover .github/**, so auto-merge could happen...). Hmm, \"勝手にマージしないで、レビューしたい\" was in the context of the machinery config change. For the feature delivery, letting the reviewer agent judge then auto-merge is the configured policy (merge.policy: auto). The user reviews #93 separately.\n\nBut actually, given this is the culmination of the whole #25 design discussion — a big change (~4000 lines across 4 PRs) — the person likely wants to look at it. However, the machinery's merge policy is \"auto\" and governed_paths only .github/**. If I open with reviewer=\"reviewer\", once CI passes the reviewer reviews and may merge automatically. That's the project's declared policy, so that's fine.\n\nLet me write the PR body summarizing the delivery: 4 merged child PRs, what the provider does, what's verified, what's left for a person (real-CLI smoke tests, #103, #107, #93's smoke instructions), and how to use it (agent def with provider: claude-code).\n\nBefore create_pr I must ensure worktree clean and local/remote HEAD equal. The worktree: I'm on main in the checkout? Earlier `git branch --show-current` said \"main\". But children merged into atomaton/issue-25 remotely. create_pr requires \"clean worktree and exact local/remote HEAD equality\" — and creates PR from \"the checked-out Atomaton branch\". Hmm — create_pr creates PR from the checked-out branch. My checkout is on main (base). That's a problem: the machinery presumably handles this — on re-entry as parent, maybe the checkout should be the issue's branch. Earlier the sub-agents reported \"このrunの作業ツリーはbaseブランチ上にあり、ブランチのcheckoutはできないため\" — they fetched files from the branch. So the checked-out branch here is main.\n\nHow do I create the PR for #25 then? Options: create_pr tool \"Create a pull request from the checked-out Atomaton branch\" — if checked out branch is main, that would PR main→main, refused presumably. Hmm. Maybe the machinery's notion: \"the checked-out Atomaton branch\" is the branch this run works on. Perhaps I should check git status again — maybe the machinery switched the checkout to atomaton/issue-25 now that children are done. Let me check.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"atomaton/issue-25\\n7438d07 Merge pull request #106 from yuma-seno/atomaton/issue-100\\n4bbc943 chat-completions: drop items another provider recorded\\nb2e0eac claude-code: continue a session across runs by its transcript path\\nddbca60 Merge pull request #104 from yuma-seno/atomaton/issue-99\\na9609d0 tests: stop writing the scripts they are about to run\\n264cee9 claude-code: carry the run's tool hooks as Claude Code hooks\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":281}",
+      "tool_call_id": "chatcmpl-tool-87e84c506ccfd057"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a1f1ed9ab6835068",
+          "type": "function",
+          "function": {
+            "name": "sync_branch",
+            "arguments": "{\"branch\": \"atomaton/issue-25\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-25\",\"status\":\"up_to_date\",\"ahead\":0,\"behind\":0}",
+      "tool_call_id": "chatcmpl-tool-a1f1ed9ab6835068"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-85306cd3dd9d4e87",
+          "type": "function",
+          "function": {
+            "name": "create_pr",
+            "arguments": "{\"body\": \"Part of #25\\n\\n## What this delivers\\n\\nThe claude-code provider: Atoma runs an agent definition against the Claude Code CLI as a subprocess — one `claude -p` process per `chat_completion` call, with Atoma's tools and hooks carried through the CLI's own mechanisms. Built in four children, each merged into this branch:\\n\\n- #101 (`5082795`) — provider core: the `Provider` row, the subprocess wrapper, stream-json ingestion into `LlmResponse` + `DeltaHandler`, credential handling, and the `validate` guard that refuses `extra_body`/`extra_headers` for this provider.\\n- #102 (`a09ded4`) — tools: the run's tool servers pass through `--mcp-config --strict-mcp-config`, built-in tools are off (`--tools \\\"\\\"`), MCP tools reach the model as `mcp__server__tool`.\\n- #104 (`a9609d0`) — hooks: `tools.yaml`'s allowlist/denylist/before/after carry into a generated `--settings` JSON (`PreToolUse`/`PostToolUse`) with a shim that translates between Claude Code's hook I/O and Atoma's hook contract, preserving fail-closed before / fail-open after.\\n- #106 (`7438d07`) — sessions: `CLAUDE_CONFIG_DIR` is Atoma-managed, the CLI's transcript is saved beside the session, `provider_items` records the pointer, and `--in-session` resumes by transcript **path** (relative in storage, absolute at `--resume`). Other providers ignore claude-code's items; a missing transcript is a clear error.\\n\\nDesign grounds and the decisions taken along the way are on #25: no history conversion (the JSONL format is internal and opaque — it travels as a file, never parsed), compaction is the CLI's auto-compact (`context_budget` does not apply), `--bare` is not used because hooks do not run in it.\\n\\n## Verified on the branch\\n\\nEvery child's PR head passes `cargo fmt --check`, `cargo clippy -- -D warnings`, and `cargo test --locked`; the branch head is `7438d07`, whose tree is the one #106's check ran green on. Stub-CLI tests cover argument assembly, delta order, usage/finish_reason mapping, mcp-config generation from a real tools file, hook translation through the real shim process, and transcript save/resume round-trips.\\n\\n## For a person after merge (no credential in CI)\\n\\n- Real-CLI smoke: `provider: claude-code` run with a small tools file — `claude -p` on stdin prompt, a real model calling one MCP tool, and `--resume <transcript path>` restoring across runs.\\n- #107 is open: on the atomaton runtime, only `session.json` travels with a session, so a restored claude-code run holds the pointer but not the transcript and stops at the (c) error above. Fixing the runtime or relaxing the error is a decision, recorded on #107.\\n- #103 is open (found during #104): Atoma's own MCP route refuses every call for a prefixed server with a `tool_allowlist`. Outside #25's scope.\\n\\n## Known gaps, by design\\n\\n- Each tool server starts twice (the CLI's copy and Atoma's own registry); a server's environment is decided by the CLI, not by Atoma's spawn; denied tools stay visible to the model instead of being hidden at registration; hook payloads carry an empty `agent` field. Each is written where it lives in the code or in docs/configuration.md.\", \"reviewer\": \"reviewer\", \"title\": \"claude-code provider: run agent definitions through the Claude Code CLI\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":108,\"url\":\"https://github.com/yuma-seno/atoma/pull/108\",\"base\":\"\",\"validation_dispatched\":true}",
+      "tool_call_id": "chatcmpl-tool-85306cd3dd9d4e87"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 12,
+      "event_count": 14,
       "session_number": "25",
-      "snapshot_hash": "b77da271bdae1593fde4d6190cda5d1bbf757bc83dbabbfe4f50a63f4ef91102",
+      "snapshot_hash": "c3f12b58aeb43f1619748b4f64e8661671d551ea3ba20902b4058923e3fce4dd",
       "type": "issue",
       "version": 1
     }
@@ -2846,6 +2932,25 @@
         }
       },
       "started": "2026-12-09T18:43:21Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-09T19:13:32Z",
+      "ended_because": "completed",
+      "iterations": 3,
+      "loop_recoveries": 0,
+      "messages": 283,
+      "seconds": 66,
+      "server_calls": {
+        "github": {
+          "create_pr": 1,
+          "sync_branch": 1
+        },
+        "shell": {
+          "bash": 1
+        }
+      },
+      "started": "2026-12-09T19:12:26Z"
     }
   ]
 }
