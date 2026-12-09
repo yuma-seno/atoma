@@ -158,6 +158,21 @@ A tool server atoma starts and then speaks HTTP to is refused for this provider:
 CLI can start a command and speak stdio to it, or connect to a url, not both, and
 writing one of the two would be a server whose transport was silently lost.
 
+**Per-server settings.** `request_timeout_secs` becomes the MCP entry's `timeout`, in
+milliseconds. It is the nearest thing rather than the same thing: Claude Code applies
+that clock to one tool call, where atoma applies it to every request to the server.
+Nothing else in a server's entry carries, and the difference is worth knowing before
+debugging a run that looks like it ignored a setting:
+
+- `max_output_chars` has no counterpart — a result reaches the model whole. atoma's
+  limit exists because a third-party server cannot know anyone's context window, and on
+  this provider the CLI hands over what the server sent.
+- `guess_severity_from_output` does nothing, because the server's log lines are read by
+  the CLI rather than by atoma.
+- The hooks (`tool_allowlist`, `tool_denylist`, `before_tool`, `after_tool`) do not run:
+  a call the CLI makes never passes through atoma. That is the next piece of this
+  provider rather than a setting to work around.
+
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
 the question they answer is which application is asking, and that is this one

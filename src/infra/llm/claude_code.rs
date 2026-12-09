@@ -122,8 +122,9 @@ pub struct ClaudeCodeClient {
     /// and the stop file are only read between iterations — and a stalled CLI hangs a
     /// run that both of them say should already have stopped.
     ceiling: Duration,
-    /// The run's tool servers, once the runner has handed them over, and the file the
-    /// CLI reads them from. `None` means a run with no tool servers at all.
+    /// The run's tool servers, once the runner has handed them over, and the
+    /// `--mcp-config` body generated from them. `None` means a run with no tool
+    /// servers at all.
     servers: OnceLock<HandedServers>,
     /// Whether the tools that could not be carried have been named in a warning
     /// already. One line per run, not one per turn: the definitions are the same every
@@ -132,13 +133,14 @@ pub struct ClaudeCodeClient {
     warned_uncarried: AtomicBool,
 }
 
-/// What `--mcp-config` points at, and what is in it.
+/// What the CLI is told about the run's servers, and where the names came from.
 struct HandedServers {
-    /// Written 0600 and removed when the client is dropped: a tools file's `env` holds
-    /// the values it routes to a server, which are credentials as often as not.
-    config: PathBuf,
+    /// The `{"mcpServers": …}` body, written to a file per completion rather than kept
+    /// in one for the run. See [`WrittenConfig`] for why that lifetime is the only one
+    /// that holds.
+    config: Value,
     /// The same servers, kept for the one thing that cannot be read back out of the
-    /// file: telling atoma's tool names from Claude Code's.
+    /// body: telling atoma's tool names from Claude Code's.
     servers: Vec<ToolDef>,
 }
 
@@ -153,34 +155,29 @@ impl ClaudeCodeClient {
         }
     }
 
-    /// Write the run's servers out for the CLI, once.
+    /// Generate what the CLI is told about the run's servers, once.
     ///
     /// Failure here is a server the CLI cannot be told about, which is a configuration
     /// defect: the caller gets it before the run spends a turn, rather than as a run
     /// whose tools silently did nothing.
     fn remember_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
-        // Nothing to write, and `--mcp-config` is not passed: a run with no tool
+        // Nothing to generate, and `--mcp-config` is not passed: a run with no tool
         // servers has no MCP tools, which is a different arrangement from a run whose
         // servers all failed to load and worth keeping distinguishable.
         if servers.is_empty() || self.servers.get().is_some() {
             return Ok(());
         }
-        let body = mcp_config(servers)?;
-        let config = unique_config_path()?;
-        write_private(&config, &body.to_string())?;
+        let config = mcp_config(servers)?;
         tracing::info!(
-            "claude-code: {} tool server(s) written for --mcp-config at {}",
-            servers.len(),
-            config.display()
+            "claude-code: {} tool server(s) will be given to the CLI with --mcp-config",
+            servers.len()
         );
-        // `set` cannot fail here: the early return above is the only other writer.
-        let stored = HandedServers {
-            config: config.clone(),
+        // The guard above is the only other writer, so this cannot lose; a loser would
+        // simply drop the body it generated.
+        let _ = self.servers.set(HandedServers {
+            config,
             servers: servers.to_vec(),
-        };
-        if self.servers.set(stored).is_err() {
-            let _ = std::fs::remove_file(&config);
-        }
+        });
         Ok(())
     }
 
@@ -241,6 +238,13 @@ impl ClaudeCodeClient {
             self.warn_about_uncarried(definitions);
         }
 
+        // Written for this completion, not for the run: see [`WrittenConfig`]. Bound
+        // here so it lives exactly as long as the child that reads it.
+        let config = match self.servers.get() {
+            Some(handed) => Some(WrittenConfig::write(&handed.config)?),
+            None => None,
+        };
+
         let mut command = tokio::process::Command::new(&self.binary);
         command
             .arg("-p")
@@ -261,8 +265,8 @@ impl ClaudeCodeClient {
             // lists and nothing else, which is also what keeps a repository atoma was
             // pointed at from adding tools to the run.
             .arg("--strict-mcp-config");
-        if let Some(handed) = self.servers.get() {
-            command.arg("--mcp-config").arg(&handed.config);
+        if let Some(config) = config.as_ref() {
+            command.arg("--mcp-config").arg(config.path());
         }
         // Not `--bare`: bare mode is exactly what refuses `--settings`, and passing
         // the atoma hooks through it is the next piece of this provider.
@@ -443,13 +447,47 @@ impl LlmPort for ClaudeCodeClient {
     }
 }
 
-impl Drop for ClaudeCodeClient {
+/// The `--mcp-config` file for one completion, removed when this is dropped.
+///
+/// Written per completion rather than once per run, and that is the whole point. A run's
+/// ordinary endings include `std::process::exit` — the soft stops are an iteration
+/// ceiling, a runtime ceiling, a stop file and a repeated turn, and `main` answers every
+/// one of them with `exit(2)`, which runs no destructors. A file kept for the run is
+/// therefore a file that outlives it, holding what the tools file routes to each server:
+/// credentials, as often as not.
+///
+/// This one lives exactly as long as the child that reads it. `ask` ends before the run
+/// decides anything, so nothing that ends a run can reach it.
+///
+/// A process killed with SIGKILL mid-completion can still leave one behind, and no
+/// arrangement of files prevents that: it is one file, named for its pid and the clock,
+/// readable only by this user.
+struct WrittenConfig {
+    path: PathBuf,
+}
+
+impl WrittenConfig {
+    fn write(config: &Value) -> Result<Self> {
+        let path = unique_config_path()?;
+        write_private(&path, &config.to_string())?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for WrittenConfig {
     fn drop(&mut self) {
-        if let Some(handed) = self.servers.get() {
-            // Best effort: a run that cannot delete its own config has bigger trouble,
-            // and saying so is more use than failing an ending. The file is 0600 either
-            // way, and a tools file's `env` can hold a credential.
-            let _ = std::fs::remove_file(&handed.config);
+        // Best effort. Removal is not allowed to turn an ending into an error, and a
+        // file that could not be removed is worth a line rather than a failure.
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            tracing::warn!(
+                path = %self.path.display(),
+                %error,
+                "could not remove the claude-code MCP config; it stays readable to this user until it is deleted"
+            );
         }
     }
 }
@@ -466,10 +504,16 @@ impl Drop for ClaudeCodeClient {
 /// start a program and speak stdio to it, or connect to a url, not both. Refused rather
 /// than written as one of the two, because a server that silently loses its transport is
 /// a run whose tools do not work for a reason nothing said.
+///
+/// `request_timeout_secs` becomes the entry's per-server `timeout`, which is the nearest
+/// thing Claude Code has: its clock bounds one tool call, where atoma's bounds every
+/// request to the server. Two settings are not carried at all — `max_output_chars` and
+/// `guess_severity_from_output` — because the CLI has no per-server setting for either;
+/// `docs/configuration.md` says so where a person who set them will look.
 pub fn mcp_config(servers: &[ToolDef]) -> Result<Value> {
     let mut entries = serde_json::Map::new();
     for server in servers {
-        let entry = match server.url.as_deref() {
+        let mut entry = match server.url.as_deref() {
             Some(url) => {
                 if !server.command.trim().is_empty() {
                     bail!(
@@ -493,6 +537,12 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<Value> {
                 "env": server.env,
             }),
         };
+        // Milliseconds, because that is what the CLI reads. Written rather than left to
+        // its default: a server that needs an hour on this side needs it there too, and
+        // the CLI's own default for a call nobody bounded is about 28 hours.
+        if let Some(secs) = server.request_timeout_secs {
+            entry["timeout"] = Value::from(secs.saturating_mul(1000));
+        }
         entries.insert(server.name.clone(), entry);
     }
     Ok(serde_json::json!({ "mcpServers": entries }))
@@ -757,6 +807,7 @@ mod tests {
 stub:
   command: npx
   args: ["-y", "@modelcontextprotocol/server-stub", "."]
+  request_timeout_secs: 3600
   env:
     GH_TOKEN: ${GH_TOKEN}
 
@@ -1172,18 +1223,20 @@ warehouse:
             "{args:?}"
         );
 
+        // What the file holds is the subject of `the_config_mirrors_the_tools_file`, and
+        // how long it lives is the subject of the test after this one; the flag and its
+        // value are the subject here.
         let config_at = args
             .iter()
             .position(|arg| arg == "--mcp-config")
             .unwrap_or_else(|| panic!("no --mcp-config in {args:?}"));
-        let config = PathBuf::from(&args[config_at + 1]);
-        let body: Value =
-            serde_json::from_str(&std::fs::read_to_string(&config).expect("the config exists"))
-                .expect("the config is JSON");
-        assert_eq!(
-            body.pointer("/mcpServers/stub/command"),
-            Some(&Value::from("npx")),
-            "{body}"
+        assert!(
+            !args
+                .get(config_at + 1)
+                .map(String::as_str)
+                .unwrap_or_default()
+                .is_empty(),
+            "{args:?}"
         );
 
         // Under `bypassPermissions` an MCP tool runs without a prompt, which is the
@@ -1312,6 +1365,14 @@ warehouse:
             Value::from("Bearer wh-secret"),
             "{config}"
         );
+
+        // atoma's `request_timeout_secs` in the milliseconds the CLI reads, and absent
+        // where the tools file set none rather than written as the CLI's own default.
+        assert_eq!(stub["timeout"], Value::from(3_600_000), "{config}");
+        assert!(
+            warehouse.get("timeout").is_none(),
+            "nothing was set, so nothing is invented: {config}"
+        );
     }
 
     /// Adding or removing a server in the tools file is what the config says, with no
@@ -1388,36 +1449,81 @@ both:
         assert!(error.contains("stdio"), "{error}");
     }
 
-    /// The config carries what a tools file routes to a server, which is a credential as
-    /// often as not, so it is readable only by this user and does not outlive the run.
-    #[test]
-    fn the_config_is_private_and_is_removed_with_the_client() {
+    /// The file the CLI reads the servers from exists for the completion and not after
+    /// it.
+    ///
+    /// A soft stop ends a run with `std::process::exit`, which runs no destructors, so a
+    /// file kept for the run is a file that outlives it -- holding what the tools file
+    /// routes to each server, which is a credential as often as not. This is the
+    /// lifetime that does hold: `ask` ends before the run decides anything.
+    #[tokio::test]
+    async fn the_config_file_lives_for_the_completion_and_not_after_it() {
         let dir = tempfile::tempdir().unwrap();
-        let servers = servers(dir.path(), TOOLS_FILE);
+        // The stub copies whatever file it was pointed at, so the test can see what the
+        // CLI was given rather than only that some path was passed.
+        let copier = format!(
+            r#"prev=
+for arg in "$@"; do
+  [ "$prev" = "--mcp-config" ] && cp "$arg" '{dir}/config'
+  prev="$arg"
+done
+"#,
+            dir = dir.path().display(),
+        );
+        let client = stub(dir.path(), &format!("{copier}{}", says(&[RESULT])));
+        client
+            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
+            .expect("the servers are representable");
 
-        let config = {
-            let client = ClaudeCodeClient::new(
-                "/nonexistent/claude".to_string(),
-                (API_KEY_VAR, "sk-test".to_string()),
-                Duration::from_secs(30),
-            );
-            client.use_tool_servers(&servers).expect("nothing fails");
-            let config = client
-                .servers
-                .get()
-                .expect("the servers were handed over")
-                .config
-                .clone();
-            let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600, "{mode:o}");
-            assert!(config.exists());
-            config
-        };
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
 
+        // A completion given no config would satisfy the assertion below for the wrong
+        // reason, so the config the child saw is checked first.
+        let given: Value = serde_json::from_str(&recorded(dir.path(), "config"))
+            .expect("the CLI was given a JSON config");
+        assert_eq!(
+            given.pointer("/mcpServers/stub/command"),
+            Some(&Value::from("npx")),
+            "{given}"
+        );
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        let at = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .expect("--mcp-config was passed");
+        let path = PathBuf::from(&args[at + 1]);
         assert!(
-            !config.exists(),
-            "a dropped client takes its config with it: {}",
-            config.display()
+            !path.exists(),
+            "the completion takes its config with it: {}",
+            path.display()
+        );
+    }
+
+    /// The file is readable only by this user. What it carries is a tools file's `env`,
+    /// which is where a credential goes, and a mode of 0644 would put it in reach of
+    /// every account on the machine for as long as the run lasts.
+    #[test]
+    fn the_config_file_is_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        write_private(&path, "{\"mcpServers\":{}}").expect("the temp directory is writable");
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "{mode:o}");
+        assert!(
+            write_private(&path, "{}").is_err(),
+            "`create_new` refuses a path somebody else may have planted"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"mcpServers\":{}}"
         );
     }
 
