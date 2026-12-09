@@ -126,13 +126,37 @@ provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
 request body to merge into and no header set to add to, so `atoma validate` refuses
 both rather than letting them be ignored.
 
-A run with `provider: claude-code` does not complete yet. Atoma's tools are not
-passed into the CLI, so the first inference stops with an error naming them — the
-runner always offers its built-in `load_skill`, so no agent definition avoids this,
-and the refusal is deliberate rather than a gap in the configuration: a process
-started with `--permission-mode bypassPermissions` would otherwise answer with
-Claude Code's own built-in tools, including whatever content the run was given. That
-last step is a separate change.
+**Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and
+executes the calls; what atoma can tell it is where the servers are. Atoma writes the
+servers it resolved from the tools file into the JSON that `--mcp-config` names, and
+passes `--strict-mcp-config` so that `.mcp.json` in the working directory,
+`~/.claude.json` and any plugin are not loaded on top of them — a run's tools are the
+ones its tools file declares. `--tools ""` turns the CLI's built-in tools off; without
+it a `--permission-mode bypassPermissions` process would answer with Bash, Read and
+WebFetch, including on whatever content the run was given. That flag cannot remove
+`EndConversation` while an MCP tool remains, and it is accepted: it can only end the
+conversation. `--permission-mode bypassPermissions` is also what lets the MCP tools run
+without a permission prompt.
+
+Three things follow from who does the work, and they are worth knowing before an agent
+definition relies on this provider:
+
+1. **Atoma's in-process tools do not arrive.** `load_skill` is answered by atoma itself
+   and no MCP server offers it, so a `claude-code` run cannot call it. The run names the
+   tools it could not carry in one warning and continues — the system prompt still lists
+   the skills, so an agent whose instructions say to load one will spend a turn finding
+   out.
+2. **A tool server is started by the CLI, not by atoma.** What it inherits is decided
+   there, and atoma's rule that a server receives only the credentials its entry names
+   (above) is a property of atoma's own `spawn_process`, which is not on this path.
+3. **A server with `unprefixed` is reached as `mcp__<server>__<tool>`.** Claude Code
+   names every MCP tool after the server it came from, and nothing on its side removes
+   that prefix — so the bare `read`/`grep`/`bash` names that setting buys elsewhere are
+   not what the model sees here.
+
+A tool server atoma starts and then speaks HTTP to is refused for this provider: the
+CLI can start a command and speak stdio to it, or connect to a url, not both, and
+writing one of the two would be a server whose transport was silently lost.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

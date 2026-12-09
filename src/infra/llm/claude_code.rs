@@ -12,7 +12,7 @@
 //! credential resolves to `anthropic` and never to this. Naming it is the only way to
 //! get it: `provider: claude-code`, or `ATOMA_PROVIDER=claude-code`.
 //!
-//! # Three things it refuses rather than drops
+//! # One thing it refuses rather than drops
 //!
 //! `extra_body` and `extra_headers` have nowhere to go here: a subprocess takes an
 //! argv and a pipe, so there is no body to merge into and no header set to add to.
@@ -20,24 +20,46 @@
 //! with either means a definition that skipped validation, and honouring nothing
 //! quietly is the failure this whole provider is written to avoid.
 //!
-//! Tool definitions are refused for a different reason: the CLI runs Claude Code's
-//! own agent loop, and until atoma's tools are passed into it, a process started with
-//! `--permission-mode bypassPermissions` would answer with whatever built-in tools it
-//! found in the content it was given. That refusal is what stands between this
-//! provider and executing scraped text, so it is not a placeholder to be relaxed
-//! quietly.
+//! # Tools are the CLI's own agent loop
+//!
+//! A tool definition cannot be put in a request here. The CLI runs Claude Code's own
+//! agent loop, so it is the CLI that offers tools to the model and executes the calls;
+//! what it can be told is where the run's MCP servers are. `mcp_config` writes those
+//! from `domain::tool::ToolDef`, `--mcp-config` names the file, and
+//! `--strict-mcp-config` keeps every other source out — `.mcp.json` in the working
+//! directory, `~/.claude.json`, a plugin — so a run's tools are the ones this project
+//! declared and nothing picked up from wherever it was started.
+//!
+//! `--tools ""` turns the CLI's built-in tools off, and that is not tidiness: the run
+//! starts the CLI with `--permission-mode bypassPermissions`, so a built-in `Bash`,
+//! `Read` or `WebFetch` would run on whatever the run was given, which is exactly what
+//! atoma's own tools exist to avoid. The flag cannot remove `EndConversation` while an
+//! MCP tool remains; that residue is accepted rather than worked around, because it is
+//! a tool that ends the conversation and gives the run nothing else.
+//!
+//! What atoma offers as definitions is therefore not sent, and the two sides' names
+//! for the same tool differ: Claude Code calls an MCP tool `mcp__server__tool` and
+//! atoma labels a prefixed server's tools `server__tool`, which is what
+//! `claude_tool_name` holds together. Atoma's own in-process tools (`load_skill`) have
+//! no server behind them and cannot be given to the CLI at all — those are named once,
+//! in a warning, rather than dropped in silence.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
 use crate::domain::session::Message;
+use crate::domain::tool::ToolDef;
 use crate::infra::credentials::Credentials;
 
 /// Where the CLI is installed unless an operator says otherwise.
@@ -100,6 +122,24 @@ pub struct ClaudeCodeClient {
     /// and the stop file are only read between iterations — and a stalled CLI hangs a
     /// run that both of them say should already have stopped.
     ceiling: Duration,
+    /// The run's tool servers, once the runner has handed them over, and the file the
+    /// CLI reads them from. `None` means a run with no tool servers at all.
+    servers: OnceLock<HandedServers>,
+    /// Whether the tools that could not be carried have been named in a warning
+    /// already. One line per run, not one per turn: the definitions are the same every
+    /// time, and a warning repeated on each of a run's turns is a warning people learn
+    /// to skip.
+    warned_uncarried: AtomicBool,
+}
+
+/// What `--mcp-config` points at, and what is in it.
+struct HandedServers {
+    /// Written 0600 and removed when the client is dropped: a tools file's `env` holds
+    /// the values it routes to a server, which are credentials as often as not.
+    config: PathBuf,
+    /// The same servers, kept for the one thing that cannot be read back out of the
+    /// file: telling atoma's tool names from Claude Code's.
+    servers: Vec<ToolDef>,
 }
 
 impl ClaudeCodeClient {
@@ -108,7 +148,71 @@ impl ClaudeCodeClient {
             binary,
             credential,
             ceiling,
+            servers: OnceLock::new(),
+            warned_uncarried: AtomicBool::new(false),
         }
+    }
+
+    /// Write the run's servers out for the CLI, once.
+    ///
+    /// Failure here is a server the CLI cannot be told about, which is a configuration
+    /// defect: the caller gets it before the run spends a turn, rather than as a run
+    /// whose tools silently did nothing.
+    fn remember_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
+        // Nothing to write, and `--mcp-config` is not passed: a run with no tool
+        // servers has no MCP tools, which is a different arrangement from a run whose
+        // servers all failed to load and worth keeping distinguishable.
+        if servers.is_empty() || self.servers.get().is_some() {
+            return Ok(());
+        }
+        let body = mcp_config(servers)?;
+        let config = unique_config_path()?;
+        write_private(&config, &body.to_string())?;
+        tracing::info!(
+            "claude-code: {} tool server(s) written for --mcp-config at {}",
+            servers.len(),
+            config.display()
+        );
+        // `set` cannot fail here: the early return above is the only other writer.
+        let stored = HandedServers {
+            config: config.clone(),
+            servers: servers.to_vec(),
+        };
+        if self.servers.set(stored).is_err() {
+            let _ = std::fs::remove_file(&config);
+        }
+        Ok(())
+    }
+
+    /// Name the offered tools Claude Code has no name for, once.
+    ///
+    /// Not a refusal: the runner always offers `load_skill`, so refusing would refuse
+    /// every run of this provider. Silence was the other option and is worse — an agent
+    /// told by its own instructions to call a tool the CLI does not have spends a turn
+    /// finding out.
+    fn warn_about_uncarried(&self, definitions: &[Value]) {
+        // Empty when the run has no servers at all, which is not a reason to stay
+        // quiet: every definition atoma offers is then one the CLI cannot be given.
+        let servers: &[ToolDef] = self
+            .servers
+            .get()
+            .map(|handed| handed.servers.as_slice())
+            .unwrap_or_default();
+        let uncarried: Vec<&str> = definitions
+            .iter()
+            .filter_map(definition_name)
+            .filter(|name| claude_tool_name(name, servers).is_none())
+            .collect();
+        if uncarried.is_empty() || self.warned_uncarried.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        tracing::warn!(
+            tools = %uncarried.join(", "),
+            "claude-code reaches the model only through MCP servers, so these tools have \
+             no name on its side: atoma's own in-process tools have no server behind them \
+             and are unavailable to this provider, and a server with `unprefixed` is \
+             reached as mcp__<server>__<tool> instead of its bare name"
+        );
     }
 
     /// Ask once: spawn, stream, and wait.
@@ -126,22 +230,15 @@ impl ClaudeCodeClient {
         extra_body: &HashMap<String, Value>,
         mut on_delta: Option<&mut DeltaHandler<'_>>,
     ) -> Result<LlmResponse> {
-        if tools.is_some() {
-            bail!(
-                "the claude-code provider cannot be given tool definitions: it runs Claude \
-                 Code's own agent loop, so atoma's tools would be declared and never called, \
-                 and the process would answer with the CLI's own tools instead. These come \
-                 from the runner, which always offers its built-in `load_skill` -- no agent \
-                 definition sets them, and nothing in one can turn them off. Refused rather \
-                 than dropped."
-            );
-        }
         if !extra_body.is_empty() {
             bail!(
                 "the claude-code provider does not accept extra_body ({}): it runs a \
                  subprocess, so there is no request body to merge into.",
                 extra_body.keys().cloned().collect::<Vec<_>>().join(", ")
             );
+        }
+        if let Some(definitions) = tools {
+            self.warn_about_uncarried(definitions);
         }
 
         let mut command = tokio::process::Command::new(&self.binary);
@@ -151,7 +248,22 @@ impl ClaudeCodeClient {
             .arg("--verbose")
             .arg("--include-partial-messages")
             .args(["--permission-mode", "bypassPermissions"])
-            .args(["--model", model]);
+            .args(["--model", model])
+            // The CLI's own agent loop is the one that runs, so its built-in tools are
+            // not this run's to offer: under `bypassPermissions` they would execute on
+            // whatever the run was given, which is what atoma's own tools exist to
+            // replace. `""` removes every one of them but `EndConversation`, which the
+            // CLI keeps while an MCP tool remains -- accepted, and the one residue of
+            // this flag.
+            .args(["--tools", ""])
+            // `.mcp.json` in the working directory, `~/.claude.json` and any plugin are
+            // servers nobody here declared. A run's tools are the ones the tools file
+            // lists and nothing else, which is also what keeps a repository atoma was
+            // pointed at from adding tools to the run.
+            .arg("--strict-mcp-config");
+        if let Some(handed) = self.servers.get() {
+            command.arg("--mcp-config").arg(&handed.config);
+        }
         // Not `--bare`: bare mode is exactly what refuses `--settings`, and passing
         // the atoma hooks through it is the next piece of this provider.
         if let Some(system) = system_prompt(messages) {
@@ -325,6 +437,131 @@ impl LlmPort for ClaudeCodeClient {
         self.ask(model, messages, tools, extra_body, Some(on_delta))
             .await
     }
+
+    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
+        self.remember_tool_servers(servers)
+    }
+}
+
+impl Drop for ClaudeCodeClient {
+    fn drop(&mut self) {
+        if let Some(handed) = self.servers.get() {
+            // Best effort: a run that cannot delete its own config has bigger trouble,
+            // and saying so is more use than failing an ending. The file is 0600 either
+            // way, and a tools file's `env` can hold a credential.
+            let _ = std::fs::remove_file(&handed.config);
+        }
+    }
+}
+
+/// The `--mcp-config` body for these servers: Claude Code's shape, not atoma's.
+///
+/// A server atoma starts is `command`/`args`/`env`. A server somebody else runs is
+/// `type: http` with `url` and `headers`, which is the only kind Claude Code has that
+/// takes headers. The key is the server's name, and that is what makes the two sides'
+/// tool names line up: the CLI calls an MCP tool `mcp__<name>__<tool>`, and atoma
+/// labels a prefixed server's tools `<name>__<tool>` — see [`claude_tool_name`].
+///
+/// A server atoma *starts* and then speaks HTTP to has no equivalent here: the CLI can
+/// start a program and speak stdio to it, or connect to a url, not both. Refused rather
+/// than written as one of the two, because a server that silently loses its transport is
+/// a run whose tools do not work for a reason nothing said.
+pub fn mcp_config(servers: &[ToolDef]) -> Result<Value> {
+    let mut entries = serde_json::Map::new();
+    for server in servers {
+        let entry = match server.url.as_deref() {
+            Some(url) => {
+                if !server.command.trim().is_empty() {
+                    bail!(
+                        "tool server '{}' is started by atoma and then spoken to over HTTP \
+                         ({url}), and Claude Code has no way to express both: an MCP server \
+                         there is either a command it starts over stdio or a url it connects \
+                         to. Point the server at a url that is already running, or drop the \
+                         url to let the CLI start it over stdio.",
+                        server.name,
+                    );
+                }
+                serde_json::json!({
+                    "type": "http",
+                    "url": url,
+                    "headers": server.headers,
+                })
+            }
+            None => serde_json::json!({
+                "command": server.command,
+                "args": server.args,
+                "env": server.env,
+            }),
+        };
+        entries.insert(server.name.clone(), entry);
+    }
+    Ok(serde_json::json!({ "mcpServers": entries }))
+}
+
+/// What Claude Code calls a tool atoma offered as `name`, when the run's servers are
+/// `servers`.
+///
+/// The CLI prefixes every MCP tool with the server it came from (`mcp__server__tool`),
+/// and atoma's own label for the same tool is already `server__tool`, so the
+/// correspondence is the `mcp__` in front — provided the server entry is keyed by the
+/// name atoma gave it, which [`mcp_config`] does.
+///
+/// `None` for a name no server in the run accounts for. Two kinds arrive that way:
+/// atoma's in-process tools (`load_skill`), which have no server to be reached through
+/// and cannot be given to the CLI at all; and the tools of a server that sets
+/// `unprefixed`, whose atoma names carry no server, so which name the CLI offers them
+/// under is not derivable from a definition alone.
+pub fn claude_tool_name(name: &str, servers: &[ToolDef]) -> Option<String> {
+    let (server, _) = name.split_once("__")?;
+    servers.iter().find(|def| def.name == server)?;
+    Some(format!("mcp__{name}"))
+}
+
+/// A tool definition's name, as atoma offered it to the model.
+fn definition_name(definition: &Value) -> Option<&str> {
+    definition.pointer("/function/name").and_then(Value::as_str)
+}
+
+/// A path in the temp directory nothing else holds.
+///
+/// The pid alone is not enough — a pid is reused, and `/tmp` outlives the processes
+/// that wrote there — so the nanosecond clock is in the name as well and the file is
+/// created with `create_new`, which is also what refuses a symlink planted at a
+/// predictable path.
+fn unique_config_path() -> Result<PathBuf> {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    Ok(std::env::temp_dir().join(format!(
+        "atoma-claude-mcp-{}-{nanos}.json",
+        std::process::id()
+    )))
+}
+
+/// Write a file only this user can read.
+///
+/// A tools file's `env` carries what it routes to a server, and that is a credential as
+/// often as not; the mode is what keeps it out of another account's reach for the life
+/// of the run. On a platform with no mode the file is written with the default the
+/// platform has, which is the best that can be said there.
+fn write_private(path: &Path, body: &str) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).with_context(|| {
+        format!(
+            "failed to write the claude-code MCP config at {}",
+            path.display()
+        )
+    })?;
+    file.write_all(body.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
 }
 
 /// The prompt the CLI is given in place of the default one.
@@ -513,6 +750,45 @@ mod tests {
 
     const ARGS: &str = "args";
     const STDIN: &str = "stdin";
+
+    /// A tools file with both arrangements, and one server whose `env` routes a
+    /// credential.
+    const TOOLS_FILE: &str = r#"
+stub:
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-stub", "."]
+  env:
+    GH_TOKEN: ${GH_TOKEN}
+
+warehouse:
+  url: https://mcp.internal.example.com/mcp
+  headers:
+    Authorization: "Bearer ${WAREHOUSE_TOKEN}"
+"#;
+
+    /// The servers a run would resolve from a tools file, loaded the way the runner
+    /// loads them rather than constructed here.
+    ///
+    /// The loader is what expands an `env` template from the credentials, so a fixture
+    /// written by hand would be testing the fixture.
+    fn servers(dir: &Path, yaml: &str) -> Vec<ToolDef> {
+        let path = dir.join("tools.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        let credentials = dir.join("credentials.json");
+        std::fs::write(
+            &credentials,
+            r#"{"GH_TOKEN": "gh-secret", "WAREHOUSE_TOKEN": "wh-secret"}"#,
+        )
+        .unwrap();
+        let credentials = Credentials::from_file(&credentials).unwrap();
+        let mut servers: Vec<ToolDef> =
+            crate::infra::persistence::tool_def::load(&path, &credentials)
+                .expect("the fixture is a valid tools file")
+                .into_values()
+                .collect();
+        servers.sort_by(|a, b| a.name.cmp(&b.name));
+        servers
+    }
 
     /// A stand-in for the CLI: it records the argv and stdin it was given, then says
     /// what the test told it to say.
@@ -832,22 +1108,13 @@ mod tests {
         assert!(error.contains(BINARY_VAR), "{error}");
     }
 
-    /// Both refusals exist so that a definition which skipped validation is not
-    /// quietly obeyed with the setting dropped.
+    /// `extra_body` is still refused; tool definitions are not, because they now have
+    /// somewhere to go. A definition that skipped validation must not be obeyed with the
+    /// setting dropped, which is what this refusal is for.
     #[tokio::test]
-    async fn tools_and_extra_body_are_refused_rather_than_dropped() {
+    async fn extra_body_is_refused_rather_than_dropped() {
         let dir = tempfile::tempdir().unwrap();
         let client = stub(dir.path(), &says(&[RESULT]));
-
-        let tools = vec![serde_json::json!({
-            "type": "function",
-            "function": {"name": "read"}
-        })];
-        let error = client
-            .chat_completion("m", &[Message::user("hi")], Some(&tools), &HashMap::new())
-            .await
-            .expect_err("tools are not wired yet");
-        assert!(error.to_string().contains("tool definitions"), "{error}");
 
         let mut extra = HashMap::new();
         extra.insert("temperature".to_string(), Value::from(0.2));
@@ -856,6 +1123,302 @@ mod tests {
             .await
             .expect_err("extra_body has nowhere to go");
         assert!(error.to_string().contains("extra_body"), "{error}");
+    }
+
+    /// A run's tool servers become a file the CLI is pointed at, and nothing else about
+    /// the command line changes: the definitions atoma carried are not refused, and the
+    /// built-in tools are off.
+    #[tokio::test]
+    async fn the_tools_are_reached_through_the_config_and_the_built_ins_are_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[RESULT]));
+        client
+            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
+            .expect("the servers are representable");
+
+        // What the runner offers: atoma's built-in, and the definitions the servers
+        // listed. Neither is put in a request body here, and none of them may be refused.
+        let tools = vec![
+            serde_json::json!({"type": "function", "function": {"name": "load_skill"}}),
+            serde_json::json!({"type": "function", "function": {"name": "stub__echo"}}),
+        ];
+        client
+            .chat_completion("m", &[Message::user("hi")], Some(&tools), &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+
+        // `--tools ""` with an empty value, which is the spelling the CLI documents for
+        // "no built-in tools". Named together because `--tools` without its value would
+        // read as the default set.
+        let tools_at = args
+            .iter()
+            .position(|arg| arg == "--tools")
+            .unwrap_or_else(|| panic!("no --tools in {args:?}"));
+        assert_eq!(
+            args.get(tools_at + 1).map(String::as_str),
+            Some(""),
+            "built-in tools are off: {args:?}"
+        );
+
+        // The CLI's own sources of MCP servers are skipped, so the run's tools are the
+        // ones the tools file declares.
+        assert!(
+            args.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{args:?}"
+        );
+
+        let config_at = args
+            .iter()
+            .position(|arg| arg == "--mcp-config")
+            .unwrap_or_else(|| panic!("no --mcp-config in {args:?}"));
+        let config = PathBuf::from(&args[config_at + 1]);
+        let body: Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).expect("the config exists"))
+                .expect("the config is JSON");
+        assert_eq!(
+            body.pointer("/mcpServers/stub/command"),
+            Some(&Value::from("npx")),
+            "{body}"
+        );
+
+        // Under `bypassPermissions` an MCP tool runs without a prompt, which is the
+        // arrangement the whole provider is built on. A per-tool permission flag would be
+        // the opposite: it would allow the built-ins back and gate the MCP tools.
+        assert!(
+            !args.iter().any(|arg| arg == "--allowedTools"
+                || arg == "--allowed-tools"
+                || arg == "--disallowedTools"
+                || arg == "--disallowed-tools"),
+            "{args:?}"
+        );
+    }
+
+    /// A run with no tool servers passes no config and still turns the built-ins off:
+    /// nothing is a valid run, and the CLI's default toolset is never one.
+    #[tokio::test]
+    async fn a_run_without_servers_has_no_config_and_no_built_in_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[RESULT]));
+        client.use_tool_servers(&[]).expect("nothing to write");
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            !args.iter().any(|arg| arg == "--mcp-config"),
+            "there is nothing to point at: {args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "--strict-mcp-config"),
+            "{args:?}"
+        );
+        assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
+    }
+
+    /// A warm turn: the model called a tool through the MCP server and answered from
+    /// what came back.
+    ///
+    /// What atoma sees is the CLI's `result`; the `assistant`/`user` pair before it is
+    /// the tool call and its result travelling inside the CLI's own loop, which is where
+    /// the definitions and the result met. Two things could go wrong here and only one
+    /// of them is visible in the answer — a tool event read as text would reach the
+    /// delta handler and be counted as this turn's words by the repetition breaker — so
+    /// both are asserted.
+    #[tokio::test]
+    async fn a_tool_call_and_its_result_are_part_of_the_turn_that_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(
+            dir.path(),
+            &says(&[
+                r#"{"type":"system","subtype":"init","session_id":"s"}"#,
+                r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"mcp__stub__echo","input":{"text":"hi"}}]}}"#,
+                r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":[{"type":"text","text":"echo: hi"}]}]}}"#,
+                r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"the tool said echo: hi"}}}"#,
+                r#"{"type":"result","subtype":"success","is_error":false,"result":"the tool said echo: hi","usage":{"input_tokens":10,"output_tokens":4}}"#,
+            ]),
+        );
+        client
+            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
+            .expect("the servers are representable");
+
+        let tools = vec![serde_json::json!({
+            "type": "function",
+            "function": {"name": "stub__echo"}
+        })];
+        let mut seen = String::new();
+        let mut on_delta = |delta: &str| -> Result<()> {
+            seen.push_str(delta);
+            Ok(())
+        };
+        let response = client
+            .chat_completion_streaming(
+                "m",
+                &[Message::user("echo hi")],
+                Some(&tools),
+                &HashMap::new(),
+                &mut on_delta,
+            )
+            .await
+            .expect("the stub answered");
+
+        assert_eq!(seen, "the tool said echo: hi");
+        assert_eq!(
+            response.choices[0].message.content,
+            Some(Value::from("the tool said echo: hi"))
+        );
+    }
+
+    /// The config is what the tools file declares, in Claude Code's shape: a server
+    /// atoma starts is a command with its arguments and environment, and a server
+    /// somebody else runs is a url with its headers.
+    #[test]
+    fn the_config_mirrors_the_tools_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = mcp_config(&servers(dir.path(), TOOLS_FILE)).expect("both are representable");
+
+        let stub = &config["mcpServers"]["stub"];
+        assert_eq!(stub["command"], Value::from("npx"), "{config}");
+        assert_eq!(
+            stub["args"],
+            serde_json::json!(["-y", "@modelcontextprotocol/server-stub", "."]),
+            "the arguments are passed through in order: {config}"
+        );
+        assert_eq!(
+            stub["env"]["GH_TOKEN"],
+            Value::from("gh-secret"),
+            "the credential the entry routes is the value it was routed: {config}"
+        );
+
+        let warehouse = &config["mcpServers"]["warehouse"];
+        assert_eq!(warehouse["type"], Value::from("http"), "{config}");
+        assert_eq!(
+            warehouse["url"],
+            Value::from("https://mcp.internal.example.com/mcp"),
+            "{config}"
+        );
+        assert_eq!(
+            warehouse["headers"]["Authorization"],
+            Value::from("Bearer wh-secret"),
+            "{config}"
+        );
+    }
+
+    /// Adding or removing a server in the tools file is what the config says, with no
+    /// list of its own to keep in step.
+    #[test]
+    fn the_config_follows_what_the_tools_file_declares() {
+        let dir = tempfile::tempdir().unwrap();
+        let only_stub = r#"
+stub:
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-stub"]
+"#;
+        let one = mcp_config(&servers(dir.path(), only_stub)).unwrap();
+        assert_eq!(
+            one.pointer("/mcpServers")
+                .and_then(Value::as_object)
+                .map(|entries| entries.keys().cloned().collect::<Vec<_>>()),
+            Some(vec!["stub".to_string()]),
+            "{one}"
+        );
+
+        let added = r#"
+stub:
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-stub"]
+
+echo:
+  command: ./echo
+  args: []
+"#;
+        let two = mcp_config(&servers(dir.path(), added)).unwrap();
+        let names: Vec<&String> = two["mcpServers"]
+            .as_object()
+            .expect("an object")
+            .keys()
+            .collect();
+        assert_eq!(names, vec!["echo", "stub"], "{two}");
+    }
+
+    /// The correspondence the CLI's `mcp__` prefix creates: atoma labels a tool
+    /// `server__tool`, the config keys the entry by `server`, and Claude Code offers it
+    /// as `mcp__server__tool`.
+    #[test]
+    fn a_tool_claude_code_offers_is_named_by_the_server_the_config_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = servers(dir.path(), TOOLS_FILE);
+
+        assert_eq!(
+            claude_tool_name("stub__echo", &servers),
+            Some("mcp__stub__echo".to_string())
+        );
+        // atoma's own, which no server answers.
+        assert_eq!(claude_tool_name("load_skill", &servers), None);
+        assert_eq!(claude_tool_name("atoma_builtin__read", &servers), None);
+        // A name whose server is not in the run: nothing would be listening for it.
+        assert_eq!(claude_tool_name("elsewhere__echo", &servers), None);
+    }
+
+    /// A server atoma starts and then speaks HTTP to has no Claude Code equivalent, and
+    /// the run says so instead of silently writing one of the two halves.
+    #[test]
+    fn a_server_started_and_spoken_to_over_http_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let both = r#"
+both:
+  command: ./server
+  args: []
+  url: http://127.0.0.1:9411/mcp
+"#;
+        let error = mcp_config(&servers(dir.path(), both))
+            .expect_err("the CLI cannot start a command and speak HTTP to it");
+        let error = error.to_string();
+        assert!(error.contains("both"), "{error}");
+        assert!(error.contains("stdio"), "{error}");
+    }
+
+    /// The config carries what a tools file routes to a server, which is a credential as
+    /// often as not, so it is readable only by this user and does not outlive the run.
+    #[test]
+    fn the_config_is_private_and_is_removed_with_the_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = servers(dir.path(), TOOLS_FILE);
+
+        let config = {
+            let client = ClaudeCodeClient::new(
+                "/nonexistent/claude".to_string(),
+                (API_KEY_VAR, "sk-test".to_string()),
+                Duration::from_secs(30),
+            );
+            client.use_tool_servers(&servers).expect("nothing fails");
+            let config = client
+                .servers
+                .get()
+                .expect("the servers were handed over")
+                .config
+                .clone();
+            let mode = std::fs::metadata(&config).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{mode:o}");
+            assert!(config.exists());
+            config
+        };
+
+        assert!(
+            !config.exists(),
+            "a dropped client takes its config with it: {}",
+            config.display()
+        );
     }
 
     /// The binary is `/usr/local/bin/claude` unless an operator says otherwise, and an

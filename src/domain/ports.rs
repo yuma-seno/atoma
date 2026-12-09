@@ -133,6 +133,26 @@ pub trait LlmPort: Send + Sync {
         }
         Ok(response)
     }
+
+    /// Hand this run's MCP servers to a provider that runs the tool calls itself.
+    ///
+    /// A provider reached over HTTP needs nothing here: the tool *definitions* are in
+    /// each request, and which process serves them is not its business. So the default
+    /// does nothing, which is the whole answer for every provider but one.
+    ///
+    /// `claude-code` is that one. The CLI runs Claude Code's own agent loop, so it
+    /// offers the tools and executes the calls, and the only thing it can be told is
+    /// where the servers are (`--mcp-config`). The runner owns the answer to "which
+    /// servers does this run have" — it resolved them from the tools file and the
+    /// agent's `mcp_servers` — so it hands them over here, once, before the first turn.
+    ///
+    /// Failure is the provider saying it cannot represent one of them. That belongs
+    /// before the run starts rather than at its first completion, which is why this is
+    /// a call of its own rather than something read out of a request.
+    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
+        let _ = servers;
+        Ok(())
+    }
 }
 
 /// Why a completion stopped.
