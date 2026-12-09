@@ -1,0 +1,542 @@
+{
+  "total_count": 6,
+  "jobs": [
+    {
+      "id": 148550331773,
+      "run_id": 48373076274,
+      "workflow_name": "Atomaton Check on 264cee942d57bdc895b1bc21831707c87e883232",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/yuma-seno/atoma/actions/runs/48373076274",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOUuDyMM8AAAAilkotfQ",
+      "head_sha": "8caa1a0db37cebc0706dbd388319982d16fcba75",
+      "url": "https://api.github.com/repos/yuma-seno/atoma/actions/jobs/148550331773",
+      "html_url": "https://github.com/yuma-seno/atoma/actions/runs/48373076274/job/148550331773",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T18:22:47Z",
+      "started_at": "2026-12-09T18:22:49Z",
+      "completed_at": "2026-12-09T18:22:59Z",
+      "name": "plan-checks",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T18:22:50Z",
+          "completed_at": "2026-12-09T18:22:51Z"
+        },
+        {
+          "name": "Checkout the default branch, which decides what runs",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T18:22:51Z",
+          "completed_at": "2026-12-09T18:22:52Z"
+        },
+        {
+          "name": "Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T18:22:52Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        },
+        {
+          "name": "Read `checks`",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T18:22:55Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        },
+        {
+          "name": "Split the list by whether an entry names a secret",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T18:22:55Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        },
+        {
+          "name": "Post Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T18:22:55Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        },
+        {
+          "name": "Post Checkout the default branch, which decides what runs",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-09T18:22:55Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-09T18:22:55Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/yuma-seno/atoma/check-runs/148550331773",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000029148,
+      "runner_name": "GitHub Actions 1000029148",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 148550332185,
+      "run_id": 48373076274,
+      "workflow_name": "Atomaton Check on 264cee942d57bdc895b1bc21831707c87e883232",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/yuma-seno/atoma/actions/runs/48373076274",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOUuDyMM8AAAAilkovGQ",
+      "head_sha": "8caa1a0db37cebc0706dbd388319982d16fcba75",
+      "url": "https://api.github.com/repos/yuma-seno/atoma/actions/jobs/148550332185",
+      "html_url": "https://github.com/yuma-seno/atoma/actions/runs/48373076274/job/148550332185",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T18:22:47Z",
+      "started_at": "2026-12-09T18:22:49Z",
+      "completed_at": "2026-12-09T18:23:10Z",
+      "name": "atomaton-tools",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T18:22:50Z",
+          "completed_at": "2026-12-09T18:22:51Z"
+        },
+        {
+          "name": "Checkout the pull request, as the tree under test",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T18:22:51Z",
+          "completed_at": "2026-12-09T18:22:52Z"
+        },
+        {
+          "name": "Checkout the delivery machinery from the default branch",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T18:22:52Z",
+          "completed_at": "2026-12-09T18:22:53Z"
+        },
+        {
+          "name": "Move the machinery out of the work tree",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T18:22:53Z",
+          "completed_at": "2026-12-09T18:22:53Z"
+        },
+        {
+          "name": "Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T18:22:53Z",
+          "completed_at": "2026-12-09T18:22:55Z"
+        },
+        {
+          "name": "Run configured environment setup",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T18:22:55Z",
+          "completed_at": "2026-12-09T18:23:02Z"
+        },
+        {
+          "name": "Install Atoma CLI",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T18:23:02Z",
+          "completed_at": "2026-12-09T18:23:02Z"
+        },
+        {
+          "name": "Check the tool servers against their guards",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-09T18:23:02Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        },
+        {
+          "name": "Run the end-to-end suite against the real CLI",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-09T18:23:06Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        },
+        {
+          "name": "Post Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-09T18:23:06Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        },
+        {
+          "name": "Post Checkout the delivery machinery from the default branch",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-09T18:23:06Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        },
+        {
+          "name": "Post Checkout the pull request, as the tree under test",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-09T18:23:06Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-09T18:23:06Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/yuma-seno/atoma/check-runs/148550332185",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000029149,
+      "runner_name": "GitHub Actions 1000029149",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 148550482422,
+      "run_id": 48373076274,
+      "workflow_name": "Atomaton Check on 264cee942d57bdc895b1bc21831707c87e883232",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/yuma-seno/atoma/actions/runs/48373076274",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOUuDyMM8AAAAilkx59g",
+      "head_sha": "8caa1a0db37cebc0706dbd388319982d16fcba75",
+      "url": "https://api.github.com/repos/yuma-seno/atoma/actions/jobs/148550482422",
+      "html_url": "https://github.com/yuma-seno/atoma/actions/runs/48373076274/job/148550482422",
+      "status": "completed",
+      "conclusion": "failure",
+      "created_at": "2026-12-09T18:22:59Z",
+      "started_at": "2026-12-09T18:23:01Z",
+      "completed_at": "2026-12-09T18:24:20Z",
+      "name": "checks (test)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T18:23:02Z",
+          "completed_at": "2026-12-09T18:23:03Z"
+        },
+        {
+          "name": "Checkout the pull request",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T18:23:03Z",
+          "completed_at": "2026-12-09T18:23:04Z"
+        },
+        {
+          "name": "Checkout the delivery machinery from the default branch",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T18:23:04Z",
+          "completed_at": "2026-12-09T18:23:05Z"
+        },
+        {
+          "name": "Move the machinery out of the work tree",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T18:23:05Z",
+          "completed_at": "2026-12-09T18:23:05Z"
+        },
+        {
+          "name": "Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T18:23:05Z",
+          "completed_at": "2026-12-09T18:23:06Z"
+        },
+        {
+          "name": "Run configured environment setup",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T18:23:06Z",
+          "completed_at": "2026-12-09T18:23:13Z"
+        },
+        {
+          "name": "Run this check's commands",
+          "status": "completed",
+          "conclusion": "failure",
+          "number": 7,
+          "started_at": "2026-12-09T18:23:13Z",
+          "completed_at": "2026-12-09T18:24:18Z"
+        },
+        {
+          "name": "Post Setup Bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 12,
+          "started_at": "2026-12-09T18:24:18Z",
+          "completed_at": "2026-12-09T18:24:18Z"
+        },
+        {
+          "name": "Post Checkout the delivery machinery from the default branch",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T18:24:18Z",
+          "completed_at": "2026-12-09T18:24:18Z"
+        },
+        {
+          "name": "Post Checkout the pull request",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-09T18:24:18Z",
+          "completed_at": "2026-12-09T18:24:18Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T18:24:19Z",
+          "completed_at": "2026-12-09T18:24:19Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/yuma-seno/atoma/check-runs/148550482422",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000029150,
+      "runner_name": "GitHub Actions 1000029150",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 148550482468,
+      "run_id": 48373076274,
+      "workflow_name": "Atomaton Check on 264cee942d57bdc895b1bc21831707c87e883232",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/yuma-seno/atoma/actions/runs/48373076274",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOUuDyMM8AAAAilkx6JA",
+      "head_sha": "8caa1a0db37cebc0706dbd388319982d16fcba75",
+      "url": "https://api.github.com/repos/yuma-seno/atoma/actions/jobs/148550482468",
+      "html_url": "https://github.com/yuma-seno/atoma/actions/runs/48373076274/job/148550482468",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-09T18:22:59Z",
+      "started_at": "2026-12-09T18:23:01Z",
+      "completed_at": "2026-12-09T18:23:22Z",
+      "name": "checks (secrets)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T18:23:02Z",
+          "completed_at": "2026-12-09T18:23:03Z"
+        },
+        {
+          "name": "Checkout the pull request",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-09T18:23:03Z",
+          "completed_at": "2026-12-09T18:23:04Z"
+        },
+        {
+          "name": "Checkout the delivery machinery from the default branch",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T18:23:04Z",
+          "completed_at": "2026-12-09T18:23:05Z"
+        },
+        {
+          "name": "Move the machinery out of the work tree",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-09T18:23:05Z",
+          "completed_at": "2026-12-09T18:23:05Z"
+        },
+        {
+          "name": "Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-09T18:23:05Z",
+          "completed_at": "2026-12-09T18:23:07Z"
+        },
+        {
+          "name": "Run configured environment setup",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-09T18:23:07Z",
+          "completed_at": "2026-12-09T18:23:15Z"
+        },
+        {
+          "name": "Run this check's commands",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-09T18:23:15Z",
+          "completed_at": "2026-12-09T18:23:19Z"
+        },
+        {
+          "name": "Post Setup Bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-09T18:23:19Z",
+          "completed_at": "2026-12-09T18:23:19Z"
+        },
+        {
+          "name": "Post Checkout the delivery machinery from the default branch",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-09T18:23:19Z",
+          "completed_at": "2026-12-09T18:23:19Z"
+        },
+        {
+          "name": "Post Checkout the pull request",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-09T18:23:19Z",
+          "completed_at": "2026-12-09T18:23:19Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-09T18:23:19Z",
+          "completed_at": "2026-12-09T18:23:19Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/yuma-seno/atoma/check-runs/148550482468",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000029151,
+      "runner_name": "GitHub Actions 1000029151",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 148550485696,
+      "run_id": 48373076274,
+      "workflow_name": "Atomaton Check on 264cee942d57bdc895b1bc21831707c87e883232",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/yuma-seno/atoma/actions/runs/48373076274",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOUuDyMM8AAAAilkyGwA",
+      "head_sha": "8caa1a0db37cebc0706dbd388319982d16fcba75",
+      "url": "https://api.github.com/repos/yuma-seno/atoma/actions/jobs/148550485696",
+      "html_url": "https://github.com/yuma-seno/atoma/actions/runs/48373076274/job/148550485696",
+      "status": "completed",
+      "conclusion": "skipped",
+      "created_at": "2026-12-09T18:22:59Z",
+      "started_at": "2026-12-09T18:22:59Z",
+      "completed_at": "2026-12-09T18:22:59Z",
+      "name": "credentialled-checks (${{ matrix.name }})",
+      "steps": [
+
+      ],
+      "check_run_url": "https://api.github.com/repos/yuma-seno/atoma/check-runs/148550485696",
+      "labels": [
+
+      ],
+      "runner_id": null,
+      "runner_name": null,
+      "runner_group_id": null,
+      "runner_group_name": null
+    },
+    {
+      "id": 148551463195,
+      "run_id": 48373076274,
+      "workflow_name": "Atomaton Check on 264cee942d57bdc895b1bc21831707c87e883232",
+      "head_branch": "main",
+      "run_url": "https://api.github.com/repos/yuma-seno/atoma/actions/runs/48373076274",
+      "run_attempt": 1,
+      "node_id": "CR_kwDOUuDyMM8AAAAilltxGw",
+      "head_sha": "8caa1a0db37cebc0706dbd388319982d16fcba75",
+      "url": "https://api.github.com/repos/yuma-seno/atoma/actions/jobs/148551463195",
+      "html_url": "https://github.com/yuma-seno/atoma/actions/runs/48373076274/job/148551463195",
+      "status": "completed",
+      "conclusion": "failure",
+      "created_at": "2026-12-09T18:24:21Z",
+      "started_at": "2026-12-09T18:24:23Z",
+      "completed_at": "2026-12-09T18:24:31Z",
+      "name": "atomaton-check",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-09T18:24:24Z",
+          "completed_at": "2026-12-09T18:24:24Z"
+        },
+        {
+          "name": "Report the verdict of every check job",
+          "status": "completed",
+          "conclusion": "failure",
+          "number": 2,
+          "started_at": "2026-12-09T18:24:24Z",
+          "completed_at": "2026-12-09T18:24:24Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-09T18:24:24Z",
+          "completed_at": "2026-12-09T18:24:24Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/yuma-seno/atoma/check-runs/148551463195",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000029152,
+      "runner_name": "GitHub Actions 1000029152",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    }
+  ]
+}
