@@ -1,0 +1,32 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #98: claude-code プロバイダへのツール渡し（MCP設定生成・組み込みツール無効化）\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #25\n\n**Sub-issue of:** #25（claude-codeコア実装の子Issueに依存）\n\n## スコープ\n\nclaude-codeプロバイダ経由のrunで、atomaのツールをClaude Codeから使えるようにする。\n\n- atomaのツール定義・MCPサーバ設定からClaude Codeの `--mcp-config` 用JSONを生成し、`--strict-mcp-config` と共に渡す。atomaはMCPクライアントとして既に話せるので、接続情報の書き出しが本体。\n- 組み込みツールの無効化: `--tools \"\"`。CLIリファレンスの注意に従い、MCPツールが残る場合の `EndConversation` 残存は許容する（仕様としてコメントに書く）。\n- ツール名の対応: Claude Code側のMCPツール名は `mcp__server__tool` 形式。atomaの `server__tool` 前処理との対応を生成器が面倒を見る。\n\n## 制約\n\n- サブプロセスの起動フラグ組み立てはコア実装（依存先の子Issue）が持つ場所に追加する形。\n- フック（allowlist/denylist/before/after）の移植は**この子Issueではしない**（別の兄弟が担当）。\n- 権限: `--permission-mode bypassPermissions` の下でMCPツールが確認なしに実行されることをスタブで確認する。\n- 検証はスタブMCPサーバ（既存のatoma内のMCP実装をstdioモードで使うか、最小のechoサーバ）で行う。実環境でのスモークテストはマージ後に人が実行する。\n\n## 受け入れ基準\n\n- `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` が通る。\n- スタブMCPサーバを使うテストで: (a) 生成されたmcp-config JSONがatomaのtools.yamlの内容（サーバ名・コマンド・引数）を正しく写す、(b) Claude Code（スタブ）経由のrunでツール定義がモデルに渡り、ツール呼び出しの結果が会話に戻る、(c) 組み込みツールが `--tools \"\"` で無効化されている（生成コマンドラインで確認）。\n- mcp-config生成がatomaのツール設定の変更（サーバ追加・削除）に追従する。\n\n## クローズ条件\n\n上記が、このIssueのブランチ（#25のブランチ）にマージ済みのPRヘッドで観察できること。\n\n## 関連\n\n- #25（設計スレッド。ツールは `--mcp-config --strict-mcp-config` で渡す方針）\n- 依存: claude-codeコア実装の子Issue（このIssueの兄弟で先に着工されるもの）",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-98",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T16:13:46Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "This run was started by the `atomaton` agent, which is waiting on your result. When you finish, report back to it: end your response with a line holding nothing but `/atomaton`, followed by what you concluded and what it should do next. Do not end with a plain comment and no such line -- the agent that started you would never be told the work is done."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "35acb46b6bdcd2e1304f4d152800bbc215d79079116a570e0c5a4d44139267ce",
+      "event_count": 1,
+      "agent": "engineer"
+    }
+  }
+}
