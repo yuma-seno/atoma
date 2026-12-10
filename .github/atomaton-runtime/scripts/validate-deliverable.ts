@@ -2,9 +2,9 @@
 // @bun
 
 // src/entrypoints/machinery/validate-deliverable.ts
-import { existsSync as existsSync2, mkdtempSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
-import { join as join4 } from "path";
+import { existsSync as existsSync3, mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, writeFileSync } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join5 } from "path";
 import { parseArgs } from "util";
 
 // src/adapters/runner/config.ts
@@ -102,6 +102,8 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var RELEASE_MANIFEST = ".github/atomaton-release.json";
+var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 var BUILT_FROM = [
   [USER_ROOT, "content"],
@@ -239,7 +241,7 @@ function resolveRunsOn(configured) {
 
 // src/domain/delivery/declared-jobs.ts
 var NAME_PATTERN2 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-var SHARED_KEYS = ["name", "runs_on", "commands", "secrets"];
+var DECLARED_JOB_KEYS = ["name", "runs_on", "commands", "secrets"];
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -251,7 +253,7 @@ function resolveDeclaredJobs(raw, rules) {
   const problems = [];
   const jobs = [];
   const seen = new Set;
-  const allowed = new Set([...SHARED_KEYS, ...rules.extra?.keys ?? []]);
+  const allowed = new Set(rules.keys ?? [...DECLARED_JOB_KEYS, ...rules.extra?.keys ?? []]);
   raw.forEach((entry, index) => {
     const where = `\`${rules.where}[${index}]\``;
     if (!isRecord(entry)) {
@@ -309,105 +311,14 @@ function readSecrets(raw, reserved, path, where, problems) {
 
 // src/domain/delivery/check-jobs.ts
 var CHECKS = { where: "checks.jobs", secrets: CHECK_JOB_RESERVED };
-function resolveChecks(section) {
+function resolveChecks(section, keys) {
   const container = typeof section === "object" && section !== null ? section : {};
-  return resolveDeclaredJobs(container.jobs, CHECKS);
+  return resolveDeclaredJobs(container.jobs, { ...CHECKS, keys });
 }
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
 
 // src/domain/work/filed-issue.ts
 var AGENT_ISSUE_OFF = "off";
-
-// src/domain/delivery/deploy-jobs.ts
-function refPatternProblem(pattern) {
-  const body = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
-  if (body.includes("*")) {
-    return `"${pattern}" uses a '*' somewhere other than the end, which this matcher cannot honour, ` + 'so it would match nothing. Write a literal ref, or a prefix followed by "*" \u2014 e.g. "v*".';
-  }
-  if (/[?[\]{}]/.test(body)) {
-    return `"${pattern}" uses a glob character this matcher cannot honour, so it would match nothing. ` + 'Write a literal ref, or a prefix followed by "*".';
-  }
-  return "";
-}
-function readPatterns(raw, key, required, where, problems) {
-  const list = raw ?? [];
-  if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || p.trim() === "")) {
-    problems.push(`${where}: \`${key}\` must be an array of non-empty patterns.`);
-    return null;
-  }
-  const patterns = list.map((p) => p.trim());
-  const bad = patterns.map(refPatternProblem).find((problem) => problem !== "");
-  if (bad) {
-    problems.push(`${where}: ${bad}`);
-    return null;
-  }
-  if (required && patterns.length === 0) {
-    problems.push(`${where}: \`${key}\` needs at least one pattern \u2014 e.g. ["v*"].`);
-    return null;
-  }
-  return patterns;
-}
-function refsFrom(keys) {
-  const owned = [...keys.tags ? ["tags"] : [], ...keys.branches ? ["branches"] : []];
-  return {
-    keys: owned,
-    read: (entry, where, problems) => {
-      const tags = keys.tags ? readPatterns(entry.tags, "tags", true, where, problems) : [];
-      const branches = keys.branches ? readPatterns(entry.branches, "branches", false, where, problems) : [];
-      return tags === null || branches === null ? null : { tags, branches };
-    }
-  };
-}
-var DEPLOY_ARMS = {
-  merge: {
-    key: "on_merge",
-    rules: {
-      where: "deploy.on_merge",
-      secrets: DEPLOY_JOB_RESERVED,
-      extra: refsFrom({ branches: true })
-    }
-  },
-  tag: {
-    key: "on_tag",
-    rules: {
-      where: "deploy.on_tag",
-      secrets: DEPLOY_JOB_RESERVED,
-      extra: refsFrom({ branches: true, tags: true })
-    }
-  },
-  demand: {
-    key: "on_demand",
-    rules: {
-      where: "deploy.on_demand",
-      secrets: DEPLOY_JOB_RESERVED,
-      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
-    }
-  }
-};
-var TRIGGERS = Object.keys(DEPLOY_ARMS);
-function isRecord2(value) {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-function resolveDeployJobs(deploy) {
-  const section = isRecord2(deploy) ? deploy : {};
-  const problems = [];
-  const jobs = [];
-  const seen = new Set;
-  for (const trigger of TRIGGERS) {
-    const arm = DEPLOY_ARMS[trigger];
-    const resolved = resolveDeclaredJobs(section[arm.key], arm.rules);
-    problems.push(...resolved.problems);
-    for (const job of resolved.jobs) {
-      if (seen.has(job.name)) {
-        problems.push(`\`${arm.key}\`: '${job.name}' is already declared in another \`deploy\` list.`);
-        continue;
-      }
-      seen.add(job.name);
-      jobs.push({ ...job, trigger });
-    }
-  }
-  return problems.length > 0 ? { jobs: [], problems } : { jobs, problems };
-}
 
 // src/domain/delivery/merge-gates.ts
 var CONDITION_KEYS = [
@@ -419,10 +330,14 @@ var CONDITION_KEYS = [
   "title_matches"
 ];
 var GATE_KEYS = ["reason", "when"];
-function isRecord3(value) {
+function quotedList(keys) {
+  const quoted = keys.map((key) => `\`${key}\``);
+  return quoted.length === 2 ? quoted.join(" and ") : quoted.join(", ");
+}
+function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-function readPatterns2(raw, where, problems) {
+function readPatterns(raw, where, problems) {
   if (raw === undefined)
     return [];
   if (!Array.isArray(raw)) {
@@ -484,7 +399,9 @@ function readTitleMatches(raw, where, problems) {
 function constrainsAnything(when) {
   return when.filesAdded.length > 0 || when.filesRemoved.length > 0 || when.filesModified.length > 0 || when.filesChanged.length > 0 || when.labels.length > 0 || when.titleMatches !== "";
 }
-function resolveMergeGates(raw) {
+function resolveMergeGates(raw, keys) {
+  const gateKeys = keys?.gate ?? GATE_KEYS;
+  const conditionKeys = keys?.when ?? CONDITION_KEYS;
   if (raw === undefined || raw === null)
     return { gates: [], problems: [] };
   if (!Array.isArray(raw)) {
@@ -494,34 +411,34 @@ function resolveMergeGates(raw) {
   const gates = [];
   raw.forEach((entry, index) => {
     const where = `\`merge.gates[${index}]\``;
-    if (!isRecord3(entry)) {
-      problems.push(`${where} must be an object with \`reason\` and \`when\`.`);
+    if (!isRecord2(entry)) {
+      problems.push(`${where} must be an object with ${quotedList(gateKeys)}.`);
       return;
     }
     for (const key of Object.keys(entry)) {
-      if (!GATE_KEYS.includes(key)) {
-        problems.push(`${where}: unknown key \`${key}\`; a gate has \`reason\` and \`when\`.`);
+      if (!gateKeys.includes(key)) {
+        problems.push(`${where}: unknown key \`${key}\`; a gate has ${quotedList(gateKeys)}.`);
       }
     }
     const reason = typeof entry.reason === "string" ? entry.reason.trim() : "";
     if (reason === "") {
       problems.push(`${where}: \`reason\` must say why a person should merge this, in their words.`);
     }
-    if (!isRecord3(entry.when)) {
-      problems.push(`${where}: \`when\` must be an object naming at least one condition ` + `(${CONDITION_KEYS.join(", ")}).`);
+    if (!isRecord2(entry.when)) {
+      problems.push(`${where}: \`when\` must be an object naming at least one condition ` + `(${conditionKeys.join(", ")}).`);
       return;
     }
     const declared = entry.when;
     for (const key of Object.keys(declared)) {
-      if (!CONDITION_KEYS.includes(key)) {
-        problems.push(`${where}: unknown condition \`${key}\`. A misspelled condition matches nothing, which ` + `looks exactly like a gate nobody needed -- so it is an error rather than a no-op. ` + `Known conditions: ${CONDITION_KEYS.join(", ")}.`);
+      if (!conditionKeys.includes(key)) {
+        problems.push(`${where}: unknown condition \`${key}\`. A misspelled condition matches nothing, which ` + `looks exactly like a gate nobody needed -- so it is an error rather than a no-op. ` + `Known conditions: ${conditionKeys.join(", ")}.`);
       }
     }
     const when = {
-      filesAdded: readPatterns2(declared.files_added, `${where}.when.files_added`, problems),
-      filesRemoved: readPatterns2(declared.files_removed, `${where}.when.files_removed`, problems),
-      filesModified: readPatterns2(declared.files_modified, `${where}.when.files_modified`, problems),
-      filesChanged: readPatterns2(declared.files_changed, `${where}.when.files_changed`, problems),
+      filesAdded: readPatterns(declared.files_added, `${where}.when.files_added`, problems),
+      filesRemoved: readPatterns(declared.files_removed, `${where}.when.files_removed`, problems),
+      filesModified: readPatterns(declared.files_modified, `${where}.when.files_modified`, problems),
+      filesChanged: readPatterns(declared.files_changed, `${where}.when.files_changed`, problems),
       labels: readLabels(declared.labels, `${where}.when.labels`, problems),
       titleMatches: readTitleMatches(declared.title_matches, `${where}.when.title_matches`, problems)
     };
@@ -534,24 +451,204 @@ function resolveMergeGates(raw) {
   return problems.length > 0 ? { gates: [], problems } : { gates, problems };
 }
 
+// src/domain/delivery/deploy-jobs.ts
+function refPatternProblem(pattern) {
+  const body = pattern.endsWith("*") ? pattern.slice(0, -1) : pattern;
+  if (body.includes("*")) {
+    return `"${pattern}" uses a '*' somewhere other than the end, which this matcher cannot honour, ` + 'so it would match nothing. Write a literal ref, or a prefix followed by "*" \u2014 e.g. "v*".';
+  }
+  if (/[?[\]{}]/.test(body)) {
+    return `"${pattern}" uses a glob character this matcher cannot honour, so it would match nothing. ` + 'Write a literal ref, or a prefix followed by "*".';
+  }
+  return "";
+}
+function readPatterns2(raw, key, required, where, problems) {
+  const list = raw ?? [];
+  if (!Array.isArray(list) || list.some((p) => typeof p !== "string" || p.trim() === "")) {
+    problems.push(`${where}: \`${key}\` must be an array of non-empty patterns.`);
+    return null;
+  }
+  const patterns = list.map((p) => p.trim());
+  const bad = patterns.map(refPatternProblem).find((problem) => problem !== "");
+  if (bad) {
+    problems.push(`${where}: ${bad}`);
+    return null;
+  }
+  if (required && patterns.length === 0) {
+    problems.push(`${where}: \`${key}\` needs at least one pattern \u2014 e.g. ["v*"].`);
+    return null;
+  }
+  return patterns;
+}
+function refsFrom(keys) {
+  const owned = [...keys.tags ? ["tags"] : [], ...keys.branches ? ["branches"] : []];
+  return {
+    keys: owned,
+    read: (entry, where, problems) => {
+      const tags = keys.tags ? readPatterns2(entry.tags, "tags", true, where, problems) : [];
+      const branches = keys.branches ? readPatterns2(entry.branches, "branches", false, where, problems) : [];
+      return tags === null || branches === null ? null : { tags, branches };
+    }
+  };
+}
+var DEPLOY_ARMS = {
+  merge: {
+    key: "on_merge",
+    rules: {
+      where: "deploy.on_merge",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true })
+    }
+  },
+  tag: {
+    key: "on_tag",
+    rules: {
+      where: "deploy.on_tag",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: refsFrom({ branches: true, tags: true })
+    }
+  },
+  demand: {
+    key: "on_demand",
+    rules: {
+      where: "deploy.on_demand",
+      secrets: DEPLOY_JOB_RESERVED,
+      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
+    }
+  }
+};
+var TRIGGERS = Object.keys(DEPLOY_ARMS);
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function resolveDeployJobs(deploy, keys) {
+  const section = isRecord3(deploy) ? deploy : {};
+  const problems = [];
+  const jobs = [];
+  const seen = new Set;
+  for (const trigger of TRIGGERS) {
+    const arm = DEPLOY_ARMS[trigger];
+    const resolved = resolveDeclaredJobs(section[arm.key], { ...arm.rules, keys: keys?.[arm.key] });
+    problems.push(...resolved.problems);
+    for (const job of resolved.jobs) {
+      if (seen.has(job.name)) {
+        problems.push(`\`${arm.key}\`: '${job.name}' is already declared in another \`deploy\` list.`);
+        continue;
+      }
+      seen.add(job.name);
+      jobs.push({ ...job, trigger });
+    }
+  }
+  return problems.length > 0 ? { jobs: [], problems } : { jobs, problems };
+}
+
 // src/domain/delivery/declared-config.ts
 var NEW_RELEASE_MODES = ["issue", "pr", "pr-agent"];
-function isNewReleaseMode(value) {
-  return typeof value === "string" && NEW_RELEASE_MODES.includes(value);
-}
 var NEW_RELEASE_SCOPES = ["all", "marked"];
-function isNewReleaseScope(value) {
-  return typeof value === "string" && NEW_RELEASE_SCOPES.includes(value);
-}
 var MERGE_POLICIES = ["auto", "manual"];
-function isMergePolicy(value) {
-  return typeof value === "string" && MERGE_POLICIES.includes(value);
-}
 var PATROL_MODES = ["on", "off"];
-function isPatrolMode(value) {
-  return typeof value === "string" && PATROL_MODES.includes(value);
-}
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
+function isRecord4(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function sectionFrom(value) {
+  if (value === null)
+    return null;
+  if (!isRecord4(value))
+    return;
+  const section = {};
+  for (const [name, child] of Object.entries(value)) {
+    if (name === "children") {
+      if (!isRecord4(child))
+        return;
+      const children = {};
+      for (const [key, node] of Object.entries(child)) {
+        const parsed = sectionFrom(node);
+        if (parsed === undefined)
+          return;
+        children[key] = parsed;
+      }
+      section.children = children;
+    } else if (name === "anyName") {
+      const parsed = sectionFrom(child);
+      if (parsed === undefined)
+        return;
+      section.anyName = parsed;
+    } else {
+      return;
+    }
+  }
+  return section.children === undefined && section.anyName === undefined ? undefined : section;
+}
+function strings(value) {
+  return Array.isArray(value) && value.every((entry) => typeof entry === "string") ? value : null;
+}
+function readConfigDeclaration(value) {
+  if (!isRecord4(value))
+    return null;
+  const { version, schema, values, requiredAgents, alternatives, entryKeys } = value;
+  if (version !== undefined && (typeof version !== "string" || version.trim() === ""))
+    return null;
+  const tree = sectionFrom(schema);
+  if (tree === undefined || tree === null)
+    return null;
+  if (!Array.isArray(values))
+    return null;
+  const valueRules = [];
+  for (const rule of values) {
+    if (!isRecord4(rule))
+      return null;
+    const allowed = strings(rule.values);
+    if (typeof rule.path !== "string" || typeof rule.noun !== "string" || allowed === null)
+      return null;
+    valueRules.push({ path: rule.path, values: allowed, noun: rule.noun });
+  }
+  if (!Array.isArray(requiredAgents))
+    return null;
+  const required = [];
+  for (const entry of requiredAgents) {
+    if (!isRecord4(entry) || typeof entry.key !== "string")
+      return null;
+    if (entry.also !== undefined && typeof entry.also !== "string")
+      return null;
+    required.push(entry.also === undefined ? { key: entry.key } : { key: entry.key, also: entry.also });
+  }
+  if (!Array.isArray(alternatives))
+    return null;
+  const sections = [];
+  for (const entry of alternatives) {
+    if (!isRecord4(entry) || typeof entry.section !== "string")
+      return null;
+    const lists = strings(entry.lists);
+    if (lists === null)
+      return null;
+    sections.push({ section: entry.section, lists });
+  }
+  if (!isRecord4(entryKeys))
+    return null;
+  const checks = strings(entryKeys.checks);
+  if (checks === null || !isRecord4(entryKeys.deploy) || !isRecord4(entryKeys.gates))
+    return null;
+  const deploy = {};
+  for (const [key, list] of Object.entries(entryKeys.deploy)) {
+    const keys = strings(list);
+    if (keys === null)
+      return null;
+    deploy[key] = keys;
+  }
+  const gate = strings(entryKeys.gates.gate);
+  const when = strings(entryKeys.gates.when);
+  if (gate === null || when === null)
+    return null;
+  return {
+    ...version === undefined ? {} : { version },
+    schema: tree,
+    values: valueRules,
+    requiredAgents: required,
+    alternatives: sections,
+    entryKeys: { checks, deploy, gates: { gate, when } }
+  };
+}
 
 // src/domain/delivery/shipped-workflows.ts
 function dispatchableWorkflow(name) {
@@ -611,11 +708,24 @@ var CONFIG_SCHEMA = {
     }
   }
 };
-function isRecord4(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+function valueList(values) {
+  const quoted = values.map((name) => `\`${name}\``);
+  return quoted.length === 2 ? quoted.join(" or ") : quoted.join(", ");
+}
+function valueAt(config, path) {
+  let node = config;
+  for (const name of path.split(".")) {
+    if (!isRecord5(node))
+      return;
+    node = node[name];
+  }
+  return node;
+}
 function unknownKeys(value, section, prefix) {
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     return [];
   const unknown = [];
   for (const [name, child] of Object.entries(value)) {
@@ -635,39 +745,71 @@ function unknownKeys(value, section, prefix) {
   }
   return unknown;
 }
+function jobKeys(rules) {
+  return [...DECLARED_JOB_KEYS, ...rules.extra?.keys ?? []];
+}
+function alternativeSections(schema) {
+  const sections = [];
+  for (const [section, level] of Object.entries(schema.children ?? {})) {
+    const children = Object.keys(level?.children ?? {});
+    if (!children.includes("your_workflow"))
+      continue;
+    sections.push({ section, lists: children.filter((key) => key !== "your_workflow") });
+  }
+  return sections;
+}
+function configDeclaration(version) {
+  const values = [
+    { path: "update.on_new_release", values: NEW_RELEASE_MODES, noun: "mode" },
+    { path: "update.detection_scope", values: NEW_RELEASE_SCOPES, noun: "scope" },
+    { path: "merge.policy", values: MERGE_POLICIES, noun: "policy" },
+    { path: "patrol.mode", values: PATROL_MODES, noun: "mode" }
+  ];
+  return {
+    ...version === undefined ? {} : { version },
+    schema: CONFIG_SCHEMA,
+    values,
+    requiredAgents: REQUIRED_AGENT_KEYS,
+    alternatives: alternativeSections(CONFIG_SCHEMA),
+    entryKeys: {
+      checks: jobKeys(CHECKS),
+      deploy: Object.fromEntries(Object.values(DEPLOY_ARMS).map((arm) => [arm.key, jobKeys(arm.rules)])),
+      gates: { gate: GATE_KEYS, when: CONDITION_KEYS }
+    }
+  };
+}
+var DEPLOYED_CONFIG_DECLARATION = configDeclaration();
 function configProblems(facts) {
   const problems = [];
+  const declaration = facts.declaration ?? DEPLOYED_CONFIG_DECLARATION;
   const { config, agentNames, workflowFiles } = facts;
-  if (!isRecord4(config)) {
+  if (!isRecord5(config)) {
     return ["`config.yaml` must be a YAML mapping."];
   }
-  for (const key of unknownKeys(config, CONFIG_SCHEMA, "").sort()) {
+  for (const key of unknownKeys(config, declaration.schema, "").sort()) {
     problems.push(`\`${key}\` in config.yaml is not a setting Atomaton reads. Check the spelling.`);
   }
-  for (const [section, atomatonLists] of [
-    ["checks", ["jobs"]],
-    ["deploy", Object.values(DEPLOY_ARMS).map((arm) => arm.key)]
-  ]) {
+  for (const { section, lists } of declaration.alternatives) {
     const value = config[section];
-    if (!isRecord4(value) || value.your_workflow === undefined)
+    if (!isRecord5(value) || value.your_workflow === undefined)
       continue;
-    const declared = atomatonLists.filter((list) => value[list] !== undefined);
+    const declared = lists.filter((list) => value[list] !== undefined);
     if (declared.length === 0)
       continue;
     const named = declared.map((list) => `\`${list}\``).join(" and ");
     problems.push(`\`${section}\` sets ${named} and \`your_workflow\`. They are alternatives: \`your_workflow\` ` + `dispatches a workflow of your own and nothing reads ${named}. Remove whichever you did not mean.`);
   }
-  const merge = isRecord4(config.merge) ? config.merge : {};
-  problems.push(...resolveMergeGates(merge.gates).problems);
-  problems.push(...resolveDeployJobs(config.deploy).problems);
-  problems.push(...resolveChecks(config.checks).problems);
-  const tools = isRecord4(config.tools) ? config.tools : {};
+  const merge = isRecord5(config.merge) ? config.merge : {};
+  problems.push(...resolveMergeGates(merge.gates, declaration.entryKeys.gates).problems);
+  problems.push(...resolveDeployJobs(config.deploy, declaration.entryKeys.deploy).problems);
+  problems.push(...resolveChecks(config.checks, declaration.entryKeys.checks).problems);
+  const tools = isRecord5(config.tools) ? config.tools : {};
   problems.push(...resolveDeclaredSecrets(tools.secrets, TOOL_SECRETS).problems);
   if (agentNames.length === 0) {
     problems.push("No agent definitions were found. `.github/atomaton/agent-definitions/*.md` is empty or missing.");
   }
-  const agents = isRecord4(config.agents) ? config.agents : {};
-  for (const { key, also } of REQUIRED_AGENT_KEYS) {
+  const agents = isRecord5(config.agents) ? config.agents : {};
+  for (const { key, also } of declaration.requiredAgents) {
     const value = agents[key];
     if (typeof value !== "string" || value.trim() === "") {
       problems.push(`\`agents.${key}\` is required in config.yaml. It names the agent a workflow starts when no ` + `issue or pull request can name one, so there is nothing to fall back to.` + (also === undefined ? "" : ` Set it to \`${also}\` to start nobody.`));
@@ -680,24 +822,15 @@ function configProblems(facts) {
       problems.push(`\`agents.${key}\` names '${name}', which has no agent-definitions/${name}.md.` + (also === undefined ? "" : ` Write \`${also}\` to start nobody.`));
     }
   }
-  const update = isRecord4(config.update) ? config.update : {};
-  const mode = update.on_new_release;
-  if (mode !== undefined && !isNewReleaseMode(mode)) {
-    problems.push(`\`update.on_new_release\` is '${String(mode)}', which is not a mode. ` + `Set ${NEW_RELEASE_MODES.map((name) => `\`${name}\``).join(", ")} (the first is the default).`);
+  for (const rule of declaration.values) {
+    const value = valueAt(config, rule.path);
+    if (value === undefined)
+      continue;
+    if (rule.values.includes(value))
+      continue;
+    problems.push(`\`${rule.path}\` is '${String(value)}', which is not a ${rule.noun}. ` + `Set ${valueList(rule.values)} (the first is the default).`);
   }
-  const scope = update.detection_scope;
-  if (scope !== undefined && !isNewReleaseScope(scope)) {
-    problems.push(`\`update.detection_scope\` is '${String(scope)}', which is not a scope. ` + `Set ${NEW_RELEASE_SCOPES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
-  }
-  const policy = merge.policy;
-  if (policy !== undefined && !isMergePolicy(policy)) {
-    problems.push(`\`merge.policy\` is '${String(policy)}', which is not a policy. ` + `Set ${MERGE_POLICIES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
-  }
-  const patrol = isRecord4(config.patrol) ? config.patrol : {};
-  const patrolMode = patrol.mode;
-  if (patrolMode !== undefined && !isPatrolMode(patrolMode)) {
-    problems.push(`\`patrol.mode\` is '${String(patrolMode)}', which is not a mode. ` + `Set ${PATROL_MODES.map((name) => `\`${name}\``).join(" or ")} (the first is the default).`);
-  }
+  const mode = valueAt(config, "update.on_new_release");
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
     problems.push("`update.on_new_release` is `pr-agent`, so `agents.on_update_conflict` must name the agent " + "to start on an update pull request that stops on a conflict.");
@@ -711,7 +844,7 @@ function configProblems(facts) {
       ["checks", DEFAULT_CI_WORKFLOW],
       ["deploy", DEFAULT_CD_WORKFLOW]
     ]) {
-      const named = isRecord4(config[section]) ? config[section].your_workflow : undefined;
+      const named = isRecord5(config[section]) ? config[section].your_workflow : undefined;
       const configured = typeof named === "string" ? named.trim() : "";
       const effective = configured || fallback;
       if (!present.has(effective)) {
@@ -719,8 +852,8 @@ function configProblems(facts) {
       }
     }
   }
-  const chain = isRecord4(config.chain) ? config.chain : {};
-  if (isRecord4(chain.labels)) {
+  const chain = isRecord5(config.chain) ? config.chain : {};
+  if (isRecord5(chain.labels)) {
     for (const [key, value] of Object.entries(chain.labels)) {
       if (typeof value !== "string" || value.trim() === "") {
         problems.push(`\`chain.labels.${key}\` must be a non-empty label name.`);
@@ -767,6 +900,194 @@ function readConfigFile(path) {
   }
 }
 
+// src/entrypoints/machinery/lib/release-files.ts
+import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync3, readdirSync as readdirSync2, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
+
+// src/adapters/github/gh.ts
+function run(cmd, env) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function ghCommand() {
+  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
+  return fake ? [process.execPath, fake] : ["gh"];
+}
+function gh(...args) {
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
+}
+function ghRead(...args) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = attempt();
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+
+// src/entrypoints/machinery/lib/zip-read.ts
+import { readFileSync as readFileSync2 } from "fs";
+import { inflateRawSync } from "zlib";
+var EOCD_SIG = 101010256;
+var CENTRAL_SIG = 33639248;
+var LOCAL_SIG = 67324752;
+var EOCD_MAX_SEARCH = 22 + 65535;
+function readFileEntries(path) {
+  let buf;
+  try {
+    buf = readFileSync2(path);
+  } catch (error) {
+    return { why: `could not read the archive at ${path}: ${error.message}` };
+  }
+  const floor = Math.max(0, buf.length - EOCD_MAX_SEARCH);
+  let eocd = -1;
+  for (let at = buf.length - 22;at >= floor; at--) {
+    if (buf.readUInt32LE(at) === EOCD_SIG) {
+      eocd = at;
+      break;
+    }
+  }
+  if (eocd === -1) {
+    return { why: `${path} does not end like a zip archive (no end-of-central-directory record)` };
+  }
+  const entryCount = buf.readUInt16LE(eocd + 10);
+  const centralOffset = buf.readUInt32LE(eocd + 16);
+  const entries = [];
+  let at = centralOffset;
+  for (let index = 0;index < entryCount; index++) {
+    if (at + 46 > buf.length || buf.readUInt32LE(at) !== CENTRAL_SIG) {
+      return { why: `${path}'s central directory ends after ${index} of ${entryCount} entries` };
+    }
+    const method = buf.readUInt16LE(at + 10);
+    const compressedSize = buf.readUInt32LE(at + 20);
+    const nameLength = buf.readUInt16LE(at + 28);
+    const extraLength = buf.readUInt16LE(at + 30);
+    const commentLength = buf.readUInt16LE(at + 32);
+    const localOffset = buf.readUInt32LE(at + 42);
+    const name = buf.subarray(at + 46, at + 46 + nameLength).toString("utf8");
+    if (commentLength !== 0) {
+      return { why: `${path}'s entry ${name} carries a central-directory comment, which this reader does not handle` };
+    }
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== LOCAL_SIG) {
+      return { why: `${path}'s entry ${name} points at a local header that is not one` };
+    }
+    const localNameLength = buf.readUInt16LE(localOffset + 26);
+    const localExtraLength = buf.readUInt16LE(localOffset + 28);
+    const dataAt = localOffset + 30 + localNameLength + localExtraLength;
+    if (dataAt + compressedSize > buf.length) {
+      return { why: `${path}'s entry ${name} claims more bytes than the archive holds` };
+    }
+    entries.push({ name, method, compressed: buf.subarray(dataAt, dataAt + compressedSize) });
+    at += 46 + nameLength + extraLength + commentLength;
+  }
+  return { entries: entries.filter((entry) => !entry.name.endsWith("/")) };
+}
+function expand(entry) {
+  return entry.method === 0 ? Buffer.from(entry.compressed) : inflateRawSync(entry.compressed);
+}
+function expanded(path, entries, convert) {
+  const out = new Map;
+  for (const entry of entries) {
+    let value;
+    try {
+      value = convert(expand(entry));
+    } catch (error) {
+      return { why: `${path}'s entry ${entry.name} could not be expanded: ${error.message}` };
+    }
+    if (!out.has(entry.name))
+      out.set(entry.name, value);
+  }
+  return { entries: out };
+}
+function zipEntries(path) {
+  const read = readFileEntries(path);
+  if ("why" in read)
+    return read;
+  return expanded(path, read.entries, (bytes) => bytes.toString("utf8"));
+}
+
+// src/entrypoints/machinery/lib/release-files.ts
+var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
+var ASSET_NAME = "atomaton-delivery.zip";
+function releaseFiles(tag) {
+  const dir = mkdtempSync(join(tmpdir(), "atomaton-release-"));
+  try {
+    const downloaded = ghRead("release", "download", tag, "-R", UPSTREAM_REPOSITORY, "-p", ASSET_NAME, "-D", dir);
+    if (downloaded.code !== 0) {
+      return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
+    }
+    const asset = join(dir, ASSET_NAME);
+    if (!existsSync2(asset)) {
+      return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
+    }
+    const read = zipEntries(asset);
+    if ("why" in read) {
+      return { why: `could not read ${tag}'s ${ASSET_NAME}: ${read.why}` };
+    }
+    const manifestJson = read.entries.get(RELEASE_MANIFEST);
+    if (manifestJson === undefined) {
+      return { why: `${tag}'s ${ASSET_NAME} carries no ${RELEASE_MANIFEST}` };
+    }
+    let manifest;
+    try {
+      const parsed = JSON.parse(manifestJson);
+      if (!Array.isArray(parsed.files)) {
+        return { why: `${RELEASE_MANIFEST} in ${tag}'s ${ASSET_NAME} holds no file list` };
+      }
+      manifest = { version: String(parsed.version ?? tag), files: parsed.files.map(String) };
+    } catch (error) {
+      return { why: `could not parse the ${RELEASE_MANIFEST} inside ${tag}'s ${ASSET_NAME}: ${error.message}` };
+    }
+    const files = new Map;
+    for (const path of manifest.files) {
+      const content = read.entries.get(path);
+      if (content !== undefined)
+        files.set(path, content);
+    }
+    return { files: { manifest, files } };
+  } finally {
+    try {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    } catch {}
+  }
+}
+
 // src/domain/machinery/generated-file-hint.ts
 var EDITABLE_SOURCE = "`tools.servers` in .github/atomaton/config.yaml";
 function withEditableSource(problem) {
@@ -780,31 +1101,31 @@ function withEditableSource(problem) {
 }
 
 // src/domain/machinery/tools-file.ts
-import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
+import { isAbsolute as isAbsolute2, join as join4, resolve as resolve2 } from "path";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
 
 // src/domain/machinery/shipped-servers.ts
-import { readFileSync as readFileSync2 } from "fs";
-import { basename, dirname, join } from "path";
+import { readFileSync as readFileSync4 } from "fs";
+import { basename, dirname, join as join2 } from "path";
 import { fileURLToPath } from "url";
 function defaultPath() {
   const belowSrc = sourceOf(TOOLS_DIR).split("/");
-  return join(dirname(fileURLToPath(import.meta.url)), "..", "..", ...belowSrc, basename(TOOL_DEFAULTS_FILE));
+  return join2(dirname(fileURLToPath(import.meta.url)), "..", "..", ...belowSrc, basename(TOOL_DEFAULTS_FILE));
 }
 var cached;
 function toolDefaults(path = defaultPath()) {
   if (cached)
     return cached;
-  const parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
+  const parsed = Bun.YAML.parse(readFileSync4(path, "utf8"));
   cached = { watch: parsed.watch ?? {}, servers: parsed.servers ?? {} };
   return cached;
 }
 
 // src/domain/machinery/untrusted-servers.ts
-import { isAbsolute, join as join2, resolve } from "path";
+import { isAbsolute, join as join3, resolve } from "path";
 var RUN_AS_UNTRUSTED = "run_as_untrusted.sh";
 var SHIPPED_UNTRUSTED = new Set(["shell"]);
 function isUntrustedServer(name, shippedNames) {
@@ -822,7 +1143,7 @@ function asUntrustedServer(server, toolsDir) {
 }
 function wrapperPath(toolsDir) {
   const from = isAbsolute(toolsDir) ? toolsDir : resolve(toolsDir);
-  return join2(from, RUN_AS_UNTRUSTED).split("\\").join("/");
+  return join3(from, RUN_AS_UNTRUSTED).split("\\").join("/");
 }
 
 // src/domain/machinery/tools-file.ts
@@ -835,7 +1156,7 @@ function toolsFileFrom(tools, hookBase, defaultsPath) {
   const shippedNames = new Set(Object.keys(defaults.servers));
   for (const [name, server] of Object.entries(mergedServers(tools?.servers, defaults))) {
     const { settings: _delivery, ...forTheCore } = server;
-    if (isRecord5(forTheCore.hooks))
+    if (isRecord6(forTheCore.hooks))
       forTheCore.hooks = absoluteHooks(forTheCore.hooks, hookBase);
     if (Object.hasOwn(defaults.servers, name) && forTheCore.max_output_chars === undefined) {
       forTheCore.max_output_chars = TOOL_OUTPUT_BACKSTOP;
@@ -866,7 +1187,7 @@ function mergedWatch(configured, defaults) {
   return out;
 }
 var HOOK_SCRIPT_KEYS = ["before_tool", "after_tool", "before_compaction"];
-function isRecord5(value) {
+function isRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function absoluteHooks(hooks, base) {
@@ -887,7 +1208,7 @@ function absolutePath(script, base) {
   if (isAbsolute2(script))
     return script;
   const from = isAbsolute2(base) ? base : resolve2(base);
-  return join3(from, script).split("\\").join("/");
+  return join4(from, script).split("\\").join("/");
 }
 function reservedServerNames(tools) {
   return Object.keys(tools?.servers ?? {}).filter((name) => name === "hooks");
@@ -928,9 +1249,9 @@ ${stderr}`);
   return [`${label}: \`atoma validate\` failed without saying why: ${stderr.trim() || stdout.trim() || "no output"}`];
 }
 function writeToolsFileFor(root) {
-  const atomaDir = join4(root, ".github", "atomaton");
-  const runtimeTools = join4(root, ".github", "atomaton-runtime", "tools");
-  const config = readConfigFile(join4(atomaDir, "config.yaml"));
+  const atomaDir = join5(root, ".github", "atomaton");
+  const runtimeTools = join5(root, ".github", "atomaton-runtime", "tools");
+  const config = readConfigFile(join5(atomaDir, "config.yaml"));
   if (config.status !== "read") {
     throw new Error(config.status === "missing" ? `${config.path} is missing` : `${config.path} is not valid YAML: ${config.reason}`);
   }
@@ -939,26 +1260,94 @@ function writeToolsFileFor(root) {
   if (collisions.length > 0) {
     throw new Error(`\`tools.servers\` may not be named ${collisions.join(", ")} \u2014 reserved by the core`);
   }
-  const out = join4(mkdtempSync(join4(tmpdir(), "atomaton-validate-")), "tools.yaml");
-  writeFileSync(out, Bun.YAML.stringify(toolsFileFrom(tools, runtimeTools, join4(runtimeTools, "defaults.yaml")), null, 2));
+  const out = join5(mkdtempSync2(join5(tmpdir2(), "atomaton-validate-")), "tools.yaml");
+  writeFileSync(out, Bun.YAML.stringify(toolsFileFrom(tools, runtimeTools, join5(runtimeTools, "defaults.yaml")), null, 2));
   return out;
 }
+var MANIFEST = [".github", "atomaton-release.json"];
+var DEPLOYED_MANIFEST = MANIFEST.join("/");
+var DECLARATION_IN_RELEASE = ".github/atomaton-runtime/config-declaration.json";
+function versionOf(path, what) {
+  if (!existsSync3(path))
+    return { why: `${path} is missing, so ${what} which release it is` };
+  let parsed;
+  try {
+    parsed = JSON.parse(readFileSync5(path, "utf8"));
+  } catch (error) {
+    return { why: `${path} could not be parsed: ${error.message}` };
+  }
+  const version = typeof parsed === "object" && parsed !== null ? parsed.version : undefined;
+  if (typeof version !== "string" || version.trim() === "")
+    return { why: `${path} carries no release version` };
+  return { version: version.trim() };
+}
+function treeVersion(root) {
+  return versionOf(join5(root, ...MANIFEST), "the tree cannot say");
+}
+function deployedVersion() {
+  return versionOf(DEPLOYED_MANIFEST, "this script cannot say");
+}
+function declarationFromRelease(tag, release) {
+  if ("why" in release)
+    return { why: release.why };
+  if (release.manifest.version !== tag) {
+    return { why: `${tag}'s release asset says it is ${release.manifest.version}, so its rules are not ${tag}'s` };
+  }
+  const text = release.files.get(DECLARATION_IN_RELEASE);
+  if (text === undefined) {
+    return { why: `${tag}'s release asset carries no ${DECLARATION_IN_RELEASE}, so its config rules are unknown` };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { why: `${DECLARATION_IN_RELEASE} in ${tag}'s release asset could not be parsed: ${error.message}` };
+  }
+  const declaration = readConfigDeclaration(parsed);
+  if (declaration === null) {
+    return { why: `${DECLARATION_IN_RELEASE} in ${tag}'s release asset is not a config declaration` };
+  }
+  if (declaration.version !== tag) {
+    return { why: `${DECLARATION_IN_RELEASE} in ${tag}'s release asset declares ${String(declaration.version)}, not ${tag}` };
+  }
+  return { declaration };
+}
+function releaseDeclaration(tag) {
+  const release = releaseFiles(tag);
+  if ("why" in release)
+    return { why: release.why };
+  return declarationFromRelease(tag, release.files);
+}
+function declarationFor(root, deployed, fetch = releaseDeclaration) {
+  const claimed = treeVersion(root);
+  if ("why" in claimed)
+    return claimed;
+  if (claimed.version === deployed)
+    return { declaration: DEPLOYED_CONFIG_DECLARATION };
+  return fetch(claimed.version);
+}
 function collect(root, atoma) {
-  if (!existsSync2(root))
+  if (!existsSync3(root))
     throw new CannotCheck(`--root ${root} does not exist`);
-  const atomaDir = join4(root, ".github", "atomaton");
-  const agentDir = join4(atomaDir, "agent-definitions");
-  const configFile = join4(atomaDir, "config.yaml");
+  const deployed = deployedVersion();
+  if ("why" in deployed)
+    throw new CannotCheck(deployed.why);
+  const judged = declarationFor(root, deployed.version);
+  if ("why" in judged)
+    throw new CannotCheck(judged.why);
+  const atomaDir = join5(root, ".github", "atomaton");
+  const agentDir = join5(atomaDir, "agent-definitions");
+  const configFile = join5(atomaDir, "config.yaml");
   let names;
   let workflowFiles;
   try {
     names = agentNamesIn(agentDir);
-    workflowFiles = workflowFilesIn(join4(root, ".github", "workflows"));
+    workflowFiles = workflowFilesIn(join5(root, ".github", "workflows"));
   } catch (error) {
     throw new CannotCheck(error.message);
   }
   const problems = [];
-  if (!existsSync2(configFile)) {
+  if (!existsSync3(configFile)) {
     problems.push(`${configFile} is missing. Every workflow reads it.`);
   } else {
     const config = readConfigFile(configFile);
@@ -969,7 +1358,8 @@ function collect(root, atoma) {
       problems.push(...configProblems({
         config: config.config,
         agentNames: names,
-        workflowFiles
+        workflowFiles,
+        declaration: judged.declaration
       }));
     }
   }
@@ -982,7 +1372,7 @@ function collect(root, atoma) {
       return problems;
     }
     for (const name of names) {
-      problems.push(...validateAgentDefinition(atoma, join4(agentDir, `${name}.md`), toolsFile, `${name}.md`));
+      problems.push(...validateAgentDefinition(atoma, join5(agentDir, `${name}.md`), toolsFile, `${name}.md`));
     }
   }
   return problems;
@@ -1022,6 +1412,11 @@ function main() {
 if (import.meta.main)
   main();
 export {
+  DECLARATION_IN_RELEASE,
+  declarationFor,
+  declarationFromRelease,
+  deployedVersion,
   ref,
+  treeVersion,
   validatorProblems
 };
