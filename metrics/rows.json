@@ -406,6 +406,49 @@
     ]
   },
   {
+    "path": "sessions/issue-107/archive/engineer-1.json",
+    "agent": "engineer",
+    "messages": 80,
+    "calls": 41,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {
+      "bash": 17,
+      "read": 22,
+      "get_issue": 2
+    },
+    "acts": {
+      "other": 3,
+      "search": 10,
+      "open": 4
+    },
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-10T10:53:57Z",
+        "ended_because": "failed",
+        "iterations": 30,
+        "loop_recoveries": 0,
+        "messages": 78,
+        "seconds": 450,
+        "server_calls": {
+          "files": {
+            "read": 22
+          },
+          "github": {
+            "get_issue": 2
+          },
+          "shell": {
+            "bash": 17
+          }
+        },
+        "started": "2026-12-10T10:46:27Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-107/atomaton.json",
     "agent": "atomaton",
     "messages": 66,
@@ -470,21 +513,25 @@
   {
     "path": "sessions/issue-107/engineer.json",
     "agent": "engineer",
-    "messages": 78,
-    "calls": 41,
+    "messages": 224,
+    "calls": 112,
     "failed": 0,
     "refused": 0,
     "skills": [],
     "reported": false,
     "tools": {
-      "bash": 17,
-      "read": 22,
-      "get_issue": 2
+      "bash": 67,
+      "read": 12,
+      "get_issue": 1,
+      "edit": 30,
+      "commit_and_push": 1,
+      "create_pr": 1
     },
     "acts": {
-      "other": 3,
-      "search": 10,
-      "open": 4
+      "search": 6,
+      "open": 5,
+      "other": 50,
+      "edit": 6
     },
     "runs": [
       {
@@ -507,6 +554,29 @@
           }
         },
         "started": "2026-12-10T10:46:27Z"
+      },
+      {
+        "compactions": 1,
+        "ended": "2026-12-10T11:09:57Z",
+        "ended_because": "completed",
+        "iterations": 102,
+        "loop_recoveries": 0,
+        "messages": 224,
+        "seconds": 548,
+        "server_calls": {
+          "files": {
+            "edit": 30,
+            "read": 11
+          },
+          "github": {
+            "commit_and_push": 1,
+            "create_pr": 1
+          },
+          "shell": {
+            "bash": 61
+          }
+        },
+        "started": "2026-12-10T11:00:49Z"
       }
     ]
   },
