@@ -1035,6 +1035,61 @@
     ]
   },
   {
+    "path": "sessions/issue-118/reviewer.json",
+    "agent": "reviewer",
+    "messages": 98,
+    "calls": 62,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": true,
+    "tools": {
+      "get_pr": 1,
+      "get_pr_diff": 1,
+      "list": 2,
+      "read": 29,
+      "grep": 21,
+      "get_check_runs": 1,
+      "get_issue_comments": 2,
+      "get_pr_reviews": 1,
+      "list_pr_review_comments": 1,
+      "check_merge_readiness": 1,
+      "get_issue": 1,
+      "merge_pr": 1
+    },
+    "acts": {},
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-10T16:46:49Z",
+        "ended_because": "completed",
+        "iterations": 31,
+        "loop_recoveries": 0,
+        "messages": 98,
+        "seconds": 154,
+        "server_calls": {
+          "files_readonly": {
+            "grep": 21,
+            "list": 2,
+            "read": 29
+          },
+          "github": {
+            "check_merge_readiness": 1,
+            "get_check_runs": 1,
+            "get_issue": 1,
+            "get_issue_comments": 2,
+            "get_pr": 1,
+            "get_pr_diff": 1,
+            "get_pr_reviews": 1,
+            "list_pr_review_comments": 1,
+            "merge_pr": 1
+          }
+        },
+        "started": "2026-12-10T16:44:15Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-16/atomaton.json",
     "agent": "atomaton",
     "messages": 56,
