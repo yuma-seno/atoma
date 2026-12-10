@@ -4,13 +4,14 @@
 //! request or response body: the conversation goes in on the child's stdin, and the
 //! answer comes back as newline-delimited JSON on its stdout.
 //!
-//! # This provider is never auto-detected
+//! # One credential, and it is the subscription's
 //!
-//! It advertises `ANTHROPIC_API_KEY` — that is the credential an operator sets for it
-//! — and so does `anthropic`, which comes first in the provider table. Auto-detection
-//! keys on the advertised name and keeps the first match, so a run holding only that
-//! credential resolves to `anthropic` and never to this. Naming it is the only way to
-//! get it: `provider: claude-code`, or `ATOMA_PROVIDER=claude-code`.
+//! It advertises `CLAUDE_CODE_OAUTH_TOKEN` — the subscription token the CLI reads —
+//! and nothing else. `ANTHROPIC_API_KEY` is removed from the child's environment and
+//! never read here: an API key and a subscription are two accounts, and paying per
+//! token is what `anthropic` is for. Auto-detection keys on the advertised name, so a
+//! run holding only the OAuth token resolves to this provider; one holding both is the
+//! ambiguity `detect` refuses, and naming this one is how it is chosen.
 //!
 //! # One thing it refuses rather than drops
 //!
@@ -113,10 +114,12 @@ pub const DEFAULT_BINARY: &str = "/usr/local/bin/claude";
 /// What moves it. Deliberately not `*_BASE_URL`: nothing here is a URL.
 pub const BINARY_VAR: &str = "ATOMA_CLAUDE_BIN";
 
-/// The credential this provider advertises, and the one the CLI reads it from.
+/// `ANTHROPIC_API_KEY`, which this provider does not read: it is removed from the
+/// child's environment so an inherited key cannot spend an API account where a
+/// subscription was meant. An API key is `anthropic`'s credential.
 pub const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 
-/// The subscription credential the CLI also accepts, as `api_key`'s fallback.
+/// The one credential this provider advertises, and the one the CLI reads.
 pub const OAUTH_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// The variable that moves the CLI's own config directory.
@@ -151,20 +154,18 @@ pub fn binary_from(raw: Option<&str>) -> String {
 
 /// The credential to hand the CLI, and the variable it expects it under.
 ///
-/// The advertised name first and the subscription token second, which is the order
-/// `Provider::api_key` has always had. The lookup is supplied rather than reached for
-/// so the rule is testable without writing into this process's environment.
+/// One name, so there is nothing to resolve: the token is the credential, and an API
+/// key is not a fallback for it. A blank value counts as unset — a variable exported
+/// empty is a workflow that meant to set a secret and did not. The lookup is supplied
+/// rather than reached for so the rule is testable without writing into this process's
+/// environment.
 fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {
-    for name in [API_KEY_VAR, OAUTH_VAR] {
-        if let Some(value) = lookup(name).filter(|value| !value.is_empty()) {
-            return Ok((name, value));
-        }
+    if let Some(value) = lookup(OAUTH_VAR).filter(|value| !value.is_empty()) {
+        return Ok((OAUTH_VAR, value));
     }
     bail!(
-        "the claude-code provider needs {API_KEY_VAR} or {OAUTH_VAR}, and neither is set. \
-         Name the provider explicitly with `provider: claude-code` or ATOMA_PROVIDER: \
-         {API_KEY_VAR} also authenticates the anthropic provider, which is what \
-         auto-detection picks, so this one is never selected for you."
+        "the claude-code provider needs {OAUTH_VAR}, and it is not set. Set it to a Claude \
+         subscription token; an API key is what the anthropic provider reads, not this one."
     )
 }
 
@@ -1637,7 +1638,7 @@ warehouse:
         );
         ClaudeCodeClient::new(
             path.to_string_lossy().into_owned(),
-            (API_KEY_VAR, "sk-test".to_string()),
+            (OAUTH_VAR, "oauth-test".to_string()),
             ceiling,
         )
     }
@@ -2002,7 +2003,7 @@ warehouse:
     async fn a_missing_binary_names_the_variable_that_moves_it() {
         let client = ClaudeCodeClient::new(
             "/nonexistent/claude".to_string(),
-            (API_KEY_VAR, "sk-test".to_string()),
+            (OAUTH_VAR, "oauth-test".to_string()),
             Duration::from_secs(30),
         );
 
@@ -2483,10 +2484,10 @@ done
         assert_eq!(binary_from(Some(" /opt/claude ")), "/opt/claude");
     }
 
-    /// The advertised credential first, the subscription token second, and an error
-    /// that says why this provider cannot be reached by auto-detection.
+    /// One credential, and it is the OAuth token: a set `ANTHROPIC_API_KEY` is not a
+    /// fallback for it, so a run holding both hands the CLI the token and nothing else.
     #[test]
-    fn the_credential_is_the_api_key_then_the_oauth_token() {
+    fn the_credential_is_the_oauth_token_and_nothing_else() {
         let both = |name: &str| match name {
             API_KEY_VAR => Some("sk-ant".to_string()),
             OAUTH_VAR => Some("oauth".to_string()),
@@ -2494,20 +2495,20 @@ done
         };
         assert_eq!(
             credential_from(both).unwrap(),
-            (API_KEY_VAR, "sk-ant".to_string())
-        );
-
-        let only_oauth = |name: &str| (name == OAUTH_VAR).then(|| "oauth".to_string());
-        assert_eq!(
-            credential_from(only_oauth).unwrap(),
             (OAUTH_VAR, "oauth".to_string())
         );
 
-        let error = credential_from(|_| None).unwrap_err().to_string();
-        assert!(error.contains(API_KEY_VAR), "{error}");
+        let only_api_key = |name: &str| (name == API_KEY_VAR).then(|| "sk-ant".to_string());
+        let error = credential_from(only_api_key).unwrap_err().to_string();
         assert!(error.contains(OAUTH_VAR), "{error}");
-        assert!(error.contains("provider: claude-code"), "{error}");
-        assert!(error.contains("auto-detection"), "{error}");
+        assert!(
+            !error.contains(API_KEY_VAR),
+            "the key is not offered as an alternative: {error}"
+        );
+
+        let blank = |name: &str| (name == OAUTH_VAR).then(String::new);
+        let error = credential_from(blank).unwrap_err().to_string();
+        assert!(error.contains(OAUTH_VAR), "{error}");
     }
 
     /// A completion's transcript is kept inside the session, in the session-level record a
