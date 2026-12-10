@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #117: claude-code プロバイダは ANTHROPIC_API_KEY を読まず、CLAUDE_CODE_OAUTH_TOKEN 専用にする\n\nclaude-code プロバイダの認証は今、ANTHROPIC_API_KEY が主で CLAUDE_CODE_OAUTH_TOKEN が従です。両方あると API キーが優先され、サブスク枠のつもりが API 課金になります。\n\nAPI を使うなら Anthropic プロバイダをそのまま使えばよいので、claude-code プロバイダは ANTHROPIC_API_KEY を読まないようにしてください。資格情報は CLAUDE_CODE_OAUTH_TOKEN だけにします。\n\nあわせて、自動検出も OAuth トークンで行う形にしてください（現行の「never auto-detected」は撤回します）。広告する資格情報名、check_credentials、ドキュメントの表と段落、関係するテストまで、1 プロバイダ 1 資格情報の形にそろえてください。子プロセスへ渡す env は、今の「両変数を除いてから選んだ 1 つだけ渡す」形を維持してください。",
+      "content": "Issue #117: claude-code プロバイダは ANTHROPIC_API_KEY を読まず、CLAUDE_CODE_OAUTH_TOKEN 専用にする\n**Labels:** atomaton/in-progress\n\nclaude-code プロバイダの認証は今、ANTHROPIC_API_KEY が主で CLAUDE_CODE_OAUTH_TOKEN が従です。両方あると API キーが優先され、サブスク枠のつもりが API 課金になります。\n\nAPI を使うなら Anthropic プロバイダをそのまま使えばよいので、claude-code プロバイダは ANTHROPIC_API_KEY を読まないようにしてください。資格情報は CLAUDE_CODE_OAUTH_TOKEN だけにします。\n\nあわせて、自動検出も OAuth トークンで行う形にしてください（現行の「never auto-detected」は撤回します）。広告する資格情報名、check_credentials、ドキュメントの表と段落、関係するテストまで、1 プロバイダ 1 資格情報の形にそろえてください。子プロセスへ渡す env は、今の「両変数を除いてから選んだ 1 つだけ渡す」形を維持してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-10T16:32:41Z",
@@ -547,13 +547,159 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#118→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "chatcmpl-tool-a244253b386e46f5"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #118**\n\n#118 の受け入れ基準は 3 点とも満たされています。PR #119 は `atomaton/issue-117` にマージ済みで、マージコミットは `fb4e112` です。\n\n- 検証 3 点は緑です。PR ヘッド `40f1412` の必須チェック `atomaton-check` は `success` でした。このチェックの中身は `.github/atomaton/config.yaml:52` の `test` ジョブで、`cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --locked` をこの順に実行します。\n- detect の 3 分岐はテストで担保されています。`claude_code_is_a_provider_the_oauth_token_selects`(`src/infra/llm/mod.rs:1221`)が、`CLAUDE_CODE_OAUTH_TOKEN` 単独で `claude-code`、`ANTHROPIC_API_KEY` 単独で `anthropic`、両方で両方を名指す曖昧エラーを確かめます。\n- check_credentials も同じ 1 資格情報を見ます。`claude_code_is_checked_against_the_oauth_token`(`src/infra/llm/mod.rs:1249`)が、OAuth トークンでの通過と、API キーだけのときに `credential_missing` と同じ文が返ることを確かめます。\n- 「読む/広告する」と書いた箇所は残っていません。マージ後のブランチの `src/infra/llm/claude_code.rs:162` で `credential_from` は `OAUTH_VAR` だけを読み、`API_KEY_VAR` の doc は「読まない・子プロセスから除く対象」と書きます。`ClaudeCode::credential()` は `OAUTH_VAR` を返し、`credential_names()` のオーバーライドは削除されています。\n\nこの run では `cargo` を自分で実行していません。作業ツリーは `main` にあり、ブランチの切り替えはこの役割に許されていないためです。緑の根拠は PR ヘッドの CI 判定です。マージ後にその内容がブランチへ入っていることは、GitHub から `src/infra/llm/claude_code.rs` と `src/infra/llm/mod.rs` を直接読んで確認しました。\n\nデプロイ側に 1 つ残っています。生成物の runner は資格情報の在否を `.github/workflows/atomaton-runner.yml:432` と `:498` の固定リストで見ており、そこに `CLAUDE_CODE_OAUTH_TOKEN` がありません。配信機構の `write-credentials-file.ts` も同じ顔ぶれです。したがって `claude-code` を選ぶ agent 定義には、当面 credentials ファイルへトークンが渡りません。直す先は上流の配信テンプレートで、このリポジトリの生成物ではありません。このリポジトリ自身の定義は `orcarouter` 系を使うため、いま動いているrunに影響はありません。\n\nLinked pull requests:\n- #119 claude-code: authenticate with CLAUDE_CODE_OAUTH_TOKEN only (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-10T16:48:23Z",
+        "event_type": "issue_comment",
+        "id": 7593448975,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #118). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-10T16:48:26Z",
+        "event_type": "issue_comment",
+        "id": 7593450418,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a4d1119423267434",
+          "type": "function",
+          "function": {
+            "name": "get_pr",
+            "arguments": "{\"pull_number\": 119}"
+          }
+        }
+      ],
+      "reasoning_content": "The child merged PR #119 into atomaton/issue-117. Now I'm re-invoked on parent issue #117 for aggregation. My job: verify children's work satisfies the parent outcome, then deliver — create_pr for this issue's branch (atomaton/issue-117) targeting base (main), with a reviewer, or /engineer if work needed first.\n\nLet me verify: check PR #119 state, check branch state, then open the parent's PR. The deliverable is a PR from atomaton/issue-117 to main.\n\nThe child also reported a deployment-side gap: runner workflows' credential lists don't include CLAUDE_CODE_OAUTH_TOKEN. That's in generated files (.github/atomaton-runtime and workflows — not to be edited here; it's upstream). The child says this repo's own definitions use orcarouter, so no impact. I should note it in my report; possibly it's worth a comment on the PR body or mention to @yuma-seno. It's an upstream template issue — maybe file a note in my report rather than an issue. Could create a root issue? It's a gap in the delivery machinery's upstream template. The child already reported it; I should surface it to the person in my final report.\n\nSteps:\n1. Verify PR #119 merged into atomaton/issue-117 (get_pr).\n2. Verify acceptance criteria on branch (maybe quick grep of merged head — child already did; trust but verify lightly).\n3. Create PR from atomaton/issue-117 to main with reviewer (engineer? reviewer?). reviewer is required: pass \"reviewer\" agent name.\n\nWait — do I need to verify child work myself? The re-entry policy: inspect completed results, verify they satisfy parent outcome. The child's report is detailed. I can do a quick verification: check the branch head contains the changes (grep the merged files). Since I'm on main locally, the branch atomaton/issue-117 is remote. I can read the files via bash git commands? Read-only git inspection runs normally. `git fetch`? That's a network git operation — but read-only fetch might be fine via shell? The shell refuses git mutations; fetch is a mutation of local refs but read-only wrt remote... Risky. Better: use get_pr_diff or search_remote_code? search_remote_code searches through GitHub in current repository — probably searches default branch. Let me just do a light verification via get_pr and get_pr_diff of #119.\n\nThen create_pr for issue #117's branch with reviewer=\"reviewer\".\n\nAlso update PR body to include the deployment-side note? The body should describe the change. The child's gap: upstream template lacks CLAUDE_CODE_OAUTH_TOKEN in credentials list — worth naming in parent PR body and final report.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"baseRefName\":\"atomaton/issue-117\",\"createdAt\":\"2026-12-10T16:41:25Z\",\"headRefName\":\"atomaton/issue-118\",\"number\":119,\"state\":\"MERGED\",\"title\":\"claude-code: authenticate with CLAUDE_CODE_OAUTH_TOKEN only\",\"body\":\"/reviewer\\n\\nPart of #118\\nThe `claude-code` provider now authenticates with `CLAUDE_CODE_OAUTH_TOKEN` and nothing else. `ANTHROPIC_API_KEY` is no longer read, advertised, or accepted as a fallback — an API key is `anthropic`'s credential, and that is the provider to select to pay per token. The failure this removes is a run that meant to spend a Claude subscription and was billed to an API account because the key happened to be set too.\\n\\n## Behaviour\\n\\n- `claude_code::credential_from` resolves `OAUTH_VAR` only; a blank value counts as unset, and the error names `CLAUDE_CODE_OAUTH_TOKEN` and points an API-key holder at `anthropic`.\\n- `Provider::credential()` for `claude-code` is `OAUTH_VAR`, so auto-detection follows: `CLAUDE_CODE_OAUTH_TOKEN` alone → `claude-code`, `ANTHROPIC_API_KEY` alone → `anthropic`, both → the ambiguity error naming both.\\n- The `credential_names()` override is gone; the trait default (`vec![self.credential()]`) is now correct, so `check_credentials` and the union stripped from tool-server environments agree with what the provider reads.\\n- The child process's environment is unchanged in shape: both variables are removed, then the one resolved credential is set. `API_KEY_VAR` stays as a constant for that removal, commented as the name this provider does not read.\\n- `describe_providers()` follows the table, so `atoma --help` now prints `CLAUDE_CODE_OAUTH_TOKEN  claude-code …`. Its credential column widened from 22 to 24 characters because the longest name grew and the two columns ran together.\\n\\n## Verification\\n\\nRun from the branch head, all exit 0:\\n\\n- `cargo fmt --check`\\n- `cargo clippy -- -D warnings`\\n- `cargo test` — 462 lib tests plus the integration binaries, 0 failed.\\n\\nNew and rewritten tests:\\n\\n- `the_credential_is_the_oauth_token_and_nothing_else` (`src/infra/llm/claude_code.rs`) — OAuth wins when both are set, an API key alone is refused with an error that does not offer it, a blank token is absent.\\n- `claude_code_is_a_provider_the_oauth_token_selects` (`src/infra/llm/mod.rs`) — the three `detect` outcomes above, and `credential_names()` is exactly the OAuth token while still published for env scrubbing.\\n- `claude_code_is_checked_against_the_oauth_token` — `check_credentials` passes on the OAuth token and, with only the API key present, produces the same sentence `credential_missing` does.\\n\\n`cargo clippy --all-targets` fails on dead-code warnings in `tests/common/` that are present without this change; the issue's own verification list names `cargo clippy -- -D warnings`, which is green.\\n\\nDocs: the provider table and prose in `docs/configuration.md`, and the prerequisite list in `docs/getting-started.md`.\\n\\nThe generated runner workflow under `.github/workflows/` still lists `ANTHROPIC_API_KEY` in its credential-presence loop; it is regenerated on upgrade and was left alone.\\n\\n---\\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/48594960702)_\\n\"}",
+      "tool_call_id": "chatcmpl-tool-a4d1119423267434"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-929a27034821db6e",
+          "type": "function",
+          "function": {
+            "name": "check_merge_readiness",
+            "arguments": "{\"pull_number\": 119}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":119,\"ready\":false,\"blockers\":[{\"kind\":\"not-open\",\"detail\":\"pull request state is MERGED, not OPEN\"},{\"kind\":\"mergeability-unknown\",\"detail\":\"GitHub reports mergeStateStatus=UNKNOWN; retry shortly\"}],\"stacked_merge\":true,\"stacked_merge_note\":\"this pull request delivers #118, whose parent is #117, and it merges into atomaton/issue-117 — the branch that parent owns. That makes this a checkpoint inside the tree, not the merge that delivers the work: `merge.policy`, `merge.governed_paths` and `merge.gates` describe the delivery merge and were not applied here. The pull request that carries atomaton/issue-117 to the base branch is judged on that aggregate instead.\",\"merge_state_status\":\"UNKNOWN\",\"required_checks\":[],\"checks\":[{\"name\":\"atomaton-check\",\"status\":\"completed\",\"conclusion\":\"success\"}],\"ci_dispatched\":false,\"validation_dispatched\":false,\"summary\":\"Not mergeable:\\n1. [not-open] pull request state is MERGED, not OPEN\\n2. [mergeability-unknown] GitHub reports mergeStateStatus=UNKNOWN; retry shortly\"}",
+      "tool_call_id": "chatcmpl-tool-929a27034821db6e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-82fd27759b3ff602",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"git branch -a && git log --oneline -3 origin/atomaton/issue-117 2>/dev/null || echo \\\"no local remote ref\\\"\"}"
+          }
+        }
+      ],
+      "reasoning_content": "PR #119 merged into atomaton/issue-117. Now verify the branch state and deliver parent: create_pr from atomaton/issue-117 to base (main). But first verify the child's claims against the branch — light verification. Check the branch head. I can use get_branch for atomaton/issue-117, and maybe check its merge-base vs main. Let me sync_branch for atomaton/issue-117? Actually my local checkout is on main. The parent's branch is atomaton/issue-117. To create the PR I need clean worktree and exact local/remote HEAD equality — for the branch being delivered. create_pr creates PR \"from the checked-out Atomaton branch\". Hmm, my checkout is on main. How do I switch? The machinery handles branch cutting for sub-issues. For delivering, I may need the checked-out branch to be atomaton/issue-117. Maybe I should commit nothing and the branch already exists remotely with merged content.\n\nOptions: sync_branch(branch: \"atomaton/issue-117\") to synchronize. But the checked-out branch is main... Let me check git status / current branch locally first.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"* atomaton/issue-117\\n  main\\n  remotes/origin/atomaton-data\\n  remotes/origin/atomaton/issue-117\\n  remotes/origin/main\\nfb4e112 Merge pull request #119 from yuma-seno/atomaton/issue-118\\n40f1412 Make claude-code authenticate with CLAUDE_CODE_OAUTH_TOKEN alone\\nffa2cba Merge pull request #116 from yuma-seno/atomaton/update-v0.38.4\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":296}",
+      "tool_call_id": "chatcmpl-tool-82fd27759b3ff602"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9b4115c2f62bb328",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"git rev-parse HEAD && git status --short && grep -n \\\"OAUTH\\\" src/infra/llm/mod.rs | head -20 && grep -n \\\"ANTHROPIC_API_KEY\\\" src/infra/llm/claude_code.rs docs/configuration.md docs/getting-started.md\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Good — the checkout is actually on atomaton/issue-117 and remote head is fb4e112. Local HEAD? Let me check `git rev-parse HEAD` and status to ensure equality. Also quickly verify the merged content matches the issue (light check: grep the branch files).",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"fb4e1126fac8385196caaa58ba9eec5a72e32a57\\n316:/// It advertises `CLAUDE_CODE_OAUTH_TOKEN`, the subscription token the CLI reads, and\\n331:        claude_code::OAUTH_VAR\\n1225:        let detected = detect(PROVIDERS, |name| name == \\\"CLAUDE_CODE_OAUTH_TOKEN\\\").expect(\\\"one\\\");\\n1232:            matches!(name, \\\"CLAUDE_CODE_OAUTH_TOKEN\\\" | \\\"ANTHROPIC_API_KEY\\\")\\n1236:        assert!(error.contains(\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"), \\\"{error}\\\");\\n1241:        assert_eq!(provider.credential_names(), vec![\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"]);\\n1242:        assert!(provider_credential_names().contains(&\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"));\\n1250:        let oauth = vec![\\\"CLAUDE_CODE_OAUTH_TOKEN\\\".to_string()];\\n1252:        assert!(message.contains(\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"), \\\"{message}\\\");\\n1260:            credential_missing(\\\"CLAUDE_CODE_OAUTH_TOKEN\\\", \\\"claude-code\\\")\\nsrc/infra/llm/claude_code.rs:10://! and nothing else. `ANTHROPIC_API_KEY` is removed from the child's environment and\\nsrc/infra/llm/claude_code.rs:117:/// `ANTHROPIC_API_KEY`, which this provider does not read: it is removed from the\\nsrc/infra/llm/claude_code.rs:120:pub const API_KEY_VAR: &str = \\\"ANTHROPIC_API_KEY\\\";\\nsrc/infra/llm/claude_code.rs:2487:    /// One credential, and it is the OAuth token: a set `ANTHROPIC_API_KEY` is not a\\ndocs/configuration.md:91:| `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |\\ndocs/configuration.md:121:never reads `ANTHROPIC_API_KEY`: an API key is `anthropic`'s credential, and a run that\\ndocs/getting-started.md:12:  - `ANTHROPIC_API_KEY` → `anthropic`\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":235}",
+      "tool_call_id": "chatcmpl-tool-9b4115c2f62bb328"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-837e62c6047556b3",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"git rev-parse origin/main && git merge-base HEAD origin/main\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Verified: branch head fb4e112, worktree clean, the merged content matches the acceptance criteria — remaining ANTHROPIC_API_KEY mentions are the anthropic provider's own rows and \"this provider does not read it\" statements.\n\nNow deliver: create_pr from atomaton/issue-117 to main, reviewer = \"reviewer\". Also mention in the PR body the deployment-side gap (runner credential lists lack CLAUDE_CODE_OAUTH_TOKEN — upstream template). And whether the branch is behind main? Check if main has moved since ffa2cba. Let me check: base is main; is atomaton/issue-117 based off current main tip? ffa2cba was main tip earlier. Check merge readiness after creating PR; merge_base_into_branch if behind.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ffa2cbac22c937687f57955e78209dafcb8ba15e\\nffa2cbac22c937687f57955e78209dafcb8ba15e\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":196}",
+      "tool_call_id": "chatcmpl-tool-837e62c6047556b3"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bbf8d92440490be6",
+          "type": "function",
+          "function": {
+            "name": "create_pr",
+            "arguments": "{\"body\": \"## 何が変わるか\\n\\n`claude-code` プロバイダの認証を `CLAUDE_CODE_OAUTH_TOKEN` 専用にした(#117)。`ANTHROPIC_API_KEY` は読まれなくなり、広告名・自動検出対象・check_credentials・docs・テストが「1 プロバイダ 1 資格情報」にそろった。API キーで支払いたい場合は `anthropic` プロバイダを選ぶ。これにより、サブスク枠のつもりで API 課金されていた失敗(両方の変数が設定されていると API キーが優先されていた)を除く。\\n\\n## 挙動\\n\\n- `claude_code::credential_from` は `OAUTH_VAR` だけを読む。空文字は欠如扱い。エラー文言は `CLAUDE_CODE_OAUTH_TOKEN` を名指し、API キーの持ち主には `anthropic` を案内する。\\n- `Provider::credential()` が `OAUTH_VAR` を返すため自動検出も追従: `CLAUDE_CODE_OAUTH_TOKEN` 単独 → `claude-code`、`ANTHROPIC_API_KEY` 単独 → `anthropic`、両方 → 曖昧エラー(従来どおり、優先ではなくエラー)。\\n- `credential_names()` のオーバーライドを削除。トレイトのデフォルト(`vec![self.credential()]`)が正しくなり、check_credentials とツールサーバから剥がすユニオンがこのプロバイダの読む値と一致する。\\n- 子プロセスへの env は現行の形を維持: 両変数を除いてから、解決した 1 つだけ渡す。`API_KEY_VAR` 定数はその削除のためだけに残し、doc は「このプロバイダは読まない」と書く。\\n- CLI ヘルプは表から生成されるため追従済み(資格情報列を 24 桁へ拡幅)。\\n\\n## テスト\\n\\nPR ヘッドで `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test`(462 lib + integration、0 failed)がすべて exit 0 — #119 の検証記録による。三つの分岐は `claude_code_is_a_provider_the_oauth_token_selects`(`src/infra/llm/mod.rs:1225`)と `claude_code_is_checked_against_the_oauth_token`(同:1250)が担保する。\\n\\n## 分解\\n\\n- #118(子)→ #119: 実装とテスト、docs。ブランチ `atomaton/issue-117` へマージ済み(マージコミット `fb4e112`)。\\n\\n## この PR の範囲外\\n\\n生成物の runner ワークフロー(`.github/workflows/atomaton-runner.yml`)と配信機構の資格情報リストには `CLAUDE_CODE_OAUTH_TOKEN` がない。直す先は上流の配信テンプレートで、このリポジトリの生成物は upgrade 時に全量置換されるため手を付けない。このリポジトリ自身の agent 定義は `orcarouter` 系を使うため、現行の run への影響はない。\", \"reviewer\": \"reviewer\", \"title\": \"claude-code: authenticate with CLAUDE_CODE_OAUTH_TOKEN only\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":120,\"url\":\"https://github.com/yuma-seno/atoma/pull/120\",\"base\":\"\",\"validation_dispatched\":true}",
+      "tool_call_id": "chatcmpl-tool-bbf8d92440490be6"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 2,
-      "snapshot_hash": "a8dec5bfabdced88e327b147437b133a586e1c610b8f807f098e3dc1b3637c3e",
+      "event_count": 4,
+      "snapshot_hash": "14f38554c65ae1d58e8ddcfe125e6029b120005e08175470518a0e852e71e896",
       "version": 1
     }
   },
@@ -584,6 +730,26 @@
         }
       },
       "started": "2026-12-10T16:33:41Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-10T16:50:34Z",
+      "ended_because": "completed",
+      "iterations": 6,
+      "loop_recoveries": 0,
+      "messages": 68,
+      "seconds": 78,
+      "server_calls": {
+        "github": {
+          "check_merge_readiness": 1,
+          "create_pr": 1,
+          "get_pr": 1
+        },
+        "shell": {
+          "bash": 3
+        }
+      },
+      "started": "2026-12-10T16:49:16Z"
     }
   ]
 }
