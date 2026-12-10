@@ -134,6 +134,31 @@ pub trait LlmPort: Send + Sync {
         Ok(response)
     }
 
+    /// The same call, for a request that is not a turn of this session.
+    ///
+    /// Compaction's summary is the one caller: a fresh inference over the part of the
+    /// conversation being replaced, whose answer becomes a message in place of that part
+    /// rather than an answer to it. A provider that keeps session state must leave it alone
+    /// here — the request is a different message list, and its answer is not the session's
+    /// next turn. `claude-code` runs the CLI with no `--resume` and does not touch its
+    /// record: recording the summary's own transcript would make a summary of part of the
+    /// conversation into the conversation, and resuming for it would hand the CLI a prompt
+    /// older than the one being summarized.
+    ///
+    /// The default is [`LlmPort::chat_completion_streaming`], which is the whole answer for
+    /// every provider whose history is the messages it is given.
+    async fn chat_completion_outside_session(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        self.chat_completion_streaming(model, messages, tools, extra_body, on_delta)
+            .await
+    }
+
     /// Hand this run's MCP servers to a provider that runs the tool calls itself.
     ///
     /// A provider reached over HTTP needs nothing here: the tool *definitions* are in

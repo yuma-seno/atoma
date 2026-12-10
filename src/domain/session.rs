@@ -120,9 +120,10 @@ pub fn provider_item_owner(item: &Value) -> Option<&str> {
 /// own newline-delimited JSON, which is never translated into `messages` and back. Keeping
 /// it here rather than in a file beside `session.json` is what makes a session one file —
 /// a save and a restore that carries `session.json` alone carries the transcript too
-/// (#107). It is a single record rather than a map: a session is written by one provider at
-/// a time, and the newest provider's record replaces the last one's. What must not happen is
-/// a record being read by a provider that did not write it, which the tag prevents.
+/// (#107). It is a single record rather than a map: only a provider that keeps state this
+/// way writes one, a run of a provider that keeps none leaves it as it is, and the provider
+/// that wrote it replaces it with a newer one. What must not happen is a record being read
+/// by a provider that did not write it, which the tag prevents.
 ///
 /// Opaque to everything but `provider`. Nothing else reads `state`, and nothing sends it
 /// anywhere: request bodies are built from `messages` alone, which is what keeps one

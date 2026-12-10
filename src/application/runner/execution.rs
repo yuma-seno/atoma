@@ -569,8 +569,11 @@ async fn compact_session(
             None => Ok(()),
         }
     };
+    // Not a turn of the session: `chat_completion_outside_session` is what keeps a provider
+    // that keeps session state from resuming it for a request built from a prefix, or from
+    // recording the summary as the conversation (#107).
     let response = llm_client
-        .chat_completion_streaming(model, &summary_request, None, extra_body, &mut on_delta)
+        .chat_completion_outside_session(model, &summary_request, None, extra_body, &mut on_delta)
         .await
         .context("the summarizing inference failed")?;
     // The summary is a round trip the run paid for, so its usage belongs in the

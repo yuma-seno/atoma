@@ -69,6 +69,12 @@
 //! covers is not continued at all: the CLI starts a new session from the messages as they
 //! are, with a warning, rather than a stale conversation being resumed over them.
 //!
+//! Only a turn of the conversation does any of that, which is why [`Turn`] exists. Compaction
+//! runs one inference over a prefix of the conversation to summarize it, with the same
+//! client; resumed, it would be handed a prompt older than the one it is summarizing, and
+//! recorded, its transcript would make a summary of part of the conversation into the
+//! conversation.
+//!
 //! A session is resumable by this provider and no other. A record tagged with another
 //! provider is neither read nor touched here, and no other dialect ever sees this one — it is
 //! a session field, so no request body is built from it. A `claude-code` record whose
@@ -199,6 +205,21 @@ pub struct ClaudeCodeClient {
     /// at the start and written back at the end is this value, and the file under
     /// `claude-code/transcripts/` exists only so `--resume` and the CLI have a path.
     record: Mutex<Option<Record>>,
+}
+
+/// Whether a call is a turn of the session this run continues.
+///
+/// The two are not the same inference, and the difference is exactly what the record is
+/// allowed to do. A turn is appended to the conversation: `--resume` continues it, and the
+/// utterance it answers is a message in it. A call outside the session — compaction's summary
+/// is the only one — is a fresh inference over a prefix of the conversation whose answer
+/// replaces that prefix; resuming the record for it would hand the CLI a prompt older than
+/// the one being summarized, and recording its answer would make the summary of part of the
+/// conversation into the conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Session,
+    Outside,
 }
 
 /// A transcript this provider keeps for a session, and how much of the session it covers.
@@ -390,6 +411,9 @@ impl ClaudeCodeClient {
     /// so the two paths differ in whether anyone is listening rather than in how the
     /// answer is produced — one way for a delta to arrive is one way for it to be
     /// checked against the repetition breaker.
+    ///
+    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
+    /// outside the session does neither. See [`Turn`].
     async fn ask(
         &self,
         model: &str,
@@ -397,6 +421,7 @@ impl ClaudeCodeClient {
         tools: Option<&[Value]>,
         extra_body: &HashMap<String, Value>,
         mut on_delta: Option<&mut DeltaHandler<'_>>,
+        turn: Turn,
     ) -> Result<LlmResponse> {
         if !extra_body.is_empty() {
             bail!(
@@ -459,8 +484,25 @@ impl ClaudeCodeClient {
         // again under the run's session directory by `resume_session`. `--resume` with a
         // path is documented, and a path rather than a session id is what keeps this from
         // depending on where the CLI files its sessions.
-        let resume = match self.record.lock().unwrap().clone() {
-            Some(record) => {
+        let resume = match (turn, self.record.lock().unwrap().clone()) {
+            (Turn::Outside, _) => None,
+            (Turn::Session, Some(record)) if record.covers > non_system_count(messages) => {
+                // The conversation is shorter than the record describes: compaction replaced
+                // its prefix with a summary partway through this run, so the CLI's transcript
+                // is a conversation these messages are not a continuation of, and resuming it
+                // would send the CLI nothing at all -- `prompt_start` lands past the end. The
+                // turn starts a new CLI session from the messages as they are, and its answer
+                // becomes the record.
+                tracing::warn!(
+                    covers = record.covers,
+                    messages = non_system_count(messages),
+                    "claude-code: the conversation is shorter than this session's transcript \
+                     -- a compaction replaced its prefix -- so the CLI is not resumed for this \
+                     turn. It starts a new session from the messages as they are."
+                );
+                None
+            }
+            (Turn::Session, Some(record)) => {
                 let Some(store) = self.session.get() else {
                     bail!(
                         "claude-code: this session continues in a transcript of its own, and \
@@ -480,7 +522,7 @@ impl ClaudeCodeClient {
                 }
                 Some((transcript, record.covers))
             }
-            None => {
+            (Turn::Session, None) => {
                 // A session that names a transcript nobody took out of it: this provider was
                 // not handed the session before the turn, and starting fresh would abandon
                 // the conversation the record holds.
@@ -631,7 +673,7 @@ impl ClaudeCodeClient {
                     )
                 );
             }
-            return Ok(self.answered(result, messages));
+            return Ok(self.answered(result, messages, turn));
         }
 
         bail!(
@@ -651,9 +693,14 @@ impl ClaudeCodeClient {
     /// failed to write would turn the next run's resume into an error about its own failure.
     /// `messages` is what this turn sent the CLI, so the transcript covers all of it and the
     /// answer about to be appended.
-    fn answered(&self, result: ResultMessage, messages: &[Message]) -> LlmResponse {
+    fn answered(&self, result: ResultMessage, messages: &[Message], turn: Turn) -> LlmResponse {
         let session_id = result.session_id.clone();
         let response = result.into_response();
+        if turn == Turn::Outside {
+            // Not this session's turn: the CLI's file is left where it wrote it, and the
+            // record stays the one the conversation's last turn made.
+            return response;
+        }
         if let (Some(store), Some(session_id)) = (self.session.get(), session_id) {
             if let Some(transcript) = store.keep_transcript(&session_id) {
                 *self.record.lock().unwrap() = Some(Record {
@@ -983,7 +1030,8 @@ impl LlmPort for ClaudeCodeClient {
         tools: Option<&[Value]>,
         extra_body: &HashMap<String, Value>,
     ) -> Result<LlmResponse> {
-        self.ask(model, messages, tools, extra_body, None).await
+        self.ask(model, messages, tools, extra_body, None, Turn::Session)
+            .await
     }
 
     async fn chat_completion_streaming(
@@ -994,8 +1042,36 @@ impl LlmPort for ClaudeCodeClient {
         extra_body: &HashMap<String, Value>,
         on_delta: &mut DeltaHandler<'_>,
     ) -> Result<LlmResponse> {
-        self.ask(model, messages, tools, extra_body, Some(on_delta))
-            .await
+        self.ask(
+            model,
+            messages,
+            tools,
+            extra_body,
+            Some(on_delta),
+            Turn::Session,
+        )
+        .await
+    }
+
+    /// A request that is not a turn of this session: the CLI runs without `--resume`, gets
+    /// the whole message list on stdin, and leaves the record alone. See [`Turn`].
+    async fn chat_completion_outside_session(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        self.ask(
+            model,
+            messages,
+            tools,
+            extra_body,
+            Some(on_delta),
+            Turn::Outside,
+        )
+        .await
     }
 
     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
@@ -2603,6 +2679,156 @@ done
         assert!(
             !stdin.contains("the first question"),
             "the CLI already has what the record covers: {stdin:?}"
+        );
+    }
+
+    /// A conversation that got shorter than the record — compaction replaced its prefix
+    /// mid-run — is not resumed: the CLI would be handed an empty prompt, because the part
+    /// left is smaller than what the record says it already has. The turn starts a new CLI
+    /// session from the messages as they are, and its answer becomes the record.
+    #[tokio::test]
+    async fn a_turn_on_a_shorter_conversation_starts_a_new_cli_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let result = result_for(SESSION);
+        let client = stub(
+            dir.path(),
+            &format!(
+                "{}\n{}",
+                files_a_transcript(dir.path(), SESSION),
+                says(&[&result])
+            ),
+        );
+        client.use_session_dir(&session_dir).unwrap();
+
+        // A record of a longer conversation than the one the turn is about to see.
+        let mut session = Session {
+            messages: vec![
+                Message::system("the system prompt"),
+                Message::user("the first question"),
+                Message::assistant(Some("the first answer"), None),
+                Message::user("the second question"),
+                Message::assistant(Some("the second answer"), None),
+            ],
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({
+                    SESSION_ID_KEY: SESSION,
+                    COVERS_KEY: 4,
+                    TRANSCRIPT_KEY: TRANSCRIPT,
+                }),
+            }),
+            ..Default::default()
+        };
+        client.resume_session(&mut session).unwrap();
+
+        // What compaction leaves: a summary in place of the prefix, then the new prompt.
+        let compacted = vec![
+            Message::system("the system prompt"),
+            Message::user("a summary of the conversation above"),
+            Message::user("the next question"),
+        ];
+        let _ = client
+            .chat_completion("m", &compacted, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            !args.contains(&"--resume".to_string()),
+            "a transcript that covers more than the conversation is not resumed: {args:?}"
+        );
+        let stdin = recorded(dir.path(), STDIN);
+        assert!(
+            stdin.contains("a summary of the conversation above"),
+            "the CLI was given the compacted conversation, not an empty prompt: {stdin:?}"
+        );
+        assert!(stdin.contains("the next question"), "{stdin:?}");
+    }
+
+    /// A call that is not a turn of the session neither resumes the record nor replaces it.
+    ///
+    /// Compaction's summary is that call: a fresh inference over a prefix of the
+    /// conversation, whose answer becomes a message in place of the prefix. Resuming for it
+    /// would hand the CLI a prompt older than the one being summarized, and keeping its
+    /// transcript would make a summary of part of the conversation into the conversation.
+    #[tokio::test]
+    async fn an_inference_outside_the_session_leaves_the_record_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        // Appended rather than written, so a record kept from the wrong call would differ in
+        // the transcript as well as in what it says it covers.
+        let body = format!(
+            "mkdir -p \"$CLAUDE_CONFIG_DIR/projects/-a-working-directory\"\n\
+             printf '%s\\n' '{{\"type\":\"user\",\"text\":\"the first question\"}}' >> \
+             \"$CLAUDE_CONFIG_DIR/projects/-a-working-directory/{SESSION}.jsonl\"\n\
+             printf '%s' \"$CLAUDE_CONFIG_DIR\" > '{dir}/{config}'\n\
+             {}\n",
+            says(&[&result_for(SESSION)]),
+            dir = dir.path().display(),
+            config = CONFIG_DIR,
+        );
+        let client = stub(dir.path(), &body);
+        client.use_session_dir(&session_dir).unwrap();
+
+        let messages = vec![
+            Message::system("the system prompt"),
+            Message::user("the first question"),
+        ];
+        let response = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let mut after_turn = session_after(&messages, response);
+        client.keep_session_state(&mut after_turn);
+
+        // The shape `compact_session` builds: the system prompt, the part of the
+        // conversation being replaced, and the instruction.
+        let summary_request = vec![
+            Message::system("the system prompt"),
+            Message::user("the first question"),
+            Message::assistant(Some("the earlier answer"), None),
+            Message::user("summarise the conversation above"),
+        ];
+        let mut on_delta = |_: &str| -> Result<()> { Ok(()) };
+        let summary = client
+            .chat_completion_outside_session(
+                "m",
+                &summary_request,
+                None,
+                &HashMap::new(),
+                &mut on_delta,
+            )
+            .await
+            .expect("the stub answered");
+
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert!(
+            !args.contains(&"--resume".to_string()),
+            "a request that is not a turn does not resume the conversation: {args:?}"
+        );
+        let stdin = recorded(dir.path(), STDIN);
+        assert!(
+            stdin.contains("summarise the conversation above"),
+            "the summary request reached the CLI whole: {stdin:?}"
+        );
+        assert!(
+            stdin.contains("the earlier answer"),
+            "the part being summarized reached the CLI: {stdin:?}"
+        );
+
+        let mut after_summary = session_after(&summary_request, summary);
+        client.keep_session_state(&mut after_summary);
+        assert_eq!(
+            record_of(&after_summary),
+            record_of(&after_turn),
+            "the summary's inference replaced the session's record"
         );
     }
 

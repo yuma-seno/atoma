@@ -247,12 +247,16 @@ Two consequences worth knowing. The transcript is the CLI's, so atoma's context 
 compaction do not reach it; the CLI compacts its own context (which is also why
 `before_compaction` does not run, above). And sessions are not portable across providers in
 the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere else.
-A session that changed provider over its life is still fine — the chat-completions body drops
+A session that changed provider over its life is still fine. The chat-completions body drops
 the items tagged for another provider before the request is built, the Responses input sends
-only the untagged items (which is where its own reasoning lives), a session record another
-provider wrote is neither read nor touched, and this provider ignores entries it did not write
-— so each starts from what it can use. A new completion by another provider replaces the
-record with its own, since a session is written by one provider at a time.
+only the untagged items (which is where its own reasoning lives), and this provider ignores
+entries it did not write — so each reads what it can use. The record itself is left alone by
+every provider that keeps none (its hook does nothing), so a session that went to another
+provider and came back to this one continues the CLI's conversation by sending the messages
+the record does not cover — `covers` is behind them, so that tail goes over — rather than
+starting over. This provider's own next turn replaces the record with a newer one covering
+more of the conversation, and compaction's summary, which is an inference over part of the
+conversation rather than a turn of it, neither resumes the record nor replaces it.
 
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
 outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
