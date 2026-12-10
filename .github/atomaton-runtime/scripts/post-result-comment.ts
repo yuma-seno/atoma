@@ -1093,9 +1093,14 @@ function readCalleesFile(path) {
 import { existsSync as existsSync3, readFileSync as readFileSync3 } from "fs";
 var INTERESTING = /error|fail|panic|exception|unauthorized|warn/i;
 var EXCERPT_LINES = 5;
+var TERMINAL_ESCAPE = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\|$)|\u001b\[[0-?]*[ -/]*[@-~]|\u001b[()#][0-9A-Za-z]|\u001b[ -~]/g;
+var CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
+function plainText(line) {
+  return line.replace(TERMINAL_ESCAPE, "").replace(CONTROL, "");
+}
 function logExcerpt(text) {
   return text.split(`
-`).filter((line) => INTERESTING.test(line)).slice(-EXCERPT_LINES).map((line) => redact(line)).join(`
+`).filter((line) => INTERESTING.test(line)).slice(-EXCERPT_LINES).map((line) => redact(plainText(line))).join(`
 `).trim();
 }
 function logExcerptFrom(path) {

@@ -18,7 +18,7 @@ name: Atomaton PR Closed
 permissions:
   actions: write
   issues: write
-  pull-requests: read
+  pull-requests: write
   contents: write
   checks: read
 jobs:
