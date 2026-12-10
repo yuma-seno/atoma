@@ -1,0 +1,326 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 43974a2..2b1aaf6 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -90,7 +90,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
+ | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
+ | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
+ | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
+-| `claude-code` | `ANTHROPIC_API_KEY` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
++| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
+ 
+ `openai` and `openai-responses` are one vendor reached two ways — chat completions
+ and the Responses API — so they share a credential and an endpoint. That pair is also
+@@ -116,15 +116,16 @@ detecting Copilot from them would make every such run ambiguous. Select
+ `github-copilot` explicitly to use them.
+ 
+ `claude-code` is Claude Code's CLI run as a subprocess — one `claude -p` process per
+-completion — rather than an endpoint. It is never auto-detected: it advertises
+-`ANTHROPIC_API_KEY`, which `anthropic` advertises too and comes first for, so a run
+-holding that credential resolves to `anthropic`. Select it with `provider:
+-claude-code` or `ATOMA_PROVIDER=claude-code`, and set `ATOMA_CLAUDE_BIN` if the
+-binary is not at `/usr/local/bin/claude`. `CLAUDE_CODE_OAUTH_TOKEN` is accepted in
+-place of `ANTHROPIC_API_KEY` for a subscription. A definition that selects this
+-provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
+-request body to merge into and no header set to add to, so `atoma validate` refuses
+-both rather than letting them be ignored.
++completion — rather than an endpoint. Its credential is `CLAUDE_CODE_OAUTH_TOKEN`, the
++subscription token the CLI reads, so a run holding only that token resolves to it. It
++never reads `ANTHROPIC_API_KEY`: an API key is `anthropic`'s credential, and a run that
++should pay per token selects that provider instead. A run holding both credentials is
++the ambiguity auto-detection refuses, so name the one it should use with `provider:
++claude-code` or `ATOMA_PROVIDER=claude-code`. Set `ATOMA_CLAUDE_BIN` if the binary is
++not at `/usr/local/bin/claude`. A definition that selects this provider may set neither
++`extra_body` nor `extra_headers`: a subprocess has no request body to merge into and no
++header set to add to, so `atoma validate` refuses both rather than letting them be
++ignored.
+ 
+ **Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and
+ executes the calls; what atoma can tell it is where the servers are. Atoma writes the
+diff --git a/docs/getting-started.md b/docs/getting-started.md
+index fcaf7ae..3725ca2 100644
+--- a/docs/getting-started.md
++++ b/docs/getting-started.md
+@@ -10,6 +10,7 @@ This guide gets you from zero to a successful `atoma run` using only the current
+   - `OPENROUTER_API_KEY` → `openrouter` (or `openrouter-responses`, by name)
+   - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)
+   - `ANTHROPIC_API_KEY` → `anthropic`
++  - `CLAUDE_CODE_OAUTH_TOKEN` → `claude-code`
+   - `ATOMA_COPILOT_TOKEN` → `github-copilot`
+ 
+ Setting two of them is an error rather than a precedence. Name the provider with
+diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
+index 78bc02e..4e11a09 100644
+--- a/src/infra/llm/claude_code.rs
++++ b/src/infra/llm/claude_code.rs
+@@ -4,13 +4,14 @@
+ //! request or response body: the conversation goes in on the child's stdin, and the
+ //! answer comes back as newline-delimited JSON on its stdout.
+ //!
+-//! # This provider is never auto-detected
++//! # One credential, and it is the subscription's
+ //!
+-//! It advertises `ANTHROPIC_API_KEY` — that is the credential an operator sets for it
+-//! — and so does `anthropic`, which comes first in the provider table. Auto-detection
+-//! keys on the advertised name and keeps the first match, so a run holding only that
+-//! credential resolves to `anthropic` and never to this. Naming it is the only way to
+-//! get it: `provider: claude-code`, or `ATOMA_PROVIDER=claude-code`.
++//! It advertises `CLAUDE_CODE_OAUTH_TOKEN` — the subscription token the CLI reads —
++//! and nothing else. `ANTHROPIC_API_KEY` is removed from the child's environment and
++//! never read here: an API key and a subscription are two accounts, and paying per
++//! token is what `anthropic` is for. Auto-detection keys on the advertised name, so a
++//! run holding only the OAuth token resolves to this provider; one holding both is the
++//! ambiguity `detect` refuses, and naming this one is how it is chosen.
+ //!
+ //! # One thing it refuses rather than drops
+ //!
+@@ -113,10 +114,12 @@ pub const DEFAULT_BINARY: &str = "/usr/local/bin/claude";
+ /// What moves it. Deliberately not `*_BASE_URL`: nothing here is a URL.
+ pub const BINARY_VAR: &str = "ATOMA_CLAUDE_BIN";
+ 
+-/// The credential this provider advertises, and the one the CLI reads it from.
++/// `ANTHROPIC_API_KEY`, which this provider does not read: it is removed from the
++/// child's environment so an inherited key cannot spend an API account where a
++/// subscription was meant. An API key is `anthropic`'s credential.
+ pub const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
+ 
+-/// The subscription credential the CLI also accepts, as `api_key`'s fallback.
++/// The one credential this provider advertises, and the one the CLI reads.
+ pub const OAUTH_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+ 
+ /// The variable that moves the CLI's own config directory.
+@@ -151,20 +154,18 @@ pub fn binary_from(raw: Option<&str>) -> String {
+ 
+ /// The credential to hand the CLI, and the variable it expects it under.
+ ///
+-/// The advertised name first and the subscription token second, which is the order
+-/// `Provider::api_key` has always had. The lookup is supplied rather than reached for
+-/// so the rule is testable without writing into this process's environment.
++/// One name, so there is nothing to resolve: the token is the credential, and an API
++/// key is not a fallback for it. A blank value counts as unset — a variable exported
++/// empty is a workflow that meant to set a secret and did not. The lookup is supplied
++/// rather than reached for so the rule is testable without writing into this process's
++/// environment.
+ fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {
+-    for name in [API_KEY_VAR, OAUTH_VAR] {
+-        if let Some(value) = lookup(name).filter(|value| !value.is_empty()) {
+-            return Ok((name, value));
+-        }
++    if let Some(value) = lookup(OAUTH_VAR).filter(|value| !value.is_empty()) {
++        return Ok((OAUTH_VAR, value));
+     }
+     bail!(
+-        "the claude-code provider needs {API_KEY_VAR} or {OAUTH_VAR}, and neither is set. \
+-         Name the provider explicitly with `provider: claude-code` or ATOMA_PROVIDER: \
+-         {API_KEY_VAR} also authenticates the anthropic provider, which is what \
+-         auto-detection picks, so this one is never selected for you."
++        "the claude-code provider needs {OAUTH_VAR}, and it is not set. Set it to a Claude \
++         subscription token; an API key is what the anthropic provider reads, not this one."
+     )
+ }
+ 
+@@ -1637,7 +1638,7 @@ warehouse:
+         );
+         ClaudeCodeClient::new(
+             path.to_string_lossy().into_owned(),
+-            (API_KEY_VAR, "sk-test".to_string()),
++            (OAUTH_VAR, "oauth-test".to_string()),
+             ceiling,
+         )
+     }
+@@ -2002,7 +2003,7 @@ warehouse:
+     async fn a_missing_binary_names_the_variable_that_moves_it() {
+         let client = ClaudeCodeClient::new(
+             "/nonexistent/claude".to_string(),
+-            (API_KEY_VAR, "sk-test".to_string()),
++            (OAUTH_VAR, "oauth-test".to_string()),
+             Duration::from_secs(30),
+         );
+ 
+@@ -2483,10 +2484,10 @@ done
+         assert_eq!(binary_from(Some(" /opt/claude ")), "/opt/claude");
+     }
+ 
+-    /// The advertised credential first, the subscription token second, and an error
+-    /// that says why this provider cannot be reached by auto-detection.
++    /// One credential, and it is the OAuth token: a set `ANTHROPIC_API_KEY` is not a
++    /// fallback for it, so a run holding both hands the CLI the token and nothing else.
+     #[test]
+-    fn the_credential_is_the_api_key_then_the_oauth_token() {
++    fn the_credential_is_the_oauth_token_and_nothing_else() {
+         let both = |name: &str| match name {
+             API_KEY_VAR => Some("sk-ant".to_string()),
+             OAUTH_VAR => Some("oauth".to_string()),
+@@ -2494,20 +2495,20 @@ done
+         };
+         assert_eq!(
+             credential_from(both).unwrap(),
+-            (API_KEY_VAR, "sk-ant".to_string())
++            (OAUTH_VAR, "oauth".to_string())
+         );
+ 
+-        let only_oauth = |name: &str| (name == OAUTH_VAR).then(|| "oauth".to_string());
+-        assert_eq!(
+-            credential_from(only_oauth).unwrap(),
+-            (OAUTH_VAR, "oauth".to_string())
++        let only_api_key = |name: &str| (name == API_KEY_VAR).then(|| "sk-ant".to_string());
++        let error = credential_from(only_api_key).unwrap_err().to_string();
++        assert!(error.contains(OAUTH_VAR), "{error}");
++        assert!(
++            !error.contains(API_KEY_VAR),
++            "the key is not offered as an alternative: {error}"
+         );
+ 
+-        let error = credential_from(|_| None).unwrap_err().to_string();
+-        assert!(error.contains(API_KEY_VAR), "{error}");
++        let blank = |name: &str| (name == OAUTH_VAR).then(String::new);
++        let error = credential_from(blank).unwrap_err().to_string();
+         assert!(error.contains(OAUTH_VAR), "{error}");
+-        assert!(error.contains("provider: claude-code"), "{error}");
+-        assert!(error.contains("auto-detection"), "{error}");
+     }
+ 
+     /// A completion's transcript is kept inside the session, in the session-level record a
+diff --git a/src/infra/llm/mod.rs b/src/infra/llm/mod.rs
+index 8634b96..4e83023 100644
+--- a/src/infra/llm/mod.rs
++++ b/src/infra/llm/mod.rs
+@@ -310,16 +310,13 @@ impl Provider for Anthropic {
+ /// Claude Code's CLI, run as a subprocess rather than reached over HTTP.
+ ///
+ /// Its own type because almost everything about it is its own: there is no endpoint,
+-/// no request body, no header set, and it is the one provider auto-detection must
+-/// never answer with. The adapter that runs the process is
++/// no request body and no header set. The adapter that runs the process is
+ /// [`claude_code::ClaudeCodeClient`].
+ ///
+-/// **It has to be named.** It advertises `ANTHROPIC_API_KEY`, exactly as `anthropic`
+-/// does, and `anthropic` comes first in `PROVIDERS` — so a run holding that credential
+-/// resolves to `anthropic` and this one is only ever reached through `provider:
+-/// claude-code` or `ATOMA_PROVIDER`. That is deliberate rather than incidental: two
+-/// ways to spend the same key must not be one automatic choice, and the error this
+-/// provider gives when its credential is missing says so.
++/// It advertises `CLAUDE_CODE_OAUTH_TOKEN`, the subscription token the CLI reads, and
++/// that is the one credential auto-detection can answer with here. `ANTHROPIC_API_KEY`
++/// is `anthropic`'s and this provider never reads it: a subscription and an API account
++/// are two ways to pay, and one credential name must not stand for both.
+ #[derive(Debug)]
+ struct ClaudeCode;
+ 
+@@ -329,12 +326,9 @@ impl Provider for ClaudeCode {
+         claude_code::NAME
+     }
+ 
+-    /// The one auto-detection may read, and the one this provider advertises.
+-    ///
+-    /// `anthropic` advertises it too and is registered first, which is what keeps
+-    /// this provider out of auto-detection without a special case in `detect`.
++    /// The subscription token, and the only credential this provider reads.
+     fn credential(&self) -> &'static str {
+-        claude_code::API_KEY_VAR
++        claude_code::OAUTH_VAR
+     }
+ 
+     /// The binary, because a subprocess is where this provider's requests go.
+@@ -365,14 +359,6 @@ impl Provider for ClaudeCode {
+         claude_code::binary_from(std::env::var(claude_code::BINARY_VAR).ok().as_deref())
+     }
+ 
+-    /// Both, so the union that keeps credentials out of tool servers covers them.
+-    ///
+-    /// `api_key` is not overridden: resolving the pair is `claude_code::auth`, which
+-    /// `connect` calls because it needs the variable's name as well as its value.
+-    fn credential_names(&self) -> Vec<&'static str> {
+-        vec![self.credential(), claude_code::OAUTH_VAR]
+-    }
+-
+     async fn connect(
+         &self,
+         _http: reqwest::Client,
+@@ -692,8 +678,10 @@ pub fn describe_providers() -> String {
+                 provider.base_url_var()
+             )
+         };
++        // Wide enough for the longest credential name, so the name and the provider it
++        // selects do not run together.
+         out.push_str(&format!(
+-            "  {:<22} {} ({}) {}\n",
++            "  {:<24} {} ({}) {}\n",
+             provider.credential(),
+             provider.name(),
+             provider.dialect(),
+@@ -1076,9 +1064,8 @@ mod tests {
+     /// clients' defaults drifted apart, an OpenRouter key went to OpenAI and came back
+     /// `401 invalid_api_key` — which reads like a bad secret and was a bad default.
+     ///
+-    /// Among the providers reached over HTTP. `claude-code` shares
+-    /// `ANTHROPIC_API_KEY` with `anthropic` and is a different way to spend it, not a
+-    /// second default for the same one.
++    /// Among the providers reached over HTTP: `claude-code` is the one that is not,
++    /// and it advertises an OAuth token rather than an endpoint's API key.
+     #[test]
+     fn providers_sharing_a_credential_agree_on_where_it_is_sent() {
+         for a in PROVIDERS.iter().filter(|p| p.over_http()) {
+@@ -1227,22 +1214,51 @@ mod tests {
+         }
+     }
+ 
+-    /// The two surfaces a person meets a provider by name: the help text and
+-    /// `atoma validate`'s list of known names. And the one it must never come out of
+-    /// on its own — `anthropic` advertises the same credential and is registered
+-    /// first, which is the whole of the rule.
++    /// `claude-code` and `anthropic` are two accounts with two names: the OAuth token
++    /// resolves to the CLI, the API key to the API, and a run holding both is the
++    /// ambiguity that has to be named rather than guessed.
+     #[test]
+-    fn claude_code_is_a_provider_you_can_name_and_never_one_you_are_given() {
++    fn claude_code_is_a_provider_the_oauth_token_selects() {
+         assert!(describe_providers().contains("claude-code"));
+         assert!(check_provider_name("claude-code").is_ok());
+ 
+-        let detected = detect(PROVIDERS, |name| name == "ANTHROPIC_API_KEY").expect("one");
+-        assert_eq!(detected.name(), "anthropic");
++        let detected = detect(PROVIDERS, |name| name == "CLAUDE_CODE_OAUTH_TOKEN").expect("one");
++        assert_eq!(detected.name(), "claude-code");
++
++        let api_key = detect(PROVIDERS, |name| name == "ANTHROPIC_API_KEY").expect("one");
++        assert_eq!(api_key.name(), "anthropic");
+ 
+-        // Its fallback credential names a subscription, and it must be stripped from
+-        // tool servers like every other name a provider reads.
+-        let listed = provider_credential_names();
+-        assert!(listed.contains(&"CLAUDE_CODE_OAUTH_TOKEN"), "{listed:?}");
++        let error = detect(PROVIDERS, |name| {
++            matches!(name, "CLAUDE_CODE_OAUTH_TOKEN" | "ANTHROPIC_API_KEY")
++        })
++        .unwrap_err()
++        .to_string();
++        assert!(error.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{error}");
++        assert!(error.contains("ANTHROPIC_API_KEY"), "{error}");
++
++        // One credential, and it is still stripped from tool servers like every other.
++        let provider = by_name(PROVIDERS, "claude-code").expect("claude-code");
++        assert_eq!(provider.credential_names(), vec!["CLAUDE_CODE_OAUTH_TOKEN"]);
++        assert!(provider_credential_names().contains(&"CLAUDE_CODE_OAUTH_TOKEN"));
++    }
++
++    /// The early check asks the same question of the same one credential: a run whose
++    /// only secret is the OAuth token passes, and one holding just the API key is told
++    /// which name to set rather than offered the key as an alternative.
++    #[test]
++    fn claude_code_is_checked_against_the_oauth_token() {
++        let oauth = vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()];
++        let message = check_credentials(Some("claude-code"), &oauth).expect("the one it reads");
++        assert!(message.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{message}");
++
++        let api_key = vec!["ANTHROPIC_API_KEY".to_string()];
++        let error = check_credentials(Some("claude-code"), &api_key)
++            .unwrap_err()
++            .to_string();
++        assert_eq!(
++            error,
++            credential_missing("CLAUDE_CODE_OAUTH_TOKEN", "claude-code")
++        );
+     }
+ 
+     /// The union that keeps provider keys out of tool servers is built from this, so
