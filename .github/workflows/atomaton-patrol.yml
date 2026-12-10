@@ -19,7 +19,7 @@ permissions:
   contents: read
   issues: write
   actions: write
-  pull-requests: read
+  pull-requests: write
   checks: read
 concurrency:
   group: atomaton-patrol
