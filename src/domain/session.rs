@@ -91,8 +91,10 @@ pub struct Message {
 /// the provider that wrote it. Without it a provider cannot tell its own items from
 /// somebody else's, and a dialect that re-sends the field wholesale (the Responses one
 /// does, which is how reasoning items survive) would post a foreign item to an API that
-/// has never heard of it. `claude-code` records a transcript pointer there; that item
-/// reaching `POST /v1/responses` is a request the API cannot read.
+/// has never heard of it. A session written before `claude-code` moved its transcript into
+/// [`ProviderSession`] still carries an item tagged with that name — a path to a file
+/// beside the session — and that item reaching `POST /v1/responses` is a request the API
+/// cannot read.
 ///
 /// An item without the key is the shape the field was added for — the Responses
 /// dialect's reasoning items, which is what every session written before this key
@@ -106,6 +108,32 @@ pub const PROVIDER_ITEM_OWNER: &str = "provider";
 /// it did not come from only does so for the untagged ones.
 pub fn provider_item_owner(item: &Value) -> Option<&str> {
     item.get(PROVIDER_ITEM_OWNER).and_then(Value::as_str)
+}
+
+/// What the provider that wrote this session keeps for itself, at the session level.
+///
+/// The same idea as [`Message::provider_items`], one level up, and the level is the whole
+/// point. Those are the items a dialect needs handed back with the next request; this is a
+/// dialect's own session state when it cannot be expressed as messages at all.
+///
+/// `claude-code` is the one provider with such state: the CLI's conversation, in the CLI's
+/// own newline-delimited JSON, which is never translated into `messages` and back. Keeping
+/// it here rather than in a file beside `session.json` is what makes a session one file —
+/// a save and a restore that carries `session.json` alone carries the transcript too
+/// (#107). It is a single record rather than a map: a session is written by one provider at
+/// a time, and the newest provider's record replaces the last one's. What must not happen is
+/// a record being read by a provider that did not write it, which the tag prevents.
+///
+/// Opaque to everything but `provider`. Nothing else reads `state`, and nothing sends it
+/// anywhere: request bodies are built from `messages` alone, which is what keeps one
+/// dialect's private state out of another's API.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProviderSession {
+    /// Which provider wrote this record, in the same vocabulary as
+    /// [`PROVIDER_ITEM_OWNER`]. A provider reads only a record carrying its own name.
+    pub provider: String,
+    /// That provider's own state, opaque to everything else.
+    pub state: Value,
 }
 
 impl Message {
@@ -227,10 +255,11 @@ impl Message {
     /// the provider to parse it.
     ///
     /// An item in `provider_items` that names a provider goes for the same reason when it
-    /// names another one: a session outlives the provider that wrote it, and what
-    /// `claude-code` keeps there is a path to its own transcript — a field of atoma's
-    /// that a chat-completions endpoint never asked for. The untagged items stay: they
-    /// belong to this dialect, where `openai-responses` reads its reasoning back. See
+    /// names another one: a session outlives the provider that wrote it, and an item tagged
+    /// with a provider this one is not is that provider's own handle — a session written
+    /// before `claude-code` moved its transcript into [`ProviderSession`] carries a path to
+    /// a file, a field a chat-completions endpoint never asked for. The untagged items stay:
+    /// they belong to this dialect, where `openai-responses` reads its reasoning back. See
     /// [`PROVIDER_ITEM_OWNER`].
     pub fn to_llm_value(&self) -> Value {
         let mut val = serde_json::to_value(self).expect("Message serialization is infallible");
@@ -324,8 +353,29 @@ pub struct Session {
     pub messages: Vec<Message>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Value>,
+    /// What the provider that wrote this session keeps for itself. See
+    /// [`ProviderSession`], and note that only that provider reads it.
+    ///
+    /// `skip_serializing_if` rather than a written `null`: a session written by a provider
+    /// that keeps nothing this way must read exactly as it did before the field existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_session: Option<ProviderSession>,
     #[serde(flatten)]
     pub extra: std::collections::HashMap<String, Value>,
+}
+
+impl Session {
+    /// What `provider` keeps for this session, when it is the one that wrote the record.
+    ///
+    /// `None` for a session that provider has not written, which includes another
+    /// provider's record: reading that one is the mistake the tag exists to prevent, so
+    /// there is no way to reach it through this accessor.
+    pub fn provider_state(&self, provider: &str) -> Option<&Value> {
+        self.provider_session
+            .as_ref()
+            .filter(|record| record.provider == provider)
+            .map(|record| &record.state)
+    }
 }
 
 #[cfg(test)]
@@ -539,6 +589,68 @@ mod tests {
         assert!(
             written.as_object().unwrap().get("finish_reason").is_none(),
             "an unreasoned message wrote {written}"
+        );
+    }
+
+    /// The record is a session's own fact: it survives being written and read back whole,
+    /// which is the only way a session file can be the thing that travels (#107).
+    #[test]
+    fn a_provider_record_survives_a_round_trip() {
+        let session = Session {
+            messages: vec![Message::user("hi"), Message::assistant(Some("there"), None)],
+            provider_session: Some(ProviderSession {
+                provider: "claude-code".to_string(),
+                state: serde_json::json!({
+                    "session_id": "3f6b1a3e",
+                    "covers": 2,
+                    "transcript": "{\"type\":\"user\"}\n",
+                }),
+            }),
+            ..Default::default()
+        };
+
+        let written = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&written).unwrap();
+        assert_eq!(
+            read.provider_state("claude-code"),
+            session.provider_state("claude-code"),
+            "the record did not survive the session file: {written}"
+        );
+    }
+
+    /// A session nothing keeps a record for is written exactly as it was before the field
+    /// existed, so a provider that keeps nothing this way is untouched by it.
+    #[test]
+    fn a_session_without_a_record_writes_no_field() {
+        let written = serde_json::to_value(Session::default()).unwrap();
+        assert!(
+            written
+                .as_object()
+                .unwrap()
+                .get("provider_session")
+                .is_none(),
+            "an empty record was written as {written}"
+        );
+
+        let read: Session = serde_json::from_str(r#"{"messages":[]}"#).unwrap();
+        assert!(read.provider_session.is_none());
+    }
+
+    /// Another provider's record is not this provider's to read: the tag is what makes
+    /// that a fact of the type rather than a rule each adapter has to remember.
+    #[test]
+    fn another_providers_record_is_not_visible() {
+        let session = Session {
+            provider_session: Some(ProviderSession {
+                provider: "openai-responses".to_string(),
+                state: serde_json::json!({ "reasoning": "kept" }),
+            }),
+            ..Default::default()
+        };
+        assert!(session.provider_state("claude-code").is_none());
+        assert_eq!(
+            session.provider_state("openai-responses"),
+            Some(&serde_json::json!({ "reasoning": "kept" }))
         );
     }
 }

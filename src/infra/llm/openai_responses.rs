@@ -500,9 +500,9 @@ fn messages_to_input(messages: &[Message]) -> Result<Vec<Value>> {
                 // then says something or calls something. The API checks the order.
                 //
                 // Only the untagged ones: an item that names a provider is that
-                // provider's own handle, and this API has no way to read it. Atoma's
-                // `claude-code` provider keeps a transcript pointer there, and a session
-                // it wrote reaching this endpoint would otherwise post it. See
+                // provider's own handle, and this API has no way to read it. A session
+                // written before `claude-code` moved its transcript into the session file
+                // keeps a path there, and one reaching this endpoint would post it. See
                 // `domain::session::PROVIDER_ITEM_OWNER`.
                 out.extend(
                     msg.provider_items

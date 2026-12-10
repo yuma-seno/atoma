@@ -2877,3 +2877,83 @@ async fn test_prompt_file_is_appended_and_persisted() {
     assert!(saved_texts.contains(&"new prompt"));
     assert!(saved_texts.contains(&"Done!"));
 }
+
+/// A provider that keeps a session-level record is handed the session before the first turn,
+/// and its record is put back before the session is saved (#107).
+///
+/// Both halves are the whole wiring a run contributes: without the first, a provider cannot
+/// see the record a previous run kept; without the second, what it keeps during this run
+/// never reaches the one file a save carries.
+#[tokio::test]
+async fn test_session_record_is_handed_over_and_saved() {
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    let prompt_path = dir.path().join("prompt.txt");
+    let session_path = dir.path().join("session.json");
+    std::fs::write(&agent_path, "").unwrap();
+    std::fs::write(&prompt_path, "new prompt").unwrap();
+
+    let kept = atoma::domain::session::ProviderSession {
+        provider: "claude-code".to_string(),
+        state: serde_json::json!({ "transcript": "the conversation before this run\n" }),
+    };
+    let mut seeded = Session::default();
+    seeded.messages.push(Message::user("persistent history"));
+    seeded.provider_session = Some(kept.clone());
+    file_session::save(&seeded, &session_path).unwrap();
+
+    let llm = MockLlmClient::new().enqueue_text("Done!");
+    let agent_port = StubAgentDefPort {
+        agent_def: minimal_agent("SessionAgent"),
+    };
+    let tool_def_port = StubToolDefPort;
+    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
+    let llm_port: &dyn atoma::domain::ports::LlmPort = &llm;
+
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: Some(session_path.clone()),
+            prompt_file: Some(prompt_path),
+            out_session: Some(session_path.clone()),
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: llm_port,
+            agent_def: &agent_port,
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &tool_def_port,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &mcp_factory,
+        },
+        &mut atoma::application::runner::RunFacts::default(),
+    )
+    .await;
+
+    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
+
+    assert_eq!(
+        llm.resume_calls(),
+        vec![Some(kept)],
+        "the loaded session's record did not reach the provider before the first turn"
+    );
+    assert_eq!(
+        llm.keep_calls(),
+        1,
+        "the save path did not ask for the record back"
+    );
+
+    let saved = file_session::load(&session_path).unwrap();
+    assert_eq!(
+        saved.provider_state("mock"),
+        Some(&serde_json::json!({ "kept": true })),
+        "the record the provider kept did not reach the saved session"
+    );
+}

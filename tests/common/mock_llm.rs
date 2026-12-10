@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use atoma::domain::ports::{FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
-use atoma::domain::session::{Message, ToolCall, ToolCallFunction};
+use atoma::domain::session::{Message, ProviderSession, Session, ToolCall, ToolCallFunction};
 use atoma::domain::tool::ToolDef;
 
 /// A mock LLM client that returns pre-queued responses in order.
@@ -16,6 +16,11 @@ pub struct MockLlmClient {
     session_dirs: Mutex<Vec<PathBuf>>,
     /// The server names a run handed over with `use_tool_servers`, in order.
     tool_servers: Mutex<Vec<String>>,
+    /// The session records a run handed over with `resume_session`, in order.
+    resume_calls: Mutex<Vec<Option<ProviderSession>>>,
+    /// How many times a run asked for its record back with `keep_session_state`, and the
+    /// session record kept at the last of them.
+    keep_calls: Mutex<usize>,
 }
 
 impl MockLlmClient {
@@ -24,6 +29,8 @@ impl MockLlmClient {
             queue: Mutex::new(VecDeque::new()),
             session_dirs: Mutex::new(Vec::new()),
             tool_servers: Mutex::new(Vec::new()),
+            resume_calls: Mutex::new(Vec::new()),
+            keep_calls: Mutex::new(0),
         }
     }
 
@@ -75,6 +82,16 @@ impl MockLlmClient {
         self.tool_servers.lock().unwrap().clone()
     }
 
+    /// The session records a run handed over with `resume_session`, in the order it did.
+    pub fn resume_calls(&self) -> Vec<Option<ProviderSession>> {
+        self.resume_calls.lock().unwrap().clone()
+    }
+
+    /// How many times a run asked for its session record back with `keep_session_state`.
+    pub fn keep_calls(&self) -> usize {
+        *self.keep_calls.lock().unwrap()
+    }
+
     /// Enqueue a tool_calls response.
     pub fn enqueue_tool_calls(self, tool_calls: Vec<ToolCall>) -> Self {
         let msg = Message {
@@ -124,6 +141,28 @@ impl LlmPort for MockLlmClient {
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
         self.session_dirs.lock().unwrap().push(dir.to_path_buf());
         Ok(())
+    }
+
+    /// Recorded rather than ignored, for the same reason as `use_session_dir`: a provider
+    /// that keeps a record in the session (`claude-code`) is handed the session before the
+    /// first turn, and that it arrives carrying what the previous run kept is the whole of
+    /// the wiring a run contributes. Nothing is restored here -- this is not that provider.
+    fn resume_session(&self, session: &mut Session) -> Result<()> {
+        self.resume_calls
+            .lock()
+            .unwrap()
+            .push(session.provider_session.clone());
+        Ok(())
+    }
+
+    /// Puts a record of its own back, so a test can see that the save path asks for one and
+    /// writes what it is given.
+    fn keep_session_state(&self, session: &mut Session) {
+        *self.keep_calls.lock().unwrap() += 1;
+        session.provider_session = Some(ProviderSession {
+            provider: "mock".to_string(),
+            state: serde_json::json!({ "kept": true }),
+        });
     }
 
     /// Recorded rather than ignored: which servers a run has is what a provider that

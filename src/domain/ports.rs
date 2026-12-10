@@ -170,6 +170,44 @@ pub trait LlmPort: Send + Sync {
         let _ = dir;
         Ok(())
     }
+
+    /// Take this session's provider record out before the first turn.
+    ///
+    /// `claude-code` is the provider this exists for, and the reason is the shape of what
+    /// it keeps. Its history is the CLI's own transcript, a format atoma does not read and
+    /// must not translate, so it travels in [`Session::provider_session`] — inside
+    /// `session.json`, the one file a save and a restore carries. A run handed such a
+    /// session calls this before its first completion: the provider validates the record,
+    /// puts whatever it needs on disk for this process, and remembers what the record
+    /// already covers so the first turn sends only the rest.
+    ///
+    /// The default does nothing, which is the whole answer for every provider reached over
+    /// HTTP: its history is the `messages` it is given.
+    ///
+    /// Failure is a record naming a transcript that is gone or unreadable. That is raised
+    /// here, before the run spends a turn, and it is an error rather than a fresh start: a
+    /// session that says it continues elsewhere and cannot is somebody losing history, and
+    /// a run that quietly began a new conversation would be the cover-up. A record written
+    /// by another provider is not this provider's to read and is not a failure.
+    fn resume_session(&self, session: &mut Session) -> Result<()> {
+        let _ = session;
+        Ok(())
+    }
+
+    /// Put back what this run's provider keeps for the session, before it is saved.
+    ///
+    /// `claude-code` writes its transcript here, for the reason given on
+    /// [`LlmPort::resume_session`]. The default leaves the session alone, which is the
+    /// whole answer for every provider but one.
+    ///
+    /// Called on every path that saves — a finished run and a failed one — and it cannot
+    /// fail it: a session that could not be described is still worth keeping, and the
+    /// messages are the part every provider reads. A record that covers more of the
+    /// conversation than the session now holds is dropped here rather than written, so no
+    /// run saves a record the next one would only discard.
+    fn keep_session_state(&self, session: &mut Session) {
+        let _ = session;
+    }
 }
 
 /// Why a completion stopped.
