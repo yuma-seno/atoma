@@ -10,6 +10,7 @@ This guide gets you from zero to a successful `atoma run` using only the current
   - `OPENROUTER_API_KEY` → `openrouter` (or `openrouter-responses`, by name)
   - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)
   - `ANTHROPIC_API_KEY` → `anthropic`
+  - `CLAUDE_CODE_OAUTH_TOKEN` → `claude-code`
   - `ATOMA_COPILOT_TOKEN` → `github-copilot`
 
 Setting two of them is an error rather than a precedence. Name the provider with
