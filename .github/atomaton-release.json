@@ -1,5 +1,5 @@
 {
-  "version": "v0.38.2",
+  "version": "v0.38.3",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/config-declaration.json",
