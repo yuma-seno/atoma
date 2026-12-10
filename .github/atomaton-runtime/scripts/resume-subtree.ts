@@ -47,6 +47,9 @@ function nodesToResume(candidates, stoppedLast) {
 function descendants(nodes, root) {
   return nodes.filter((node) => node.number !== root);
 }
+function listNodes(nodes) {
+  return nodes.map((node) => `#${node.number}`).join(", ");
+}
 
 // src/adapters/github/gh.ts
 function run(cmd, env) {
@@ -1219,7 +1222,7 @@ function recoveryAdvice(state, number, command) {
   if (state.known && !canBeReopened(state)) {
     return `#${number} is merged, and GitHub cannot reopen a merged pull request. ` + `Open an issue for the follow-up instead.`;
   }
-  return `Reopen #${number} and comment \`${command}\` to run it.`;
+  return `Reopen #${number}, then comment \`${command}\` on it.`;
 }
 function mentionList(logins) {
   return logins.length > 0 ? `${logins.map((l) => `@${l}`).join(" ")} ` : "";
@@ -1972,8 +1975,8 @@ function lastEnding(repo, number) {
   let bodies;
   try {
     bodies = commentBodies(repo, number);
-  } catch {
-    return;
+  } catch (e) {
+    return { readable: false, problem: `could not read the thread on #${number}: ${e.message}` };
   }
   for (let i = bodies.length - 1;i >= 0; i -= 1) {
     const body = bodies[i] ?? "";
@@ -1981,9 +1984,9 @@ function lastEnding(repo, number) {
       continue;
     const ended = ENDED_TAG.readProse(body);
     if (ended)
-      return ended.verb;
+      return { readable: true, ending: ended.verb };
   }
-  return;
+  return { readable: true, ending: undefined };
 }
 
 // src/adapters/github/agent-on-issue.ts
@@ -2060,10 +2063,20 @@ function main() {
     return;
   }
   const candidates = resumeCandidates(descendants(subtree(nodes, root), root));
-  const stoppedLast = new Set(candidates.filter((node) => lastEnding(repo, node.number) === "stopped").map((node) => node.number));
+  const stoppedLast = new Set;
+  const unread = [];
+  for (const node of candidates) {
+    const ending = lastEnding(repo, node.number);
+    if (!ending.readable) {
+      console.error(`::warning::${ending.problem}; whether a stop held #${node.number} is unknown, so it was not resumed.`);
+      unread.push(node);
+    } else if (ending.ending === "stopped") {
+      stoppedLast.add(node.number);
+    }
+  }
   const resumable = nodesToResume(candidates, stoppedLast);
   if (resumable.length === 0) {
-    console.error(`Nothing under #${root} was waiting to be resumed.`);
+    console.error(unread.length === 0 ? `Nothing under #${root} was waiting to be resumed.` : `Nothing under #${root} was seen waiting to be resumed; how the last run on ${listNodes(unread)} ended could not be read.`);
     return;
   }
   const started = [];
@@ -2087,6 +2100,9 @@ function main() {
       console.error(`::warning::could not resume ${agent} on #${node.number} (${outcome}).`);
   }
   console.error(started.length > 0 ? `Resumed under #${root}: ${started.map((n) => `#${n}`).join(", ")}` : `Nothing under #${root} could be resumed.`);
+  if (unread.length > 0) {
+    console.error(`How the last run on ${listNodes(unread)} ended could not be read; what a stop held there is unknown.`);
+  }
 }
 if (import.meta.main)
   main();

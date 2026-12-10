@@ -8607,7 +8607,7 @@ function recoveryAdvice(state, number, command) {
   if (state.known && !canBeReopened(state)) {
     return `#${number} is merged, and GitHub cannot reopen a merged pull request. ` + `Open an issue for the follow-up instead.`;
   }
-  return `Reopen #${number} and comment \`${command}\` to run it.`;
+  return `Reopen #${number}, then comment \`${command}\` on it.`;
 }
 function mentionList(logins) {
   return logins.length > 0 ? `${logins.map((l) => `@${l}`).join(" ")} ` : "";
@@ -9764,13 +9764,25 @@ async function dispatchOrchestratorIfSubIssueReady(repo, subIssueNum, options = 
 
 // src/domain/work/close-request.ts
 var CLOSE_REQUEST_LINE = "**This issue was opened by a person: close it yourself if the work below is done, " + "or comment what to do instead.**";
-function closeRequestComment(request) {
+var ALREADY_CLOSED_LINE = "**This issue is already closed, so there is nothing here to ask you to close.** " + "Reopen it if the work it describes is not done.";
+function stateUnreadableLine(why) {
+  return "**Whether this issue is still open could not be read, so this does not ask you to close it.** " + `The read failed with: ${why}. If it is still open and the work below looks done, close it yourself.`;
+}
+function closingLine(state) {
+  if (!state.known)
+    return { line: stateUnreadableLine(state.why), ask: "state-unreadable" };
+  if (state.state === "open")
+    return { line: CLOSE_REQUEST_LINE, ask: "asked" };
+  return { line: ALREADY_CLOSED_LINE, ask: "already-closed" };
+}
+function conclusionComment(request) {
   const mention = mentionPrefix(request.notify);
   const body = (request.body ?? "").trim();
-  const head = `${mention}${CLOSE_REQUEST_LINE}`;
-  return body ? `${head}
+  const { line, ask } = closingLine(request.state);
+  const head = `${mention}${line}`;
+  return { comment: body ? `${head}
 
-${body}` : head;
+${body}` : head, ask };
 }
 
 // src/entrypoints/tools/lib/conclude-issue.ts
@@ -9785,21 +9797,38 @@ async function concludeIssue(issue, summary) {
   const body = `Atomaton: the agent on this issue considers its work complete.
 
 ${summary}`;
+  let commentId;
   if (!isBot) {
-    const request = closeRequestComment({ notify: resolveNotify(repo, issue), body });
-    const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
+    const { comment, ask } = conclusionComment({
+      notify: resolveNotify(repo, issue),
+      body,
+      state: readTargetState(issue, repo)
+    });
+    const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "person", body: comment, ...endingIdentity() }));
     mustSucceed(posted, `comment on issue #${issue}`);
-    console.error(`close requested: issue=#${issue} (opened by a person, left open for them)`);
-    return { outcome: "close-requested", commentId: commentIdFromUrl(posted.stdout) };
+    commentId = commentIdFromUrl(posted.stdout);
+    console.error(describeCloseAsk(issue, ask));
+    if (ask !== "already-closed") {
+      return { outcome: ask === "asked" ? "close-requested" : "state-unreadable", commentId };
+    }
+  } else {
+    const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "model", body, ...endingIdentity() }));
+    mustSucceed(posted, `comment on issue #${issue}`);
+    mustSucceed(gh("issue", "close", String(issue), "--repo", repo), `close issue #${issue}`);
+    commentId = commentIdFromUrl(posted.stdout);
+    console.error(`closed: issue=#${issue} (bot-authored)`);
   }
-  const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "model", body, ...endingIdentity() }));
-  mustSucceed(posted, `comment on issue #${issue}`);
-  mustSucceed(gh("issue", "close", String(issue), "--repo", repo), `close issue #${issue}`);
-  console.error(`closed: issue=#${issue} (bot-authored)`);
   reportSubIssueToParent(repo, issue, summary);
   const aggregation = await dispatchOrchestratorIfSubIssueReady(repo, issue);
   console.error(describeGateResult(aggregation, issue));
-  return { outcome: "closed", aggregation, commentId: commentIdFromUrl(posted.stdout) };
+  return { outcome: "closed", aggregation, commentId };
+}
+function describeCloseAsk(issue, ask) {
+  if (ask === "asked")
+    return `close requested: issue=#${issue} (opened by a person, left open for them)`;
+  if (ask === "already-closed")
+    return `close not requested: issue=#${issue} (already closed, no request written)`;
+  return `close not requested: issue=#${issue} (its state could not be read, and the comment says so)`;
 }
 
 // node_modules/zod/v3/helpers/util.js

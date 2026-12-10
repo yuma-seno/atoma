@@ -832,6 +832,22 @@ function openClaimOn(repo, number) {
     claimed: last !== undefined && readers.claim(last.body) !== undefined
   };
 }
+function openClaimStopState(repo, number) {
+  const entries = listComments(repo, number).map(entryOf);
+  if (shapedThread(entries, readers).openClaim === undefined)
+    return { claimed: false, requested: false };
+  let claimAt = -1;
+  let stopAt = -1;
+  entries.forEach((entry, index) => {
+    if (entry.quoted === true)
+      return;
+    if (readers.claim(entry.body) !== undefined)
+      claimAt = index;
+    if (STOP_TAG.hasProse(entry.body))
+      stopAt = index;
+  });
+  return { claimed: true, requested: stopAt > claimAt };
+}
 function runInFlight(repo, number, options = {}) {
   const shaped = readComments(repo, number);
   if (options.merged === true)
@@ -1389,7 +1405,6 @@ function across(args) {
   const suppressed = [];
   const propagation = { reached: [], unreached: [], closed: [], unclosed: [] };
   const requester = requesterLookup(repo, request.actor);
-  const rootRunning = all.find((node) => node.number === root)?.running === true;
   const anyRunning = all.some((node) => node.running);
   const rootRequester = anyRunning ? requester(root) : "";
   const rootRepeats = request.rootReceiptOnlyRepeats !== false && receiptRepeatsRunReport({
@@ -1426,9 +1441,10 @@ function across(args) {
       }
     }
   }
-  const unreported = propagation.unreached.length > 0 || propagation.unclosed.length > 0;
+  const holding = request.runHoldingRoot();
+  const unreported = propagation.unreached.length > 0 || propagation.unclosed.length > 0 || holding === "unknown";
   const receiptLeftOff = rootRepeats && !unreported;
-  const rootBody = receiptLeftOff ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt(propagation);
+  const rootBody = receiptLeftOff ? holding !== "idle" ? stopRequestTagsOnly() : "" : request.receipt({ holding, ...propagation });
   let rootOutcome;
   if (rootBody === "") {
     suppressed.push(root);
@@ -1441,7 +1457,7 @@ function across(args) {
     } else {
       if (receiptLeftOff)
         suppressed.push(root);
-      if (rootRunning)
+      if (holding !== "idle")
         stopped.push(root);
       rootOutcome = receiptLeftOff ? "suppressed" : "posted";
     }
@@ -2682,10 +2698,18 @@ function checksOnHead(repo, pr) {
 
 // src/entrypoints/machinery/lib/turn-labels.ts
 var VERIFY_DELAYS_MS = [1000, 2000, 4000];
+var NOT_FOUND = /HTTP 404(?![0-9])/;
 function applyTurnLabels(phase, repo, number, options = {}) {
   const inProgress = getLabel("in_progress");
   const waitingForPerson = getLabel("waiting_for_person");
-  const edit = (action, label) => gh("issue", "edit", number, action, label, ...repo ? ["--repo", repo] : []);
+  const labelsPath = repo ? `repos/${repo}/issues/${number}/labels` : `repos/{owner}/{repo}/issues/${number}/labels`;
+  const add = (label) => gh("api", "--method", "POST", labelsPath, "-f", `labels[]=${label}`);
+  const remove = (label) => {
+    const result = gh("api", "--method", "DELETE", `${labelsPath}/${encodeURIComponent(label)}`);
+    if (result.code === 0 || NOT_FOUND.test(result.stderr))
+      return;
+    mustSucceed(result, `remove '${label}' from #${number}`);
+  };
   const create = (label, color, description) => gh("label", "create", label, "--force", "-c", color, "-d", description, ...repo ? ["--repo", repo] : []);
   const state = readTargetState(number, repo);
   const present = state.known ? new Set(state.labels ?? []) : undefined;
@@ -2707,9 +2731,9 @@ function applyTurnLabels(phase, repo, number, options = {}) {
   const move = (worn) => {
     for (const label of ofInterest) {
       if (target.includes(label)) {
-        mustSucceed(edit("--add-label", label), `add '${label}' to #${number}`);
+        mustSucceed(add(label), `add '${label}' to #${number}`);
       } else if (worn === undefined || worn.has(label)) {
-        mustSucceed(edit("--remove-label", label), `remove '${label}' from #${number}`);
+        remove(label);
       }
     }
   };
@@ -2739,6 +2763,16 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     Bun.sleepSync(delay);
   }
   throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
+}
+
+// src/entrypoints/machinery/lib/run-holding.ts
+function runHoldingOn(source) {
+  try {
+    return openClaimStopState(source.repo, source.number).claimed ? "run" : "idle";
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${source.number}: ${error.message}`);
+    return "unknown";
+  }
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -2808,7 +2842,7 @@ function strandedAskExit(standing, nowMs) {
 function strandedAskNotice(record) {
   return handoverRecordBody(record, "Atomaton: the request this node was waiting on never reached a run \u2014 your stop ended the wait. " + "Nothing is running on this node. Comment again to start new work.");
 }
-function stopRequestedNotice(commenter, reached, unreached, extra) {
+function stopRequestedNotice(commenter, reached, unreached, holding, extra) {
   const whose = commenter ? `${commenter}'s` : "The";
   const quoted = extra !== undefined && extra.original !== "";
   const lines = [
@@ -2821,9 +2855,9 @@ function stopRequestedNotice(commenter, reached, unreached, extra) {
   ];
   if (extra && extra.commands.length > 0) {
     const named = extra.commands.map((line) => `\`${line}\``).join(", ");
-    lines.push("", `It also carried ${named}, which was not acted on. Atomaton acts on one command per comment, and a stop ` + "is the one command that has to reach a running agent, so the stop is the one that ran. Comment " + `${extra.commands.length > 1 ? "each of them" : "it"} on its own once the run has reported.`);
+    lines.push("", `It also carried ${named}, which was not acted on. Atomaton acts on one command per comment, and a stop ` + "is the one command that has to reach a running agent, so the stop is the one that ran. Comment " + `${extra.commands.length > 1 ? "each of them" : "it"} on its own` + `${holding === "run" ? " once the run has reported" : ""}.`);
   }
-  lines.push("", "The run will stop after its current step, so it may take a minute, and it will report here when it has.");
+  lines.push("", stopLagNotice(holding));
   if (extra && quoted) {
     lines.push("", ...preservedCommentBlock(extra.original));
   }
@@ -2835,6 +2869,15 @@ function stopRequestedNotice(commenter, reached, unreached, extra) {
   }
   return lines.join(`
 `);
+}
+function stopLagNotice(holding) {
+  if (holding === "idle") {
+    return "No run was working on this node when the stop arrived, so there is nothing here to stop.";
+  }
+  if (holding === "unknown") {
+    return "Whether a run was working on this node could not be read, so this receipt cannot say " + "whether anything here has to stop. The stop went out anyway, in case one is there.";
+  }
+  return "The run will stop after its current step, so it may take a minute, and it will report here when it has.";
 }
 function stopCommentKeptNotice(commenter) {
   const whose = commenter ? `${commenter}'s` : "The";
@@ -2885,9 +2928,10 @@ function main() {
   }
   const commenter = values.commenter ?? "";
   const result = requestStopAcross(repo, root, {
-    receipt: (propagation) => stopRequestedNotice(commenter, propagation.reached, propagation.unreached, extra),
+    receipt: (facts) => stopRequestedNotice(commenter, facts.reached, facts.unreached, facts.holding, extra),
     actor: commenter,
-    rootReceiptOnlyRepeats: extra === undefined
+    rootReceiptOnlyRepeats: extra === undefined,
+    runHoldingRoot: () => runHoldingOn({ repo, number: root })
   });
   for (const problem of result.problems)
     console.error(`::warning::${problem}`);
