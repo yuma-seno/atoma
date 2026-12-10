@@ -153,12 +153,6 @@ function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => cons
   return { ok: true, error: "" };
 }
 
-// src/adapters/github/run-status.ts
-var FINISHED_STATUS = "completed";
-function runFinished(status) {
-  return status === FINISHED_STATUS;
-}
-
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -402,6 +396,107 @@ function issueOutcome(reason) {
 }
 function pullRequestOutcome(merged) {
   return merged ? "done" : "abandoned";
+}
+function saysOpen(state) {
+  return (state ?? "").toLowerCase() === "open";
+}
+
+// src/domain/work/issue-links.ts
+function dedupeByNumber(...lists) {
+  const seen = new Map;
+  for (const list of lists)
+    for (const item of list)
+      if (!seen.has(item.number))
+        seen.set(item.number, item);
+  return [...seen.values()].sort((a, b) => a.number - b.number);
+}
+
+// src/adapters/github/issue-links.ts
+function openUnderOf(repo, number) {
+  const links = issueLinks(repo, Number(number));
+  if (links.unavailable !== undefined)
+    return;
+  const open = (nodes) => nodes.filter((node) => node.state === "open").length;
+  return open(links.children) + open(links.pullRequests);
+}
+var LINK_LIMIT = 50;
+var LABEL_LIMIT = 20;
+var QUERY = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $labelLimit:Int!) {
+  repository(owner:$owner, name:$name) {
+    issueOrPullRequest(number:$number) {
+      __typename
+      ... on Issue {
+        parent { number title state stateReason }
+        subIssues(first:$limit) { nodes { number title state stateReason labels(first:$labelLimit) { nodes { name } } } }
+        closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
+          nodes { number title state merged body }
+        }
+        timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
+          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
+        }
+      }
+      ... on PullRequest {
+        closingIssuesReferences(first:$limit) { nodes { number title state stateReason } }
+      }
+    }
+  }
+}`;
+function normalise(node) {
+  return {
+    number: node.number,
+    title: node.title,
+    state: saysOpen(node.state) ? "open" : issueOutcome(node.stateReason)
+  };
+}
+function asChild(node) {
+  return { ...normalise(node), labels: (node.labels?.nodes ?? []).map((label) => label.name) };
+}
+function asPr(node) {
+  return {
+    number: node.number,
+    title: node.title,
+    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged))
+  };
+}
+function issueLinks(repo, number) {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name) {
+    return { children: [], pullRequests: [], unavailable: `"${repo}" is not an owner/name repository` };
+  }
+  let issue = null;
+  try {
+    issue = ghGraphqlRead(QUERY, { owner, name, number, limit: LINK_LIMIT, labelLimit: LABEL_LIMIT }).repository?.issueOrPullRequest ?? null;
+  } catch (error) {
+    const why = error.message;
+    console.error(`[atomaton-github] WARN could not read links for #${number}: ${why}`);
+    return { children: [], pullRequests: [], unavailable: `GitHub could not be reached: ${why}` };
+  }
+  if (!issue)
+    return { children: [], pullRequests: [], unavailable: `#${number} was not found` };
+  if (issue.__typename === "PullRequest") {
+    const closes = issue.closingIssuesReferences?.nodes ?? [];
+    return {
+      kind: "pull_request",
+      parent: closes[0] ? normalise(closes[0]) : undefined,
+      children: [],
+      pullRequests: []
+    };
+  }
+  const declared = (issue.closedByPullRequestsReferences?.nodes ?? []).map(asPr);
+  const referenced = (issue.timelineItems?.nodes ?? []).map((node) => node.source).filter((source) => Boolean(source?.number) && PARENT_ISSUE_TAG.readProse(source?.body ?? "") === number).map(asPr);
+  return {
+    kind: "issue",
+    parent: issue.parent ? normalise(issue.parent) : undefined,
+    children: (issue.subIssues?.nodes ?? []).map(asChild),
+    pullRequests: dedupeByNumber(declared, referenced)
+  };
+}
+
+// src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
 }
 
 // src/domain/work/addressee.ts
@@ -3214,6 +3309,17 @@ function patrolNode(repo, node, ownRunId) {
     return "skipped";
   if (entry.isHuman && entry.authorIsMember !== true)
     return "skipped";
+  if (!entry.isHuman) {
+    const openUnder = openUnderOf(repo, number);
+    if (openUnder === undefined) {
+      log6(`#${number}: the work under this node could not be read, so its turn is not one to restart`);
+      return "skipped";
+    }
+    if (openUnder > 0) {
+      log6(`#${number}: ${openUnder} open item(s) under this node, so its turn waits on them \u2014 not restarted here`);
+      return "waiting-on-children";
+    }
+  }
   const records = patrolRecords(standing.comments);
   if (records.escalated)
     return "skipped";
@@ -3254,7 +3360,13 @@ function main() {
   }
   const nodes = openNodes(repo);
   const ownRunId = askingRunId();
-  const tally = { skipped: 0, redispatched: 0, escalated: 0, refused: 0 };
+  const tally = {
+    skipped: 0,
+    redispatched: 0,
+    escalated: 0,
+    "waiting-on-children": 0,
+    refused: 0
+  };
   for (const node of nodes) {
     try {
       tally[patrolNode(repo, node, ownRunId)] += 1;
@@ -3262,7 +3374,7 @@ function main() {
       console.error(`[patrol-turns] #${node.number}: ${error.message}`);
     }
   }
-  log6(`${nodes.length} open node(s): ${tally.skipped} left alone, ` + `${tally.redispatched} re-dispatched, ${tally.escalated} escalated, ${tally.refused} refused.`);
+  log6(`${nodes.length} open node(s): ${tally.skipped} left alone, ` + `${tally["waiting-on-children"]} waiting on their children, ` + `${tally.redispatched} re-dispatched, ${tally.escalated} escalated, ${tally.refused} refused.`);
 }
 if (import.meta.main)
   main();
