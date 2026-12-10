@@ -113,6 +113,8 @@ jobs:
           atoma --version
       - name: Validate the deliverable this pull request would merge
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           STATUS=0
           bun run "./.github/atomaton-runtime/scripts/validate-deliverable.ts" --root "pr-head" --report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" || STATUS=$?

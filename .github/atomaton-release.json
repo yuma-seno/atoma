@@ -1,7 +1,8 @@
 {
-  "version": "v0.38.1",
+  "version": "v0.38.2",
   "files": [
     ".github/atomaton-release.json",
+    ".github/atomaton-runtime/config-declaration.json",
     ".github/atomaton-runtime/scripts/aggregate-sub-issues.ts",
     ".github/atomaton-runtime/scripts/ask-again.ts",
     ".github/atomaton-runtime/scripts/check-ending.ts",
