@@ -257,11 +257,18 @@ fn save_whatever_was_reached(
     session: &mut Session,
     out_path: Option<&std::path::Path>,
     port: &dyn SessionPort,
+    llm: &dyn LlmPort,
     facts: &RunFacts,
 ) {
     let Some(path) = out_path else { return };
 
     record_run(session, facts);
+
+    // Before the write: a provider that keeps its own state for the session puts it back
+    // now, which is what makes the file saved here the whole of a resumable session.
+    // Here rather than at the end of the loop because every ending comes through this
+    // function, including the ones a provider never got to describe itself on.
+    llm.keep_session_state(session);
 
     let repaired = answer_unanswered_tool_calls(session, TOOL_CALL_UNANSWERED);
     if repaired > 0 {
@@ -421,6 +428,12 @@ async fn run_inner(
     if let Some(dir) = out_path.as_deref().and_then(Path::parent) {
         deps.llm.use_session_dir(dir)?;
     }
+
+    // Then the session itself, before the prompt is appended and before the first turn: a
+    // provider that keeps a record inside the session reads it here, and raises a record it
+    // cannot use now rather than after the run has spent a completion. Nothing is done for
+    // a provider that keeps no such record.
+    deps.llm.resume_session(&mut session)?;
 
     // 3. Connect to MCP servers and discover tools
     //
@@ -615,7 +628,13 @@ async fn run_inner(
             // `completed`, because nothing gave up here. The mechanism did not stop this
             // run; the agent reached an outcome and said so with a tool.
             facts.conclude("completed");
-            save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
+            save_whatever_was_reached(
+                &mut session,
+                out_path.as_deref(),
+                deps.session,
+                deps.llm,
+                facts,
+            );
             return Ok(RunOutcome::SessionEnded);
         }
         Err(e) => {
@@ -638,7 +657,13 @@ async fn run_inner(
                 tracing::error!("Run failed: {}", e);
             }
             facts.conclude(ending_of(&e));
-            save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
+            save_whatever_was_reached(
+                &mut session,
+                out_path.as_deref(),
+                deps.session,
+                deps.llm,
+                facts,
+            );
             return Err(e);
         }
     };
@@ -669,7 +694,13 @@ async fn run_inner(
 
     // 8. Save session, through the helper the failing path already used -- which is what
     // puts every ending in `atoma_runs` rather than only the unhappy ones.
-    save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
+    save_whatever_was_reached(
+        &mut session,
+        out_path.as_deref(),
+        deps.session,
+        deps.llm,
+        facts,
+    );
 
     Ok(RunOutcome::Completed {
         text: response_text,

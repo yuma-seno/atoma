@@ -192,41 +192,71 @@ starts none, so the field arrives empty where atoma's own path would have named 
 running.
 
 **Session continuation.** The CLI keeps the conversation it answered — including the tool
-calls it made — as newline-delimited JSON under its config directory. That file is the
-CLI's format and stays that way: atoma reads none of it, and `session.json`'s `messages`
-carries the answers as it does for every provider. What atoma carries besides them is a
-pointer, in the `provider_items` of the answer that ended a turn:
+calls it made — as newline-delimited JSON under its config directory. That file is the CLI's
+format and stays that way: atoma reads none of it, and `session.json`'s `messages` carries the
+answers as it does for every provider. What atoma carries besides them is the file itself,
+byte for byte, in a session-level record:
 
 ```json
-{"provider": "claude-code", "session_id": "3f6b1a3e-…", "transcript": "claude-code/transcripts/3f6b1a3e-….jsonl"}
+"provider_session": {
+  "provider": "claude-code",
+  "state": {
+    "session_id": "3f6b1a3e-…",
+    "covers": 42,
+    "transcript": "{\"type\":\"user\",…}\n{…}\n"
+  }
+}
 ```
 
-The run sets `CLAUDE_CONFIG_DIR` to `<session directory>/claude-code/config`, and keeps
-the transcript the CLI wrote as `<session directory>/claude-code/transcripts/<id>.jsonl`.
-Both are inside the session's own directory, so the transcript sits beside the session it
-belongs to rather than in `~/.claude`, and the recorded path is relative to that directory
-rather than to the machine it was written on. Whether the directory then travels is the
-caller's business: atomaton's own session save copies `session.json` alone (#107), so a
-session the machinery restores keeps the pointer and finds no transcript until that
-carries the directory too.
+It is a field of the session rather than a file beside it, and that is the point: a save and a
+restore that carries `session.json` alone carries the conversation the CLI needs to continue
+(#107). It is a session field rather than one on a message, so no request body is ever built
+from it and no other dialect sees it — a provider reads only a record carrying its own name in
+`provider`.
+
+The run still sets `CLAUDE_CONFIG_DIR` to `<session directory>/claude-code/config` and writes
+the record out to `<session directory>/claude-code/transcripts/<id>.jsonl` before a resumed
+turn, but both are this run's working copies: they are rebuilt from the record each time, and
+a session restored somewhere else writes them there. A completion reads the transcript the CLI
+just wrote back into the record, with `covers` saying how many of the session's non-system
+messages it holds.
 
 A run handed such a session — `--in-session` naming one a `claude-code` run wrote — passes
-the transcript to the CLI as `--resume <absolute path>`. By path rather than by session
-id, which is what keeps atoma from depending on where the CLI files its sessions; the
-absolute form is made from the pointer and this run's session directory. A turn that
-resumes sends only the messages the CLI does not already have, because everything up to
-the end of that transcript is already in its context. A first turn — a new session, or one
-another provider wrote — sends the whole conversation, as every provider does.
+the transcript to the CLI as `--resume <absolute path>`. By path rather than by session id,
+which is what keeps atoma from depending on where the CLI files its sessions. A turn that
+resumes sends only the messages after the ones the record covers, because the rest is already
+in the CLI's context. A first turn — a new session, or one another provider wrote — sends the
+whole conversation, as every provider does.
+
+`covers` is what stops a resumed session from going backwards. The record describes a prefix
+of `messages`, so a session another provider appended to after it continues by sending that
+tail: nothing is dropped and nothing is resumed over. A session that was compacted or edited
+down to fewer messages than the record covers is not continued at all — the run says so and
+starts a new CLI session from the messages as they are, rather than resuming a conversation
+that no longer matches them. A `claude-code` record whose transcript is gone or unreadable is
+an error, and the run stops naming what is wrong: a session that says it continues elsewhere
+and cannot is somebody losing history, not a session beginning.
+
+Sessions written before the record existed — a pointer in `provider_items` on the answer that
+ended the turn, naming a file beside the session — are migrated: when that file is there it is
+taken into the session and the pointer removed. A pointer naming a file that is not there is
+the same error it always was. Either way the session is in the one form from then on, so a
+save that carries `session.json` carries everything.
 
 Two consequences worth knowing. The transcript is the CLI's, so atoma's context budget and
 compaction do not reach it; the CLI compacts its own context (which is also why
-`before_compaction` does not run, above). And sessions are not portable across providers
-in the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere
-else. A session that changed provider over its life is still fine — the chat-completions
-body drops the items tagged for another provider before the request is built, the
-Responses input sends only the untagged items (which is where its own reasoning lives),
-and this provider ignores entries it did not write, so each starts from what it can use. A pointer whose transcript has gone is the one error: the run
-stops naming the path rather than starting a new CLI session silently.
+`before_compaction` does not run, above). And sessions are not portable across providers in
+the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere else.
+A session that changed provider over its life is still fine. The chat-completions body drops
+the items tagged for another provider before the request is built, the Responses input sends
+only the untagged items (which is where its own reasoning lives), and this provider ignores
+entries it did not write — so each reads what it can use. The record itself is left alone by
+every provider that keeps none (its hook does nothing), so a session that went to another
+provider and came back to this one continues the CLI's conversation by sending the messages
+the record does not cover — `covers` is behind them, so that tail goes over — rather than
+starting over. This provider's own next turn replaces the record with a newer one covering
+more of the conversation, and compaction's summary, which is an inference over part of the
+conversation rather than a turn of it, neither resumes the record nor replaces it.
 
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
 outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a

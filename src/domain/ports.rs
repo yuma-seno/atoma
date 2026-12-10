@@ -134,6 +134,31 @@ pub trait LlmPort: Send + Sync {
         Ok(response)
     }
 
+    /// The same call, for a request that is not a turn of this session.
+    ///
+    /// Compaction's summary is the one caller: a fresh inference over the part of the
+    /// conversation being replaced, whose answer becomes a message in place of that part
+    /// rather than an answer to it. A provider that keeps session state must leave it alone
+    /// here — the request is a different message list, and its answer is not the session's
+    /// next turn. `claude-code` runs the CLI with no `--resume` and does not touch its
+    /// record: recording the summary's own transcript would make a summary of part of the
+    /// conversation into the conversation, and resuming for it would hand the CLI a prompt
+    /// older than the one being summarized.
+    ///
+    /// The default is [`LlmPort::chat_completion_streaming`], which is the whole answer for
+    /// every provider whose history is the messages it is given.
+    async fn chat_completion_outside_session(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        self.chat_completion_streaming(model, messages, tools, extra_body, on_delta)
+            .await
+    }
+
     /// Hand this run's MCP servers to a provider that runs the tool calls itself.
     ///
     /// A provider reached over HTTP needs nothing here: the tool *definitions* are in
@@ -169,6 +194,44 @@ pub trait LlmPort: Send + Sync {
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
         let _ = dir;
         Ok(())
+    }
+
+    /// Take this session's provider record out before the first turn.
+    ///
+    /// `claude-code` is the provider this exists for, and the reason is the shape of what
+    /// it keeps. Its history is the CLI's own transcript, a format atoma does not read and
+    /// must not translate, so it travels in [`Session::provider_session`] — inside
+    /// `session.json`, the one file a save and a restore carries. A run handed such a
+    /// session calls this before its first completion: the provider validates the record,
+    /// puts whatever it needs on disk for this process, and remembers what the record
+    /// already covers so the first turn sends only the rest.
+    ///
+    /// The default does nothing, which is the whole answer for every provider reached over
+    /// HTTP: its history is the `messages` it is given.
+    ///
+    /// Failure is a record naming a transcript that is gone or unreadable. That is raised
+    /// here, before the run spends a turn, and it is an error rather than a fresh start: a
+    /// session that says it continues elsewhere and cannot is somebody losing history, and
+    /// a run that quietly began a new conversation would be the cover-up. A record written
+    /// by another provider is not this provider's to read and is not a failure.
+    fn resume_session(&self, session: &mut Session) -> Result<()> {
+        let _ = session;
+        Ok(())
+    }
+
+    /// Put back what this run's provider keeps for the session, before it is saved.
+    ///
+    /// `claude-code` writes its transcript here, for the reason given on
+    /// [`LlmPort::resume_session`]. The default leaves the session alone, which is the
+    /// whole answer for every provider but one.
+    ///
+    /// Called on every path that saves — a finished run and a failed one — and it cannot
+    /// fail it: a session that could not be described is still worth keeping, and the
+    /// messages are the part every provider reads. A record that covers more of the
+    /// conversation than the session now holds is dropped here rather than written, so no
+    /// run saves a record the next one would only discard.
+    fn keep_session_state(&self, session: &mut Session) {
+        let _ = session;
     }
 }
 
