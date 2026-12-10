@@ -1964,7 +1964,7 @@ function recoveryAdvice(state, number, command) {
   if (state.known && !canBeReopened(state)) {
     return `#${number} is merged, and GitHub cannot reopen a merged pull request. ` + `Open an issue for the follow-up instead.`;
   }
-  return `Reopen #${number} and comment \`${command}\` to run it.`;
+  return `Reopen #${number}, then comment \`${command}\` on it.`;
 }
 function mentionList(logins) {
   return logins.length > 0 ? `${logins.map((l) => `@${l}`).join(" ")} ` : "";

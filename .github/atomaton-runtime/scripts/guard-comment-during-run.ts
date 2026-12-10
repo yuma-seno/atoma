@@ -1099,18 +1099,58 @@ ${body}${delimiter}
 
 // src/entrypoints/machinery/guard-comment-during-run.ts
 var ref = defineScript(import.meta.url);
+function standingOn(repo, number, commentId) {
+  const hold = commentWouldBeRemoved(repo, number, commentId);
+  let abandoned = false;
+  if ((hold.removed || hold.holder !== "person") && hold.lock !== undefined) {
+    try {
+      abandoned = lockAbandoned(repo, number, hold.lock, Date.now(), askingRunId());
+    } catch (e) {
+      console.error(`Could not check whether the run holding #${number} is still going: ${e}`);
+    }
+  }
+  return {
+    removed: hold.removed && !abandoned,
+    holder: hold.holder,
+    parked: hold.parked,
+    awaitingChecks: hold.awaitingChecks,
+    abandoned
+  };
+}
+function heldNow(now) {
+  return now.known && now.standing.holder !== "person" && !now.standing.abandoned;
+}
+function opening(opts) {
+  const what = opts.deleted ? "Your comment was removed because" : "Your comment could not be removed, and will not be acted on, because";
+  if (opts.several)
+    return `${opts.mention}${what} it carries more than one command (${opts.commands.join(", ")}). Atomaton acts on one command per ` + "comment: it acts on the first and drops the rest, and which one won is not visible on the page. " + "Comment each command on its own, with what you want done on the lines under it.";
+  if (!opts.now.known)
+    return `${opts.mention}${what} the turn was held when it arrived. The thread could not be read again before this ` + `notice was written, so nothing here can say whether it is still held (${opts.now.why}).`;
+  if (!heldNow(opts.now))
+    return `${opts.mention}${what} the turn was held when it arrived. Nothing holds it now, so comment again.`;
+  return `${opts.mention}${what} ${holdReason(opts.now.standing)}`;
+}
+function holdReason(standing) {
+  if (standing.parked)
+    return "this node's agent parked the turn on the agents working under it, and the ball comes back when " + "they finish and the parent resumes. Nothing here reaches anyone before then, so please comment " + "again once the parent has picked the work back up.";
+  if (standing.awaitingChecks)
+    return "the machinery is holding the turn on this issue/PR for the checks a validation is waiting on, " + "and what happens next is their verdict. Please comment again once the turn is back with a person.";
+  return standing.holder === "machine" ? "the machinery holds the turn on this issue/PR: a run has been asked for here and has not taken " + "it up yet. Please wait until the turn is back with a person, then comment again." : "the ball is with an agent on this issue/PR: a run has claimed the turn and has not handed it back yet. " + "Please wait for that to finish, then comment again.";
+}
+function turnLine(now) {
+  if (!now.known)
+    return "The thread could not be read again before this notice was written, so this cannot say whether a run also holds the turn now.";
+  return heldNow(now) ? "A run also holds the turn on this issue/PR right now, so a comment would not reach anyone until it comes back." : "Nothing holds the turn on this issue/PR now, so a comment posted now would reach someone.";
+}
 function noticeBody(opts) {
   const quote = opts.deleted && !opts.couldNotRead && opts.original !== "";
-  const what = opts.deleted ? "Your comment was removed because" : "Your comment could not be removed, and will not be acted on, because";
-  const reason = opts.several ? `it carries more than one command (${opts.commands.join(", ")}). Atomaton acts on one command per ` + "comment: it acts on the first and drops the rest, and which one won is not visible on the page. " + "Comment each command on its own, with what you want done on the lines under it." : opts.parked ? "this node's agent parked the turn on the agents working under it, and the ball comes back when " + "they finish and the parent resumes. Nothing here reaches anyone before then, so please comment " + "again once the parent has picked the work back up." : opts.awaitingChecks ? "the machinery is holding the turn on this issue/PR for the checks a validation is waiting on, " + "and what happens next is their verdict. Please comment again once the turn is back with a person." : opts.holder === "machine" ? "the machinery holds the turn on this issue/PR: a run has been asked for here and has not taken " + "it up yet. Please wait until the turn is back with a person, then comment again." : "the ball is with an agent on this issue/PR: a run has claimed the turn and has not handed it back yet. " + "Please wait for that to finish, then comment again.";
   const lines = [
     LLM_CONTEXT_TAG.write("exclude"),
     ...quote ? [QUOTES_TAG.write(Number(opts.commentId))] : [],
-    `${opts.mention}${what} ${reason}`
+    opening({ mention: opts.mention, deleted: opts.deleted, several: opts.several, commands: opts.commands, now: opts.now })
   ];
-  if (opts.several && opts.removed) {
-    lines.push("", "A run also holds the turn on this issue/PR right now, so a comment would not reach anyone until it comes back.");
-  }
+  if (opts.several && opts.heldAtArrival)
+    lines.push("", turnLine(opts.now));
   if (quote) {
     lines.push("", ...preservedCommentBlock(opts.original));
   } else if (opts.deleted && opts.couldNotRead) {
@@ -1142,14 +1182,9 @@ function main() {
   const parsed = values.parsed === "true";
   const closed = values.state === "closed";
   const several = parsed && !closed && commands.length > 1;
-  let hold = {
-    removed: false,
-    parked: false,
-    awaitingChecks: false,
-    holder: "person"
-  };
+  let arrived;
   try {
-    hold = commentWouldBeRemoved(repo, values.number, values["comment-id"]);
+    arrived = standingOn(repo, values.number, values["comment-id"]);
   } catch (e) {
     if (!several) {
       console.error(`Could not read the thread on #${values.number}, so this cannot tell whose turn it is: ${e}`);
@@ -1157,20 +1192,11 @@ function main() {
     }
     console.error(`Could not read the thread on #${values.number} (${e}); removing the comment for its commands`);
   }
-  let abandoned = false;
-  if (hold.removed && hold.lock !== undefined) {
-    try {
-      abandoned = lockAbandoned(repo, values.number, hold.lock, Date.now(), askingRunId());
-    } catch (e) {
-      console.error(`Could not check whether the run holding #${values.number} is still going; keeping the comment: ${e}`);
-    }
-  }
-  const removed = hold.removed && !abandoned;
-  if (hold.removed && abandoned && !several) {
-    const stale = hold.holder === "machine" ? "the request standing on the node has no run behind it" : "the run that claimed the node's turn has finished with its claim still standing";
+  const removed = arrived?.removed === true;
+  if (arrived?.abandoned === true && !several) {
+    const stale = arrived.holder === "machine" ? "the request standing on the node has no run behind it" : "the run that claimed the node's turn has finished with its claim still standing";
     console.error(`#${values.number}'s lock is stale \u2014 ${stale} \u2014 so the lock is abandoned and this ` + "comment is kept; the next dispatch heals the thread on read");
   }
-  const parked = hold.parked;
   if (!removed && !several) {
     writeStepOutput({ blocked: false });
     return;
@@ -1180,15 +1206,20 @@ function main() {
   if (!deleted) {
     console.error(`Warning: failed to delete comment #${values["comment-id"]} on #${values.number}: ${delErr || delOut}`);
   }
+  let now;
+  try {
+    now = { known: true, standing: standingOn(repo, values.number, values["comment-id"]) };
+  } catch (e) {
+    console.error(`Could not read the thread on #${values.number} again before writing the notice: ${e}`);
+    now = { known: false, why: e instanceof Error ? e.message : String(e) };
+  }
   const mention = mentionPrefix(values.commenter);
   const notice = commentOnDetailed(repo, values.number, noticeBody({
     mention,
     several,
     commands,
-    removed,
-    parked,
-    awaitingChecks: hold.awaitingChecks,
-    holder: hold.holder,
+    heldAtArrival: removed,
+    now,
     deleted,
     couldNotRead,
     original,

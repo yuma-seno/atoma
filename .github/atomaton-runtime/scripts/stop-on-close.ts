@@ -250,8 +250,18 @@ function actorOfUserType(type) {
 }
 
 // src/domain/work/closed-target.ts
-function stopOnCloseNotice(number, running) {
-  if (!running) {
+function stopOnCloseNotice(number, holding) {
+  if (holding === "unknown") {
+    return [
+      "Atomaton: this issue was closed. Whether a run was working on it could not be read, so this receipt cannot say whether anything here had to stop.",
+      "",
+      "A stop request went out anyway, in case a run is there.",
+      "",
+      `#${number} stays closed.`
+    ].join(`
+`);
+  }
+  if (holding === "idle") {
     return [
       "Atomaton: this issue was closed. Nothing was running on it, so no run here had to be stopped.",
       "",
@@ -332,7 +342,7 @@ function descendants(nodes, root) {
 }
 function closeReachedNotice(root) {
   return [
-    `Atomaton: #${root} was closed, and this work was under it, so it is closed too.`,
+    `Atomaton: #${root} was closed, and this work was under it, so it is being closed with it.`,
     "",
     "Any run here has been asked to stop."
   ].join(`
@@ -818,6 +828,22 @@ function readComments(repo, number, excludeCommentId) {
   const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
   return shapedThread(comments, readers);
 }
+function openClaimStopState(repo, number) {
+  const entries = listComments(repo, number).map(entryOf);
+  if (shapedThread(entries, readers).openClaim === undefined)
+    return { claimed: false, requested: false };
+  let claimAt = -1;
+  let stopAt = -1;
+  entries.forEach((entry, index) => {
+    if (entry.quoted === true)
+      return;
+    if (readers.claim(entry.body) !== undefined)
+      claimAt = index;
+    if (STOP_TAG.hasProse(entry.body))
+      stopAt = index;
+  });
+  return { claimed: true, requested: stopAt > claimAt };
+}
 function runInFlight(repo, number, options = {}) {
   const shaped = readComments(repo, number);
   if (options.merged === true)
@@ -1076,7 +1102,6 @@ function across(args) {
   const suppressed = [];
   const propagation = { reached: [], unreached: [], closed: [], unclosed: [] };
   const requester = requesterLookup(repo, request.actor);
-  const rootRunning = all.find((node) => node.number === root)?.running === true;
   const anyRunning = all.some((node) => node.running);
   const rootRequester = anyRunning ? requester(root) : "";
   const rootRepeats = request.rootReceiptOnlyRepeats !== false && receiptRepeatsRunReport({
@@ -1113,9 +1138,10 @@ function across(args) {
       }
     }
   }
-  const unreported = propagation.unreached.length > 0 || propagation.unclosed.length > 0;
+  const holding = request.runHoldingRoot();
+  const unreported = propagation.unreached.length > 0 || propagation.unclosed.length > 0 || holding === "unknown";
   const receiptLeftOff = rootRepeats && !unreported;
-  const rootBody = receiptLeftOff ? rootRunning ? stopRequestTagsOnly() : "" : request.receipt(propagation);
+  const rootBody = receiptLeftOff ? holding !== "idle" ? stopRequestTagsOnly() : "" : request.receipt({ holding, ...propagation });
   let rootOutcome;
   if (rootBody === "") {
     suppressed.push(root);
@@ -1128,7 +1154,7 @@ function across(args) {
     } else {
       if (receiptLeftOff)
         suppressed.push(root);
-      if (rootRunning)
+      if (holding !== "idle")
         stopped.push(root);
       rootOutcome = receiptLeftOff ? "suppressed" : "posted";
     }
@@ -1146,6 +1172,16 @@ function closeSubtreeUnder(repo, root, request) {
     closes: true,
     problems
   });
+}
+
+// src/entrypoints/machinery/lib/run-holding.ts
+function runHoldingOn(source) {
+  try {
+    return openClaimStopState(source.repo, source.number).claimed ? "run" : "idle";
+  } catch (error) {
+    console.error(`::warning::could not read the thread on #${source.number}: ${error.message}`);
+    return "unknown";
+  }
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -1177,9 +1213,9 @@ function defineScript(importMetaUrl) {
 var ref = defineScript(import.meta.url);
 function stopOnCloseBody(args) {
   const lines = [LLM_CONTEXT_TAG.write("exclude")];
-  if (args.rootRunning)
+  if (args.holding !== "idle")
     lines.push(STOP_TAG.write("requested"));
-  lines.push(stopOnCloseNotice(args.number, args.rootRunning), closedTheTreeNotice({
+  lines.push(stopOnCloseNotice(args.number, args.holding), closedTheTreeNotice({
     closed: args.closed,
     unclosed: args.unclosed,
     stopped: args.stopped,
@@ -1216,7 +1252,6 @@ function main() {
   }
   const all = subtree(nodes, root);
   const under = descendants(all, root);
-  const rootRunning = all.find((node) => node.number === root)?.running === true;
   const toStop = nodesToStop(all);
   const toClose = nodesToClose(under);
   if (toStop.length === 0 && toClose.length === 0) {
@@ -1224,15 +1259,16 @@ function main() {
     return;
   }
   const result = closeSubtreeUnder(repo, root, {
-    receipt: (propagation) => stopOnCloseBody({
+    receipt: (facts) => stopOnCloseBody({
       number: root,
-      rootRunning,
-      closed: propagation.closed,
-      unclosed: propagation.unclosed,
-      stopped: propagation.reached,
-      unreached: propagation.unreached
+      holding: facts.holding,
+      closed: facts.closed,
+      unclosed: facts.unclosed,
+      stopped: facts.reached,
+      unreached: facts.unreached
     }),
-    actor: closer
+    actor: closer,
+    runHoldingRoot: () => runHoldingOn({ repo, number: root })
   });
   result.problems.push(...readProblems);
   for (const problem of result.problems)

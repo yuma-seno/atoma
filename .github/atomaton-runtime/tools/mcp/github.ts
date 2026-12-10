@@ -20476,7 +20476,7 @@ function recoveryAdvice(state, number, command) {
   if (state.known && !canBeReopened(state)) {
     return `#${number} is merged, and GitHub cannot reopen a merged pull request. ` + `Open an issue for the follow-up instead.`;
   }
-  return `Reopen #${number} and comment \`${command}\` to run it.`;
+  return `Reopen #${number}, then comment \`${command}\` on it.`;
 }
 function mentionList(logins) {
   return logins.length > 0 ? `${logins.map((l) => `@${l}`).join(" ")} ` : "";
@@ -21449,13 +21449,25 @@ async function dispatchOrchestratorIfSubIssueReady(repo, subIssueNum, options = 
 
 // src/domain/work/close-request.ts
 var CLOSE_REQUEST_LINE = "**This issue was opened by a person: close it yourself if the work below is done, " + "or comment what to do instead.**";
-function closeRequestComment(request) {
+var ALREADY_CLOSED_LINE = "**This issue is already closed, so there is nothing here to ask you to close.** " + "Reopen it if the work it describes is not done.";
+function stateUnreadableLine(why) {
+  return "**Whether this issue is still open could not be read, so this does not ask you to close it.** " + `The read failed with: ${why}. If it is still open and the work below looks done, close it yourself.`;
+}
+function closingLine(state) {
+  if (!state.known)
+    return { line: stateUnreadableLine(state.why), ask: "state-unreadable" };
+  if (state.state === "open")
+    return { line: CLOSE_REQUEST_LINE, ask: "asked" };
+  return { line: ALREADY_CLOSED_LINE, ask: "already-closed" };
+}
+function conclusionComment(request) {
   const mention = mentionPrefix(request.notify);
   const body = (request.body ?? "").trim();
-  const head = `${mention}${CLOSE_REQUEST_LINE}`;
-  return body ? `${head}
+  const { line, ask } = closingLine(request.state);
+  const head = `${mention}${line}`;
+  return { comment: body ? `${head}
 
-${body}` : head;
+${body}` : head, ask };
 }
 
 // src/adapters/github/turn-comment.ts
@@ -22256,7 +22268,7 @@ function linkToExisting(number, title, body, found) {
     "",
     `\`${found.filedBy}\` searched the open issues for this title, found this one, and opened`,
     "nothing new \u2014 a second issue would have been a second run on one report. The body the",
-    "second filing would have carried is below, and the run on this issue will read it.",
+    "second filing would have carried is below.",
     ...body ? ["", "---", "", withoutTags(body)] : []
   ].join(`
 `);
@@ -22386,30 +22398,37 @@ function closeIssue(a) {
   const isBot = actorOfIsBot(d?.author?.is_bot) === "machinery";
   log(`closeIssue: author.is_bot=${isBot}`);
   if (!isBot) {
-    const request = closeRequestComment({
+    const { comment, ask } = conclusionComment({
       notify: resolveNotify(REPO, num),
-      body: "Atomaton: an agent finished the work on this issue and asked for it to be closed."
+      body: "Atomaton: an agent finished the work on this issue and asked for it to be closed.",
+      state: readTargetState(num, REPO)
     });
-    const posted = commentOnDetailed(REPO, num, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
+    if (ask === "already-closed") {
+      log(`closeIssue: #${num} is already closed, nothing to ask`);
+      logOp("close_issue", { number: num, closed: true });
+      return "closed";
+    }
+    const posted = commentOnDetailed(REPO, num, turnCommentBody({ ended: "done", audience: "person", body: comment, ...endingIdentity() }));
     if (!posted.ok)
       mcpFail(`Could not ask for issue #${num} to be closed: ${posted.stderr || posted.stdout}`);
-    logOp("close_issue", { number: num, closed: false });
-    return false;
+    logOp("close_issue", { number: num, closed: false, close_request: ask });
+    return ask;
   }
   const { code, stdout, stderr } = gh("issue", "close", String(num), "--repo", REPO);
   if (code)
     mcpFail(stderr || stdout);
   logOp("close_issue", { number: num, closed: true });
-  return true;
+  return "closed";
 }
 async function closeIssueAndDispatch(a, options = {}) {
   const closed = closeIssue(a);
   const num = a[ISSUE_NUMBER_ARG];
-  if (!closed) {
+  if (closed !== "closed") {
     return JSON.stringify({
       ok: true,
       close_requested: num,
-      note: "The issue's author was asked on the thread to close it."
+      close_request_state: closed,
+      note: closed === "asked" ? "The issue's author was asked on the thread to close it." : "Whether the issue is still open could not be read; the comment on the thread says so."
     });
   }
   reportSubIssueToParent(REPO, num, "");
@@ -22432,13 +22451,14 @@ async function closeParentAndReport(parentIssue, extra = {}) {
   try {
     const outcome = JSON.parse(await closeIssueAndDispatch({ [ISSUE_NUMBER_ARG]: parentIssue }, { continuesChain: true }));
     if (outcome.close_requested !== undefined) {
+      const asked = outcome.close_request_state !== "state-unreadable";
       return JSON.stringify({
         merged: true,
         closed_issue: null,
         parent_issue: parentIssue,
         parent_outcome: "close-requested",
         ...extra,
-        note: `The pull request merged. Issue #${parentIssue} was opened by a person, so it was not closed -- they have been asked on the thread to close it. Nothing further is needed from you.`
+        note: `The pull request merged. Issue #${parentIssue} was opened by a person, so it was not closed -- ${asked ? "they have been asked on the thread to close it" : "whether it is still open could not be read, and the comment on the thread says so"}. Nothing further is needed from you.`
       });
     }
     return JSON.stringify({

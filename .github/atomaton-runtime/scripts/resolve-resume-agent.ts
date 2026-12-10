@@ -522,17 +522,25 @@ function main() {
     process.exit(2);
   }
   const repo = process.env.GITHUB_REPOSITORY ?? "";
-  let agent = "";
-  try {
-    agent = mostRecentAgent(commentBodies(repo, values.number));
-  } catch (error) {
-    console.error(`Could not read comments on #${values.number}: ${error instanceof Error ? error.message : error}`);
-  }
-  if (!agent) {
+  const target = resumeTarget(repo, values.number);
+  if (!target.readable) {
+    console.error(`::warning::${target.problem}; whether there is a run here to continue is unknown, so nothing was resumed.`);
+  } else if (!target.agent) {
     commentOn(repo, values.number, withLLMContext("exclude", "Atomaton: `!resume` found no previous run on this issue to continue. Use `/<agent>` to start one."));
   }
-  writeStepOutput({ agent });
-  console.error(agent ? `Resuming ${agent}` : "Nothing to resume");
+  writeStepOutput({ agent: target.readable ? target.agent : "" });
+  if (!target.readable)
+    console.error("Nothing to resume: the thread could not be read");
+  else
+    console.error(target.agent ? `Resuming ${target.agent}` : "Nothing to resume");
+}
+function resumeTarget(repo, number) {
+  try {
+    return { readable: true, agent: mostRecentAgent(commentBodies(repo, number)) };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : error;
+    return { readable: false, problem: `could not read the thread on #${number}: ${reason}` };
+  }
 }
 if (import.meta.main)
   main();
