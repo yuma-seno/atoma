@@ -1,0 +1,174 @@
+diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
+index 226a7e1..058df3c 100644
+--- a/src/infra/llm/shared.rs
++++ b/src/infra/llm/shared.rs
+@@ -605,6 +605,40 @@ fn sse_data(line: &str) -> Option<&str> {
+     Some(payload)
+ }
+ 
++/// The bytes of a streaming body that do not yet amount to a whole line.
++///
++/// Held as BYTES, not text, because a chunk boundary falls wherever the network
++/// puts it — in the middle of a multi-byte character as readily as between two
++/// ASCII ones. Decoding a chunk on arrival (`String::from_utf8_lossy`, which is what
++/// this used to do) turns a character straddling the boundary into U+FFFD.
++///
++/// A line boundary is the one place the buffer can be decoded safely: `\n` is a
++/// single byte and never occurs inside a multi-byte UTF-8 sequence, so a complete
++/// line is a whole number of characters. A trailing partial character stays in
++/// `pending` with the rest of its line and is decoded with what comes after it.
++///
++/// `from_utf8_lossy` is kept for what remains its real case — a provider that
++/// sends bytes which are not UTF-8 at all. Those are unrecoverable however the
++/// chunking falls, and one replacement glyph beats failing the whole completion.
++#[derive(Default)]
++struct SseLines {
++    pending: Vec<u8>,
++}
++
++impl SseLines {
++    /// Append a chunk and hand over every line it completed, `\n` and any `\r`
++    /// before it dropped.
++    fn push(&mut self, chunk: &[u8], mut on_line: impl FnMut(&str) -> Result<()>) -> Result<()> {
++        self.pending.extend_from_slice(chunk);
++        while let Some(newline) = self.pending.iter().position(|byte| *byte == b'\n') {
++            let line = String::from_utf8_lossy(&self.pending[..newline]).into_owned();
++            self.pending.drain(..=newline);
++            on_line(line.trim_end_matches('\r'))?;
++        }
++        Ok(())
++    }
++}
++
+ /// Read an SSE body, handing each JSON payload to `on_event`.
+ ///
+ /// `on_event` returns `Err` to stop reading, and that error is what this returns. It
+@@ -615,27 +649,21 @@ fn sse_data(line: &str) -> Option<&str> {
+ /// Chunk boundaries do not respect line boundaries, so a partial line is held until
+ /// the rest of it arrives. Without that, a delta split across two TCP reads would be
+ /// parsed as two malformed payloads and the completion would fail on a healthy stream.
++/// They do not respect character boundaries either, which is [`SseLines`]' job.
+ async fn read_sse(
+     mut response: reqwest::Response,
+     mut on_event: impl FnMut(&str) -> Result<()>,
+ ) -> Result<()> {
+-    let mut buffer = String::new();
++    let mut lines = SseLines::default();
+     while let Some(chunk) = response
+         .chunk()
+         .await
+         .context("Failed to read a chunk of the streamed response")?
+     {
+-        buffer.push_str(&String::from_utf8_lossy(&chunk));
+-
+-        // Everything up to the last newline is complete lines; the remainder is a
+-        // partial one and stays in the buffer.
+-        while let Some(newline) = buffer.find('\n') {
+-            let line = buffer[..newline].trim_end_matches('\r').to_string();
+-            buffer.drain(..=newline);
+-            if let Some(payload) = sse_data(&line) {
+-                on_event(payload)?;
+-            }
+-        }
++        lines.push(&chunk, |line| match sse_data(line) {
++            Some(payload) => on_event(payload),
++            None => Ok(()),
++        })?;
+     }
+     Ok(())
+ }
+@@ -2296,6 +2324,47 @@ mod streaming_tests {
+         );
+     }
+ 
++    /// The bytes of a streamed reply whose text is Japanese, escaping nothing: the
++    /// wire carries raw UTF-8, so its characters straddle chunk boundaries.
++    const TEXT_CHUNK: &str = r#"{"choices":[{"delta":{"content":"「引用」のタイトル"}}]}"#;
++    const TITLE: &str = "「引用」のタイトル";
++
++    /// The bug this exists for: a chunk boundary landing inside a multi-byte
++    /// character used to turn it into U+FFFD, because each chunk was decoded the
++    /// moment it arrived.
++    ///
++    /// Every possible split point is tried, not one hand-picked one: the network
++    /// chooses the boundary, and the interesting ones are inside a character rather
++    /// than between two.
++    #[test]
++    fn a_multibyte_character_split_across_chunks_is_not_garbled() {
++        let body = format!("data: {}\r\n\r\n", TEXT_CHUNK);
++
++        for split in 0..=body.len() {
++            let mut lines = SseLines::default();
++            let mut seen = Vec::new();
++            let (first, second) = body.as_bytes().split_at(split);
++            for chunk in [first, second] {
++                lines
++                    .push(chunk, |line| {
++                        seen.push(line.to_string());
++                        Ok(())
++                    })
++                    .unwrap();
++            }
++
++            let payload = seen
++                .first()
++                .and_then(|line| sse_data(line))
++                .unwrap_or_else(|| panic!("no payload arrived when split at {split}"));
++            let chunk: Value = serde_json::from_str(payload).unwrap();
++            assert_eq!(
++                chunk["choices"][0]["delta"]["content"], TITLE,
++                "the text was garbled by a split at byte {split}"
++            );
++        }
++    }
++
+     // ── End to end, over a real socket ────────────────────────────────────────
+ 
+     use std::sync::{
+@@ -2548,4 +2617,46 @@ mod streaming_tests {
+             "split"
+         );
+     }
++
++    /// The same kind of split, but inside a character rather than between two: the
++    /// boundary the network actually produced when a Japanese title reached a pull
++    /// request as three U+FFFD glyphs.
++    ///
++    /// The pause is what keeps the halves arriving separately. Should the client read
++    /// them as one chunk the test still passes, so it cannot fail spuriously — the
++    /// boundary itself is covered deterministically by
++    /// [`a_multibyte_character_split_across_chunks_is_not_garbled`], and this one
++    /// proves the whole streaming path goes through that buffering.
++    #[tokio::test]
++    async fn a_character_split_across_writes_is_not_garbled() {
++        let body = sse_body(&[json!({"choices":[{"delta":{"content":TITLE}}]})]);
++        // One byte in: inside the first character's three-byte encoding.
++        let split = body.find('「').expect("the body carries the text") + 1;
++
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++
++        tokio::spawn(async move {
++            let Ok((mut stream, _)) = listener.accept().await else {
++                return;
++            };
++            let mut request = vec![0; 8192];
++            let _ = stream.read(&mut request).await;
++            let _ = stream
++                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
++                .await;
++            let _ = stream.write_all(&body.as_bytes()[..split]).await;
++            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
++            let _ = stream.write_all(&body.as_bytes()[split..]).await;
++            let _ = stream.shutdown().await;
++        });
++
++        let mut on_delta = |_: &str| Ok(());
++        let response = stream_from(address, &mut on_delta).await.unwrap();
++        assert_eq!(
++            response.choices[0].message.content.as_ref().unwrap(),
++            TITLE,
++            "a character split across two writes must reach the caller whole"
++        );
++    }
+ }
