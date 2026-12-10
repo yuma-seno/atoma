@@ -90,7 +90,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
-| `claude-code` | `ANTHROPIC_API_KEY` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
+| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
 
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
@@ -116,15 +116,16 @@ detecting Copilot from them would make every such run ambiguous. Select
 `github-copilot` explicitly to use them.
 
 `claude-code` is Claude Code's CLI run as a subprocess — one `claude -p` process per
-completion — rather than an endpoint. It is never auto-detected: it advertises
-`ANTHROPIC_API_KEY`, which `anthropic` advertises too and comes first for, so a run
-holding that credential resolves to `anthropic`. Select it with `provider:
-claude-code` or `ATOMA_PROVIDER=claude-code`, and set `ATOMA_CLAUDE_BIN` if the
-binary is not at `/usr/local/bin/claude`. `CLAUDE_CODE_OAUTH_TOKEN` is accepted in
-place of `ANTHROPIC_API_KEY` for a subscription. A definition that selects this
-provider may set neither `extra_body` nor `extra_headers`: a subprocess has no
-request body to merge into and no header set to add to, so `atoma validate` refuses
-both rather than letting them be ignored.
+completion — rather than an endpoint. Its credential is `CLAUDE_CODE_OAUTH_TOKEN`, the
+subscription token the CLI reads, so a run holding only that token resolves to it. It
+never reads `ANTHROPIC_API_KEY`: an API key is `anthropic`'s credential, and a run that
+should pay per token selects that provider instead. A run holding both credentials is
+the ambiguity auto-detection refuses, so name the one it should use with `provider:
+claude-code` or `ATOMA_PROVIDER=claude-code`. Set `ATOMA_CLAUDE_BIN` if the binary is
+not at `/usr/local/bin/claude`. A definition that selects this provider may set neither
+`extra_body` nor `extra_headers`: a subprocess has no request body to merge into and no
+header set to add to, so `atoma validate` refuses both rather than letting them be
+ignored.
 
 **Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and
 executes the calls; what atoma can tell it is where the servers are. Atoma writes the
