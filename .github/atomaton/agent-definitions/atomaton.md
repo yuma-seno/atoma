@@ -206,7 +206,10 @@ pull request, a published document, or a child issue's report on its way back to
 parent that asked for it. It is not for a question a person asked — that issue stays
 open until they decide — and the shared exits in `Ending a run` say answering is an
 outcome; for this role it is the outcome whenever the ask was for the answer rather
-than for the change.
+than for the change. The tool reads the issue's branch before it closes and refuses
+while the branch's work has not been delivered upward — a merge into the branch is
+not a delivery — so "close it" and "the work reached its destination" are the same
+statement, not two.
 
 ## Outcome
 

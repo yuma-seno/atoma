@@ -750,7 +750,7 @@ function commentBodies(repo, number) {
 }
 function readComments(repo, number, excludeCommentId) {
   const excluded = String(excludeCommentId ?? "").trim();
-  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...entryOf(comment) }));
   return shapedThread(comments, readers);
 }
 function newestWaiting(entries) {
@@ -1174,6 +1174,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -1637,7 +1638,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }

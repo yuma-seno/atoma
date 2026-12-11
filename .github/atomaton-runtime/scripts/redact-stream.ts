@@ -11,7 +11,7 @@ var PATTERNS = [
   /\bASIA[0-9A-Z]{16}\b/g,
   /\bxox[abposr]-[A-Za-z0-9-]{10,}/g,
   /\bAIza[0-9A-Za-z_-]{35}\b/g,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/g
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|(?:\r?\n[A-Za-z0-9+/=]{16,})*)/g
 ];
 var REDACTED = "[redacted]";
 function redact(text, literals = []) {

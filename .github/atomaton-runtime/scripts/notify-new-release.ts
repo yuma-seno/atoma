@@ -68,6 +68,45 @@ function looksTransient(result) {
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
+function mustSucceed(result, what) {
+  if (result.code !== 0)
+    throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
+}
+function splitConcatenatedJson(text) {
+  const results = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0;i < text.length; i++) {
+    const c = text[i];
+    if (inString) {
+      if (escaped)
+        escaped = false;
+      else if (c === "\\")
+        escaped = true;
+      else if (c === '"')
+        inString = false;
+      continue;
+    }
+    if (c === '"') {
+      inString = true;
+      continue;
+    }
+    if (c === "{" || c === "[") {
+      if (depth === 0)
+        start = i;
+      depth++;
+    } else if (c === "}" || c === "]") {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        results.push(JSON.parse(text.slice(start, i + 1)));
+        start = -1;
+      }
+    }
+  }
+  return results;
+}
 function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
   return dispatchWorkflowAttempt(context, workflow, args, log).ok;
 }
@@ -304,6 +343,10 @@ var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body);
 }
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
@@ -432,75 +475,67 @@ function log(message) {
 }
 
 // src/entrypoints/machinery/lib/open-pull-request.ts
-function openPrForHead(repo, branch, token) {
-  const argv = ["pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number"];
+var NONE = { kind: "none" };
+function prOnHead(repo, branch, token) {
+  const argv = [
+    "pr",
+    "list",
+    "--repo",
+    repo,
+    "--head",
+    branch,
+    "--state",
+    "all",
+    "--json",
+    "number,isCrossRepository,state"
+  ];
   const result = ghReadAs(token, ...argv);
   if (result.code !== 0) {
     const why = (result.stderr || result.stdout).split(`
 `)[0] ?? "";
-    console.error(`WARN could not list open pull requests on ${branch}: ${why || `gh exited ${result.code}`}`);
-    return 0;
+    console.error(`WARN could not list pull requests on ${branch}: ${why || `gh exited ${result.code}`}`);
+    return NONE;
   }
+  let parsed;
   try {
-    const parsed = JSON.parse(result.stdout || "[]");
-    const number = Number(parsed[0]?.number ?? 0);
-    return Number.isInteger(number) && number > 0 ? number : 0;
+    const decoded = JSON.parse(result.stdout || "[]");
+    if (!Array.isArray(decoded))
+      return NONE;
+    parsed = decoded;
   } catch {
-    return 0;
+    return NONE;
   }
+  let open = 0;
+  let closed = 0;
+  for (const pr of parsed) {
+    const number = Number(pr.number ?? 0);
+    if (!Number.isInteger(number) || number <= 0)
+      continue;
+    if (pr.isCrossRepository !== false) {
+      console.error(`WARN ignoring pull request #${number} on ${branch}: its head branch is not in ${repo}`);
+      continue;
+    }
+    if (pr.state === "MERGED")
+      continue;
+    if (pr.state === "OPEN") {
+      if (open === 0)
+        open = number;
+    } else if (pr.state === "CLOSED") {
+      if (closed === 0)
+        closed = number;
+    }
+  }
+  if (open > 0)
+    return { kind: "open", number: open };
+  if (closed > 0)
+    return { kind: "closed", number: closed };
+  return NONE;
 }
 
-// src/entrypoints/machinery/lib/update-branch.ts
-function updateBranchFor(tag) {
-  return `atomaton/update-${tag}`;
-}
-
-// src/adapters/runner/config.ts
-import { readFileSync } from "fs";
-
-// src/domain/delivery/path-patterns.ts
-var NEGATION = "!";
-function pathPatternNegates(pattern) {
-  return pattern.startsWith(NEGATION);
-}
-function pathPatternTarget(pattern) {
-  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
-}
-function pathPatternListProblem(patterns) {
-  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
-    return "";
-  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
-}
-var GLOB_CHARACTERS = /[*?[\]{}]/;
-function pathPatternProblem(pattern) {
-  if (typeof pattern !== "string" || pattern.trim() === "") {
-    return "a path pattern must be a non-empty string";
-  }
-  if (pattern !== pattern.trim()) {
-    return `"${pattern}" has surrounding whitespace`;
-  }
-  if (pattern === NEGATION) {
-    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
-  }
-  if (pattern.startsWith(NEGATION + NEGATION)) {
-    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
-  }
-  const target = pathPatternTarget(pattern);
-  if (target !== target.trim()) {
-    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
-  }
-  if (target.endsWith("/")) {
-    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
-  }
-  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
-  if (body === "") {
-    return `"${pattern}" names no directory. Write the directory before the "/**".`;
-  }
-  const glob = GLOB_CHARACTERS.exec(body);
-  if (glob) {
-    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
-  }
-  return "";
+// src/adapters/github/comments.ts
+function commentOnDetailed(repo, number, body) {
+  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  return { ...result, ok: result.code === 0 };
 }
 
 // src/domain/work/addressee.ts
@@ -564,6 +599,149 @@ function readControl(name, modifier) {
   };
 }
 
+// src/adapters/github/thread.ts
+function claimOf(body) {
+  if (ENDED_TAG.readProse(body) !== undefined)
+    return;
+  return TOOK_TAG.readProse(body);
+}
+var readers = {
+  ending: (body) => {
+    const ended = ENDED_TAG.readProse(body)?.verb;
+    if (ended === "handoff")
+      return "handed-off";
+    if (ended === "waiting")
+      return "waiting";
+    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
+      return "returned";
+    return "";
+  },
+  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
+  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
+  claim: claimOf,
+  answeredAsk: (body) => {
+    const answers = ENDED_TAG.readProse(body)?.answers;
+    return answers !== undefined && answers > 0 ? answers : undefined;
+  },
+  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
+  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
+};
+var endingWalkReaders = {
+  ending: readers.ending,
+  quoted: isQuotation,
+  claim: claimOf,
+  ended: (body) => ENDED_TAG.readProse(body),
+  handover: (body) => HANDOVER_TAG.readProse(body)
+};
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
+}
+function commentBodies(repo, number) {
+  return listComments(repo, number).map((comment) => comment.body ?? "");
+}
+
+// src/entrypoints/machinery/lib/declined-update.ts
+function declinedUpdateMarker(tag) {
+  return `<!-- atomaton:update-declined:${tag} -->`;
+}
+function declinedUpdateComment(tag, branch, pr) {
+  return withLLMContext("exclude", [
+    declinedUpdateMarker(tag),
+    `${tag} was declined here: pull request #${pr} was closed without being merged.`,
+    "",
+    `So \`${branch}\` is not taken again: no second pull request is opened for it and no update is started \u2014 ` + "a newer release gets a branch and a pull request of its own.",
+    "",
+    `To take ${tag} after all, reopen #${pr} \u2014 with \`${branch}\` restored first, if it was deleted with the ` + "close. An open pull request on the branch is what the update resumes on, and it re-applies the plan " + "there as long as the branch holds nothing else."
+  ].join(`
+`));
+}
+function reportDeclinedUpdate(repo, declined) {
+  const notice = declined.source > 0 ? 0 : findOpenNotice(repo) ?? 0;
+  const target = declined.source > 0 ? declined.source : notice > 0 ? notice : declined.pr;
+  const marker = declinedUpdateMarker(declined.tag);
+  if (alreadySaid(repo, target, marker)) {
+    log2(`#${target} already carries the news that ${declined.tag} was declined; nothing was posted`);
+    return;
+  }
+  const said = commentOnDetailed(repo, target, declinedUpdateComment(declined.tag, declined.branch, declined.pr));
+  if (!said.ok)
+    log2(`WARN could not report the decline of ${declined.tag} in #${target}: ${said.stderr.trim()}`);
+}
+function alreadySaid(repo, number, marker) {
+  try {
+    return commentBodies(repo, number).some((body) => body.includes(marker));
+  } catch (error) {
+    log2(`WARN could not read #${number}'s comments to check whether the decline was already reported ` + `(${error.message}); nothing was posted`);
+    return true;
+  }
+}
+function log2(message) {
+  console.error(`[declined-update] ${message}`);
+}
+
+// src/entrypoints/machinery/lib/update-branch.ts
+function updateBranchFor(tag) {
+  return `atomaton/update-${tag}`;
+}
+
+// src/adapters/runner/config.ts
+import { readFileSync } from "fs";
+
+// src/domain/delivery/path-patterns.ts
+var NEGATION = "!";
+function pathPatternNegates(pattern) {
+  return pattern.startsWith(NEGATION);
+}
+function pathPatternTarget(pattern) {
+  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
+}
+function pathPatternListProblem(patterns) {
+  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
+    return "";
+  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
+}
+var GLOB_CHARACTERS = /[*?[\]{}]/;
+function pathPatternProblem(pattern) {
+  if (typeof pattern !== "string" || pattern.trim() === "") {
+    return "a path pattern must be a non-empty string";
+  }
+  if (pattern !== pattern.trim()) {
+    return `"${pattern}" has surrounding whitespace`;
+  }
+  if (pattern === NEGATION) {
+    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
+  }
+  if (pattern.startsWith(NEGATION + NEGATION)) {
+    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
+  }
+  const target = pathPatternTarget(pattern);
+  if (target !== target.trim()) {
+    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
+  }
+  if (target.endsWith("/")) {
+    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
+  }
+  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
+  if (body === "") {
+    return `"${pattern}" names no directory. Write the directory before the "/**".`;
+  }
+  const glob = GLOB_CHARACTERS.exec(body);
+  if (glob) {
+    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
+  }
+  return "";
+}
+
 // src/domain/work/pr-validation.ts
 var PASSING = new Set(["success", "skipped", "neutral"]);
 
@@ -591,6 +769,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -1060,7 +1239,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
@@ -1321,54 +1499,17 @@ function getNewReleaseScope(fallback = "all") {
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
-// src/adapters/github/thread.ts
-function claimOf(body) {
-  if (ENDED_TAG.readProse(body) !== undefined)
-    return;
-  return TOOK_TAG.readProse(body);
-}
-var readers = {
-  ending: (body) => {
-    const ended = ENDED_TAG.readProse(body)?.verb;
-    if (ended === "handoff")
-      return "handed-off";
-    if (ended === "waiting")
-      return "waiting";
-    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
-      return "returned";
-    return "";
-  },
-  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
-  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: claimOf,
-  answeredAsk: (body) => {
-    const answers = ENDED_TAG.readProse(body)?.answers;
-    return answers !== undefined && answers > 0 ? answers : undefined;
-  },
-  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
-  isMachineryHold: (body) => HOLD_TAG.hasProse(body)
-};
-var endingWalkReaders = {
-  ending: readers.ending,
-  quoted: isQuotation,
-  claim: claimOf,
-  ended: (body) => ENDED_TAG.readProse(body),
-  handover: (body) => HANDOVER_TAG.readProse(body)
-};
-
 // src/domain/work/run-report.ts
 var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 
 // src/adapters/actions/dispatch-targets.ts
-function log2(message) {
+function log3(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchUpdate(repo, source) {
-  return dispatchWorkflow(`dispatchUpdate: taking a newer release onto ${repo}`, UPDATE_WORKFLOW, ["--repo", repo, "-f", `source=${source > 0 ? String(source) : ""}`], log2);
+  return dispatchWorkflow(`dispatchUpdate: taking a newer release onto ${repo}`, UPDATE_WORKFLOW, ["--repo", repo, "-f", `source=${source > 0 ? String(source) : ""}`], log3);
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
@@ -1458,7 +1599,7 @@ function zipEntries(path) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-function log3(message) {
+function log4(message) {
   console.error(`[release-files] ${message}`);
 }
 var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
@@ -1535,7 +1676,7 @@ function readLocalManifest() {
 function latestReleaseTag() {
   const result = ghRead("api", `repos/${UPSTREAM_REPOSITORY}/releases/latest`, "--jq", ".tag_name");
   if (result.code !== 0) {
-    log3(`WARN could not read ${UPSTREAM_REPOSITORY}'s latest release: ${result.stderr.trim() || `gh exited ${result.code}`}`);
+    log4(`WARN could not read ${UPSTREAM_REPOSITORY}'s latest release: ${result.stderr.trim() || `gh exited ${result.code}`}`);
     return null;
   }
   const tag = result.stdout.trim();
@@ -1655,19 +1796,19 @@ function noticeBody(input) {
 `).trimEnd()}
 `;
 }
-function log4(message) {
+function log5(message) {
   console.error(`[new-release] ${message}`);
 }
 function releaseNotes() {
   const result = ghRead("api", `repos/${UPSTREAM_REPOSITORY}/releases?per_page=100`, "--jq", '[.[] | {tag: .tag_name, body: (.body // ""), url: .html_url}]');
   if (result.code !== 0) {
-    log4(`WARN could not read ${UPSTREAM_REPOSITORY}'s releases: ${result.stderr.trim() || `gh exited ${result.code}`}`);
+    log5(`WARN could not read ${UPSTREAM_REPOSITORY}'s releases: ${result.stderr.trim() || `gh exited ${result.code}`}`);
     return null;
   }
   try {
     const parsed = JSON.parse(result.stdout);
     if (!Array.isArray(parsed)) {
-      log4("WARN the release list was not an array");
+      log5("WARN the release list was not an array");
       return null;
     }
     return parsed.filter((entry) => {
@@ -1675,7 +1816,7 @@ function releaseNotes() {
       return typeof note.tag === "string" && note.tag !== "";
     }).map((note) => ({ tag: note.tag, body: String(note.body ?? ""), url: String(note.url ?? "") }));
   } catch {
-    log4("WARN the release list was not valid JSON");
+    log5("WARN the release list was not valid JSON");
     return null;
   }
 }
@@ -1707,7 +1848,7 @@ function main() {
       process.exit(1);
     }
     if (existing === 0) {
-      log4(`${local.manifest.version} is the latest release; nothing to announce`);
+      log5(`${local.manifest.version} is the latest release; nothing to announce`);
       return;
     }
     const closed = gh("issue", "close", String(existing), "--repo", repo, "--comment", `${NOTICE_MARKER}
@@ -1717,7 +1858,7 @@ ${LLM_CONTEXT_TAG.write("exclude")}
       console.error(`::error::this tree caught up to ${local.manifest.version}, but the open notice #${existing} could not ` + `be closed: ${closed.stderr.trim() || `gh exited ${closed.code}`}`);
       process.exit(1);
     }
-    log4(`caught up to ${local.manifest.version}; closed the settled notice #${existing}`);
+    log5(`caught up to ${local.manifest.version}; closed the settled notice #${existing}`);
     return;
   }
   const scope = getNewReleaseScope();
@@ -1730,7 +1871,7 @@ ${LLM_CONTEXT_TAG.write("exclude")}
     }
     marked = markedReleases(scoped, local.manifest.version);
     if (marked.length === 0) {
-      log4(`nothing to announce: \`update.detection_scope\` is \`marked\`, and no release newer than ` + `${local.manifest.version} carries the mark \`${ADOPT_MARK}\``);
+      log5(`nothing to announce: \`update.detection_scope\` is \`marked\`, and no release newer than ` + `${local.manifest.version} carries the mark \`${ADOPT_MARK}\``);
       return;
     }
   }
@@ -1739,22 +1880,28 @@ ${LLM_CONTEXT_TAG.write("exclude")}
   let autoUpdateFailure = null;
   if (mode !== "issue") {
     if (updateToken === null) {
-      log4(`WARN update.on_new_release is ${mode}, but ATOMATON_UPDATE_TOKEN is not set \u2014 nothing was started`);
+      log5(`WARN update.on_new_release is ${mode}, but ATOMATON_UPDATE_TOKEN is not set \u2014 nothing was started`);
       autoUpdateFailure = {
         mode,
         why: "no `ATOMATON_UPDATE_TOKEN` secret is set here, and the update cannot push, open " + "its pull request or merge without it"
       };
     } else {
-      const open = openPrForHead(repo, updateBranchFor(latest.tag), updateToken);
-      if (open > 0) {
-        log4(`an update pull request for ${latest.tag} (#${open}) is already open; nothing was started`);
+      const branch = updateBranchFor(latest.tag);
+      const onHead = prOnHead(repo, branch, updateToken);
+      if (onHead.kind === "open") {
+        log5(`an update pull request for ${latest.tag} (#${onHead.number}) is already open; nothing was started`);
+        return;
+      }
+      if (onHead.kind === "closed") {
+        log5(`pull request #${onHead.number} for ${latest.tag} was closed without being merged; ` + "this version is declined and nothing was started");
+        reportDeclinedUpdate(repo, { tag: latest.tag, branch, pr: onHead.number, source: 0 });
         return;
       }
       if (dispatchUpdate(repo, 0)) {
-        log4(`started the update to ${latest.tag}; its report lands on the pull request it opens`);
+        log5(`started the update to ${latest.tag}; its report lands on the pull request it opens`);
         return;
       }
-      log4(`WARN GitHub refused the dispatch of the update to ${latest.tag}`);
+      log5(`WARN GitHub refused the dispatch of the update to ${latest.tag}`);
       autoUpdateFailure = {
         mode,
         why: "GitHub refused the dispatch, and this run's log is where the reason is"
@@ -1809,7 +1956,7 @@ ${LLM_CONTEXT_TAG.write("exclude")}
     process.exit(1);
   }
   const where = existing === 0 ? written.stdout.trim() : `#${existing}`;
-  log4(`announced ${latest.tag} (this tree is on ${local.manifest.version}) at ${where}`);
+  log5(`announced ${latest.tag} (this tree is on ${local.manifest.version}) at ${where}`);
 }
 if (import.meta.main)
   main();

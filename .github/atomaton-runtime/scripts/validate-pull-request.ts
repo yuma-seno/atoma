@@ -486,7 +486,7 @@ function shapedThread(comments, readers) {
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
-function latestRequestedAgent(body, comments, readers) {
+function latestRequest(body, comments, readers) {
   const { comments: kept } = shapedThread(comments, readers);
   for (let index = kept.length - 1;index >= 0; index -= 1) {
     const entry = kept[index];
@@ -494,9 +494,10 @@ function latestRequestedAgent(body, comments, readers) {
       continue;
     const agent = readers.requestedAgent(entry.body);
     if (agent !== "")
-      return agent;
+      return { agent, claim: { kind: "comment", id: entry.id } };
   }
-  return readers.requestedAgent(body);
+  const agent = readers.requestedAgent(body);
+  return agent === "" ? undefined : { agent, claim: { kind: "body", agent } };
 }
 function threadHold(events, openClaim) {
   const newest = events[events.length - 1];
@@ -609,18 +610,33 @@ function conclusionPassed(conclusion) {
 function contextsPassed(verdict) {
   return verdict === "passed";
 }
-function handTo(agent) {
-  return agent === undefined ? {} : { next: { agent } };
+function handTo(request) {
+  return request === undefined ? {} : { next: { agent: request.agent, claim: request.claim } };
 }
 function askFor(engineerAgent) {
   return engineerAgent === undefined ? "" : ` Comment /${addresseeName(engineerAgent)} on this pull request to ask for it.`;
 }
+function runNeverStarted(status) {
+  return ["queued", "requested", "pending", "waiting"].includes(status.trim().toLowerCase());
+}
+function noConclusionLead(runStatus) {
+  const status = runStatus.trim().toLowerCase();
+  const seen = status === "" ? "CI never reported a conclusion, and the run the wait was for could not be found." : status === "completed" ? "CI's run finished without recording a conclusion, so the check it was meant to decide was never answered." : runNeverStarted(status) ? `CI never started: the run was still \`${status}\` in GitHub's Actions queue when the wait for it ran out \u2014 a stall in the queue, not a verdict on the commit.` : status === "in_progress" ? "CI never reported a conclusion: the run was still going when the wait for it ran out." : `CI never reported a conclusion: the run was still \`${status}\` when the wait for it ran out.`;
+  return `${seen} This validation recorded a failing check on this commit, so the pull request will not merge until a verdict that passes is written.`;
+}
 function decideValidationOutcome(input) {
-  const { conclusion, reviewerAgent, engineerAgent } = input;
+  const { conclusion, reviewerRequest, engineerAgent } = input;
   const hold = input.hold ?? { kind: "with-person" };
   const callWaiting = hold.kind === "free" || hold.kind === "parked";
-  const next = callWaiting ? handTo(reviewerAgent) : {};
+  const next = callWaiting ? handTo(reviewerRequest) : {};
   const handedOn = next.next !== undefined;
+  const cannotCheck = (input.cannotCheck ?? "").trim();
+  if (cannotCheck) {
+    return {
+      verdict: "deliverable-unchecked",
+      summary: `The deliverable could not be checked: ${cannotCheck}. CI was not run, and nothing was dispatched.${askFor(engineerAgent)}`
+    };
+  }
   const dispatchRefused = (input.dispatchRefused ?? "").trim();
   if (dispatchRefused) {
     return {
@@ -659,8 +675,8 @@ function decideValidationOutcome(input) {
     };
   }
   if (!normalised) {
-    const lead = "CI never reported a conclusion.";
-    const clause = "Nothing was dispatched; a human should look.";
+    const lead = noConclusionLead(input.ciRunStatus ?? "");
+    const clause = "No agent was started. Comment `/<agent>` here to have this commit checked again.";
     return {
       verdict: "no-conclusion",
       handOver: { lead, clause },
@@ -943,6 +959,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -1406,7 +1423,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
@@ -1713,16 +1729,28 @@ var FINISHED_STATUS = "completed";
 function runFinished(status) {
   return status === FINISHED_STATUS;
 }
-function readRunStatus(repo, runId) {
-  const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`, "--jq", ".status");
+function readRunState(repo, runId) {
+  const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`);
   if (read.code !== 0) {
-    return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
-`)[0] ?? "" };
+    const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "";
+    return { read: false, status: "", conclusion: "", why };
   }
-  const status = (read.stdout ?? "").trim();
+  let body;
+  try {
+    body = JSON.parse(read.stdout || "{}");
+  } catch {
+    return { read: false, status: "", conclusion: "", why: "the run read did not answer JSON" };
+  }
+  const status = typeof body.status === "string" ? body.status.trim() : "";
   if (status === "")
-    return { read: false, why: "the run read returned no status" };
-  return { read: true, finished: runFinished(status) };
+    return { read: false, status: "", conclusion: "", why: "the run read returned no status" };
+  const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
+  return { read: true, status, conclusion, why: "" };
+}
+function readRunStatus(repo, runId) {
+  const state = readRunState(repo, runId);
+  return state.read ? { read: true, finished: runFinished(state.status) } : { read: false, why: state.why };
 }
 
 // src/domain/work/issue-links.ts
@@ -1975,7 +2003,7 @@ function listComments(repo, number) {
 }
 function readComments(repo, number, excludeCommentId) {
   const excluded = String(excludeCommentId ?? "").trim();
-  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map(entryOf);
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...entryOf(comment) }));
   return shapedThread(comments, readers);
 }
 function readThread(repo, number, excludeCommentId) {
@@ -2029,20 +2057,23 @@ function readAskState(repo, number, probeId) {
     comments: shapedThread(entries, readers).comments
   };
 }
-function latestRequestOn(repo, number, resolve) {
+function requestRead(repo, number, forAgent) {
   const { body, shaped } = readThread(repo, number);
+  return { newest: latestRequest(body, shaped.comments, forAgent), hold: holdHealed(repo, number, shaped) };
+}
+function latestRequestOn(repo, number, resolve) {
   const known = (name) => {
     const agent = addresseeOf(resolve(name));
     return agent === undefined ? "" : addresseeName(agent);
   };
-  const newest = latestRequestedAgent(body, shaped.comments, {
+  const read = requestRead(repo, number, {
     ...readers,
     requestedAgent: (text) => known(readers.requestedAgent(text))
   });
-  return {
-    newestRequestedAgent: addresseeOf(resolve(newest)),
-    hold: holdHealed(repo, number, shaped)
-  };
+  const newest = read.newest;
+  const agent = newest === undefined ? undefined : addresseeOf(resolve(newest.agent));
+  const request = agent === undefined || newest === undefined ? undefined : { agent, claim: newest.claim };
+  return { ...request === undefined ? {} : { newestRequest: request }, hold: read.hold };
 }
 function holdHealed(repo, number, shaped) {
   const hold = threadHold(shaped.events, shaped.openClaim);
@@ -2700,8 +2731,23 @@ function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   if (!posted.ok)
     log3(`WARN could not post the CI-waiting comment: ${posted.stderr}`);
 }
+function runStatusLabel(conclusion, runStatus) {
+  const status = runStatus.trim().toLowerCase();
+  if (conclusion !== "" || status === "")
+    return "Failing run";
+  if (status === "completed")
+    return "Run finished without a conclusion";
+  return `Run still ${status.replace(/_/g, " ")}`;
+}
 function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, askedByPerson) {
   const runUrlFor = (id) => `https://github.com/${repo}/actions/runs/${id}`;
+  const found = (run, conclusion) => ({
+    conclusion: conclusion ?? "",
+    runId: run.id,
+    runStatus: run.status,
+    runUrl: runUrlFor(run.id),
+    refused: ""
+  });
   const listRuns = () => {
     const listed = ghRead("api", `repos/${repo}/actions/workflows/${workflow}/runs?per_page=100`).stdout;
     const { workflow_runs = [] } = JSON.parse(listed || "{}");
@@ -2710,7 +2756,7 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
   const existing = findReusableCiRun(listRuns(), workflow, headSha);
   if (existing?.status === "completed") {
     log3(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
-    return { conclusion: existing.conclusion ?? "", runUrl: runUrlFor(existing.id), refused: "" };
+    return found(existing, existing.conclusion);
   }
   const alreadyRunning = existing !== undefined && existing.status !== "completed";
   const since = new Date().toISOString();
@@ -2725,7 +2771,7 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
       if (dispatch.kind === "machinery") {
         process.exit(2);
       }
-      return { conclusion: "", runUrl: "", refused: dispatch.reason };
+      return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: dispatch.reason };
     }
     if (!dispatchWorkflow(`validate-pull-request: CI for ${branch}`, workflow, dispatch.args, log3)) {
       process.exit(1);
@@ -2743,21 +2789,27 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     }
     if (run.status !== "completed")
       continue;
-    const conclusion = run.conclusion ?? "";
-    log3(`CI run ${run.id} concluded ${conclusion}`);
-    return { conclusion, runUrl: runUrlFor(run.id), refused: "" };
+    const concluded = run.conclusion ?? "";
+    log3(`CI run ${run.id} concluded ${concluded}`);
+    return found(run, concluded);
   }
   const finishedLate = alreadyRunning ? listRuns().find((candidate) => candidate.id === existing.id) : pickDispatchedRun(listRuns(), headSha, since);
   if (finishedLate) {
     if (finishedLate.status === "completed") {
       log3(`CI run ${finishedLate.id} concluded ${finishedLate.conclusion}, found after the wait had ended`);
-      return { conclusion: finishedLate.conclusion ?? "", runUrl: runUrlFor(finishedLate.id), refused: "" };
+      return found(finishedLate, finishedLate.conclusion);
     }
     log3(`no conclusion within ${timeoutSeconds}s; run ${finishedLate.id} is still ${finishedLate.status}`);
-    return { conclusion: "", runUrl: runUrlFor(finishedLate.id), runStillInFlight: true, refused: "" };
+    return {
+      conclusion: "",
+      runId: finishedLate.id,
+      runStatus: finishedLate.status,
+      runUrl: runUrlFor(finishedLate.id),
+      refused: ""
+    };
   }
   log3(`no conclusion within ${timeoutSeconds}s, and the run this dispatch started was not found`);
-  return { conclusion: "", runUrl: "", refused: "" };
+  return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" };
 }
 function main() {
   const { values } = parseArgs({
@@ -2768,6 +2820,7 @@ function main() {
       branch: { type: "string" },
       "def-dir": { type: "string" },
       "deliverable-report": { type: "string" },
+      "cannot-check": { type: "string" },
       "head-tree": { type: "string" },
       "asked-by-person": { type: "string" },
       ask: { type: "string" },
@@ -2778,7 +2831,7 @@ function main() {
   const branch = values.branch ?? "";
   const defDir = values["def-dir"] ?? "";
   if (!repo || !branch || !defDir) {
-    console.error("usage: validate-pull-request.ts --repo owner/name --number N --branch B " + "--def-dir DIR --deliverable-report FILE --head-tree DIR");
+    console.error("usage: validate-pull-request.ts --repo owner/name --number N --branch B " + "--def-dir DIR --deliverable-report FILE --cannot-check FILE --head-tree DIR");
     process.exit(1);
   }
   const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
@@ -2795,6 +2848,19 @@ function main() {
   const deliverableProblems = readFileSync3(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (deliverableProblems.length > 0) {
     log3(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
+  }
+  const cannotCheckPath = values["cannot-check"] ?? "";
+  if (!cannotCheckPath) {
+    console.error("usage: validate-pull-request.ts ... --cannot-check FILE");
+    process.exit(1);
+  }
+  if (!existsSync2(cannotCheckPath)) {
+    log3(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
+    process.exit(1);
+  }
+  const cannotCheck = readFileSync3(cannotCheckPath, "utf8").trim();
+  if (cannotCheck !== "") {
+    log3(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
   }
   const headTree = values["head-tree"] ?? "";
   if (!headTree || !existsSync2(headTree)) {
@@ -2826,9 +2892,9 @@ function main() {
   } else if (requiredContexts.length === 0) {
     log3(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
   }
-  const ci = deliverableProblems.length > 0 ? { conclusion: "", runUrl: "", refused: "", runStillInFlight: false } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "2400"), isTrue(values["asked-by-person"]));
-  const { conclusion, runUrl, runStillInFlight } = ci;
-  const runLabel = runStillInFlight ? "Run still in progress" : "Failing run";
+  const ci = deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "2400"), isTrue(values["asked-by-person"]));
+  const { conclusion, runId, runStatus, runUrl } = ci;
+  const runLabel = runStatusLabel(conclusion, runStatus);
   let hold;
   let threadRequest;
   try {
@@ -2838,16 +2904,21 @@ function main() {
     log3(`could not read the thread for the routing gate: ${e.message}`);
     hold = { kind: "unreadable" };
   }
+  const askId = Number((values.ask ?? "").trim());
+  const requestClaim = Number.isInteger(askId) && askId > 0 ? { kind: "comment", id: askId } : threadRequest?.newestRequest?.claim;
+  const reviewerRequest = threadRequest?.newestRequest === undefined || requestClaim === undefined ? undefined : { agent: threadRequest.newestRequest.agent, claim: requestClaim };
   const bodyRead = readPullRequest(repo, Number(values.number), "body");
   const prBody = bodyRead.known ? bodyRead.value.body ?? "" : "";
   const engineerAgent = addresseeOf(resolver(ORIGIN_AGENT_TAG.readProse(prBody) ?? ""));
   const outcome = decideValidationOutcome({
     conclusion,
-    reviewerAgent: threadRequest?.newestRequestedAgent,
+    reviewerRequest,
     engineerAgent,
     hold,
     deliverableProblems,
-    dispatchRefused: ci.refused
+    cannotCheck,
+    dispatchRefused: ci.refused,
+    ciRunStatus: runStatus
   });
   const conclusionForContexts = contextsPassed(outcome.verdict) ? "success" : "failure";
   for (const name of mirrorNames(requiredContexts))
@@ -2855,7 +2926,6 @@ function main() {
   if (outcome.next === undefined) {
     takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log3 });
   }
-  const askId = Number((values.ask ?? "").trim());
   const brief = outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
   if (conflictMarkers.length > 0) {
     if (scannedHeadIsStillTheHead(repo, values.number ?? "", headSha)) {
@@ -2869,10 +2939,14 @@ function main() {
   }
   writeStepOutput({
     next_agent: outcome.next === undefined ? "" : addresseeName(outcome.next.agent),
+    next_claim_kind: outcome.next?.claim.kind ?? "",
+    next_claim_id: outcome.next?.claim.kind === "comment" ? String(outcome.next.claim.id) : "",
     conclusion,
+    ci_run: runId > 0 ? String(runId) : "",
     verdict_passed: contextsPassed(outcome.verdict),
     hand_to_person: handsToPerson(outcome, hold),
-    summary: outcome.summary
+    summary: outcome.summary,
+    cannot_check: cannotCheck !== ""
   });
 }
 if (import.meta.main)

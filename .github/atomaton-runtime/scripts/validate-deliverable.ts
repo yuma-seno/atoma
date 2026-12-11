@@ -127,6 +127,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -691,7 +692,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
@@ -1377,13 +1377,22 @@ function collect(root, atoma) {
   }
   return problems;
 }
+function writeReports(opts) {
+  if (opts.report)
+    writeFileSync(opts.report, opts.problems.map((problem) => `${problem}
+`).join(""));
+  if (opts.cannotCheck)
+    writeFileSync(opts.cannotCheck, opts.reason === undefined ? "" : `${opts.reason}
+`);
+}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
       root: { type: "string" },
       atoma: { type: "string" },
-      report: { type: "string" }
+      report: { type: "string" },
+      "cannot-check": { type: "string" }
     }
   });
   const root = values.root?.trim() || ".";
@@ -1394,12 +1403,11 @@ function main() {
   } catch (error) {
     if (!(error instanceof CannotCheck))
       throw error;
+    writeReports({ report: values.report, cannotCheck: values["cannot-check"], problems: [], reason: error.message });
     console.error(`[atomaton-validate-deliverable] cannot check: ${error.message}`);
     process.exit(2);
   }
-  if (values.report)
-    writeFileSync(values.report, problems.map((problem) => `${problem}
-`).join(""));
+  writeReports({ report: values.report, cannotCheck: values["cannot-check"], problems });
   if (problems.length === 0) {
     console.log(`The deliverable in ${root} is internally consistent.`);
     return;

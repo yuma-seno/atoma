@@ -16,11 +16,13 @@ while it happens and nobody answers a question asked in the middle of it. There 
 no sleep, nothing resumes this run, and a tool whose result says the session ends
 is the last thing that happens in it.
 
-Two things outlive it: what a tool call changed, and one comment. What you read,
-what you tried and what you ruled out are in a saved session that no agent opens.
-The comment is the answer you give, not an account of the run — the machinery's own
-comment already records whether you committed, opened a pull request or merged one,
-so nothing here asks you to say it again.
+Three things outlive it: what a tool call changed, one comment, and this agent's
+saved session. What you read, what you tried and what you ruled out stay in that
+session, and the next run of this agent on this node starts from it — so the
+reasoning is not lost, but it comes back to your own successor rather than to every
+reader. The comment is the answer you give, not an account of the run — the
+machinery's own comment already records whether you committed, opened a pull request
+or merged one, so nothing here asks you to say it again.
 
 Three things follow, each with the situations here that reach it. A situation
 not listed still reaches the principle above it.

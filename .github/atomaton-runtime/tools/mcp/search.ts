@@ -18238,6 +18238,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -18701,7 +18702,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
@@ -19128,7 +19128,7 @@ function commentBodies(repo, number) {
 // src/adapters/github/issue-index.ts
 var INDEX_BRANCH = "atomaton-index";
 var INDEX_PATH = "issue-index.json";
-var INDEX_VERSION = 2;
+var INDEX_VERSION = 3;
 function log(message) {
   console.error(`[atomaton-search] ${message}`);
 }
@@ -19150,14 +19150,21 @@ function fetchIssues(repo, since) {
   if (issues.length === 0)
     return [];
   const byIssue = since ? new Map(issues.map((issue) => [issue.number, commentsOf(repo, issue.number)])) : allComments(repo);
-  return issues.map((issue) => ({
-    number: issue.number,
-    title: issue.title,
-    body: (issue.body ?? "").slice(0, MAX_BODY),
-    state: issue.state,
-    updatedAt: issue.updated_at,
-    comments: byIssue.get(issue.number) ?? []
-  }));
+  const fresh = [];
+  for (const issue of issues) {
+    const comments = byIssue.get(issue.number);
+    if (comments === null)
+      continue;
+    fresh.push({
+      number: issue.number,
+      title: issue.title,
+      body: (issue.body ?? "").slice(0, MAX_BODY),
+      state: issue.state,
+      updatedAt: issue.updated_at,
+      comments: comments ?? []
+    });
+  }
+  return fresh;
 }
 function allComments(repo) {
   const comments = ghJsonPaged(`repos/${repo}/issues/comments?per_page=100`);
@@ -19178,7 +19185,7 @@ function commentsOf(repo, issue) {
     return commentBodies(repo, issue).filter((body) => body).slice(0, MAX_COMMENTS_PER_ISSUE).map((body) => body.slice(0, MAX_COMMENT));
   } catch (error) {
     log(`WARN could not read #${issue}'s comments: ${error.message}`);
-    return [];
+    return null;
   }
 }
 var SWEEP_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -19206,7 +19213,10 @@ function sweepIssues(repo, stored) {
     const existing = byNumber.get(issue.number);
     if (existing !== undefined && existing.updatedAt === issue.updatedAt)
       continue;
-    byNumber.set(issue.number, { ...issue, comments: commentsOf(repo, issue.number) });
+    const comments = commentsOf(repo, issue.number);
+    if (comments === null)
+      continue;
+    byNumber.set(issue.number, { ...issue, comments });
   }
   return [...byNumber.values()].sort((a, b) => b.number - a.number);
 }
