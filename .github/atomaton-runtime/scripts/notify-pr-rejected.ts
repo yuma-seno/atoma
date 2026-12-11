@@ -288,6 +288,7 @@ var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -488,13 +489,6 @@ function rejectionResumeSentence(agent, branch) {
   }
   return `\`${name}\` may still be able to carry on, but the pull request's head branch could not be read just now, ` + `so the resume path is not confirmed: ${ask}, ${close}.`;
 }
-
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-
-// src/domain/work/pr-validation.ts
-var PASSING = new Set(["success", "skipped", "neutral"]);
 
 // src/domain/delivery/merge-readiness.ts
 var HEAD_WILL_CHANGE = new Set([

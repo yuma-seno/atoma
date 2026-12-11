@@ -302,6 +302,7 @@ var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -315,19 +316,24 @@ var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
-  return QUOTES_TAG.has(body);
+  return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
 }
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
 }
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
+}
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
 }
-
-// src/domain/work/addressee.ts
-var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
@@ -386,6 +392,31 @@ function readControl(name, modifier) {
     error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
   };
 }
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
+}
 
 // src/adapters/github/thread.ts
 function claimOf(body) {
@@ -423,6 +454,20 @@ var endingWalkReaders = {
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
+function isHumanComment(comment) {
+  return actorOfUserType(comment.user?.type) === "person";
+}
+function shapeComment(comment) {
+  const isHuman = isHumanComment(comment);
+  const body = comment.body ?? "";
+  return {
+    body: isHuman ? withoutTags(body) : body,
+    isHuman,
+    quoted: !isHuman && isQuotation(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
+    at: comment.created_at
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -434,28 +479,29 @@ function listComments(repo, number) {
   }
   return flat;
 }
-function commentBodies(repo, number) {
-  return listComments(repo, number).map((comment) => comment.body ?? "");
-}
 
 // src/adapters/github/agent-on-issue.ts
-function mostRecentAgent(bodies) {
-  for (let i = bodies.length - 1;i >= 0; i--) {
-    const body = bodies[i] ?? "";
-    if (isQuotation(body))
-      continue;
-    const result = AGENT_TAG.readProse(body);
-    if (result)
-      return result;
-    const asked = parseCommentCommand(proseOnly(body)).agent;
-    if (asked)
-      return asked;
+function agentNamedBy(entry) {
+  if (entry.quoted === true)
+    return "";
+  const reported = entry.isHuman ? undefined : AGENT_TAG.readProse(entry.body);
+  if (reported !== undefined)
+    return reported;
+  if (entry.isHuman && entry.authorIsMember !== true)
+    return "";
+  return parseCommentCommand(proseOnly(entry.body)).agent;
+}
+function mostRecentAgent(comments) {
+  for (let i = comments.length - 1;i >= 0; i--) {
+    const named = agentNamedBy(shapeComment(comments[i]));
+    if (named !== "")
+      return named;
   }
   return "";
 }
 function mostRecentAgentOn(repo, number) {
   try {
-    return mostRecentAgent(commentBodies(repo, number));
+    return mostRecentAgent(listComments(repo, number));
   } catch {
     return "";
   }
@@ -537,7 +583,7 @@ function main() {
 }
 function resumeTarget(repo, number) {
   try {
-    return { readable: true, agent: mostRecentAgent(commentBodies(repo, number)) };
+    return { readable: true, agent: mostRecentAgent(listComments(repo, number)) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : error;
     return { readable: false, problem: `could not read the thread on #${number}: ${reason}` };

@@ -1,9 +1,6 @@
 #!/usr/bin/env bun
 // @bun
 
-// src/entrypoints/machinery/resolve-entry-agent.ts
-import { readFileSync } from "fs";
-
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -205,6 +202,7 @@ var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -220,6 +218,78 @@ var QUOTES_TAG = numericTag("quotes");
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
+}
+
+// src/adapters/github/gh.ts
+function run(cmd, env) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function ghCommand() {
+  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
+  return fake ? [process.execPath, fake] : ["gh"];
+}
+function gh(...args) {
+  return runGh(args);
+}
+var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+function refuseDispatch(args) {
+  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
+  const rest = args.find((arg) => REST_DISPATCH.test(arg));
+  if (!runs && rest === undefined)
+    return;
+  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
+  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
+}
+function runGh(args, env) {
+  refuseDispatch(args);
+  return run([...ghCommand(), ...args], env);
+}
+function ghRead(...args) {
+  return retryRead(args, () => gh(...args));
+}
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(argv, attempt) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
+    if (result.code === 0 || !looksTransient(result))
+      return result;
+    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    Bun.sleepSync(delay);
+    result = attempt();
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+
+// src/adapters/github/node-body.ts
+function bodyPath(kind, id, repo) {
+  return `repos/${repo || "{owner}/{repo}"}/${kind}/${id}`;
+}
+function readBody(path) {
+  const { code, stdout, stderr } = ghRead("api", path, "--jq", ".body");
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  return { known: true, body: stdout === "null" ? "" : stdout };
+}
+function readIssueBody(number, repo) {
+  return readBody(bodyPath("issues", number, repo));
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -296,15 +366,17 @@ function bareCommand(line) {
   return m?.[1];
 }
 function main() {
-  const eventPath = process.env.GITHUB_EVENT_PATH;
-  const number = process.env.NUMBER ?? "";
+  const number = (process.env.NUMBER ?? "").trim();
   const sender = process.env.SENDER ?? "";
-  if (!eventPath) {
-    console.error("resolve-entry-agent: GITHUB_EVENT_PATH is not set");
-    return;
+  if (!number) {
+    console.error("resolve-entry-agent: NUMBER is not set; there is no issue to read");
+    process.exit(2);
   }
-  const event = JSON.parse(readFileSync(eventPath, "utf8"));
-  const body = proseOnly(event.issue?.body ?? "");
+  const read = readIssueBody(number, process.env.GITHUB_REPOSITORY ?? "");
+  if (!read.known) {
+    throw new Error(`could not read issue ${number} to find the command in it: ${read.why}`);
+  }
+  const body = proseOnly(read.body);
   const lines = proseLines(body);
   const emit = (agent) => {
     writeStepOutput({ agent, number, type: "issue", notify: sender });

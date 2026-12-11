@@ -1,5 +1,5 @@
 {
-  "version": "v0.39.0",
+  "version": "v0.40.0",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/config-declaration.json",
@@ -21,7 +21,6 @@
     ".github/atomaton-runtime/scripts/dispatch-pr-validation.ts",
     ".github/atomaton-runtime/scripts/dispatch-update.ts",
     ".github/atomaton-runtime/scripts/expire-checks-wait.ts",
-    ".github/atomaton-runtime/scripts/extract-directive.ts",
     ".github/atomaton-runtime/scripts/fetch-events.ts",
     ".github/atomaton-runtime/scripts/guard-command-on-closed.ts",
     ".github/atomaton-runtime/scripts/guard-comment-during-run.ts",
@@ -48,8 +47,6 @@
     ".github/atomaton-runtime/scripts/post-result-comment.ts",
     ".github/atomaton-runtime/scripts/prune-atomaton-data.ts",
     ".github/atomaton-runtime/scripts/read-callees.ts",
-    ".github/atomaton-runtime/scripts/read-chain-continues.ts",
-    ".github/atomaton-runtime/scripts/read-open-under.ts",
     ".github/atomaton-runtime/scripts/read-run-ending.ts",
     ".github/atomaton-runtime/scripts/read-secret-names.ts",
     ".github/atomaton-runtime/scripts/reconcile-github-session.ts",
@@ -74,7 +71,6 @@
     ".github/atomaton-runtime/scripts/save-agent-session.ts",
     ".github/atomaton-runtime/scripts/save-workspace.ts",
     ".github/atomaton-runtime/scripts/scan-secrets.ts",
-    ".github/atomaton-runtime/scripts/should-continue-stalled.ts",
     ".github/atomaton-runtime/scripts/stop-on-close.ts",
     ".github/atomaton-runtime/scripts/stop-on-pr-close.ts",
     ".github/atomaton-runtime/scripts/summarize-run.ts",

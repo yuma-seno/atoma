@@ -24,12 +24,11 @@ mcp_servers:
   - github
   - web
   - search
-  # Where a document a person attached to an issue comes in, where one this run
-  # produces goes out, and where this run attaches a picture or a video of its own.
-  # `shell` can do none of them: `curl` and `wget` are refused there, and so is every
-  # mutating `git` subcommand. A server nobody names is never started, so this line is
-  # what makes `fetch_attachment`, `attach_file` and `publish_draft` callable at all on
-  # an issue a person dispatches here.
+  # Where a document a person attached to an issue comes in, and where one this run
+  # produces goes out. `shell` can do neither: `curl` and `wget` are refused there,
+  # and so is every mutating `git` subcommand. A server nobody names is never
+  # started, so this line is what makes `fetch_attachment` and `publish_draft`
+  # callable at all on an issue a person dispatches here.
   - attachments
   # `reload_environment` and `request_close_issue` -- the same server the atomaton
   # has, with `launch_sub_agent` withheld, so an engineer cannot dispatch an agent.

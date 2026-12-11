@@ -113,7 +113,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${NUMBER}"
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "closing" --number "${NUMBER}"
   prune:
     runs-on: ubuntu-latest
     timeout-minutes: 5

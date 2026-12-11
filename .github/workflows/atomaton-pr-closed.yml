@@ -114,7 +114,6 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_BODY: ${{ github.event.pull_request.body }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
@@ -217,4 +216,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${PR_NUMBER}"
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "closing" --number "${PR_NUMBER}"
