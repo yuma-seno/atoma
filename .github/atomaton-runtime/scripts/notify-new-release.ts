@@ -338,6 +338,7 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
 var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
@@ -347,6 +348,14 @@ function isQuotation(body) {
 function withLLMContext(value, body) {
   return `${LLM_CONTEXT_TAG.write(value)}
 ${body}`;
+}
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
 }
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
@@ -604,6 +613,24 @@ var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "sta
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
+// src/domain/work/author-membership.ts
+var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
+function isMemberAssociation(value) {
+  if (typeof value !== "string")
+    return false;
+  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
+}
+
 // src/adapters/github/thread.ts
 function claimOf(body) {
   if (ENDED_TAG.readProse(body) !== undefined)
@@ -640,6 +667,20 @@ var endingWalkReaders = {
   ended: (body) => ENDED_TAG.readProse(body),
   handover: (body) => HANDOVER_TAG.readProse(body)
 };
+function isHumanComment(comment) {
+  return actorOfUserType(comment.user?.type) === "person";
+}
+function shapeComment(comment) {
+  const isHuman = isHumanComment(comment);
+  const body = comment.body ?? "";
+  return {
+    body: isHuman ? withoutTags(body) : body,
+    isHuman,
+    quoted: !isHuman && isQuotation(body),
+    authorIsMember: isMemberAssociation(comment.author_association),
+    at: comment.created_at
+  };
+}
 function listComments(repo, number) {
   const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
   mustSucceed(listed, `read comments on #${number}`);
@@ -651,13 +692,10 @@ function listComments(repo, number) {
   }
   return flat;
 }
-function commentBodies(repo, number) {
-  return listComments(repo, number).map((comment) => comment.body ?? "");
-}
 
 // src/entrypoints/machinery/lib/declined-update.ts
 function declinedUpdateMarker(tag) {
-  return `<!-- atomaton:update-declined:${tag} -->`;
+  return DECLINED_UPDATE_TAG.write(tag);
 }
 function declinedUpdateComment(tag, branch, pr) {
   return withLLMContext("exclude", [
@@ -673,8 +711,7 @@ function declinedUpdateComment(tag, branch, pr) {
 function reportDeclinedUpdate(repo, declined) {
   const notice = declined.source > 0 ? 0 : findOpenNotice(repo) ?? 0;
   const target = declined.source > 0 ? declined.source : notice > 0 ? notice : declined.pr;
-  const marker = declinedUpdateMarker(declined.tag);
-  if (alreadySaid(repo, target, marker)) {
+  if (alreadySaid(repo, target, declined.tag)) {
     log2(`#${target} already carries the news that ${declined.tag} was declined; nothing was posted`);
     return;
   }
@@ -682,9 +719,12 @@ function reportDeclinedUpdate(repo, declined) {
   if (!said.ok)
     log2(`WARN could not report the decline of ${declined.tag} in #${target}: ${said.stderr.trim()}`);
 }
-function alreadySaid(repo, number, marker) {
+function alreadySaid(repo, number, tag) {
   try {
-    return commentBodies(repo, number).some((body) => body.includes(marker));
+    return listComments(repo, number).some((comment) => {
+      const entry = shapeComment(comment);
+      return !entry.isHuman && !entry.quoted && DECLINED_UPDATE_TAG.readProse(entry.body) === tag;
+    });
   } catch (error) {
     log2(`WARN could not read #${number}'s comments to check whether the decline was already reported ` + `(${error.message}); nothing was posted`);
     return true;

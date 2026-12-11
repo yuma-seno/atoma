@@ -417,6 +417,7 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
 var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
@@ -2959,22 +2960,37 @@ var WHY = {
   "no-conclusion": "the validation that waited on them came back without a conclusion from CI"
 };
 function checksWaitExpiredNotice(input) {
-  const { notify, why, number, repo, head = "", takenDown, ciRun } = input;
+  const { notify, why, number, repo, head = "", takenDown, ciRun, claim } = input;
   const who = notify === "" ? "" : `@${notify} \u2014 `;
   const lines = [
     ...head ? [EXPIRY_HEAD_TAG.write(head)] : [],
-    ...turnHeader({ ended: "done", audience: "person" }),
+    ...turnHeader({ ended: "done", audience: "person", ...claim.state === "answered" ? { answers: claim.ask } : {} }),
     `${who}a turn on #${number} ended waiting for a required check before it could decide the merge, and that wait did not finish: ${WHY[why]}.`,
     "",
     ...why === "no-conclusion" ? noConclusionLines(repo, ciRun) : [],
-    why === "no-conclusion" ? "Nothing here is waiting on CI any more, and no agent run is going or queued to start, so the turn is yours." : "Nothing is running now and nothing is queued to start, so the turn is yours.",
-    ...nextStepLines(why),
+    ...handoverLines(why, claim),
+    ...nextStepLines(why, claim),
     ...takenDown === undefined ? [] : ["", takenDownDuringParkLine(notify, takenDown)]
   ];
   return lines.join(`
 `);
 }
-function nextStepLines(why) {
+function handoverLines(why, claim) {
+  if (claim.state === "open") {
+    return [
+      "The wait is over, but a claim on this node is still open: a run took this turn and no ending has answered it, and this notice is written for a wait that cannot name that ask.",
+      "The guard reads the thread rather than the label, so a comment written now is taken down while that claim stands; if that happens, the guard's own notice says when to comment again."
+    ];
+  }
+  const nothingRunning = why === "no-conclusion" ? "Nothing here is waiting on CI any more, and no agent run is going or queued to start" : "Nothing is running now and nothing is queued to start";
+  return [`${nothingRunning}, so the turn is yours.`];
+}
+function nextStepLines(why, claim) {
+  if (claim.state === "open")
+    return [
+      "The head commit's required checks are what to look at; `/<agent>` is what asks for",
+      "the next run, once the claim above is answered."
+    ];
   return why === "no-conclusion" ? [
     "The head commit's required checks are what to look at, and `/<agent>` is how to have",
     "them written again: a new validation runs CI and records its result. Nothing here",
@@ -3006,27 +3022,35 @@ function runStateLine(repo, ciRun) {
   }
   return `The run the validation waited on was still ${status === "in_progress" ? "going" : `\`${status}\``} when this notice was written. Read it at ${url}`;
 }
-function checksWaitReturnRecord(head, takenDown) {
+function checksWaitReturnRecord(head, claim, takenDown) {
   const lines = [
     EXPIRY_HEAD_TAG.write(head),
-    ...turnHeader({ ended: "done", audience: "person" }),
-    "An expiry notice for this commit is already on the thread above; this wait expired the same way, and the turn stays with a person.",
-    "This record repeats none of that notice \u2014 it closes this newer wait so nothing is left parked on it.",
+    ...turnHeader({ ended: "done", audience: "person", ...claim.state === "answered" ? { answers: claim.ask } : {} }),
+    claim.state === "open" ? "An expiry notice for this commit is already on the thread above, and this wait expired the same way: a claim on this node is still open and this record cannot name the ask it holds, so the guard still reads the turn as an agent's." : "An expiry notice for this commit is already on the thread above; this wait expired the same way, and the turn stays with a person.",
+    "This record repeats none of that notice \u2014 it ends this newer wait, which is what a repeat is for.",
     ...takenDown === undefined ? [] : ["", takenDownDuringParkLine("", takenDown)]
   ];
   return lines.join(`
 `);
 }
 function checksWaitWrite(state) {
+  const anchor = waitAnchor(state.standing, state.ask, state.why);
   const verdict = handbackStands({
     standing: state.standing,
     checksScope: state.why === "no-conclusion" ? "passing" : "none",
-    anchor: waitAnchor(state.standing, state.ask, state.why)
+    anchor
   });
   if (!verdict.stands)
     return { write: "none", why: verdict.why };
+  const claim = claimAftermath(state.standing, anchor);
   const head = (state.head ?? "").trim();
-  return head && standingComments(state.standing).some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record" } : { write: "notice" };
+  return head && standingComments(state.standing).some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record", claim } : { write: "notice", claim };
+}
+function claimAftermath(standing, anchor) {
+  const open = standing.readable ? standing.openClaim : undefined;
+  if (open === undefined)
+    return { state: "none" };
+  return anchor.ask === open.ask && anchor.run === open.run ? { state: "answered", ask: open.ask } : { state: "open" };
 }
 function waitAnchor(standing, ask, why) {
   if (ask === undefined) {
@@ -3092,10 +3116,10 @@ function main() {
     return;
   }
   if (decision.write === "return-record") {
-    const recorded = commentOnDetailed(repo, num, checksWaitReturnRecord(head, takenDown));
+    const recorded = commentOnDetailed(repo, num, checksWaitReturnRecord(head, decision.claim, takenDown));
     if (!recorded.ok)
       console.error(`::warning::could not post the hand-back record: ${recorded.stderr || recorded.stdout}`);
-    applyTurnLabels(projectTurnLabels(standing, "giving-back").phase, repo, number, { handoffCheck: false });
+    handbackLabels(repo, number, standing, decision.claim);
     console.error(`the head of #${num} already has its expiry notice; recorded the hand-back without repeating it`);
     return;
   }
@@ -3107,11 +3131,19 @@ function main() {
   }
   const namedRun = Number((values["ci-run"] ?? "").trim());
   const ciRun = Number.isInteger(namedRun) && namedRun > 0 ? { id: String(namedRun), ...readRunState(repo, namedRun) } : undefined;
-  const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice({ notify, why, number, repo, head, takenDown, ciRun }));
+  const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice({ notify, why, number, repo, head, takenDown, ciRun, claim: decision.claim }));
   if (!posted.ok)
     console.error(`::warning::could not post the expiry notice: ${posted.stderr || posted.stdout}`);
-  applyTurnLabels(projectTurnLabels(standing, "giving-back").phase, repo, number, { handoffCheck: false });
-  console.error(`expired an awaiting-checks wait on #${num} (${why}); the turn is a person's`);
+  handbackLabels(repo, number, standing, decision.claim);
+  console.error(decision.claim.state === "open" ? `expired an awaiting-checks wait on #${num} (${why}); the thread's claim stays open` : `expired an awaiting-checks wait on #${num} (${why}); the turn is a person's`);
+}
+function handbackLabels(repo, number, standing, claim) {
+  const move = projectTurnLabels(standing, claim.state === "open" ? "reconciling" : "giving-back");
+  if (!move.write) {
+    console.error(`the labels on #${number} stay as they are: ${move.why}`);
+    return;
+  }
+  applyTurnLabels(move.phase, repo, number, { handoffCheck: false });
 }
 if (import.meta.main)
   main();
