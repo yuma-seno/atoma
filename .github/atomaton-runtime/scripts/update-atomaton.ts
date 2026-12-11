@@ -833,6 +833,7 @@ var AGGREGATED_TAG = numericTag("aggregated");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = stringTag("hold", "validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
 var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
@@ -4000,7 +4001,7 @@ function log6(message) {
 
 // src/entrypoints/machinery/lib/declined-update.ts
 function declinedUpdateMarker(tag) {
-  return `<!-- atomaton:update-declined:${tag} -->`;
+  return DECLINED_UPDATE_TAG.write(tag);
 }
 function declinedUpdateComment(tag, branch, pr) {
   return withLLMContext("exclude", [
@@ -4016,8 +4017,7 @@ function declinedUpdateComment(tag, branch, pr) {
 function reportDeclinedUpdate(repo, declined) {
   const notice = declined.source > 0 ? 0 : findOpenNotice(repo) ?? 0;
   const target = declined.source > 0 ? declined.source : notice > 0 ? notice : declined.pr;
-  const marker = declinedUpdateMarker(declined.tag);
-  if (alreadySaid(repo, target, marker)) {
+  if (alreadySaid(repo, target, declined.tag)) {
     log7(`#${target} already carries the news that ${declined.tag} was declined; nothing was posted`);
     return;
   }
@@ -4025,9 +4025,12 @@ function reportDeclinedUpdate(repo, declined) {
   if (!said.ok)
     log7(`WARN could not report the decline of ${declined.tag} in #${target}: ${said.stderr.trim()}`);
 }
-function alreadySaid(repo, number, marker) {
+function alreadySaid(repo, number, tag) {
   try {
-    return commentBodies(repo, number).some((body) => body.includes(marker));
+    return listComments(repo, number).some((comment) => {
+      const entry = shapeComment(comment);
+      return !entry.isHuman && !entry.quoted && DECLINED_UPDATE_TAG.readProse(entry.body) === tag;
+    });
   } catch (error) {
     log7(`WARN could not read #${number}'s comments to check whether the decline was already reported ` + `(${error.message}); nothing was posted`);
     return true;
