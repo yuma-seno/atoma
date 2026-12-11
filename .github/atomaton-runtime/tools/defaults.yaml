@@ -261,6 +261,7 @@ servers:
       ORCAROUTER_API_KEY: "${ORCAROUTER_API_KEY}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
       ATOMA_COPILOT_TOKEN: "${ATOMA_COPILOT_TOKEN}"
+      CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN}"
     # Above the sub-run's own ten-minute limit, so the sub-run stops itself and
     # reports why rather than being killed mid-inference with nothing to say.
     request_timeout_secs: 660
@@ -300,5 +301,6 @@ servers:
       ORCAROUTER_API_KEY: "${ORCAROUTER_API_KEY}"
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY}"
       ATOMA_COPILOT_TOKEN: "${ATOMA_COPILOT_TOKEN}"
+      CLAUDE_CODE_OAUTH_TOKEN: "${CLAUDE_CODE_OAUTH_TOKEN}"
     request_timeout_secs: 660
     hooks: {}

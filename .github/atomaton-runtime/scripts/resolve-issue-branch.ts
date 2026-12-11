@@ -68,7 +68,7 @@ function ordinalToResume(owned) {
 function log(message) {
   console.error(`[atomaton-issue-branch] ${message}`);
 }
-function collectIssueBranches(repo, issueNumber) {
+function listedIssueBranches(repo, issueNumber) {
   const refs = gh("api", matchingRefsPath(repo, issueNumber));
   if (refs.code) {
     const why = `could not list the branches of #${issueNumber}: ${(refs.stderr || refs.stdout).trim()}`;
@@ -87,28 +87,46 @@ function collectIssueBranches(repo, issueNumber) {
     log(`WARN ${why}`);
     return { known: false, why };
   }
+  return {
+    known: true,
+    branches: listed.map((entry) => ({ ...entry, ordinal: ordinalOfBranch(entry.name, issueNumber) })).filter((entry) => entry.ordinal > 0)
+  };
+}
+function collectIssueBranches(repo, issueNumber) {
+  const listed = listedIssueBranches(repo, issueNumber);
+  if (!listed.known)
+    return listed;
   const owner = repo.split("/", 1)[0] ?? "";
-  const branches = listed.map((entry) => ({ ...entry, ordinal: ordinalOfBranch(entry.name, issueNumber) })).filter((entry) => entry.ordinal > 0).map((entry) => ({
-    name: entry.name,
-    ordinal: entry.ordinal,
-    merged: headBranchMerged(repo, owner, entry.name, entry.tip)
-  }));
+  const branches = listed.branches.map((entry) => {
+    const read = tipDelivered(repo, owner, entry.name, entry.tip);
+    return {
+      name: entry.name,
+      ordinal: entry.ordinal,
+      merged: read.known ? read.delivered : false,
+      ...read.known ? {} : { unreadable: read.why }
+    };
+  });
   return { known: true, branches };
 }
-function headBranchMerged(repo, owner, branch, tip) {
+function tipDelivered(repo, owner, branch, tip, into) {
   if (!tip)
-    return false;
+    return { known: true, delivered: false };
   const prs = gh("api", `repos/${repo}/pulls?state=all&per_page=100&head=${owner}:${branch}`);
   if (prs.code) {
-    log(`WARN could not read pull requests for ${branch}; treating it as unmerged`);
-    return false;
+    const why = `could not read pull requests for ${branch}: ${(prs.stderr || prs.stdout).trim()}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
   }
   try {
     const parsed = JSON.parse(prs.stdout || "[]");
-    return parsed.some((pr) => Boolean(pr.merged_at) && (pr.head?.sha === tip || pr.merge_commit_sha === tip));
+    return {
+      known: true,
+      delivered: parsed.some((pr) => Boolean(pr.merged_at) && (into === undefined || pr.base?.ref === into) && (pr.head?.sha === tip || pr.merge_commit_sha === tip))
+    };
   } catch {
-    log(`WARN pull request list for ${branch} was not valid JSON`);
-    return false;
+    const why = `pull request list for ${branch} was not valid JSON`;
+    log(`WARN ${why}`);
+    return { known: false, why };
   }
 }
 function resumableBranch(branches) {
@@ -224,6 +242,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -687,7 +706,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }

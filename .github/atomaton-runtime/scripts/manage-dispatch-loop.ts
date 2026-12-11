@@ -10,23 +10,6 @@ function resolveLimit(configured, fallback) {
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
-// src/domain/work/dispatch-chain.ts
-var DEFAULT_HANDOFF_LIMIT = 5;
-function handoffsSincePerson(comments, isAgentComment) {
-  let handoffs = 0;
-  for (let i = comments.length - 1;i >= 0; i--) {
-    const comment = comments[i];
-    if (comment.actor === "person")
-      break;
-    if (isAgentComment(comment.body ?? ""))
-      handoffs++;
-  }
-  return handoffs;
-}
-function resolveHandoffLimit(configured) {
-  return resolveLimit(configured, DEFAULT_HANDOFF_LIMIT);
-}
-
 // src/domain/work/progress.ts
 var DEFAULT_NO_PROGRESS_LIMIT = 2;
 function runsWithoutChange(comments, isNoChangeResult) {
@@ -52,12 +35,6 @@ function stopReason(counts) {
     return {
       stop: true,
       reason: `The last ${counted(counts.runsWithoutChange, "agent run")} changed nothing \u2014 no commit was pushed by any of them ` + `(limit ${counts.noProgressLimit}). Repeating a run that changes nothing is unlikely to start changing something, ` + `so the next automatic handoff has been withheld.`
-    };
-  }
-  if (counts.handoffs >= counts.handoffLimit) {
-    return {
-      stop: true,
-      reason: `Auto-dispatch loop limit reached: ${counted(counts.handoffs, "agent handoff")} since anyone else commented ` + `(limit ${counts.handoffLimit}). To prevent unintended infinite agent loops and excessive API costs, ` + `the next automatic handoff has been withheld.`
     };
   }
   return { stop: false };
@@ -334,6 +311,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -797,7 +775,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
@@ -1046,9 +1023,6 @@ function loadConfig() {
   loaded = { config };
   return config;
 }
-function getHandoffLimit() {
-  return loadConfig().chain?.after_handoffs;
-}
 function getNoProgressLimit() {
   return loadConfig().chain?.after_runs_without_change;
 }
@@ -1257,16 +1231,6 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
-// src/domain/work/actor.ts
-function actorFrom(declaresMachinery) {
-  return declaresMachinery ? "machinery" : "person";
-}
-
-// src/adapters/github/actor.ts
-function actorOfUserType(type) {
-  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
-}
-
 // src/adapters/github/thread.ts
 function claimOf(body) {
   if (ENDED_TAG.readProse(body) !== undefined)
@@ -1354,10 +1318,7 @@ var ref = defineScript(import.meta.url);
 function readComments(repo, number) {
   try {
     return {
-      comments: listComments(repo, number).map((comment) => ({
-        actor: actorOfUserType(comment.user?.type),
-        body: comment.body ?? ""
-      })),
+      comments: listComments(repo, number).map((comment) => ({ body: comment.body ?? "" })),
       read: true
     };
   } catch {
@@ -1378,27 +1339,18 @@ function main() {
     console.error("usage: manage-dispatch-loop.ts --number N [--repo owner/name]");
     process.exit(2);
   }
-  const limit = resolveHandoffLimit(getHandoffLimit());
   const noProgressLimit = resolveNoProgressLimit(getNoProgressLimit());
   const { comments, read } = readComments(repo, number);
   if (!read)
     console.error(`WARN could not read comments on ${repo}#${number}; treating the chain as fresh`);
-  const handoffs = handoffsSincePerson(comments, isResultComment);
   const stalled = runsWithoutChange(comments, (body) => isResultComment(body) && CHANGED_TAG.readProse(body) === "no");
-  const decision = stopReason({
-    handoffs,
-    handoffLimit: limit,
-    runsWithoutChange: stalled,
-    noProgressLimit
-  });
+  const decision = stopReason({ runsWithoutChange: stalled, noProgressLimit });
   writeStepOutput({
-    auto_dispatch_count: handoffs,
     loop_limit_reached: decision.stop,
-    handoff_limit: limit,
     runs_without_change: stalled,
     stop_reason: decision.reason ?? ""
   });
-  console.error(`Agent handoffs since a person last commented: ${handoffs}/${limit}; ` + `consecutive runs that changed nothing: ${stalled}/${noProgressLimit} (stop=${decision.stop})`);
+  console.error(`Consecutive runs that changed nothing: ${stalled}/${noProgressLimit} (stop=${decision.stop})`);
 }
 if (import.meta.main)
   main();

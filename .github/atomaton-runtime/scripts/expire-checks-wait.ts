@@ -544,6 +544,31 @@ function turnHeader(h) {
   ];
 }
 
+// src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
+function readRunState(repo, runId) {
+  const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`);
+  if (read.code !== 0) {
+    const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "";
+    return { read: false, status: "", conclusion: "", why };
+  }
+  let body;
+  try {
+    body = JSON.parse(read.stdout || "{}");
+  } catch {
+    return { read: false, status: "", conclusion: "", why: "the run read did not answer JSON" };
+  }
+  const status = typeof body.status === "string" ? body.status.trim() : "";
+  if (status === "")
+    return { read: false, status: "", conclusion: "", why: "the run read returned no status" };
+  const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
+  return { read: true, status, conclusion, why: "" };
+}
+
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
   const said = (reason ?? "").toLowerCase();
@@ -986,6 +1011,15 @@ function standingComments(standing) {
   return standing.readable ? standing.comments : [];
 }
 
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
+function conclusionPassed(conclusion) {
+  return PASSING.has((conclusion ?? "").trim().toLowerCase());
+}
+function runNeverStarted(status) {
+  return ["queued", "requested", "pending", "waiting"].includes(status.trim().toLowerCase());
+}
+
 // src/adapters/runner/config.ts
 import { readFileSync } from "fs";
 
@@ -1032,12 +1066,6 @@ function pathPatternProblem(pattern) {
     return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
   }
   return "";
-}
-
-// src/domain/work/pr-validation.ts
-var PASSING = new Set(["success", "skipped", "neutral"]);
-function conclusionPassed(conclusion) {
-  return PASSING.has((conclusion ?? "").trim().toLowerCase());
 }
 
 // src/domain/delivery/standing-verdict.ts
@@ -1115,6 +1143,7 @@ var RUN_CREDENTIALS = [
   "ORCAROUTER_API_KEY",
   "ANTHROPIC_API_KEY",
   "ATOMA_COPILOT_TOKEN",
+  "CLAUDE_CODE_OAUTH_TOKEN",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -1578,7 +1607,6 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_handoffs: null,
         after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
@@ -2243,22 +2271,55 @@ function checksHaveConclusion(repo, number) {
 var ref = defineScript(import.meta.url);
 var WHY = {
   "not-armed": "the validation that would have waited on them could not be started. The run's own log says why it failed",
-  "no-conclusion": "the validation that waited on them came back without a conclusion from CI \u2014 a run that was still going when the wait ran out, or one that never reported"
+  "no-conclusion": "the validation that waited on them came back without a conclusion from CI"
 };
-function checksWaitExpiredNotice(notify, why, number, head = "", takenDown) {
+function checksWaitExpiredNotice(input) {
+  const { notify, why, number, repo, head = "", takenDown, ciRun } = input;
   const who = notify === "" ? "" : `@${notify} \u2014 `;
   const lines = [
     ...head ? [EXPIRY_HEAD_TAG.write(head)] : [],
     ...turnHeader({ ended: "done", audience: "person" }),
     `${who}a turn on #${number} ended waiting for a required check before it could decide the merge, and that wait did not finish: ${WHY[why]}.`,
     "",
-    "Nothing is running now and nothing is queued to start, so the turn is yours.",
-    "The head commit's required checks are what to look at; `/<agent>` asks for the next",
-    "run once you have decided what it should be.",
+    ...why === "no-conclusion" ? noConclusionLines(repo, ciRun) : [],
+    why === "no-conclusion" ? "Nothing here is waiting on CI any more, and no agent run is going or queued to start, so the turn is yours." : "Nothing is running now and nothing is queued to start, so the turn is yours.",
+    ...nextStepLines(why),
     ...takenDown === undefined ? [] : ["", takenDownDuringParkLine(notify, takenDown)]
   ];
   return lines.join(`
 `);
+}
+function nextStepLines(why) {
+  return why === "no-conclusion" ? [
+    "The head commit's required checks are what to look at, and `/<agent>` is how to have",
+    "them written again: a new validation runs CI and records its result. Nothing here",
+    "reads a run's late conclusion on its own."
+  ] : [
+    "The head commit's required checks are what to look at; `/<agent>` asks for the next",
+    "run once you have decided what it should be."
+  ];
+}
+function noConclusionLines(repo, ciRun) {
+  const closing = "The wait's own verdict wrote a failing check on the head commit, and nothing lifts that but a verdict that passes.";
+  return [closing, "", runStateLine(repo, ciRun), ""];
+}
+function runStateLine(repo, ciRun) {
+  if (ciRun === undefined || ciRun.id === "") {
+    return "The validation named no CI run for this commit, so what became of the check cannot be said from here.";
+  }
+  const url = `https://github.com/${repo}/actions/runs/${ciRun.id}`;
+  if (!ciRun.read) {
+    return `The CI run the validation waited on could not be read when this notice was written, so its state is not known here \u2014 the read said: ${ciRun.why}. It is at ${url}`;
+  }
+  const status = ciRun.status;
+  if (runFinished(status)) {
+    const answer = ciRun.conclusion === "" ? "GitHub now reports that run as finished, with no conclusion recorded" : `GitHub now reports that run as finished, with \`${ciRun.conclusion}\``;
+    return `${answer}, and the wait ended without it \u2014 so nothing read that answer. Read it at ${url}`;
+  }
+  if (runNeverStarted(status)) {
+    return `GitHub still had the run as \`${status}\` when this notice was written: it never started, which is a stall in the queue rather than anything about the commit. Read it at ${url}`;
+  }
+  return `The run the validation waited on was still ${status === "in_progress" ? "going" : `\`${status}\``} when this notice was written. Read it at ${url}`;
 }
 function checksWaitReturnRecord(head, takenDown) {
   const lines = [
@@ -2308,14 +2369,15 @@ function main() {
       repo: { type: "string" },
       number: { type: "string" },
       why: { type: "string" },
-      ask: { type: "string" }
+      ask: { type: "string" },
+      "ci-run": { type: "string" }
     }
   });
   const repo = values.repo ?? "";
   const number = values.number ?? "";
   const why = values.why;
   if (!repo || !number || !why || !(why in WHY)) {
-    console.error(`usage: expire-checks-wait.ts --repo OWNER/REPO --number N --why ${Object.keys(WHY).join("|")} [--ask COMMENT_ID]`);
+    console.error(`usage: expire-checks-wait.ts --repo OWNER/REPO --number N --why ${Object.keys(WHY).join("|")} ` + "[--ask COMMENT_ID] [--ci-run RUN_ID]");
     process.exit(2);
   }
   const num = Number(number);
@@ -2358,7 +2420,9 @@ function main() {
   } catch (error) {
     console.error(`::warning::could not resolve who to notify: ${error.message}`);
   }
-  const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice(notify, why, number, head, takenDown));
+  const namedRun = Number((values["ci-run"] ?? "").trim());
+  const ciRun = Number.isInteger(namedRun) && namedRun > 0 ? { id: String(namedRun), ...readRunState(repo, namedRun) } : undefined;
+  const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice({ notify, why, number, repo, head, takenDown, ciRun }));
   if (!posted.ok)
     console.error(`::warning::could not post the expiry notice: ${posted.stderr || posted.stdout}`);
   applyTurnLabels("with-person", repo, number, { handoffCheck: false });

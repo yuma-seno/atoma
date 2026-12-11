@@ -209,7 +209,6 @@ update:
 
 # When a chain of runs stops and asks a person.
 chain:
-  after_handoffs: 5                 # handoffs with nobody else commenting
   after_runs_without_change: 2      # runs that pushed, opened and merged nothing
   # State one run leaves for the next. Change only on a name collision.
   labels:
