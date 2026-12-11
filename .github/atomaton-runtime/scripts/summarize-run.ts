@@ -2,10 +2,12 @@
 // @bun
 
 // src/entrypoints/machinery/summarize-run.ts
-import { spawnSync } from "child_process";
 import { existsSync, readFileSync as readFileSync2 } from "fs";
 import { join } from "path";
 import { parseArgs } from "util";
+
+// src/entrypoints/machinery/lib/agent-env.ts
+import { readFileSync } from "fs";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -23,19 +25,8 @@ var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
-var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
-
-// src/adapters/runner/machinery.ts
-function machineryRoot() {
-  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
-}
-function machineryPath(relative) {
-  const root = machineryRoot();
-  return root ? `${root}/${relative}` : relative;
-}
 
 // src/entrypoints/machinery/lib/agent-env.ts
-import { readFileSync } from "fs";
 function changedSoFar(opsLogPath) {
   if (!opsLogPath)
     return false;
@@ -85,31 +76,12 @@ ${body}${delimiter}
 
 // src/entrypoints/machinery/summarize-run.ts
 var ref = defineScript(import.meta.url);
-function lastReadiness(opsContent) {
-  let found;
-  for (const line of opsContent.split(`
-`)) {
-    if (!line.includes('"op":"merge-readiness"'))
-      continue;
-    try {
-      const entry = JSON.parse(line);
-      found = {
-        failed: entry.read === "failed",
-        blockers: Array.isArray(entry.blockers) ? entry.blockers.filter((b) => typeof b === "string") : []
-      };
-    } catch {
-      console.error(`summarize-run: ignoring an unreadable merge-readiness line: ${line.slice(0, 200)}`);
-    }
-  }
-  return found;
-}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
       "run-dir": { type: "string" },
-      "ending-invalid": { type: "string" },
-      "exit-code": { type: "string" }
+      "ending-invalid": { type: "string" }
     }
   });
   const runDir = values["run-dir"];
@@ -125,35 +97,8 @@ function main() {
   const outputFile = join(runDir, "atomaton_output.txt");
   const result = existsSync(outputFile) ? readFileSync2(outputFile, "utf8") : "";
   writeStepOutput({ result: { multiline: result } });
-  const exitCode = values["exit-code"] ?? "";
-  const crashed = exitCode !== "" && exitCode !== "0" && exitCode !== "2";
-  if (endingInvalid || crashed) {
-    if (crashed) {
-      console.error(`summarize-run: the run died (exit ${exitCode}); its text is a fragment, so no directive is read from it`);
-    }
-    writeStepOutput({ directive: "" });
-  } else {
-    const directive = spawnSync("bun", [
-      "run",
-      join(import.meta.dir, "extract-directive.ts"),
-      "--output-file",
-      outputFile,
-      "--def-dir",
-      machineryPath(AGENT_DEFINITIONS_DIR)
-    ], { encoding: "utf8", stdio: ["ignore", "inherit", "inherit"] });
-    if (directive.status !== 0) {
-      console.error(`summarize-run: extract-directive exited ${directive.status}`);
-      process.exit(1);
-    }
-  }
   writeStepOutput({ ending_invalid: endingInvalid });
-  const opsLog = join(runDir, "atomaton_ops.log");
-  const opsContent = existsSync(opsLog) ? readFileSync2(opsLog, "utf8") : "";
-  const readiness = lastReadiness(opsContent);
-  writeStepOutput({ readiness_blockers: readiness?.blockers.join(",") ?? "" });
-  writeStepOutput({ readiness_unread: readiness?.failed === true });
-  writeStepOutput({ merged: opsContent.includes('"op":"merge_pr"') });
-  writeStepOutput({ changed: changedSoFar(opsLog) });
+  writeStepOutput({ changed: changedSoFar(join(runDir, "atomaton_ops.log")) });
 }
 if (import.meta.main)
   main();

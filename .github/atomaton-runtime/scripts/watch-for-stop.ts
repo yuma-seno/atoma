@@ -5,6 +5,16 @@
 import { writeFileSync } from "fs";
 import { parseArgs } from "util";
 
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
+}
+
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
+}
+
 // src/adapters/github/gh.ts
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -287,6 +297,7 @@ var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -333,8 +344,13 @@ function defineScript(importMetaUrl) {
 // src/entrypoints/machinery/watch-for-stop.ts
 var ref = defineScript(import.meta.url);
 var DEFAULT_INTERVAL_SECONDS = 30;
+function writtenByPerson(comment) {
+  return comment.user?.type !== undefined && actorOfUserType(comment.user.type) === "person";
+}
 function stopRequested(comments, since) {
   return comments.some((c) => {
+    if (writtenByPerson(c))
+      return false;
     if (!STOP_TAG.hasProse(c.body ?? ""))
       return false;
     const at = c.created_at ? Date.parse(c.created_at) : NaN;

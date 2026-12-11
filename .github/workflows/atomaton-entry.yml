@@ -45,6 +45,7 @@ jobs:
         id: resolve
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ github.event.issue.number }}
           SENDER: ${{ github.event.sender.login }}
         run: |

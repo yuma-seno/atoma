@@ -327,6 +327,7 @@ var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -340,7 +341,7 @@ var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
-  return QUOTES_TAG.has(body);
+  return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
 }
 function isResultComment(body) {
   if (isQuotation(body))
@@ -362,6 +363,120 @@ function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
 }
+
+// src/domain/work/control-commands.ts
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+function isControlCommand(name) {
+  return CONTROL_COMMAND_NAMES.includes(name);
+}
+function controlLabel(name) {
+  return name ? `!${name}` : "";
+}
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+function parseCommentCommand(body) {
+  if (!body)
+    return NOTHING;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      return parsed;
+  }
+  return NOTHING;
+}
+function commandLabel(command) {
+  return command.command.error !== "" ? command.line : command.command.control ? controlLabel(command.command.control) : `/${command.command.agent}`;
+}
+function commandsIn(body) {
+  const found = [];
+  if (!body)
+    return found;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      found.push({ line: rawLine.trim(), command: parsed });
+  }
+  return found;
+}
+function parseCommandLine(rawLine) {
+  const line = rawLine.trim();
+  const bangMatch = CONTROL_RE.exec(line);
+  if (bangMatch && isControlCommand(bangMatch[1])) {
+    return readControl(bangMatch[1], bangMatch[2]);
+  }
+  const commandMatch = COMMAND_RE.exec(line);
+  if (commandMatch) {
+    const name = commandMatch[1];
+    const modifier = commandMatch[2]?.trim() ?? "";
+    if (!modifier)
+      return { ...NOTHING, agent: name };
+    if (modifier === "recover")
+      return { ...NOTHING, agent: name, sessionMode: "recover" };
+    return {
+      ...NOTHING,
+      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
+    };
+  }
+  const dispatchMatch = DISPATCH_RE.exec(line);
+  if (dispatchMatch)
+    return { ...NOTHING, agent: dispatchMatch[1] };
+  return;
+}
+function readControl(name, modifier) {
+  if (!modifier)
+    return { ...NOTHING, control: name };
+  return {
+    ...NOTHING,
+    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+  };
+}
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/handover.ts
+function holderOf(state) {
+  if (state === "claimed")
+    return "agent";
+  if (state === "wrapped-up")
+    return "person";
+  return "machine";
+}
+function handoverOf(bodies, readers, ask) {
+  if (ask <= 0)
+    return { state: "unclaimed", ask: 0, run: 0 };
+  let settled = { state: "unclaimed", ask, run: 0 };
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const claim = readers.claim(body);
+    if (claim !== undefined && claim.ask === ask) {
+      settled = { state: "claimed", ask, run: claim.run };
+      continue;
+    }
+    const record = readers.handover(body);
+    if (record !== undefined && record.ask === ask) {
+      settled = { state: "wrapped-up", ask, run: record.run };
+    }
+  }
+  return settled;
+}
+
+// src/domain/work/run-report.ts
+function parseRunTitle(displayTitle) {
+  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  if (!match)
+    return;
+  const number = Number(match[2]);
+  if (!Number.isInteger(number) || number <= 0)
+    return;
+  return { agent: match[1], number };
+}
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
 
 // src/adapters/github/run-status.ts
 var FINISHED_STATUS = "completed";
@@ -390,6 +505,55 @@ function readRunState(repo, runId) {
 function readRunStatus(repo, runId) {
   const state = readRunState(repo, runId);
   return state.read ? { read: true, finished: runFinished(state.status) } : { read: false, why: state.why };
+}
+var TURN_WORKFLOWS = ["atomaton-runner.yml", "atomaton-entry.yml", "atomaton-manual-comment.yml"];
+function askingRunId() {
+  const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+function liveRunForNode(repo, number, ownRunId) {
+  for (const workflow of TURN_WORKFLOWS) {
+    const read = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--limit", "50", "--json", "databaseId,displayTitle,status");
+    if (read.code !== 0) {
+      return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "" };
+    }
+    let runs;
+    try {
+      runs = JSON.parse(read.stdout || "[]");
+    } catch {
+      return { read: false, why: "the run listing was not JSON" };
+    }
+    if (!Array.isArray(runs))
+      return { read: false, why: "the run listing was not a list" };
+    for (const raw of runs) {
+      if (typeof raw !== "object" || raw === null)
+        continue;
+      const run = raw;
+      if (typeof run.displayTitle !== "string" || typeof run.status !== "string")
+        continue;
+      if (typeof run.databaseId === "number" && run.databaseId === ownRunId)
+        continue;
+      if (parseRunTitle(run.displayTitle)?.number !== number)
+        continue;
+      if (!runFinished(run.status))
+        return { read: true, live: true };
+    }
+  }
+  return { read: true, live: false };
+}
+function runLivenessOn(repo, number, claim) {
+  const anchor = { source: "run-infrastructure" };
+  return {
+    ...claim === undefined ? anchor : claimLivenessOn(repo, claim.run),
+    node: liveRunForNode(repo, number, askingRunId())
+  };
+}
+function claimLivenessOn(repo, run) {
+  return {
+    source: "run-infrastructure",
+    claim: run > 0 ? readRunStatus(repo, run) : { read: false, why: "the claim names no run" }
+  };
 }
 
 // src/adapters/github/outcome.ts
@@ -510,9 +674,10 @@ function ageMinutes(at, nowMs) {
     return;
   return (nowMs - parsed) / 60000;
 }
-function claimFreshness(claim, run, nowMs) {
+function claimFreshness(claim, liveness, nowMs) {
   if (claim.run > 0) {
-    if (!run.read)
+    const run = liveness.claim;
+    if (run === undefined || !run.read)
       return "unknown";
     return run.finished ? "stale" : "fresh";
   }
@@ -548,7 +713,7 @@ function lockVerdict(args) {
       return "hold";
     if (args.claim === undefined)
       return "release";
-    const parkedClaim = claimFreshness(args.claim, args.run, args.nowMs);
+    const parkedClaim = claimFreshness(args.claim, args.liveness, args.nowMs);
     return parkedClaim === "fresh" ? "hold" : parkedClaim === "unknown" ? "undetermined" : "release";
   }
   if (args.claim === undefined) {
@@ -557,83 +722,10 @@ function lockVerdict(args) {
     const freshness = askFreshness(args.standing, args.nowMs);
     return freshness === "fresh" ? "hold" : freshness === "unknown" ? "undetermined" : "release";
   }
-  const freshness = claimFreshness(args.claim, args.run, args.nowMs);
+  const freshness = claimFreshness(args.claim, args.liveness, args.nowMs);
   if (freshness === "unknown")
     return "undetermined";
   return freshness === "fresh" ? "hold" : "release";
-}
-
-// src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
-function isControlCommand(name) {
-  return CONTROL_COMMAND_NAMES.includes(name);
-}
-function controlLabel(name) {
-  return name ? `!${name}` : "";
-}
-
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
-function parseCommentCommand(body) {
-  if (!body)
-    return NOTHING;
-  for (const rawLine of body.split(`
-`)) {
-    const parsed = parseCommandLine(rawLine);
-    if (parsed !== undefined)
-      return parsed;
-  }
-  return NOTHING;
-}
-function commandLabel(command) {
-  return command.command.error !== "" ? command.line : command.command.control ? controlLabel(command.command.control) : `/${command.command.agent}`;
-}
-function commandsIn(body) {
-  const found = [];
-  if (!body)
-    return found;
-  for (const rawLine of body.split(`
-`)) {
-    const parsed = parseCommandLine(rawLine);
-    if (parsed !== undefined)
-      found.push({ line: rawLine.trim(), command: parsed });
-  }
-  return found;
-}
-function parseCommandLine(rawLine) {
-  const line = rawLine.trim();
-  const bangMatch = CONTROL_RE.exec(line);
-  if (bangMatch && isControlCommand(bangMatch[1])) {
-    return readControl(bangMatch[1], bangMatch[2]);
-  }
-  const commandMatch = COMMAND_RE.exec(line);
-  if (commandMatch) {
-    const name = commandMatch[1];
-    const modifier = commandMatch[2]?.trim() ?? "";
-    if (!modifier)
-      return { ...NOTHING, agent: name };
-    if (modifier === "recover")
-      return { ...NOTHING, agent: name, sessionMode: "recover" };
-    return {
-      ...NOTHING,
-      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
-    };
-  }
-  const dispatchMatch = DISPATCH_RE.exec(line);
-  if (dispatchMatch)
-    return { ...NOTHING, agent: dispatchMatch[1] };
-  return;
-}
-function readControl(name, modifier) {
-  if (!modifier)
-    return { ...NOTHING, control: name };
-  return {
-    ...NOTHING,
-    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
-  };
 }
 
 // src/domain/work/actor.ts
@@ -652,34 +744,6 @@ function isMemberAssociation(value) {
   if (typeof value !== "string")
     return false;
   return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
-}
-
-// src/domain/work/handover.ts
-function holderOf(state) {
-  if (state === "claimed")
-    return "agent";
-  if (state === "wrapped-up")
-    return "person";
-  return "machine";
-}
-function handoverOf(bodies, readers, ask) {
-  if (ask <= 0)
-    return { state: "unclaimed", ask: 0, run: 0 };
-  let settled = { state: "unclaimed", ask, run: 0 };
-  for (const body of bodies) {
-    if (readers.quoted(body))
-      continue;
-    const claim = readers.claim(body);
-    if (claim !== undefined && claim.ask === ask) {
-      settled = { state: "claimed", ask, run: claim.run };
-      continue;
-    }
-    const record = readers.handover(body);
-    if (record !== undefined && record.ask === ask) {
-      settled = { state: "wrapped-up", ask, run: record.run };
-    }
-  }
-  return settled;
 }
 
 // src/domain/work/thread.ts
@@ -842,13 +906,13 @@ var endingWalkReaders = {
 function isHumanComment(comment) {
   return actorOfUserType(comment.user?.type) === "person";
 }
-function entryOf(comment) {
+function shapeComment(comment) {
   const isHuman = isHumanComment(comment);
   const body = comment.body ?? "";
   return {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
-    quoted: !isHuman && QUOTES_TAG.has(body),
+    quoted: !isHuman && isQuotation(body),
     authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
@@ -898,7 +962,7 @@ function newestWaiting(entries) {
   return;
 }
 function commentWouldBeRemoved(repo, number, commentId) {
-  const entries = listComments(repo, number).map((comment) => ({ id: comment.id, ...entryOf(comment) }));
+  const entries = listComments(repo, number).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
   const shaped = shapedThread(entries, readers);
   const lock = lockOf(entries, shaped);
   const listed = entries.find((entry) => String(entry.id) === String(commentId));
@@ -914,7 +978,7 @@ function readAskState(repo, number, probeId) {
   const entries = comments.map((comment) => ({
     id: comment.id,
     createdAt: comment.created_at ?? "",
-    ...entryOf(comment)
+    ...shapeComment(comment)
   }));
   return {
     probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
@@ -922,22 +986,10 @@ function readAskState(repo, number, probeId) {
   };
 }
 
-// src/domain/work/run-report.ts
-function parseRunTitle(displayTitle) {
-  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
-  if (!match)
-    return;
-  const number = Number(match[2]);
-  if (!Number.isInteger(number) || number <= 0)
-    return;
-  return { agent: match[1], number };
-}
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
 // src/adapters/github/node-lock.ts
-function lockAbandoned(repo, number, lock, nowMs, ownRunId, excludeCommentId) {
+function lockAbandoned(repo, number, lock, liveness, nowMs, excludeCommentId) {
   if (lock.claim === undefined && lock.park === undefined) {
-    return standingAskVerdict(repo, number, ownRunId, excludeCommentId).verdict === "release";
+    return standingAskVerdict(repo, number, liveness, excludeCommentId).verdict === "release";
   }
   return lockVerdict({
     claim: lock.claim,
@@ -945,47 +997,11 @@ function lockAbandoned(repo, number, lock, nowMs, ownRunId, excludeCommentId) {
     parkedSince: lock.park?.at ?? "",
     awaitingChecks: lock.park?.awaitingChecks === true,
     openUnder: lock.park !== undefined ? openUnderOf(repo, number) : 0,
-    run: lock.claim !== undefined && lock.claim.run > 0 ? readRunStatus(repo, lock.claim.run) : { read: false, why: "the claim names no run" },
+    liveness,
     nowMs
   }) === "release";
 }
-function askingRunId() {
-  const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-var TURN_WORKFLOWS = ["atomaton-runner.yml", "atomaton-entry.yml", "atomaton-manual-comment.yml"];
-function liveRunForNode(repo, number, ownRunId) {
-  for (const workflow of TURN_WORKFLOWS) {
-    const read = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--limit", "50", "--json", "databaseId,displayTitle,status");
-    if (read.code !== 0) {
-      return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
-`)[0] ?? "" };
-    }
-    let runs;
-    try {
-      runs = JSON.parse(read.stdout || "[]");
-    } catch {
-      return { read: false, why: "the run listing was not JSON" };
-    }
-    if (!Array.isArray(runs))
-      return { read: false, why: "the run listing was not a list" };
-    for (const raw of runs) {
-      if (typeof raw !== "object" || raw === null)
-        continue;
-      const run = raw;
-      if (typeof run.displayTitle !== "string" || typeof run.status !== "string")
-        continue;
-      if (typeof run.databaseId === "number" && run.databaseId === ownRunId)
-        continue;
-      if (parseRunTitle(run.displayTitle)?.number !== number)
-        continue;
-      if (!runFinished(run.status))
-        return { read: true, live: true };
-    }
-  }
-  return { read: true, live: false };
-}
-function standingAskOn(repo, number, ownRunId, excludeCommentId) {
+function standingAskOn(repo, number, presence, excludeCommentId) {
   const comments = readAskState(repo, number).comments;
   const newestEvent = newestEventEntry(comments, readers);
   if (newestEvent !== undefined && readers.isMachineryHold(newestEvent.body))
@@ -997,15 +1013,17 @@ function standingAskOn(repo, number, ownRunId, excludeCommentId) {
   const bodies = comments.map((comment) => comment.body);
   return {
     ask: ask.id,
+    agent: readers.requestedAgent(ask.body),
+    human: ask.isHuman,
     at: ask.createdAt,
     claimed: status === "claimed",
     answered: status === "answered",
     settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
-    run: liveRunForNode(repo, Number(number), ownRunId)
+    run: presence
   };
 }
-function standingAskVerdict(repo, number, ownRunId, excludeCommentId) {
-  const standing = standingAskOn(repo, number, ownRunId, excludeCommentId);
+function standingAskVerdict(repo, number, liveness, excludeCommentId) {
+  const standing = standingAskOn(repo, number, liveness.node, excludeCommentId);
   return {
     standing,
     verdict: lockVerdict({
@@ -1014,7 +1032,7 @@ function standingAskVerdict(repo, number, ownRunId, excludeCommentId) {
       parkedSince: "",
       openUnder: 0,
       ...standing === undefined ? {} : { standing },
-      run: { read: false, why: "there is no claim, so there is no run of one to ask about" },
+      liveness,
       nowMs: Date.now()
     })
   };
@@ -1117,7 +1135,7 @@ function standingOn(repo, number, commentId) {
   let abandoned = false;
   if ((hold.removed || hold.holder !== "person") && hold.lock !== undefined) {
     try {
-      abandoned = lockAbandoned(repo, number, hold.lock, Date.now(), askingRunId());
+      abandoned = lockAbandoned(repo, number, hold.lock, runLivenessOn(repo, Number(number), hold.lock.claim), Date.now());
     } catch (e) {
       console.error(`Could not check whether the run holding #${number} is still going: ${e}`);
     }

@@ -5,6 +5,26 @@
 import { existsSync, readFileSync } from "fs";
 import { parseArgs } from "util";
 
+// src/domain/work/session.ts
+function parseSession(raw) {
+  if (raw === undefined)
+    return;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return;
+  }
+}
+function lastAssistantMessage(session) {
+  const messages = session?.messages ?? [];
+  for (let i = messages.length - 1;i >= 0; i -= 1) {
+    const message = messages[i];
+    if (message?.role === "assistant")
+      return message;
+  }
+  return;
+}
+
 // src/domain/record/closing-report.ts
 function textOf(content) {
   if (typeof content === "string")
@@ -17,14 +37,30 @@ function leftClosingReport(session) {
   const last = lastAssistantMessage(session);
   return last === undefined ? false : textOf(last.content).trim() !== "";
 }
-function lastAssistantMessage(session) {
-  const messages = session?.messages ?? [];
-  for (let i = messages.length - 1;i >= 0; i -= 1) {
-    const message = messages[i];
-    if (message?.role === "assistant")
-      return message;
-  }
-  return;
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+
+// src/domain/work/run-record.ts
+function endedBecauseFromSession(session) {
+  const runs = session?.atoma_runs;
+  if (!Array.isArray(runs) || runs.length === 0)
+    return;
+  const last = runs[runs.length - 1];
+  return typeof last?.ended_because === "string" && last.ended_because !== "" ? last.ended_because : undefined;
 }
 
 // src/entrypoints/machinery/lib/post-result/ending.ts
@@ -88,22 +124,6 @@ ${body}${delimiter}
 // src/entrypoints/machinery/read-run-ending.ts
 var ref = defineScript(import.meta.url);
 var SOFT_STOP = "2";
-function parseSession(raw) {
-  if (raw === undefined)
-    return;
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return;
-  }
-}
-function endingFromSession(session) {
-  const runs = session?.atoma_runs;
-  if (!Array.isArray(runs) || runs.length === 0)
-    return;
-  const last = runs[runs.length - 1];
-  return typeof last?.ended_because === "string" && last.ended_because !== "" ? last.ended_because : undefined;
-}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
@@ -112,7 +132,7 @@ function main() {
   const exitCode = values["exit-code"] ?? "";
   const sessionPath = values.session ?? "";
   const session = parseSession(existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : undefined);
-  const recorded = endingFromSession(session);
+  const recorded = endedBecauseFromSession(session);
   const reported = leftClosingReport(session);
   let ending;
   if (recorded !== undefined) {
@@ -132,7 +152,5 @@ function main() {
 if (import.meta.main)
   main();
 export {
-  endingFromSession,
-  parseSession,
   ref
 };

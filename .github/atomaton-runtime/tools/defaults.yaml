@@ -154,39 +154,37 @@ servers:
       GH_TOKEN: "${GH_TOKEN}"
     hooks:
       {}
-  # Where a file a person attached to an issue comes in, where one a run produces
-  # goes back out, and where a run attaches one of its own. None of the three can
-  # run through the shell: `curl` and `wget` are routed away from it, and every
-  # mutating `git` subcommand is refused. So `fetch_attachment` GETs the attachment
-  # URL and writes the bytes under `/tmp`, `publish_draft` builds a commit out of
-  # objects and pushes one raw refspec onto an orphan branch, and `attach_file`
-  # POSTs a file's bytes to GitHub's own upload endpoint.
+  # Where a file a person attached to an issue comes in, and where one a run
+  # produces goes out. Neither can run through the shell: `curl` and `wget` are
+  # routed away from it, and every mutating `git` subcommand is refused. So
+  # `fetch_attachment` GETs the attachment URL and writes the bytes under `/tmp`,
+  # and `publish_draft` builds a commit out of objects and pushes one raw refspec
+  # onto an orphan branch.
   #
   # Added as its own server rather than a tool on `github`: a published document
   # leaves the reviewed tree, and an agent that does that should have to name the
   # server it does it with.
   #
-  # `publish_draft` runs `git` in this process, which inherits the checkout's own
-  # `.git/config` -- where `actions/checkout` left the credential. No token is read
-  # for that. The server also reads `AGENT` (for the commit identity), which the
-  # runner passes to it already.
+  # Neither tool spends the run's token, so this entry declares no credential.
+  # `fetch_attachment` reads anonymously; `publish_draft` runs `git` in this
+  # process, which inherits the checkout's own `.git/config` -- where
+  # `actions/checkout` left the credential. The server also reads `AGENT` (for the
+  # commit identity), which the runner passes to it already.
   #
-  # `GH_TOKEN` is declared below and exactly ONE tool sends it: `attach_file`, and
-  # it sends it to two hosts -- `api.github.com` for the repository's numeric id,
-  # and `uploads.github.com` for the bytes, which is the endpoint GitHub CLI's own
-  # `--attach` posts to and the only host this change added. `fetch_attachment`
-  # reads anonymously and `publish_draft` uses the credential already in
-  # `.git/config`, so the tools of one server differ in whether they spend it and
-  # each description says which it is.
+  # There is deliberately no tool here that uploads to GitHub's own attachment
+  # store. Measured: the token a run holds -- an Actions installation token -- can
+  # read and write the repository, and `uploads.github.com` answers 404 to every
+  # POST from it. An upload tool would therefore be offered and always fail, so a
+  # file a run produces reaches a person by being published to a branch.
   attachments:
-    description: "The three directions a file moves, none of which the shell can do. `fetch_attachment` saves a file a person attached under /tmp, so a document can be opened and edited — and then published — instead of being pasted into the conversation; it reads only GitHub's two attachment hosts and sends no credential. `attach_file` uploads an image, a video or a document to GitHub's own attachment store and returns a URL and pasteable markdown for each, so it appears in a comment the way a drag-and-drop does; it is the one tool here that sends the run's GitHub token: to `api.github.com` for the repository's numeric id, and to `uploads.github.com` for the upload itself, which is the one host this change added. `publish_draft` puts drafts on an orphan branch and returns a blob URL for each — plus, for an image, a raw URL and the `![alt](raw_url)` markdown that a comment renders in place."
+    description: "The two directions a file moves, neither of which the shell can do. `fetch_attachment` saves a file a person attached under /tmp, so a document can be opened and edited — and then published — instead of being pasted into the conversation; it reads only GitHub's two attachment hosts and sends no credential. `publish_draft` puts drafts on an orphan branch and returns a blob URL for each — plus, for an image, a raw URL and the `![alt](raw_url)` markdown that a comment renders in place. It is the whole delivery path for a file a run produces: GitHub's own upload endpoint refuses the token a run holds, so nothing is uploaded."
     unprefixed: true
     command: bun
     args:
       - run
       - "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/tools/mcp/attachments.ts"
     env:
-      GH_TOKEN: "${GH_TOKEN}"
+      {}
     # Above the server's own 120-second abort, so a call that never answers is
     # reported BY the server rather than cut off here. At the 60-second default the
     # `tools/call` is discarded while the server keeps working and nobody is waiting
@@ -194,14 +192,11 @@ servers:
     # 600-second limit.
     #
     # Every tool is served by the same value. `fetch_attachment` moves up to 25MB
-    # over the network; `publish_draft` runs a handful of `git` commands (two
-    # `ls-remote`s, a `fetch`, a `push`), which is seconds on a repository of any
-    # ordinary size -- and unlike a transfer a push is safe to be cut off, because it
-    # either happened or did not and the answer is in the ref. `attach_file` is the
-    # one that needs headroom: it makes one read plus one POST per file, so it holds
-    # its own ATTACH_BUDGET_MS (150 seconds) across all of them. The entry has to sit
-    # above that, or atoma discards the call while the server is still uploading and
-    # the assets it creates can be neither deleted nor reported.
+    # over the network, which is the transfer this headroom is for; `publish_draft`
+    # runs a handful of `git` commands (two `ls-remote`s, a `fetch`, a `push`),
+    # which is seconds on a repository of any ordinary size -- and unlike a
+    # transfer a push is safe to be cut off, because it either happened or did not
+    # and the answer is in the ref.
     request_timeout_secs: 180
     hooks:
       {}

@@ -415,6 +415,7 @@ var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -428,7 +429,7 @@ var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
-  return QUOTES_TAG.has(body);
+  return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -442,9 +443,6 @@ function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
 }
-
-// src/domain/work/addressee.ts
-var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
@@ -503,6 +501,22 @@ function readControl(name, modifier) {
     error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
   };
 }
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/handover.ts
+function holderOf(state) {
+  if (state === "claimed")
+    return "agent";
+  if (state === "wrapped-up")
+    return "person";
+  return "machine";
+}
+
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
 // src/domain/work/actor.ts
 function actorFrom(declaresMachinery) {
@@ -520,15 +534,6 @@ function isMemberAssociation(value) {
   if (typeof value !== "string")
     return false;
   return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
-}
-
-// src/domain/work/handover.ts
-function holderOf(state) {
-  if (state === "claimed")
-    return "agent";
-  if (state === "wrapped-up")
-    return "person";
-  return "machine";
 }
 
 // src/domain/work/thread.ts
@@ -638,19 +643,19 @@ var endingWalkReaders = {
 function isHumanComment(comment) {
   return actorOfUserType(comment.user?.type) === "person";
 }
-function entryOf(comment) {
+function shapeComment(comment) {
   const isHuman = isHumanComment(comment);
   const body = comment.body ?? "";
   return {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
-    quoted: !isHuman && QUOTES_TAG.has(body),
+    quoted: !isHuman && isQuotation(body),
     authorIsMember: isMemberAssociation(comment.author_association),
     at: comment.created_at
   };
 }
 function keptCommentIds(comments) {
-  const entries = comments.map((comment) => ({ id: comment.id, ...entryOf(comment) }));
+  const entries = comments.map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
   return new Set(shapedThread(entries, readers).comments.map((entry) => entry.id));
 }
 function listComments(repo, number) {

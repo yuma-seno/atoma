@@ -32,9 +32,52 @@ function addresseeOf(resolution) {
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
+// src/domain/work/control-commands.ts
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+function isControlCommand(name) {
+  return CONTROL_COMMAND_NAMES.includes(name);
+}
+function controlLabel(name) {
+  return name ? `!${name}` : "";
+}
+
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+function parseCommandLine(rawLine) {
+  const line = rawLine.trim();
+  const bangMatch = CONTROL_RE.exec(line);
+  if (bangMatch && isControlCommand(bangMatch[1])) {
+    return readControl(bangMatch[1], bangMatch[2]);
+  }
+  const commandMatch = COMMAND_RE.exec(line);
+  if (commandMatch) {
+    const name = commandMatch[1];
+    const modifier = commandMatch[2]?.trim() ?? "";
+    if (!modifier)
+      return { ...NOTHING, agent: name };
+    if (modifier === "recover")
+      return { ...NOTHING, agent: name, sessionMode: "recover" };
+    return {
+      ...NOTHING,
+      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
+    };
+  }
+  const dispatchMatch = DISPATCH_RE.exec(line);
+  if (dispatchMatch)
+    return { ...NOTHING, agent: dispatchMatch[1] };
+  return;
+}
+function readControl(name, modifier) {
+  if (!modifier)
+    return { ...NOTHING, control: name };
+  return {
+    ...NOTHING,
+    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+  };
+}
 function lineForms(rawLine) {
   let line = rawLine.trim();
   if (!line)
@@ -48,6 +91,27 @@ function lineForms(rawLine) {
     variants.push("/" + line.slice(2, -1).trim());
   }
   return variants;
+}
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+function callOnLine(rawLine) {
+  const forms = lineForms(rawLine);
+  if (forms.length === 0)
+    return;
+  const fenced = FENCED_NAME_RE.exec(forms[0]);
+  if (fenced !== null)
+    forms.push(`/${fenced[1]}${fenced[2]}`);
+  for (const form of forms) {
+    if (!form.startsWith("/"))
+      continue;
+    const command = parseCommandLine(form);
+    if (command === undefined)
+      continue;
+    if (command.error !== "" || command.sessionMode !== "continue")
+      return { kind: "unreadable" };
+    if (command.agent !== "")
+      return { kind: "call", name: command.agent };
+  }
+  return;
 }
 
 // src/shared/fence.ts
@@ -228,23 +292,32 @@ function mentionsIn(text) {
 }
 
 // src/domain/work/ending-calls.ts
-var DIRECTIVE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
 function endingCalls(output, callable) {
   const agents = [];
+  const unreadable = [];
+  const unreadableOnce = (line) => {
+    const written = line.trim();
+    if (written !== "" && !unreadable.includes(written))
+      unreadable.push(written);
+  };
   for (const rawLine of output.split(`
 `)) {
-    for (const candidate of lineForms(rawLine)) {
-      const match = DIRECTIVE.exec(candidate);
-      if (!match)
-        continue;
-      const agent = addresseeOf(callable.resolveAgent(match[1]));
-      if (!agent)
-        continue;
-      if (!agents.some((seen) => addresseeName(seen) === addresseeName(agent)))
-        agents.push(agent);
+    const line = callOnLine(rawLine);
+    if (line === undefined)
+      continue;
+    if (line.kind === "unreadable") {
+      unreadableOnce(rawLine);
+      continue;
     }
+    const agent = addresseeOf(callable.resolveAgent(line.name));
+    if (!agent) {
+      unreadableOnce(rawLine);
+      continue;
+    }
+    if (!agents.some((seen) => addresseeName(seen) === addresseeName(agent)))
+      agents.push(agent);
   }
-  return { agents, humans: calledHumans(output, callable.humans) };
+  return { agents, humans: calledHumans(output, callable.humans), unreadable };
 }
 function calledHumans(text, humans) {
   const allowed = new Set([...humans].map((login) => login.trim().toLowerCase()).filter(Boolean));
@@ -267,11 +340,19 @@ function namedCalls(calls) {
     ...calls.humans.map((login) => `\`@${login}\``)
   ].join(", ");
 }
+function unreadableProblem(lines) {
+  const quoted = lines.map((line) => `"${line}"`).join(", ");
+  const what = lines.length === 1 ? "a call-shaped line" : `${lines.length} call-shaped lines`;
+  return `has ${what} no reader would start: ${quoted}. ` + "A call is the name alone on its line, with the request on the line after it";
+}
 function endingCallProblem(calls) {
+  const problems = [];
   const count = callCount(calls);
-  if (count <= 1)
-    return;
-  return `it calls ${count} things: ${namedCalls(calls)}`;
+  if (count > 1)
+    problems.push(`calls ${count} things: ${namedCalls(calls)}`);
+  if (calls.unreadable.length > 0)
+    problems.push(unreadableProblem(calls.unreadable));
+  return problems.length === 0 ? undefined : problems.join(". It also ");
 }
 
 // src/adapters/runner/agent-definitions.ts
@@ -372,11 +453,15 @@ function main() {
   });
   const problem = endingCallProblem(calls);
   writeFileSync(problemFile, problem ?? "", "utf8");
-  const named = [
-    ...calls.agents.map((agent) => `/${addresseeName(agent)}`),
-    ...calls.humans.map((login) => `@${login}`)
-  ];
-  console.error(named.length === 0 ? "closing message calls nobody" : `closing message calls ${named.join(", ")}${problem ? " -- more than one" : ""}`);
+  if (problem !== undefined) {
+    console.error(`closing message ${problem}`);
+  } else {
+    const named = [
+      ...calls.agents.map((agent) => `/${addresseeName(agent)}`),
+      ...calls.humans.map((login) => `@${login}`)
+    ];
+    console.error(named.length === 0 ? "closing message calls nobody" : `closing message calls ${named.join(", ")}`);
+  }
 }
 if (import.meta.main)
   main();

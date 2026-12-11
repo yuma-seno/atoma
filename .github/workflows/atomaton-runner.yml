@@ -41,7 +41,7 @@ run-name: '${{ inputs.agent }} on #${{ inputs.number }}'
         description: Atoma CLI version tag to install (e.g. v0.4.5). Use `source` to build from a checkout of yuma-seno/atoma@main.
         required: false
         type: string
-        default: v0.7.0
+        default: v0.9.0
       reload_count:
         description: How many times this work has already rebuilt its environment (set by reload_environment; leave at 0)
         required: false
@@ -91,7 +91,7 @@ run-name: '${{ inputs.agent }} on #${{ inputs.number }}'
         description: Atoma CLI version tag to install (e.g. v0.4.5). Use `source` to build from a checkout of yuma-seno/atoma@main.
         required: false
         type: string
-        default: v0.7.0
+        default: v0.9.0
       reload_count:
         description: How many times this work has already rebuilt its environment (set by reload_environment; leave at 0)
         required: false
@@ -593,9 +593,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
+          ASK: ${{ steps.claim.outputs.ask }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "running" --number "${NUMBER}"
-        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "taking" --number "${NUMBER}" --ask "${ASK}"
+        if: always()
       - name: Put the tool servers on users without sudo
         shell: bash
         run: |
@@ -983,34 +984,37 @@ jobs:
           echo "=== Atoma Logs ===" >&2
           cat "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" >&2
 
-          # The one second turn this run is allowed is DECIDED here and RUN by the next
-          # step: a closing message that broke the one-call rule, a run that stopped on a
-          # sentence having changed nothing, or a run the loop guard stopped.
-          #
-          # The split is the credentials file's. atoma reads that file and deletes it before
-          # starting any tool server -- tested, and what keeps the file and the servers from
-          # ever coexisting -- so the file this run wrote is gone by the time this turn is
-          # over. Only a step holding the values can write another, and holding them here
-          # would put them in the step whose bash lived for the whole of that turn. So this
-          # step decides, backs the session up and puts the note in; the step below launches
-          # on a credentials file of its own. The bound is `decide-reask.ts`'s, and the
-          # reason it prints is what crosses.
+          # The exit code this turn had, for the two steps that decide what follows: whether
+          # the run is asked for the one second turn it is allowed, and the ending the post
+          # steps report. The decision itself is "Decide on the second turn"'s -- it reads the
+          # thread, which needs a token, and this step deliberately holds none (see its env:
+          # above: this bash lives for the whole of atoma run).
           #
           # Nothing here exits on atoma's failure: the exit code the run ends on is the one
           # the second turn leaves, and a first-turn failure that a second turn repairs must
           # not colour this step.
-          REASK_RESULT=$(bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/decide-reask.ts" --run-dir "${RUNNER_TEMP}/atomaton-run" --stop-file "${RUNNER_TEMP}/atomaton-run/stop-requested" --deadline-at "${{ steps.deadline.outputs.at }}" --min-budget-secs "300" --exit-code "${EXIT_CODE}") || { echo "::error::the second-turn decision failed; the run's ending is unknown"; exit 1; }
-          REASK=$(printf '%s' "$REASK_RESULT" | sed -n 's/^reask=//p')
-          REASK_BUDGET=$(printf '%s' "$REASK_RESULT" | sed -n 's/^budget_secs=//p')
-          EXIT_CODE=$(printf '%s' "$REASK_RESULT" | sed -n 's/^exit_code=//p')
-          ENDING_INVALID=$(printf '%s' "$REASK_RESULT" | sed -n 's/^ending_invalid=//p')
-          {
-            echo "reask=$REASK"
-            echo "reask_budget=$REASK_BUDGET"
-            echo "exit_code=$EXIT_CODE"
-            echo "ending_invalid=$ENDING_INVALID"
-          } >> "$GITHUB_OUTPUT"
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
         if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
+      - name: Decide on the second turn
+        id: decide
+        shell: bash
+        continue-on-error: true
+        env:
+          GITHUB_RUN_ID: ${{ github.run_id }}
+          NUMBER: ${{ inputs.number }}
+          TYPE: ${{ inputs.type }}
+          ATOMATON_RELOAD_COUNT: ${{ inputs.reload_count }}
+          ATOMATON_ASK_ID: ${{ inputs.ask || steps.claim.outputs.ask }}
+          NOTIFY: ${{ steps.notify.outputs.notify }}
+          ATOMATON_DISPATCHED_BY: ${{ inputs.dispatched_by }}
+          ATOMATON_UNTRUSTED_USER: atomaton-untrusted
+          ATOMATON_OPS_LOG: ${{ runner.temp }}/atomaton-run/atomaton_ops.log
+          OPENAI_BASE_URL_IN: ${{ vars.OPENAI_BASE_URL }}
+          ATOMA_PROVIDER_IN: ${{ vars.ATOMA_PROVIDER }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/decide-reask.ts" --run-dir "${RUNNER_TEMP}/atomaton-run" --repo "${GITHUB_REPOSITORY}" --node "${NUMBER}" --run "${GITHUB_RUN_ID}" --deadline-at "${{ steps.deadline.outputs.at }}" --min-budget-secs "300" --exit-code "${{ steps.atoma.outputs.exit_code }}"
+        if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Ask the run for one more turn
         id: reask
         shell: bash
@@ -1047,10 +1051,10 @@ jobs:
         run: |
 
           export AGENT="${{ inputs.agent }}"
-          EXIT_CODE='${{ steps.atoma.outputs.exit_code }}'
-          ENDING_INVALID='${{ steps.atoma.outputs.ending_invalid }}'
-          REASK='${{ steps.atoma.outputs.reask }}'
-          REASK_BUDGET='${{ steps.atoma.outputs.reask_budget }}'
+          EXIT_CODE='${{ steps.decide.outputs.exit_code }}'
+          ENDING_INVALID='${{ steps.decide.outputs.ending_invalid }}'
+          REASK='${{ steps.decide.outputs.reask }}'
+          REASK_BUDGET='${{ steps.decide.outputs.reask_budget }}'
 
           if [ "$REASK" != "" ]; then
             # atoma read the first file and deleted it, so the second turn gets its own.
@@ -1119,7 +1123,7 @@ jobs:
           # "Post result comment" read an unwritten `changed` as NO -- so a run that did the
           # work and then crashed was recorded as one that changed nothing, which is also the
           # input the no-progress limit counts from the thread.
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/summarize-run.ts" --run-dir "${RUNNER_TEMP}/atomaton-run" --ending-invalid "${ENDING_INVALID}" --exit-code "${EXIT_CODE}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/summarize-run.ts" --run-dir "${RUNNER_TEMP}/atomaton-run" --ending-invalid "${ENDING_INVALID}"
 
           if [ "$EXIT_CODE" != "0" ] && [ "$EXIT_CODE" != "2" ]; then
             # atoma's own failure — neither success nor the soft stop — published for
@@ -1135,30 +1139,6 @@ jobs:
           fi
         continue-on-error: true
         if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && steps.reask.outcome != 'cancelled' && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
-      - name: Read the work open under this node
-        id: open-under
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          NUMBER: ${{ inputs.number }}
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/read-open-under.ts" --repo "${REPO}" --number "${NUMBER}"
-        continue-on-error: true
-        if: always()
-      - name: Read the dispatch still on its way
-        id: chain-continues
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          NUMBER: ${{ inputs.number }}
-          TYPE: ${{ inputs.type }}
-          MERGED: ${{ steps.finish.outputs.merged }}
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/read-chain-continues.ts" --repo "${REPO}" --number "${NUMBER}" --type "${TYPE}" --merged "${MERGED}"
-        continue-on-error: true
-        if: always()
       - name: Write token usage summary
         shell: bash
         run: |
@@ -1186,7 +1166,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/post-result-comment.ts" --number "${{ inputs.number }}" --agent "${{ inputs.agent }}" --type "${{ inputs.type }}" --notify "${{ steps.notify.outputs.notify }}" --directive "${{ steps.finish.outputs.directive }}" --chain-continues "${{ steps.chain-continues.outputs.chain_continues }}" --chain-continues-unread "${{ steps.chain-continues.outputs.chain_continues_unread }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --outcome "${{ steps.finish.outcome }}" --atoma-failed "${{ steps.finish.outputs.atoma_failed }}" --reported "${{ steps.finish.outputs.reported }}" --readiness-blockers "${{ steps.finish.outputs.readiness_blockers }}" --readiness-unread "${{ steps.finish.outputs.readiness_unread }}" --merged "${{ steps.finish.outputs.merged }}" --messages-before "${{ steps.context.outputs.messages_before }}" --changed "${{ steps.finish.outputs.changed }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json" --output "${RUNNER_TEMP}/atomaton-run/atomaton_output.txt" --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}" --open-under "${{ steps.open-under.outputs.open_under }}" --open-under-unread "${{ steps.open-under.outputs.open_under_unread }}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/post-result-comment.ts" --number "${{ inputs.number }}" --agent "${{ inputs.agent }}" --type "${{ inputs.type }}" --notify "${{ steps.notify.outputs.notify }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --outcome "${{ steps.finish.outcome }}" --atoma-failed "${{ steps.finish.outputs.atoma_failed }}" --reported "${{ steps.finish.outputs.reported }}" --messages-before "${{ steps.context.outputs.messages_before }}" --changed "${{ steps.finish.outputs.changed }}" --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json" --output "${RUNNER_TEMP}/atomaton-run/atomaton_output.txt" --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
         if: always() && (steps.finish.outcome == 'success' || steps.finish.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Report a cancelled run
         id: report-cancelled
@@ -1268,26 +1248,29 @@ jobs:
       - name: Decide how this turn ended
         id: turn-ending
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          TYPE: ${{ inputs.type }}
+          RUN_ID: ${{ github.run_id }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/decide-turn-ending.ts" --outcome "${{ steps.finish.outcome }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --loop-limit-reached "${{ steps.loop-control.outputs.loop_limit_reached }}" --chain-continues "${{ steps.chain-continues.outputs.chain_continues }}" --chain-continues-unread "${{ steps.chain-continues.outputs.chain_continues_unread }}" --open-under "${{ steps.open-under.outputs.open_under }}" --open-under-unread "${{ steps.open-under.outputs.open_under_unread }}" --directive "${{ steps.finish.outputs.directive }}" --reported "${{ steps.finish.outputs.reported }}" --readiness-blockers "${{ steps.finish.outputs.readiness_blockers }}" --readiness-unread "${{ steps.finish.outputs.readiness_unread }}" --merged "${{ steps.finish.outputs.merged }}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/decide-turn-ending.ts" --outcome "${{ steps.finish.outcome }}" --number "${NUMBER}" --type "${TYPE}" --run-id "${RUN_ID}" --ended-because "${{ steps.finish.outputs.ended_because }}" --loop-limit-reached "${{ steps.loop-control.outputs.loop_limit_reached }}" --reported "${{ steps.finish.outputs.reported }}"
         if: always()
-      - name: 'Move the turn labels: the work hands back to a person'
+      - name: 'Move the turn labels: the labels the thread now says'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
-          ASK: ${{ steps.claim.outputs.ask }}
-          RUN_ID: ${{ github.run_id }}
-          ENDING_COMMENT: ${{ steps.post-result.outputs.comment_id || steps.report-cancelled.outputs.comment_id }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}" --ask "${ASK}" --run-id "${RUN_ID}" --ending-comment-id "${ENDING_COMMENT}"
-        if: always() && steps.turn-ending.outputs.should_release == 'true' && steps.claim.outputs.claimed == 'true'
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "reconciling" --number "${NUMBER}"
+        if: always()
       - name: Take the turn labels off the node if it closed (#352)
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
-        run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "closed" --number "${NUMBER}"
+        run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "closing" --number "${NUMBER}"
         if: always()
       - name: Dispatch next agent
         shell: bash
@@ -1359,5 +1342,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
-        run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}"
+        run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "giving-back" --number "${NUMBER}"
         if: always() && (failure() || cancelled()) && steps.claim.outcome != 'success'

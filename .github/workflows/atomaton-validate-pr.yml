@@ -68,7 +68,7 @@ jobs:
       - name: Install Atoma CLI
         shell: bash
         run: |
-          VERSION="v0.7.0"
+          VERSION="v0.9.0"
           if [ "$VERSION" = "source" ]; then
             echo "Building Atoma from source (atoma-src/) ..."
             cargo install --path atoma-src --force --locked
@@ -153,7 +153,7 @@ jobs:
           ASK: ${{ inputs.ask }}
           RUN_ID: ${{ github.run_id }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --phase "with-person" --number "${NUMBER}" --repo "${{ github.repository }}" --ask "${ASK}" --run-id "${RUN_ID}"
+          bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "giving-back" --number "${NUMBER}" --repo "${{ github.repository }}" --ask "${ASK}" --run-id "${RUN_ID}"
         if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.hand_to_person == 'true'
       - name: 'Hand the node back: the checks this wait was for never concluded'
         shell: bash

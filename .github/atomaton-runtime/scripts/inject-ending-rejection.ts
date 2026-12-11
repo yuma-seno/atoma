@@ -15,23 +15,23 @@ var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
 // src/domain/work/mention.ts
 var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
 
 // src/domain/work/ending-calls.ts
-var DIRECTIVE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})$`);
 function rejectionMessage(problem) {
   return `Your closing message was not posted, and nothing it named was started or notified.
 
 Your closing message ${problem}. A closing message calls at most one thing:
 
-- one agent, as a line holding nothing but \`/name\`, taken from the colleagues named in your instructions;
+- one agent, as a line holding nothing but \`/name\`, taken from the colleagues named in your instructions, with the request on the lines after it;
 - or one person, as a single \`@login\` mention of somebody who is a collaborator or has taken part in this thread;
 - or nobody, in which case the machinery tells the person this work belongs to.
 
-Write the closing message again, whole: it is the comment that will be posted. End it by calling one thing, or none. If it still calls more than one, the comment is posted with its calls left as text, none of them made, and the machinery notifies the person itself.`;
+Write the closing message again, whole: it is the comment that will be posted. End it by calling one thing, or none. If it still does not make one clear call, the comment is posted with its calls left as text, none of them made, and the machinery notifies the person itself.`;
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts

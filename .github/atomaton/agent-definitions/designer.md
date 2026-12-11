@@ -55,13 +55,11 @@ mcp_servers:
   # under /tmp, which `shell` and `files` both reach but GitHub cannot, so this
   # line is what makes the work shippable at all.
   #
-  # `attach_file` is deliberately not the delivery path: the installation token a
-  # run holds is refused by GitHub's own upload endpoint -- uploads.github.com
-  # answers 404 to every POST from it, while the same token reads and writes the
-  # repository -- so nothing is ever attached. The upload endpoint does not accept
-  # this token kind. The files still go to a branch a person reads, through the
-  # credential `actions/checkout` left in the checkout's own `.git/config`, which
-  # is what `publish_draft` spends and `attach_file` does not.
+  # It is also the only path out: GitHub's own upload endpoint does not accept the
+  # token a run holds -- uploads.github.com answers 404 to every POST from it, while
+  # the same token reads and writes the repository -- so nothing is ever attached to
+  # a thread, and a picture reaches a person by being published. The credential that
+  # spends is the one `actions/checkout` left in the checkout's own `.git/config`.
   - attachments
   - github
   # `reload_environment` and `request_close_issue` -- the same server the

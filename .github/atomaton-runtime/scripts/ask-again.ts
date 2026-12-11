@@ -26,6 +26,25 @@ var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 var TOOL_USER = "atomaton-tools";
 
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+
+// src/domain/work/ending-calls.ts
+var NOT_ONE_CALL = "calls more than one thing, or has a call-shaped line no reader would start";
+
 // src/adapters/runner/machinery.ts
 function machineryRoot() {
   return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
@@ -229,6 +248,12 @@ function defineScript(importMetaUrl) {
 
 // src/entrypoints/machinery/ask-again.ts
 var ref = defineScript(import.meta.url);
+function beside(firstFile, again) {
+  const first = (existsSync(firstFile) ? readFileSync(firstFile, "utf8") : "").replace(/\s+$/, "");
+  return first.length > 0 ? `${first}
+
+${again}` : again;
+}
 function sibling(script, args) {
   const run = spawnSync2("bun", ["run", join2(import.meta.dir, script), ...args], { stdio: "inherit" });
   if (run.status !== 0) {
@@ -286,11 +311,8 @@ async function main() {
   });
   if (secondExit === 0 && existsSync(outputAgain) && readFileSync(outputAgain, "utf8").length > 0) {
     const again = readFileSync(outputAgain, "utf8");
-    const first = (existsSync(output) ? readFileSync(output, "utf8") : "").replace(/\s+$/, "");
-    if (reask === "stalled" && first.length > 0) {
-      writeFileSync(output, `${first}
-
-${again}`);
+    if (reask === "stalled") {
+      writeFileSync(output, beside(output, again));
     } else {
       writeFileSync(output, again);
     }
@@ -298,17 +320,14 @@ ${again}`);
     exitCode = "0";
     sibling("check-ending.ts", checkArgs);
     if (readFileSync(problemFile, "utf8").length > 0) {
-      console.error("::warning::the closing message still calls more than one thing; nothing it calls will be started");
+      console.error(`::warning::the closing message still ${NOT_ONE_CALL}; nothing it calls will be started`);
       endingInvalid = true;
     }
   } else if (existsSync(stopFile)) {
     exitCode = "2";
-    if (existsSync(outputAgain) && readFileSync(outputAgain, "utf8").length > 0) {
-      rmSync(output, { force: true });
-      copyFileSync(outputAgain, output);
-    } else {
-      writeFileSync(output, "");
-    }
+    const stopped = existsSync(outputAgain) ? readFileSync(outputAgain, "utf8") : "";
+    if (stopped.length > 0)
+      writeFileSync(output, beside(output, stopped));
     rmSync(outputAgain, { force: true });
   } else {
     copyFileSync(sessionBefore, session);

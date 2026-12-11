@@ -46,7 +46,8 @@ jobs:
         id: command
         shell: bash
         env:
-          ATOMATON_COMMENT_BODY: ${{ github.event.comment.body }}
+          GH_TOKEN: ${{ github.token }}
+          ATOMATON_COMMENT_ID: ${{ github.event.comment.id }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/parse-comment-command.ts"
         if: ((github.event.comment.user.type == 'Bot') && (contains(github.event.comment.body, 'atomaton:dispatch'))) || ((github.event.comment.user.type != 'Bot') && (contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)))
