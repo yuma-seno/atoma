@@ -1,0 +1,74 @@
+##
+ [Authenticate | Google Antigravity Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Finstall%2F&rut=47dc187b2eac3de8775d5417f5a44c375ac8bd2b96bca35eac1a0e9735e1c20a)
+
+ [antigravity.google/docs/install/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Finstall%2F&rut=47dc187b2eac3de8775d5417f5a44c375ac8bd2b96bca35eac1a0e9735e1c20a)
+
+ [The Antigravity SDK authenticates per application using API keys, Google Cloud Application Default Credentials (ADC), or local models. Need to install Antigravity first? Follow the Quickstart to download and install Antigravity App, Antigravity CLI, an IDE Extension, or the Antigravity SDK.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Finstall%2F&rut=47dc187b2eac3de8775d5417f5a44c375ac8bd2b96bca35eac1a0e9735e1c20a)
+
+##
+ [Enterprise | Google Antigravity Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fenterprise%2F&rut=60f6364c581af083a630ae9ebe5f4517111e1fb7e7be3a8992b10d02a74ae57a)
+
+ [antigravity.google/docs/enterprise/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fenterprise%2F&rut=60f6364c581af083a630ae9ebe5f4517111e1fb7e7be3a8992b10d02a74ae57a)
+
+ [Gemini Enterprise Standard or Plus license: Connect with your Gemini Enterprise Standard or Gemini Enterprise Plus seat license to get access to included first-party quotas, managed overages, and centralized administrative controls across the Antigravity App, Antigravity CLI (agy), and Antigravity IDE extensions.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fenterprise%2F&rut=60f6364c581af083a630ae9ebe5f4517111e1fb7e7be3a8992b10d02a74ae57a)
+
+##
+ [Antigravity agent | Gemini API | Google AI for Developers](//duckduckgo.com/l/?uddg=https%3A%2F%2Fai.google.dev%2Fgemini%2Dapi%2Fdocs%2Fantigravity%2Dagent&rut=8c56733d3eff94e366aece8a83a6a4e0162dd41554b9ac148993f111316dd457)
+
+ [ai.google.dev/gemini-api/docs/antigravity-agent](//duckduckgo.com/l/?uddg=https%3A%2F%2Fai.google.dev%2Fgemini%2Dapi%2Fdocs%2Fantigravity%2Dagent&rut=8c56733d3eff94e366aece8a83a6a4e0162dd41554b9ac148993f111316dd457)
+
+ [The Antigravity agent is a general-purpose managed agent on the Gemini API. A single API call gives you an agent that reasons, executes code, manages files, and browses the web inside your own secure Linux sandbox, hosted by Google.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fai.google.dev%2Fgemini%2Dapi%2Fdocs%2Fantigravity%2Dagent&rut=8c56733d3eff94e366aece8a83a6a4e0162dd41554b9ac148993f111316dd457)
+
+##
+ [Antigravity agent - Gemini API | Google AI Studio](//duckduckgo.com/l/?uddg=https%3A%2F%2Faistudio.google.com%2Fdocs%2Fantigravity%2Dagent&rut=ef032fe5cbbdae98582da205a451287f7743a98c3af0341abd938557888aa5d9)
+
+ [aistudio.google.com/docs/antigravity-agent](//duckduckgo.com/l/?uddg=https%3A%2F%2Faistudio.google.com%2Fdocs%2Fantigravity%2Dagent&rut=ef032fe5cbbdae98582da205a451287f7743a98c3af0341abd938557888aa5d9)
+
+ [The Antigravity agent is a general-purpose managed agent on the Gemini API. A single API call gives you an agent that reasons, executes code, manages files, and browses the web inside your own secure Linux sandbox, hosted by Google. Each call can provision a Linux sandbox and starts a tool-use loop ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Faistudio.google.com%2Fdocs%2Fantigravity%2Dagent&rut=ef032fe5cbbdae98582da205a451287f7743a98c3af0341abd938557888aa5d9)
+
+##
+ [Configure an enterprise gateway for Google Antigravity | Gemini ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fgemini%2Fenterprise%2Fdocs%2Fai%2Ddeveloper%2Dtools%2Fdeploy%2Denterprise%2Dgateway&rut=7ce5017525f28c1d46993f8c385b8f46a485c598ac7d45166790047d472ea089)
+
+ [docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fgemini%2Fenterprise%2Fdocs%2Fai%2Ddeveloper%2Dtools%2Fdeploy%2Denterprise%2Dgateway&rut=7ce5017525f28c1d46993f8c385b8f46a485c598ac7d45166790047d472ea089)
+
+ [Overview When you configure Antigravity Enterprise Gateway, developer workstations communicate with the enterprise gateway instead of connecting directly to Google. Developers authenticate to the gateway with an API key that your gateway issues, so Antigravity doesn't prompt them for individual Google Account sign-in.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fgemini%2Fenterprise%2Fdocs%2Fai%2Ddeveloper%2Dtools%2Fdeploy%2Denterprise%2Dgateway&rut=7ce5017525f28c1d46993f8c38
+5b8f46a485c598ac7d45166790047d472ea089)
+
+##
+ [Connect Antigravity to an Enterprise Gateway | Gemini Enterprise ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fgemini%2Fenterprise%2Fdocs%2Fai%2Ddeveloper%2Dtools%2Fconnect%2Denterprise%2Dgateway&rut=bb9c1fa4d6345106c0b8d37d86e25cec79813543bcaf3ecf526b80d0c58c3e22)
+
+ [docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/connect-enterprise-gateway](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fgemini%2Fenterprise%2Fdocs%2Fai%2Ddeveloper%2Dtools%2Fconnect%2Denterprise%2Dgateway&rut=bb9c1fa4d6345106c0b8d37d86e25cec79813543bcaf3ecf526b80d0c58c3e22)
+
+ [For infrastructure setup instructions, refer your platform team to Configure an enterprise gateway for Google Antigravity. Important: Antigravity Enterprise Gateway routes inference requests using a centralized Google Cloud service account and is billed on a pay-as-you-go (PAYG) consumption basis through the Gemini Enterprise Agent Platform.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fgemini%2Fenterprise%2Fdocs%2Fai%2Ddeveloper%2Dtools%2Fconnect%2Denterprise%2Dgateway&rut=b
+b9c1fa4d6345106c0b8d37d86e25cec79813543bcaf3ecf526b80d0c58c3e22)
+
+##
+ [Docs - Gemini API | Google AI Studio](//duckduckgo.com/l/?uddg=https%3A%2F%2Faistudio.google.com%2Fdocs%2Fantigravity%2Fagents&rut=5cc4a212ea74aed153b0c02834ddf2e99d764584eb1c28f34c244e36c4496b56)
+
+ [aistudio.google.com/docs/antigravity/agents](//duckduckgo.com/l/?uddg=https%3A%2F%2Faistudio.google.com%2Fdocs%2Fantigravity%2Fagents&rut=5cc4a212ea74aed153b0c02834ddf2e99d764584eb1c28f34c244e36c4496b56)
+
+ [The fastest path from prompt to production with Gemini](//duckduckgo.com/l/?uddg=https%3A%2F%2Faistudio.google.com%2Fdocs%2Fantigravity%2Fagents&rut=5cc4a212ea74aed153b0c02834ddf2e99d764584eb1c28f34c244e36c4496b56)
+
+##
+ [Antigravity - Paseo Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fpaseo.sh%2Fdocs%2Fsupported%2Dproviders%2Fantigravity&rut=f49f14abce244ad2714f2a335f18c22924114558c1da247bf9cbb8c0f33688e4)
+
+ [paseo.sh/docs/supported-providers/antigravity](//duckduckgo.com/l/?uddg=https%3A%2F%2Fpaseo.sh%2Fdocs%2Fsupported%2Dproviders%2Fantigravity&rut=f49f14abce244ad2714f2a335f18c22924114558c1da247bf9cbb8c0f33688e4)
+
+ [Personal Google sign-in (oauth-personal) uses the quota of your Antigravity plan. Configure API-key authentication (GEMINI_API_KEY or agent-platform) if you want pay-as-you-go billing, or if your agents reach the limits of your plan.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fpaseo.sh%2Fdocs%2Fsupported%2Dproviders%2Fantigravity&rut=f49f14abce244ad2714f2a335f18c22924114558c1da247bf9cbb8c0f33688e4)
+
+##
+ [Antigravity CLI API Key: settings.json Setup (agy) - docs.qcode.cc](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.qcode.cc%2Fen%2Fdocs%2Fide%2Fantigravity&rut=737e03c0f9d5f4c1724dc0c383dbf2e645090df7a64961eec3b6b599b216a88e)
+
+ [docs.qcode.cc/en/docs/ide/antigravity](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.qcode.cc%2Fen%2Fdocs%2Fide%2Fantigravity&rut=737e03c0f9d5f4c1724dc0c383dbf2e645090df7a64961eec3b6b599b216a88e)
+
+ [Configure Google Antigravity CLI (agy) against the QCode Gemini native endpoint (https://api.qcode.cc/gemini) to call gemini-4-neon: settings.json and environment variables, a curl verification, desktop IDE limits and FAQ.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.qcode.cc%2Fen%2Fdocs%2Fide%2Fantigravity&rut=737e03c0f9d5f4c1724dc0c383dbf2e645090df7a64961eec3b6b599b216a88e)
+
+##
+ [Authentication successful | Gemini Code Assist - Google Developers](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdevelopers.google.com%2Fgemini%2Dcode%2Dassist%2Fauth%2Fauth_success_gemini&rut=cbef10e97b1d7d1133e5f9fdbea9ebebf9487b7872ef6f2796d5ee281b623921)
+
+ [developers.google.com/gemini-code-assist/auth/auth_success_gemini](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdevelopers.google.com%2Fgemini%2Dcode%2Dassist%2Fauth%2Fauth_success_gemini&rut=cbef10e97b1d7d1133e5f9fdbea9ebebf9487b7872ef6f2796d5ee281b623921)
+
+ [Successful authorization page for Gemini Code Assist. The authentication was successful, and the following products are now authorized to access your account: Gemini Code Assist Cloud Code with Gemini Code Assist Gemini CLI Antigravity (see Plans for availability) You can close this window and return to your IDE or terminal.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdevelopers.google.com%2Fgemini%2Dcode%2Dassist%2Fauth%2Fauth_success_gemini&rut=cbef10e97b1d7d1133e5f9fdbea9ebebf9487b7872ef6f2796d
+5ee281b623921)
+
+ [Feedback](//duckduckgo.com/feedback.html)
