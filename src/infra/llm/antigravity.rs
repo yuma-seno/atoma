@@ -1,8 +1,8 @@
 //! `antigravity`: Google Antigravity's own CLI (`agy`), run as a subprocess.
 //!
-//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no
-//! request body: the conversation goes in on the child's stdin, and the answer comes back
-//! as a single JSON envelope on its stdout (`--output-format json`).
+//! One `chat_completion` is one `agy -p <prompt>` process. There is no endpoint and no
+//! request body: the conversation is the flag's value, and the answer comes back as a
+//! single JSON envelope on its stdout (`--output-format json`).
 //!
 //! # One credential, and it is the subscription's
 //!
@@ -72,9 +72,9 @@
 //! one already running, `timeoutSeconds` from `request_timeout_secs`.
 //!
 //! It does not use `--dangerously-skip-permissions`, and it does not leave the default
-//! alone either: `agy --print=true` runs in `auto` mode where that is available, which
-//! approves workspace file edits and safe commands — the CLI's own built-in tools acting
-//! on the checkout with atoma's tool layer out of the way. `settings.json` therefore pins
+//! alone either: `agy -p` runs in `auto` mode where that is available, which approves
+//! workspace file edits and safe commands — the CLI's own built-in tools acting on the
+//! checkout with atoma's tool layer out of the way. `settings.json` therefore pins
 //! `"agentMode": ""` (the CLI's default mode, where an action that needs approval asks)
 //! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that
 //! can act are the ones the tools file declared, and the CLI's `run_command` /
@@ -162,7 +162,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, BufReader};
 
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
 use crate::domain::session::{Message, ProviderSession, Session};
@@ -218,6 +218,15 @@ const FORCE_FILE_STORAGE_VAR: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
 /// The variable that moves the CLI's `~`.
 const HOME_VAR: &str = "HOME";
+
+/// How much one argument may hold.
+///
+/// The prompt is one argument now that print mode takes it as the flag's value, and Linux
+/// caps a single entry at `MAX_ARG_STRLEN` — 32 pages of 4 KiB, which is where 128 KiB comes
+/// from. macOS caps one entry higher and Windows caps the whole command line lower, so a
+/// prompt is turned away here with the cause named rather than left to a spawn that fails
+/// with `Argument list too long`.
+const ARGUMENT_LIMIT: usize = 32 * 4096;
 
 /// The directory this provider keeps under the run's session directory: the CLI's `HOME`,
 /// holding its settings, its global MCP config and the conversations `--conversation`
@@ -346,12 +355,12 @@ pub fn effort_from(raw: Option<&str>) -> Result<Option<String>> {
     Ok(Some(value.to_string()))
 }
 
-/// An `LlmPort` that answers by running `agy --print=true` once per call.
+/// An `LlmPort` that answers by running `agy -p` once per call.
 pub struct AntigravityClient {
     binary: String,
     /// The reasoning effort to pass, when the run pinned one.
     effort: Option<String>,
-    /// How long one `agy --print=true` may take, from `ATOMA_LLM_TIMEOUT`.
+    /// How long one `agy -p` may take, from `ATOMA_LLM_TIMEOUT`.
     ///
     /// A subprocess is not a request, so without this the child outlives the run's own
     /// ceilings — `max_runtime` and the stop file are only read between iterations — and a
@@ -829,19 +838,31 @@ impl AntigravityClient {
             system_prompt(messages),
             &messages[prompt_start(messages, resume.as_ref().map_or(0, |(_, covers)| *covers))..],
         );
+        if prompt.len() >= ARGUMENT_LIMIT {
+            bail!(
+                "this turn's prompt is {} bytes and the agy CLI takes the prompt as one \
+                 argument, which Linux caps at {ARGUMENT_LIMIT} bytes. Nothing was sent. A \
+                 shorter context fits; a longer one would need the prompt on stdin, which \
+                 this CLI reads only in `--input-format stream-json` mode.",
+                prompt.len()
+            );
+        }
 
         let mut command = tokio::process::Command::new(&self.binary);
         command
-            // Print mode, as `--print=true` rather than its `-p` short form: `-p` takes a
-            // value, so `-p --input-format text` hands the flag to `-p` as the prompt and
-            // leaves the real prompt a stray argument — agy 1.5.30 answers that with
-            // "`-p` took `--input-format` as its prompt" and exit 2 (#129, the headless
-            // verification run). The prompt still arrives on stdin rather than as this flag's
-            // value: a conversation is resent whole on a first turn and one argv entry is
-            // capped at 128 KiB on Linux, so a real agent conversation does not fit, and
-            // `--input-format text` is the CLI's documented way to read prompts from stdin.
-            .arg("--print=true")
-            .args(["--input-format", "text"])
+            // Print mode, with the prompt as this flag's value. `-p` takes one — the CLI
+            // says so itself, exiting 2 with "`-p` took \"--input-format\" as its prompt"
+            // when the next argument is another flag (#129) — and its own example is
+            // `agy -p "…"`. There is no text-mode prompt on stdin: `--input-format
+            // stream-json` is the only input mode that reads stdin, and it requires
+            // `--output-format stream-json`, which this provider does not parse.
+            //
+            // The cost is the platform's: one argv entry is capped at [`ARGUMENT_LIMIT`], so
+            // a conversation resent whole on a first turn can exceed it, and a prompt is
+            // visible in the process list to anything running as this user. The first is
+            // refused before the child starts, with the reason.
+            .arg("-p")
+            .arg(&prompt)
             .args(["--output-format", "json"])
             .args(["--model", model])
             // The run's tools are the ones its tools file declares, so the CLI's own slash
@@ -854,7 +875,10 @@ impl AntigravityClient {
             .arg("--add-dir")
             .arg(&workspace)
             .current_dir(&workspace)
-            .stdin(Stdio::piped())
+            // Closed rather than piped: the prompt has already been given, and a CLI that
+            // looked for one here should see the end of input instead of a pipe this
+            // provider never closes.
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             // Two things end this call before the child does -- the ceiling below and a
@@ -869,7 +893,7 @@ impl AntigravityClient {
         }
         child_environment(&mut command, &home.path);
 
-        let finished = self.run(command, &prompt).await;
+        let finished = self.run(command).await;
         // Before the guards above drop the file: a rotation is what the CLI left in it.
         self.note_rotation(&home.path);
         let (status, stdout, stderr) = finished?;
@@ -878,8 +902,8 @@ impl AntigravityClient {
         let envelope: Envelope = serde_json::from_str(stdout.trim()).with_context(|| {
             with_stderr(
                 format!(
-                    "agy --print=true did not print the JSON envelope --output-format json asks \
-                     for. It printed: {}",
+                    "agy -p did not print the JSON envelope --output-format json asks for. It \
+                     printed: {}",
                     clip(&one_line(&stdout))
                 ),
                 stderr,
@@ -887,7 +911,7 @@ impl AntigravityClient {
         })?;
         if envelope.status != "SUCCESS" {
             bail!(
-                "agy --print=true ended with {}: {}",
+                "agy -p ended with {}: {}",
                 envelope.status,
                 envelope.detail()
             );
@@ -896,7 +920,7 @@ impl AntigravityClient {
             bail!(
                 "{}",
                 with_stderr(
-                    format!("agy --print=true exited with {status} after reporting SUCCESS"),
+                    format!("agy -p exited with {status} after reporting SUCCESS"),
                     stderr,
                 )
             );
@@ -915,8 +939,8 @@ impl AntigravityClient {
             bail!(
                 "{}",
                 with_stderr(
-                    "agy --print=true reported SUCCESS and produced no answer. Headless, a tool call \
-                     it could not get approval for is soft-denied and the run continues, so this \
+                    "agy -p reported SUCCESS and produced no answer. Headless, a tool call it \
+                     could not get approval for is soft-denied and the run continues, so this \
                      is what a refusal looks like from here; the notice naming the tool is on \
                      stderr"
                         .to_string(),
@@ -945,13 +969,12 @@ impl AntigravityClient {
 
     /// Run the child to completion, or kill it at the ceiling.
     ///
-    /// The prompt is written from a task rather than before the read begins: a conversation
-    /// larger than the pipe buffer would deadlock against a child that has not started
-    /// draining its stdin. The close is what tells the CLI the prompt is complete.
+    /// Nothing is written to the child: the prompt went in as an argument, and its stdin is
+    /// `/dev/null`, so a CLI that looked for one is given the end of input rather than a
+    /// pipe nobody closes.
     async fn run(
         &self,
         mut command: tokio::process::Command,
-        prompt: &str,
     ) -> Result<(std::process::ExitStatus, String, String)> {
         let mut child = command.spawn().with_context(|| {
             format!(
@@ -959,15 +982,6 @@ impl AntigravityClient {
                 self.binary
             )
         })?;
-
-        let prompt = prompt.to_string();
-        let mut stdin = child.stdin.take().expect("stdin is piped");
-        tokio::spawn(async move {
-            // A child that died before reading makes this fail with a broken pipe, and the
-            // exit status and its stderr are what report that. Only the close matters here.
-            let _ = stdin.write_all(prompt.as_bytes()).await;
-            drop(stdin);
-        });
 
         // Drained beside stdout, because a child that fills either pipe blocks.
         let stderr = child.stderr.take().expect("stderr is piped");
@@ -984,11 +998,8 @@ impl AntigravityClient {
             BufReader::new(stdout)
                 .read_to_string(&mut out)
                 .await
-                .context("failed to read agy --print=true's output")?;
-            let status = child
-                .wait()
-                .await
-                .context("agy --print=true did not exit")?;
+                .context("failed to read agy -p's output")?;
+            let status = child.wait().await.context("agy -p did not exit")?;
             Ok::<_, anyhow::Error>((status, out))
         })
         .await;
@@ -997,7 +1008,7 @@ impl AntigravityClient {
         // that a kill rather than a process left running with nobody reading it.
         let Ok(finished) = finished else {
             bail!(
-                "agy --print=true did not finish within {}s, the ceiling one completion has \
+                "agy -p did not finish within {}s, the ceiling one completion has \
                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
                  legitimately takes longer per turn.",
                 ceiling.as_secs()
@@ -1120,7 +1131,8 @@ impl LlmPort for AntigravityClient {
     }
 
     /// A request that is not a turn of this session: the CLI runs without `--conversation`,
-    /// gets the whole message list on stdin, and leaves the record alone. See [`Turn`].
+    /// is given the whole message list as its prompt, and leaves the record alone. See
+    /// [`Turn`].
     async fn chat_completion_outside_session(
         &self,
         model: &str,
@@ -1836,7 +1848,7 @@ warehouse:
             &format!(
                 "#!/bin/sh\n\
                  if [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version}'; exit 0; fi\n\
-                 printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
+                 printf '%s\\000' \"$@\" > '{dir}/{ARGS}'\n\
                  cat > '{dir}/{STDIN}'\n\
                  printf '%s' \"$HOME\" > '{dir}/{HOME_RECORDED}'\n\
                  printf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" > '{dir}/{FORCE}'\n\
@@ -1868,7 +1880,14 @@ warehouse:
     }
 
     fn args_of(dir: &Path) -> Vec<String> {
-        recorded(dir, ARGS).lines().map(str::to_string).collect()
+        // NUL-separated rather than a line each, because one of these entries is the whole
+        // prompt: it has newlines of its own, and a line per argument would read them as
+        // flags nothing passed.
+        recorded(dir, ARGS)
+            .split('\0')
+            .filter(|arg| !arg.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 
     /// The argv, as the pairs a flag and its value are read as.
@@ -1930,8 +1949,9 @@ warehouse:
             .expect("the session carries this provider's record")
     }
 
-    /// The prompt and the model reach the process's arguments, and the prompt does not:
-    /// it is a conversation, and one argv entry is capped at 128 KiB.
+    /// The model and the flags reach the process's arguments, and the prompt is the value of
+    /// `-p`: that is the only place this CLI reads it, which is what caps a conversation at
+    /// one argument's length.
     #[tokio::test]
     async fn the_model_and_the_flags_reach_the_process_arguments() {
         let dir = tempfile::tempdir().unwrap();
@@ -1956,18 +1976,20 @@ warehouse:
                 .any(|w| w == ["--model", "gemini-4-neon-high"]),
             "{args:?}"
         );
+        let prompt = flag_value(&args, "-p").expect("the prompt is the flag's value");
         assert!(
-            args.iter().any(|arg| arg == "--print=true"),
-            "print mode names its own value: `-p` is a flag that takes the next argument as \
-             its prompt, so a bare `-p` would eat the flag after it: {args:?}"
+            prompt.starts_with("[system]\nyou are a test agent"),
+            "the system prompt is at the head of it: {prompt:?}"
+        );
+        assert!(prompt.contains("[user]\nhello"), "{prompt:?}");
+        assert!(
+            !args.iter().any(|arg| arg == "--input-format"),
+            "text-mode takes the prompt as the flag's value, not on stdin: {args:?}"
         );
         assert!(
-            !args.iter().any(|arg| arg == "-p"),
-            "the short form is what swallowed the flags: {args:?}"
-        );
-        assert!(
-            args.windows(2).any(|w| w == ["--input-format", "text"]),
-            "the prompt is read from stdin: {args:?}"
+            recorded(dir.path(), STDIN).is_empty(),
+            "the prompt is not also written to stdin: {:?}",
+            recorded(dir.path(), STDIN)
         );
         assert!(
             args.iter().any(|arg| arg == "--disable-slash-commands"),
@@ -1987,10 +2009,10 @@ warehouse:
         assert_eq!(add_dir, std::env::current_dir().unwrap().to_string_lossy());
     }
 
-    /// The conversation reaches the child on stdin, with the system prompt at the head —
+    /// The conversation is the prompt `-p` is given, with the system prompt at the head —
     /// the CLI has no separate slot for it — and with each message's role named.
     #[tokio::test]
-    async fn the_conversation_arrives_on_stdin_with_the_system_prompt_at_the_head() {
+    async fn the_conversation_is_the_prompts_value_with_the_system_prompt_at_the_head() {
         let dir = tempfile::tempdir().unwrap();
         let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
 
@@ -2005,18 +2027,43 @@ warehouse:
             .await
             .expect("the stub answered");
 
-        let stdin = recorded(dir.path(), STDIN);
+        let prompt = flag_value(&args_of(dir.path()), "-p")
+            .expect("the prompt is the flag's value")
+            .to_string();
         assert!(
-            stdin.starts_with("[system]\nthe system prompt"),
-            "{stdin:?}"
+            prompt.starts_with("[system]\nthe system prompt"),
+            "{prompt:?}"
         );
-        assert!(stdin.contains("[user]\nfirst question"), "{stdin:?}");
-        assert!(stdin.contains("[assistant]\nfirst answer"), "{stdin:?}");
-        assert!(stdin.contains("[user]\nsecond question"), "{stdin:?}");
+        assert!(prompt.contains("[user]\nfirst question"), "{prompt:?}");
+        assert!(prompt.contains("[assistant]\nfirst answer"), "{prompt:?}");
+        assert!(prompt.contains("[user]\nsecond question"), "{prompt:?}");
         assert_eq!(
-            stdin.matches("[system]").count(),
+            prompt.matches("[system]").count(),
             1,
-            "the system prompt is sent once: {stdin:?}"
+            "the system prompt is sent once: {prompt:?}"
+        );
+    }
+
+    /// One argument cannot hold an unbounded conversation, and the failure has to say which
+    /// limit was hit: the spawn's own error is `Argument list too long`, which names neither
+    /// the prompt nor the CLI's shape.
+    #[tokio::test]
+    async fn a_prompt_past_one_arguments_length_is_refused_with_the_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+
+        let long = "x".repeat(ARGUMENT_LIMIT);
+        let messages = vec![Message::user(&long)];
+        let error = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect_err("an argument this long cannot be passed");
+        let text = error.to_string();
+        assert!(text.contains("argument"), "{text}");
+        assert!(text.contains(&ARGUMENT_LIMIT.to_string()), "{text}");
+        assert!(
+            args_of(dir.path()).is_empty(),
+            "the CLI was not started with a prompt it could not receive"
         );
     }
 
@@ -2736,15 +2783,15 @@ warehouse:
             !args.iter().any(|arg| arg == "--add-dir" && arg.is_empty()),
             "{args:?}"
         );
-        let stdin = recorded(dir.path(), STDIN);
-        assert!(stdin.contains("the second question"), "{stdin:?}");
+        let prompt = flag_value(&args, "-p").expect("the prompt is the flag's value");
+        assert!(prompt.contains("the second question"), "{prompt:?}");
         assert!(
-            !stdin.contains("the first question"),
-            "what the conversation already holds is not sent again: {stdin:?}"
+            !prompt.contains("the first question"),
+            "what the conversation already holds is not sent again: {prompt:?}"
         );
         assert!(
-            stdin.starts_with("[system]\n"),
-            "the system prompt is this run's and is sent every turn: {stdin:?}"
+            prompt.starts_with("[system]\n"),
+            "the system prompt is this run's and is sent every turn: {prompt:?}"
         );
     }
 
