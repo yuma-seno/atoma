@@ -346,20 +346,16 @@ detected — every file the run wrote is compared with what it holds — and nev
 failure: the run keeps using the rotated token and logs one warning that the secret is now
 stale. A GitHub secret cannot be written from a run, so the next run starts from the token
 in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.
-Which file a refresh rewrites, and how often, is what the `antigravity-oauth-verification`
-deployment in `.github/atomaton/config.yaml` measures: it runs two headless completions a
-minute apart with SHA256 digests of the token files on both sides of each, then one
-completion through this provider.
 
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
 outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
-credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts
-the prompt as `-p`'s value — the shape its own documentation shows, and the one it names in
-the error it gives anything else, since there is no text-mode prompt on stdin and
-`--input-format stream-json` is the only input mode that reads it — that it reads the
-credential out of the file names above, and that a refresh really does rewrite one of them.
-The verification job also checks the answer for the word it asked for, because a `SUCCESS`
-status and a conversation id say a turn ran, not that the prompt arrived.
+credential. For `antigravity`, a run with a real login settled the token questions: `agy`
+accepts the prompt as `-p`'s value — the shape its own documentation shows, and the one it
+names in the error it gives anything else, since there is no text-mode prompt on stdin and
+`--input-format stream-json` is the only input mode that reads it — it reads the credential
+out of the file names above, a refresh rewrites one of them, and the answer carried the word
+it was asked for. The word matters because a `SUCCESS` status and a conversation id say a
+turn ran, not that the prompt arrived.
 
 `codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per
 completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non-interactive
@@ -443,12 +439,11 @@ thread id, or nothing saying what it covers — is an error rather than a new th
 same conversation.
 
 CI checks this against a stub CLI. What a stub cannot say is whether the real CLI takes
-what this provider gives it, and none of that is measured yet: the checks owe the shape
-`antigravity-oauth-verification` has — that `codex exec --json` accepts the flags passed
-here and prints the event stream parsed here (`thread.started`, an `agent_message` item,
-`turn.completed` with its token counts), that it reads `CODEX_API_KEY`, and that
-`codex exec resume <thread_id>` continues a thread and takes its prompt on stdin as the
-first turn does.
+what this provider gives it, and none of that is measured yet: what is owed is a check with
+a real credential — that `codex exec --json` accepts the flags passed here and prints the
+event stream parsed here (`thread.started`, an `agent_message` item, `turn.completed` with
+its token counts), that it reads `CODEX_API_KEY`, and that `codex exec resume <thread_id>`
+continues a thread and takes its prompt on stdin as the first turn does.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

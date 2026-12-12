@@ -28,9 +28,8 @@
 //! says nothing. So every name is written from the one credential. The bytes are the same
 //! in all of them, so a version finds the credential under its own name whichever shape
 //! produced it, and a name it does not use is a file it does not open. That last clause is
-//! reasoning about the CLI rather than something its documentation promises, which is why
-//! the `antigravity-oauth-verification` deployment in `.github/atomaton/config.yaml`
-//! measures it against a real login.
+//! reasoning about the CLI rather than something its documentation promises, which is why it
+//! was measured against a real login (#129).
 //!
 //! The second half of the pair is a variable of its own,
 //! `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be empty: GitHub cannot store an
@@ -146,10 +145,10 @@
 //! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names
 //! under `~`, whether a refresh rewrites them and how often — comes from what a login did on
 //! a real machine and from reports on the CLI's own issue tracker (#127, #129), not from its
-//! documentation, and a real credential is the only thing that settles it. The tests here
-//! drive a stub, so they fix this provider's side of the contract: the flags, the files, the
-//! envelope and the record. `antigravity-oauth-verification` in
-//! `.github/atomaton/config.yaml` is the check a person runs with a real token.
+//! documentation. The tests here drive a stub, so they fix this provider's side of the
+//! contract: the flags, the files, the envelope and the record. A run with a real token has
+//! shown the rest once (#129): the CLI found the credential under those names, a completion
+//! answered, and a refresh rewrote one of the files.
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
