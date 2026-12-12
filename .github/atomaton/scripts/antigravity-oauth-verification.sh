@@ -96,12 +96,25 @@ echo '::endgroup::'
 echo '::group::Pick a model the CLI takes'
 # atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug
 # it does not know rather than falling back, so the slug is taken from the CLI itself.
+#
+# `models` needs the credential as much as a completion does: it reads the login out of the
+# same `~`, so it gets the same `HOME` and the same forced file storage. Without them the
+# first run of this job said "Please sign in to view available models" and named no slug
+# (#129) -- the token was in place and nothing had looked at it yet.
+#
 # A slug is lower-case, which is what keeps a header such as `Available models:` from being
-# taken for one.
-model="$("$agy" models 2>"$work/models.log" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)"
-sed 's/^/  agy models: /' "$work/models.log" || true
+# taken for one. `models` exits 0 with no slug when it cannot list them, so both streams are
+# printed: which one names the cause is then visible rather than guessed.
+env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
+  HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+  "$agy" models > "$work/models.txt" 2> "$work/models.log" || true
+model="$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' "$work/models.txt")"
+printf '%s\n' '--- agy models (stdout)'
+sed 's/^/  /' "$work/models.txt" || true
+printf '%s\n' '--- agy models (stderr)'
+sed 's/^/  /' "$work/models.log" || true
 if [ -z "$model" ]; then
-  echo "::error::agy models named no model slug, so there is nothing to run a completion with."
+  echo "::error::agy models named no model slug. If the output above says it cannot see a login, the credential is the problem; if it lists models in a shape this pattern does not read, the slug is the first column of a lower-case line. Either way nothing below ran."
   exit 1
 fi
 echo "model: $model"
@@ -117,14 +130,18 @@ completion() {
   printf '%s\n' "--- ${label}: token files before"
   sed 's/^/  /' "$work/before"
 
-  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other
-  # ways to authenticate are removed, exactly as the provider removes them -- a key exported
-  # in this job's shell would otherwise be spent instead of the subscription.
+  # The shape the provider runs: the prompt as the value of `-p`, one JSON envelope on
+  # stdout. `-p` takes that value -- the CLI exits 2 when the next argument is another flag
+  # -- and there is no text-mode prompt on stdin: `--input-format stream-json` is the only
+  # input mode that reads stdin, and it needs `--output-format stream-json`, which this job
+  # does not parse. The other ways to authenticate are removed, exactly as the provider
+  # removes them -- a key exported in this job's shell would otherwise be spent instead of
+  # the subscription.
   env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
     HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
-    "$agy" -p --input-format text --output-format json \
+    "$agy" -p 'Reply with the single word OK.' --output-format json \
     --model "$model" --disable-slash-commands --add-dir "$PWD" \
-    > "$work/envelope.json" 2> "$work/agy.log" <<< 'Reply with the single word OK.' || last_rc=$?
+    > "$work/envelope.json" 2> "$work/agy.log" || last_rc=$?
 
   digests > "$work/after"
   printf '%s\n' "--- ${label}: token files after"
@@ -133,9 +150,18 @@ completion() {
   last_status="$(jq -r '.status // "no envelope"' "$work/envelope.json" 2>/dev/null || printf 'no envelope')"
   last_conversation="$(jq -r '.conversation_id // ""' "$work/envelope.json" 2>/dev/null || true)"
   printf 'exit=%s status=%s conversation_id=%s\n' "$last_rc" "$last_status" "${last_conversation:-none}"
-  jq -r '.response // empty' "$work/envelope.json" 2>/dev/null | head -3 | sed 's/^/  answer: /' || true
+  last_answer="$(jq -r '.response // empty' "$work/envelope.json" 2>/dev/null | head -3 || true)"
+  printf '%s\n' "${last_answer:-none}" | sed 's/^/  answer: /'
   jq -r '.error // empty' "$work/envelope.json" 2>/dev/null | sed 's/^/  error: /' || true
   sed 's/^/  agy stderr: /' "$work/agy.log" || true
+
+  # The prompt asked for one specific word, so the answer has to contain it: a `SUCCESS`
+  # status and a conversation id say a turn ran, not that the prompt arrived. Without this,
+  # a call shape that sends something else entirely still looks like a passing verification.
+  if [ "$last_status" = "SUCCESS" ] && [ "${last_answer#*OK}" = "$last_answer" ]; then
+    echo "::error::${label}: SUCCESS, but the answer does not contain OK. The prompt asked for that word, so the prompt this job sent is not the prompt the CLI ran -- the completions below are not evidence of anything until the call shape is right."
+    exit 1
+  fi
 
   if cmp -s "$work/before" "$work/after"; then
     last_rotated=no
