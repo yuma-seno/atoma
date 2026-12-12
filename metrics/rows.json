@@ -2742,6 +2742,77 @@
     ]
   },
   {
+    "path": "sessions/issue-145/atomaton.json",
+    "agent": "atomaton",
+    "messages": 217,
+    "calls": 108,
+    "failed": 2,
+    "refused": 1,
+    "skills": [
+      "japanese"
+    ],
+    "reported": true,
+    "tools": {
+      "get_issue": 2,
+      "list": 2,
+      "get_issue_comments": 3,
+      "delegate": 1,
+      "grep": 30,
+      "read": 20,
+      "bash": 48,
+      "create_root_issue": 1,
+      "load_skill": 1
+    },
+    "acts": {
+      "other": 9,
+      "search": 25,
+      "open": 10,
+      "edit": 1,
+      "verify": 3
+    },
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-12T19:57:35Z",
+        "ended_because": "completed",
+        "iterations": 103,
+        "loop_recoveries": 0,
+        "messages": 215,
+        "seconds": 916,
+        "server_calls": {
+          "delegate": {
+            "delegate": 1
+          },
+          "files": {
+            "grep": 30,
+            "list": 2,
+            "read": 20
+          },
+          "github": {
+            "create_root_issue": 1,
+            "get_issue": 2,
+            "get_issue_comments": 3
+          },
+          "shell": {
+            "bash": 48
+          }
+        },
+        "started": "2026-12-12T19:42:19Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-12T19:57:49Z",
+        "ended_because": "completed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 217,
+        "seconds": 13,
+        "server_calls": {},
+        "started": "2026-12-12T19:57:36Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-146/antigravity-test.json",
     "agent": "antigravity-test",
     "messages": 6,
