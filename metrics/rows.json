@@ -1224,7 +1224,7 @@
   {
     "path": "sessions/issue-127/atomaton.json",
     "agent": "atomaton",
-    "messages": 100,
+    "messages": 106,
     "calls": 48,
     "failed": 3,
     "refused": 0,
@@ -1232,7 +1232,7 @@
       "web-search",
       "japanese"
     ],
-    "reported": false,
+    "reported": true,
     "tools": {
       "get_issue": 2,
       "list": 1,
@@ -1329,6 +1329,17 @@
           }
         },
         "started": "2026-12-12T11:05:39Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-12T11:14:31Z",
+        "ended_because": "completed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 106,
+        "seconds": 26,
+        "server_calls": {},
+        "started": "2026-12-12T11:14:05Z"
       }
     ]
   },
