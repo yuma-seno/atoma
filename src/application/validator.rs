@@ -587,14 +587,15 @@ mod tests {
         assert!(result.is_ok(), "{:?}", result.err());
     }
 
-    /// `claude-code` and `antigravity` are subprocesses: there is no request body to merge
+    /// `claude-code`, `antigravity` and `codex` are subprocesses: there is no request body to
+    /// merge
     /// `extra_body` into and no header set to put `extra_headers` on, so either would be
     /// silently ignored. Refused, and refused as the provider's answer rather than the
     /// field's: the same definitions under a provider that reads them pass, which is what
     /// isolates the rule from the two reserved-key checks above.
     #[test]
     fn a_subprocess_definition_cannot_set_extra_body_or_headers() {
-        for provider in ["claude-code", "antigravity"] {
+        for provider in ["claude-code", "antigravity", "codex"] {
             for (field, body) in [
                 ("extra_body", "extra_body:\n  temperature: 0.2\n"),
                 ("extra_headers", "extra_headers:\n  X-Test: something\n"),
@@ -635,7 +636,7 @@ mod tests {
     /// guard is about the two settings, not about the provider.
     #[test]
     fn a_subprocess_definition_that_sets_neither_passes() {
-        for provider in ["claude-code", "antigravity"] {
+        for provider in ["claude-code", "antigravity", "codex"] {
             let dir = tempfile::tempdir().unwrap();
             let path = write_agent(dir.path(), "solo", &format!("provider: {provider}\n"));
             let result = validate(

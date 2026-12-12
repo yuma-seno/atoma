@@ -1,6 +1,7 @@
 pub mod anthropic;
 pub mod antigravity;
 pub mod claude_code;
+pub mod codex;
 pub mod copilot;
 pub mod openai;
 pub mod openai_responses;
@@ -17,6 +18,7 @@ use crate::infra::credentials::Credentials;
 pub use anthropic::AnthropicClient;
 pub use antigravity::AntigravityClient;
 pub use claude_code::ClaudeCodeClient;
+pub use codex::CodexClient;
 pub use copilot::CopilotClient;
 pub use openai::OpenAIClient;
 pub use openai_responses::OpenAIResponsesClient;
@@ -111,8 +113,8 @@ pub trait Provider: Sync + std::fmt::Debug {
 
     /// Whether requests reach this provider over HTTP.
     ///
-    /// Every provider here does but `claude-code` and `antigravity`, which run a
-    /// subprocess: for them `default_base_url` is the binary and `base_url_var` the
+    /// Every provider here does but the CLI ones — `claude-code`, `antigravity` and
+    /// `codex` — which run a subprocess: for them `default_base_url` is the binary and `base_url_var` the
     /// variable that moves it. That is the same question the others answer — where does
     /// this go, and what moves it — but the answers are not both URLs, so the checks that
     /// hold HTTP providers to an `https://` default and a `*_BASE_URL` ask this first
@@ -123,7 +125,7 @@ pub trait Provider: Sync + std::fmt::Debug {
 
     /// Whether a definition may hand this provider `extra_body` and `extra_headers`.
     ///
-    /// Every provider here reads both. `claude-code` and `antigravity` read neither —
+    /// Every provider here reads both. The CLI providers read neither —
     /// their request is an argv and a pipe — so a definition that set one would be
     /// silently ignored, and `validate` refuses it. On the trait rather than as a provider name in the
     /// validator, which is where the reserved keys and headers already live and for the
@@ -498,6 +500,84 @@ impl Provider for Antigravity {
     }
 }
 
+/// OpenAI Codex's CLI, run as a subprocess rather than reached over HTTP.
+///
+/// Its own type for the same reason as [`ClaudeCode`]: there is no endpoint, no request body
+/// and no header set. The adapter that runs the process is [`codex::CodexClient`].
+///
+/// It advertises `CODEX_API_KEY` — the key the CLI's non-interactive documentation gives for
+/// CI — and that is the one credential auto-detection can answer with here.
+/// `OPENAI_API_KEY` is `openai`'s and this provider removes it from the child's environment
+/// rather than spending it, the way `claude-code` treats `ANTHROPIC_API_KEY`: an API account
+/// reached over HTTP and a Codex CLI run are two accounts, and one name must not stand for
+/// both.
+#[derive(Debug)]
+struct Codex;
+
+#[async_trait]
+impl Provider for Codex {
+    fn name(&self) -> &'static str {
+        codex::NAME
+    }
+
+    /// The API key, and the only credential this provider reads.
+    fn credential(&self) -> &'static str {
+        codex::API_KEY_VAR
+    }
+
+    /// The binary, because a subprocess is where this provider's requests go.
+    fn default_base_url(&self) -> &'static str {
+        codex::DEFAULT_BINARY
+    }
+
+    fn base_url_var(&self) -> &'static str {
+        codex::BINARY_VAR
+    }
+
+    fn dialect(&self) -> &'static str {
+        "codex-exec-json"
+    }
+
+    fn over_http(&self) -> bool {
+        false
+    }
+
+    /// Neither, which `validate` refuses a definition for naming.
+    fn accepts_extra(&self) -> bool {
+        false
+    }
+
+    /// A blank `ATOMA_CODEX_BIN` is no override, which `base_url`'s default does not say on
+    /// its own.
+    fn base_url(&self) -> String {
+        codex::binary_from(std::env::var(codex::BINARY_VAR).ok().as_deref())
+    }
+
+    async fn connect(
+        &self,
+        _http: reqwest::Client,
+        credentials: &Credentials,
+        agent_headers: &HashMap<String, String>,
+    ) -> Result<Box<dyn LlmPort + Send + Sync>> {
+        // Refused here as well as in `validate`, for the reason given on `ClaudeCode`:
+        // reaching this with a header means a definition that skipped validation, and a
+        // header that reaches no request is the silently-dropped setting this provider's
+        // refusals exist to prevent.
+        if !agent_headers.is_empty() {
+            anyhow::bail!(
+                "the codex provider does not accept extra_headers ({}): it runs a subprocess, \
+                 so there is no request to put a header on.",
+                agent_headers.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        Ok(Box::new(CodexClient::new(
+            self.base_url(),
+            codex::auth(credentials)?,
+            completion_ceiling(),
+        )))
+    }
+}
+
 /// GitHub Copilot: chat completions, reached with a token exchanged from a GitHub
 /// credential.
 ///
@@ -764,6 +844,7 @@ static PROVIDERS: &[&dyn Provider] = &[
     &Anthropic,
     &ClaudeCode,
     &Antigravity,
+    &Codex,
     &GitHubCopilot,
 ];
 
@@ -1138,7 +1219,7 @@ mod tests {
     /// other, so what every provider must answer the same way is checked here.
     ///
     /// Two answers are not the same question for a provider that is not reached over
-    /// HTTP: `claude-code` and `antigravity` run a binary, so what they hand the child is
+    /// HTTP: the CLI providers run a binary, so what they hand the child is
     /// a path and what moves it is not a `*_BASE_URL`. Each kind is held to its own shape
     /// rather than both to one, and neither branch is skipped.
     #[test]
@@ -1183,8 +1264,8 @@ mod tests {
     /// clients' defaults drifted apart, an OpenRouter key went to OpenAI and came back
     /// `401 invalid_api_key` — which reads like a bad secret and was a bad default.
     ///
-    /// Among the providers reached over HTTP: `claude-code` and `antigravity` are the ones
-    /// that are not, and each advertises an OAuth token rather than an endpoint's API key.
+    /// Among the providers reached over HTTP: the CLI providers are the ones that are not,
+    /// and each advertises its own credential rather than an endpoint's API key.
     #[test]
     fn providers_sharing_a_credential_agree_on_where_it_is_sent() {
         for a in PROVIDERS.iter().filter(|p| p.over_http()) {
@@ -1476,6 +1557,90 @@ mod tests {
             .connect(reqwest::Client::new(), &credentials, &HashMap::new())
             .await
             .expect("the token is present");
+    }
+
+    /// `codex` is `claude-code`'s shape again with its own credential: the CLI's API key
+    /// selects it, `OPENAI_API_KEY` is `openai`'s rather than a second name for this
+    /// provider, and it is a subprocess rather than an endpoint.
+    #[test]
+    fn codex_is_a_provider_the_api_key_selects() {
+        assert!(describe_providers().contains("codex"));
+        assert!(check_provider_name("codex").is_ok());
+
+        let detected = detect(PROVIDERS, |name| name == "CODEX_API_KEY").expect("one provider");
+        assert_eq!(detected.name(), "codex");
+
+        let detected = detect(PROVIDERS, |name| name == "OPENAI_API_KEY").expect("one provider");
+        assert_eq!(
+            detected.name(),
+            "openai",
+            "the endpoint's key is the endpoint's provider, not the CLI's"
+        );
+
+        // Two accounts, two names: a run holding both is the ambiguity that has to be named
+        // rather than guessed, exactly as it is for `claude-code` and `anthropic`.
+        let error = detect(PROVIDERS, |name| {
+            matches!(name, "CODEX_API_KEY" | "OPENAI_API_KEY")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("CODEX_API_KEY"), "{error}");
+        assert!(error.contains("OPENAI_API_KEY"), "{error}");
+
+        let provider = by_name(PROVIDERS, "codex").expect("codex");
+        assert_eq!(provider.credential(), "CODEX_API_KEY");
+        assert_eq!(
+            provider.credential_names(),
+            vec!["CODEX_API_KEY"],
+            "one name, and it is still stripped from every tool server"
+        );
+        assert!(!provider.over_http());
+        assert!(!provider.accepts_extra());
+        assert_eq!(provider.base_url_var(), "ATOMA_CODEX_BIN");
+        assert_eq!(provider.dialect(), "codex-exec-json");
+        assert!(provider_credential_names().contains(&"CODEX_API_KEY"));
+    }
+
+    /// The early check asks the same question of the same one credential: a run whose only
+    /// secret is the Codex key passes, and one holding just the endpoint's key is told which
+    /// name to set rather than offered the other as an alternative.
+    #[test]
+    fn codex_is_checked_against_its_own_key() {
+        let key = vec!["CODEX_API_KEY".to_string()];
+        let message = check_credentials(Some("codex"), &key).expect("the one it reads");
+        assert!(message.contains("CODEX_API_KEY"), "{message}");
+
+        let endpoint = vec!["OPENAI_API_KEY".to_string()];
+        let error = check_credentials(Some("codex"), &endpoint)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, credential_missing("CODEX_API_KEY", "codex"));
+    }
+
+    /// The connect-time half of the `extra_headers` refusal: a definition that skipped
+    /// validation still gets told, rather than having the header dropped.
+    #[tokio::test]
+    async fn codex_refuses_extra_headers_at_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::write(&path, r#"{"CODEX_API_KEY": "sk-test"}"#).unwrap();
+        let credentials = Credentials::from_file(&path).unwrap();
+
+        let mut headers = HashMap::new();
+        headers.insert("X-Test".to_string(), "something".to_string());
+        let refused = Codex
+            .connect(reqwest::Client::new(), &credentials, &headers)
+            .await;
+        let Err(error) = refused else {
+            panic!("a subprocess has no request to put a header on")
+        };
+        assert!(error.to_string().contains("extra_headers"), "{error}");
+
+        // And with no header it connects, taking the key the definition's provider reads.
+        Codex
+            .connect(reqwest::Client::new(), &credentials, &HashMap::new())
+            .await
+            .expect("the key is present");
     }
 
     /// The union that keeps provider keys out of tool servers is built from this, so

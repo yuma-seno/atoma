@@ -140,8 +140,8 @@ pub trait LlmPort: Send + Sync {
     /// conversation being replaced, whose answer becomes a message in place of that part
     /// rather than an answer to it. A provider that keeps session state must leave it alone
     /// here — the request is a different message list, and its answer is not the session's
-    /// next turn. `claude-code` runs the CLI with no `--resume` and `antigravity` with no
-    /// `--conversation`, and neither touches its record: recording the summary's own
+    /// next turn. `claude-code` runs the CLI with no `--resume`, `antigravity` with no
+    /// `--conversation` and `codex` with no `resume`, and none of them touches its record: recording the summary's own
     /// transcript would make a summary of part of the
     /// conversation into the conversation, and resuming for it would hand the CLI a prompt
     /// older than the one being summarized.
@@ -166,9 +166,10 @@ pub trait LlmPort: Send + Sync {
     /// each request, and which process serves them is not its business. So the default
     /// does nothing, which is the whole answer for every provider reached over HTTP.
     ///
-    /// `claude-code` and `antigravity` are the ones it is not. Each runs its CLI's own
-    /// agent loop, so it offers the tools and executes the calls, and the only thing it can
-    /// be told is where the servers are (`--mcp-config` there, `mcp_config.json` here).
+    /// The CLI providers are the ones it is not. Each runs its CLI's own agent loop, so it
+    /// offers the tools and executes the calls, and the only thing it can be told is where
+    /// the servers are (`--mcp-config` for one, `mcp_config.json` for another, `config.toml`
+    /// for the third).
     /// The runner owns the answer to "which servers does this run have" — it resolved them
     /// from the tools file and the agent's `mcp_servers` — so it hands them over here,
     /// once, before the first turn.
@@ -187,9 +188,10 @@ pub trait LlmPort: Send + Sync {
     /// is given, and a run that lost them has nothing left to resume from. The default
     /// therefore does nothing.
     ///
-    /// `claude-code` and `antigravity` are the ones it is not. Each CLI writes state of
-    /// its own — a transcript in one case, the conversations `--conversation` resumes in
-    /// the other — so the run says where it may write rather than leaving it to `$HOME`,
+    /// The CLI providers are the ones it is not. Each writes state of its own — a
+    /// transcript in one case, the conversations `--conversation` resumes in another, the
+    /// threads `resume` continues in the third — so the run says where it may write rather
+    /// than leaving it to `$HOME`,
     /// where it would not travel with the session it belongs to. `dir` is the directory
     /// the run's session file lives in, and a run with no session file passes nothing: the
     /// provider then keeps nothing and starts fresh at its first completion.
@@ -200,10 +202,9 @@ pub trait LlmPort: Send + Sync {
 
     /// Take this session's provider record out before the first turn.
     ///
-    /// `claude-code` and `antigravity` are the providers this exists for, and the reason is
-    /// the shape of what they keep. Their history is the CLI's own — a transcript in one
-    /// case, a conversation id in the other — a format atoma does not read and must not
-    /// translate, so it travels in [`Session::provider_session`] — inside
+    /// The CLI providers are the ones this exists for, and the reason is the shape of what
+    /// they keep. Their history is the CLI's own — a transcript, a conversation id, a
+    /// thread id — a format atoma does not read and must not translate, so it travels in [`Session::provider_session`] — inside
     /// `session.json`, the one file a save and a restore carries. A run handed such a
     /// session calls this before its first completion: the provider validates the record,
     /// puts whatever it needs on disk for this process, and remembers what the record
@@ -224,7 +225,7 @@ pub trait LlmPort: Send + Sync {
 
     /// Put back what this run's provider keeps for the session, before it is saved.
     ///
-    /// `claude-code` and `antigravity` write their record here, for the reason given on
+    /// The CLI providers write their record here, for the reason given on
     /// [`LlmPort::resume_session`]. The default leaves the session alone, which is the
     /// whole answer for every provider reached over HTTP.
     ///
