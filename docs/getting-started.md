@@ -12,6 +12,7 @@ This guide gets you from zero to a successful `atoma run` using only the current
   - `ANTHROPIC_API_KEY` → `anthropic`
   - `CLAUDE_CODE_OAUTH_TOKEN` → `claude-code`
   - `ANTIGRAVITY_OAUTH_TOKEN_FILE` → `antigravity`
+  - `CODEX_API_KEY` → `codex`
   - `ATOMA_COPILOT_TOKEN` → `github-copilot`
 
 Setting two of them is an error rather than a precedence. Name the provider with

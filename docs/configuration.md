@@ -92,6 +92,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
 | `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
 | `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
+| `codex` | `CODEX_API_KEY` | `/usr/local/bin/codex` (a subprocess) | `ATOMA_CODEX_BIN` |
 
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
@@ -359,6 +360,82 @@ the error it gives anything else, since there is no text-mode prompt on stdin an
 credential out of the file names above, and that a refresh really does rewrite one of them.
 The verification job also checks the answer for the word it asked for, because a `SUCCESS`
 status and a conversation id say a turn ran, not that the prompt arrived.
+
+`codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per
+completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non-interactive
+documentation gives for a scripted run. It never reads `OPENAI_API_KEY`: that key is
+`openai`'s, and it is *removed* from the CLI's environment, so a key exported in the run's
+shell cannot become the account that pays. A run holding both credentials is the ambiguity
+auto-detection refuses, so name the one it should use. Set `ATOMA_CODEX_BIN` if the binary
+is not at `/usr/local/bin/codex`. A definition that selects this provider may set neither
+`extra_body` nor `extra_headers`, for the reason given for `claude-code`.
+
+**The CLI runs under its own `CODEX_HOME`.** `CODEX_HOME` is pointed at
+`<session directory>/codex/home`, so what the CLI reads and files there is this run's: the
+`config.toml` this provider writes, its `auth.json` (which this run does not write), and the
+threads a resumed turn continues. The home is one directory for the whole run, because
+`codex exec resume` looks for the thread under it; the `config.toml` is written before each
+completion and removed after it, so no credential outlives the turn. A run with no session
+file gets a directory for the completion and removes it when the call ends. What this
+excludes is every other source under `~/.codex` — which includes a `codex login` session, so
+a subscription login is not carried into a run: the credential this provider has a name for is
+the API key, and a login-shaped one would need a credential name atoma does not have. A
+*trusted* repository's `.codex/config.toml` is loaded by the CLI from the workspace and no
+flag turns it off, so a repository carrying one adds servers to the run.
+
+**Tools.** The CLI runs its own agent loop, so what atoma supplies is where the servers are.
+The servers it resolved from the tools file are written into `config.toml` as
+`[mcp_servers.<name>]` tables — `command`/`args`/`env` for a server the CLI starts, `url`
+with `http_headers` for one already running — each with
+`default_tools_approval_mode = "approve"`, because a headless run cannot answer an approval
+prompt and a soft-denied tool is a run whose tools silently did nothing. The CLI's *own*
+tools cannot be removed by a flag, so `--sandbox read-only` is passed on every turn: they may
+read, and what writes during a run is atoma's tools over MCP. `--skip-git-repo-check` is
+passed as well, because the sandbox has already made that check's protection unnecessary and
+a run refused before it starts would be the worse answer. Three things follow from who does
+the work, as they do for `claude-code`:
+
+1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the
+   run names the tools it could not carry in one warning and continues.
+2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
+   `codex` has its own hook mechanism and this provider writes none: the tools file's lists
+   and scripts do not apply to a run of this provider.
+3. **Nothing is renamed.** Which name the CLI shows the model for a server's tool is its
+   own and cannot be derived from a definition, so the entry is keyed by the name atoma gave
+   the server and no name table is built.
+
+A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config
+takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`
+— the nearest setting the CLI has, since atoma's bounds every request to the server and this
+bounds one call. `max_output_chars` and `guess_severity_from_output` have no counterpart, for
+the reasons given for `claude-code`.
+
+**Session continuation.** The CLI names the thread it opened in the first event of the
+stream, and `codex exec resume <thread_id>` continues it. That id is the whole handle, so
+nothing of the CLI's own files travels: the session carries one record,
+
+```json
+"provider_session": {
+  "provider": "codex",
+  "state": { "thread_id": "0199a213-…", "covers": 42 }
+}
+```
+
+and a resumed turn passes the id and sends only the messages after the ones `covers`
+counts. The tail rule, the compaction rule and the one-provider-only rule are the same as
+above: a session compacted or edited down to fewer messages than the record covers starts a
+new thread from the messages as they are, with a warning, and a record carrying another
+provider's name is neither read nor touched. A `codex` record that cannot be read — no
+thread id, or nothing saying what it covers — is an error rather than a new thread over the
+same conversation.
+
+CI checks this against a stub CLI. What a stub cannot say is whether the real CLI takes
+what this provider gives it, and none of that is measured yet: the checks owe the shape
+`antigravity-oauth-verification` has — that `codex exec --json` accepts the flags passed
+here and prints the event stream parsed here (`thread.started`, an `agent_message` item,
+`turn.completed` with its token counts), that it reads `CODEX_API_KEY`, and that
+`codex exec resume <thread_id>` continues a thread and takes its prompt on stdin as the
+first turn does.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
