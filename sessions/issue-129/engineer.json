@@ -1111,7 +1111,7 @@
     },
     {
       "role": "user",
-      "content": "PR #132: antigravity: write both shapes of OAuth login, and add the headless verification job\n**Labels:** atomaton/in-progress\n**Linked Issue:** #129\n\n/reviewer\n\nPart of #129\n## What this changes\n\n**The provider accepts both shapes of login.** #129 measured a real login and found it writing\n`antigravity-oauth-token-unified` plus `antigravity-oauth-token-unified-session`, not the\n`antigravity-oauth-token` this provider wrote. A secret carries the file's *contents* and not the\nname they came from, so a run cannot tell which shape it was handed — and guessing wrong writes the\ntoken where the CLI does not look and reports nothing. The provider therefore writes every name a\nlogin uses, from the one credential (`src/infra/llm/antigravity.rs:250`): the same bytes under\n`antigravity-oauth-token`, `antigravity-oauth-token-unified`, and the session half under\n`antigravity-oauth-token-unified-session`. Whichever name a version reads, it gets its own format;\na name it does not use is a file it does not open.\n\n**The session half is a second, optional variable.** `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` may be\nabsent or empty — GitHub cannot store an empty secret, and that file was empty on the machine the\nshape was measured on — and a run without it gets the empty file the login itself leaves. It is not\na second way in: it never stands in for the token, and auto-detection still keys on\n`ANTIGRAVITY_OAUTH_TOKEN_FILE` alone.\n\n**What must not leak and what makes a run possible are now two answers.** The session file is part\nof the login, so it is stripped from tool servers (`credential_names()`), but a run holding only it\ncannot authenticate. Putting it in one list made `check_credentials` pass a run that would fail at\nits first completion, and print \"`ANTIGRAVITY_OAUTH_TOKEN_FILE` is set\" for a variable that was not.\nA new `Provider::authenticating_credentials()` answers the second question\n(`src/infra/llm/mod.rs:154`), defaults to the first list — so Copilot's fallback names and every\nother provider behave exactly as before — and antigravity narrows it to the token alone, which is\nwhat `credential_from` already refused at connect.\n\n**Rotation compares both halves, and adopts before it writes.** Every file is read before any is\nadopted. Adopting inside the write loop made a name the CLI had not touched read as a second\nrotation, and the stale copy then overwrote the rotation — the one thing rotation handling must not\nundo.\n\n`POST` bodies, unrelated providers and the wire format are untouched. `docs/configuration.md` says\nwhat a person setting the secret now has to know.\n\n## The verification job\n\n`.github/atomaton/config.yaml` gains one `deploy.on_demand` entry,\n`antigravity-oauth-verification`, with `secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE,\nANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`. Its one command is\n`.github/atomaton/scripts/antigravity-oauth-verification.sh`, which:\n\n1. installs `agy` into a directory the job owns (never into `environment.setup_commands`, so no\n   other run inherits it) and refuses a version below 1.1.8, the floor this provider's envelope\n   needs;\n2. writes the credential under all three names, exactly as the provider does, in a run-private\n   `HOME`;\n3. runs one headless completion with the provider's own invocation shape, taking SHA256 digests of\n   those three files on both sides of it;\n4. waits 60s and runs a second completion the same way, so a refresh between runs is visible;\n5. runs one completion through atoma's own `antigravity` provider and reads the `conversation_id`\n   out of the session it saves.\n\nIt fails the job on a non-`SUCCESS` status or a missing `conversation_id`, and prints a summary\nblock naming what to paste into #129. `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and\n`GOOGLE_APPLICATION_CREDENTIALS` are removed before every `agy` invocation, so no fallback can pay\nfor the run.\n\n## Verification\n\nRun in this worktree, all green:\n\n- `cargo fmt --check`\n- `cargo clippy -- -D warnings`\n- `cargo test --locked` — 8 suites, 549 tests, including the existing antigravity stub tests and\n  the new ones: `a_unified_login_writes_both_of_its_files`,\n  `a_rotation_in_the_unified_file_is_adopted_too`, and\n  `the_antigravity_session_half_is_not_a_credential_on_its_own`.\n  `the_config_and_the_token_live_under_the_session_and_not_past_the_turn` now checks all three\n  token files are placed and removed with the completion, and\n  `the_credential_is_the_token_file_and_nothing_else` covers the absent session half and refuses a\n  session with no token.\n\nThe last test was checked against both versions of the code: with\n`check_credentials` reading `credential_names()` again, it fails at the `expect_err` (the\nsession-only run is accepted); with `authenticating_credentials()` it passes.\n\nThe script itself was exercised end to end against a stub `agy` (not committed, run from\n`/tmp/atomaton-workspace`): with the stub accepted, the run printed `status=SUCCESS`, a\n`conversation_id`, a digest diff naming `antigravity-oauth-token-unified` as the rewritten file, and\none completion through the real provider binary that reported the rotation and saved the\nconversation id; with a stub returning `status: ERROR`, it printed the envelope's error and exited\n1 with an `::error::` annotation. `shellcheck` and `bash -n` are clean, and the `on_demand` entry\nparses with only the keys `config-declaration.json` allows for it.\n\n## When the job can actually be started\n\nNot from this pull request, and not from its merge either. `deploy` is read by the plan job from the\n**default branch** (`.github/workflows/atomaton-deploy.yml:58-61`), so the entry is selectable only\nonce it is on `main`. This PR's base is `atomaton/issue-127`, which is the same commit `main` is at\nnow, so:\n\n1. This PR merges into `atomaton/issue-127` — a person merges it, since `.github/**` is a governed\n   path.\n2. `atomaton/issue-127` is delivered to `main`. Only then is `antigravity-oauth-verification` a\n   target the plan job can find; until then a run fails with `No deployment named\n   'antigravity-oauth-verification'`.\n3. Actions → **Atomaton Deploy** → *Run workflow* → `target: antigravity-oauth-verification`.\n4. Paste its summary block into #129: `agy` version, model, both completions' status and\n   `conversation_id`, and the digest diffs that say whether the token rotated and in which file.\n\nBoth the config comment and the script header say this now, so a reader who starts from either one\ndoes not try it one step early. The two repository secrets already exist per the issue thread; if\n`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` is still unset, the job says so and runs with the empty\nsession file, which is one of the two shapes it is meant to cover.\n\n## What I could not establish here\n\n- Whether the real CLI reads `antigravity-oauth-token`, the `-unified` name, or both: the CLI's\n  documentation does not name these files, and only the after-merge run answers it. Writing every\n  name is the choice that does not depend on the answer.\n- Whether a refresh happens inside a minute. The digests are the record either way; \"no rotation\"\n  means the credential was still fresh, not that rotation is impossible.\n- A pinned `agy`. The vendor publishes one installer and it serves the latest build for the\n  platform, so there is no version to pin against; the job prints the version it got and refuses\n  below the floor instead. If a pin is required, it needs a version-addressed URL the vendor does\n  not document, and that is a question for them rather than something to invent here.\n\nAlso fixed in passing: `assert_eq!(… .is_err(), true)` in\n`the_credential_is_the_token_file_and_nothing_else` is now `assert!(… .is_err())`, since clippy's\n`bool_assert_comparison` fires on it under `--all-targets`.\n\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/48969553933)_\n",
+      "content": "PR #132: antigravity: write both shapes of OAuth login, and add the headless verification job\n**Linked Issue:** #129\n\n/reviewer\n\nPart of #129\n## What this changes\n\n**The provider accepts both shapes of login.** #129 measured a real login and found it writing\n`antigravity-oauth-token-unified` plus `antigravity-oauth-token-unified-session`, not the\n`antigravity-oauth-token` this provider wrote. A secret carries the file's *contents* and not the\nname they came from, so a run cannot tell which shape it was handed — and guessing wrong writes the\ntoken where the CLI does not look and reports nothing. The provider therefore writes every name a\nlogin uses, from the one credential (`src/infra/llm/antigravity.rs:250`): the same bytes under\n`antigravity-oauth-token`, `antigravity-oauth-token-unified`, and the session half under\n`antigravity-oauth-token-unified-session`. Whichever name a version reads, it gets its own format;\na name it does not use is a file it does not open.\n\n**The session half is a second, optional variable.** `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` may be\nabsent or empty — GitHub cannot store an empty secret, and that file was empty on the machine the\nshape was measured on — and a run without it gets the empty file the login itself leaves. It is not\na second way in: it never stands in for the token, and auto-detection still keys on\n`ANTIGRAVITY_OAUTH_TOKEN_FILE` alone.\n\n**What must not leak and what makes a run possible are now two answers.** The session file is part\nof the login, so it is stripped from tool servers (`credential_names()`), but a run holding only it\ncannot authenticate. Putting it in one list made `check_credentials` pass a run that would fail at\nits first completion, and print \"`ANTIGRAVITY_OAUTH_TOKEN_FILE` is set\" for a variable that was not.\nA new `Provider::authenticating_credentials()` answers the second question\n(`src/infra/llm/mod.rs:154`), defaults to the first list — so Copilot's fallback names and every\nother provider behave exactly as before — and antigravity narrows it to the token alone, which is\nwhat `credential_from` already refused at connect.\n\n**Rotation compares both halves, and adopts before it writes.** Every file is read before any is\nadopted. Adopting inside the write loop made a name the CLI had not touched read as a second\nrotation, and the stale copy then overwrote the rotation — the one thing rotation handling must not\nundo.\n\n`POST` bodies, unrelated providers and the wire format are untouched. `docs/configuration.md` says\nwhat a person setting the secret now has to know.\n\n## The verification job\n\n`.github/atomaton/config.yaml` gains one `deploy.on_demand` entry,\n`antigravity-oauth-verification`, with `secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE,\nANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`. Its one command is\n`.github/atomaton/scripts/antigravity-oauth-verification.sh`, which:\n\n1. installs `agy` into a directory the job owns (never into `environment.setup_commands`, so no\n   other run inherits it) and refuses a version below 1.1.8, the floor this provider's envelope\n   needs;\n2. writes the credential under all three names, exactly as the provider does, in a run-private\n   `HOME`;\n3. runs one headless completion with the provider's own invocation shape, taking SHA256 digests of\n   those three files on both sides of it;\n4. waits 60s and runs a second completion the same way, so a refresh between runs is visible;\n5. runs one completion through atoma's own `antigravity` provider and reads the `conversation_id`\n   out of the session it saves.\n\nIt fails the job on a non-`SUCCESS` status or a missing `conversation_id`, and prints a summary\nblock naming what to paste into #129. `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and\n`GOOGLE_APPLICATION_CREDENTIALS` are removed before every `agy` invocation, so no fallback can pay\nfor the run.\n\n## Verification\n\nRun in this worktree, all green:\n\n- `cargo fmt --check`\n- `cargo clippy -- -D warnings`\n- `cargo test --locked` — 8 suites, 549 tests, including the existing antigravity stub tests and\n  the new ones: `a_unified_login_writes_both_of_its_files`,\n  `a_rotation_in_the_unified_file_is_adopted_too`, and\n  `the_antigravity_session_half_is_not_a_credential_on_its_own`.\n  `the_config_and_the_token_live_under_the_session_and_not_past_the_turn` now checks all three\n  token files are placed and removed with the completion, and\n  `the_credential_is_the_token_file_and_nothing_else` covers the absent session half and refuses a\n  session with no token.\n\nThe last test was checked against both versions of the code: with\n`check_credentials` reading `credential_names()` again, it fails at the `expect_err` (the\nsession-only run is accepted); with `authenticating_credentials()` it passes.\n\nThe script itself was exercised end to end against a stub `agy` (not committed, run from\n`/tmp/atomaton-workspace`): with the stub accepted, the run printed `status=SUCCESS`, a\n`conversation_id`, a digest diff naming `antigravity-oauth-token-unified` as the rewritten file, and\none completion through the real provider binary that reported the rotation and saved the\nconversation id; with a stub returning `status: ERROR`, it printed the envelope's error and exited\n1 with an `::error::` annotation. `shellcheck` and `bash -n` are clean, and the `on_demand` entry\nparses with only the keys `config-declaration.json` allows for it.\n\n## When the job can actually be started\n\nNot from this pull request, and not from its merge either. `deploy` is read by the plan job from the\n**default branch** (`.github/workflows/atomaton-deploy.yml:58-61`), so the entry is selectable only\nonce it is on `main`. This PR's base is `atomaton/issue-127`, which is the same commit `main` is at\nnow, so:\n\n1. This PR merges into `atomaton/issue-127` — a person merges it, since `.github/**` is a governed\n   path.\n2. `atomaton/issue-127` is delivered to `main`. Only then is `antigravity-oauth-verification` a\n   target the plan job can find; until then a run fails with `No deployment named\n   'antigravity-oauth-verification'`.\n3. Actions → **Atomaton Deploy** → *Run workflow* → `target: antigravity-oauth-verification`.\n4. Paste its summary block into #129: `agy` version, model, both completions' status and\n   `conversation_id`, and the digest diffs that say whether the token rotated and in which file.\n\nBoth the config comment and the script header say this now, so a reader who starts from either one\ndoes not try it one step early. The two repository secrets already exist per the issue thread; if\n`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` is still unset, the job says so and runs with the empty\nsession file, which is one of the two shapes it is meant to cover.\n\n## What I could not establish here\n\n- Whether the real CLI reads `antigravity-oauth-token`, the `-unified` name, or both: the CLI's\n  documentation does not name these files, and only the after-merge run answers it. Writing every\n  name is the choice that does not depend on the answer.\n- Whether a refresh happens inside a minute. The digests are the record either way; \"no rotation\"\n  means the credential was still fresh, not that rotation is impossible.\n- A pinned `agy`. The vendor publishes one installer and it serves the latest build for the\n  platform, so there is no version to pin against; the job prints the version it got and refuses\n  below the floor instead. If a pin is required, it needs a version-addressed URL the vendor does\n  not document, and that is a question for them rather than something to invent here.\n\nAlso fixed in passing: `assert_eq!(… .is_err(), true)` in\n`the_credential_is_the_token_file_and_nothing_else` is now `assert!(… .is_err())`, since clippy's\n`bool_assert_comparison` fires on it under `--all-targets`.\n\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/48969553933)_\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-12T11:46:50Z",
@@ -1138,7 +1138,7 @@
       "content": "```diff\ndiff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml\nindex d3536e7..7e66e71 100644\n--- a/.github/atomaton/config.yaml\n+++ b/.github/atomaton/config.yaml\n@@ -140,10 +140,32 @@ deploy:\n \n   # Never ships by itself. Run one of these by name from the Actions tab, or with\n   # `gh workflow run atomaton-deploy.yml -f target=rollback`.\n-  on_demand: []\n-  # on_demand:\n-  #   - name: rollback\n-  #     commands: [\"./rollback.sh\"]\n+  on_demand:\n+    # The one thing a stub cannot check: that a real OAuth login survives the move into a\n+    # headless runner, and whether `agy` rotates the token when it refreshes (#129). It\n+    # installs the CLI into a directory the job owns, writes the credential under every name\n+    # a login uses, runs two headless completions a minute apart with SHA256 digests of those\n+    # files taken on both sides of each, and then runs one completion through atoma's own\n+    # `antigravity` provider. The script is\n+    # `.github/atomaton/scripts/antigravity-oauth-verification.sh`, and its header says what\n+    # the output means.\n+    #\n+    # Two repository secrets, set before this is run by hand from the Actions tab:\n+    #\n+    #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote\n+    #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one\n+    #\n+    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry is\n+    # selectable only once it is there. Merging this into `atomaton/issue-127` is not enough:\n+    # what carries it to the default branch is that branch's own delivery to `main`. After\n+    # that, Actions -> Atomaton Deploy -> Run workflow -> target:\n+    # antigravity-oauth-verification, and put the status, the conversation ids and the digest\n+    # diffs on #129.\n+    - name: antigravity-oauth-verification\n+      runs_on: ubuntu-latest\n+      secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]\n+      commands:\n+        - bash .github/atomaton/scripts/antigravity-oauth-verification.sh\n \n   # your_workflow: cd.yml\n \ndiff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh\nnew file mode 100755\nindex 0000000..8630903\n--- /dev/null\n+++ b/.github/atomaton/scripts/antigravity-oauth-verification.sh\n@@ -0,0 +1,218 @@\n+#!/usr/bin/env bash\n+#\n+# The headless proof that an OAuth login survives the move into CI (#129).\n+#\n+#   Actions -> Atomaton Deploy -> Run workflow -> target: antigravity-oauth-verification\n+#\n+# Two repository secrets are expected:\n+#\n+#   ANTIGRAVITY_OAUTH_TOKEN_FILE           the contents of the file `agy login` wrote\n+#   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE   the `-unified-session` half, when there is one\n+#\n+# Three questions are answered, in the order the evidence needs them:\n+#\n+#   1. Does an `agy` installed fresh in a directory this job owns accept the token it was\n+#      given, headlessly, and report `status: SUCCESS` with a `conversation_id`?\n+#   2. Which of the three token file names does it read, and does it rewrite that file --\n+#      that is, does the token rotate? Both are read off SHA256 digests taken before and\n+#      after each completion, so the answer is a diff rather than a claim.\n+#   3. Does atoma's own `antigravity` provider work with the same credential, and does the\n+#      session it keeps carry the conversation id? That is the half the provider's code owns.\n+#\n+# A rotation is reported and not repaired: a run cannot write a GitHub secret, so the next\n+# run starts from the token in the secret. Whether that token is still good is what the\n+# second completion below is for.\n+#\n+# This runs on the default branch, started by a person, with a real login behind it. It\n+# prints what it found; a failure here is an answer about the CLI or the token, not a flake\n+# to retry past.\n+#\n+# It is selectable only once its `deploy.on_demand` entry is on the default branch, because\n+# the plan job checks out that branch to read `deploy`. A merge into a sub-issue's branch\n+# does not publish it; the branch that has to reach the default branch is the parent's.\n+set -euo pipefail\n+\n+# The access token's own lifetime is the only thing that decides whether a refresh happens,\n+# so this wait is not a threshold to tune: a run that sees no rotation is reporting that the\n+# credential was still fresh.\n+wait_seconds=60\n+\n+# The envelope this provider parses and `--conversation` are the CLI's as of this version.\n+agy_floor=1.1.8\n+\n+work=\"$(mktemp -d)\"\n+home=\"$work/home\"\n+tokens=\"$home/.gemini/antigravity-cli\"\n+mkdir -p \"$home\" \"$tokens\" \"$work/bin\"\n+# The credential is in this directory, so nothing here outlives the job either way.\n+trap 'rm -rf \"$work\"' EXIT\n+\n+names=(\n+  antigravity-oauth-token\n+  antigravity-oauth-token-unified\n+  antigravity-oauth-token-unified-session\n+)\n+\n+# One digest per token file, in the order above. An absent file is said to be absent rather\n+# than hashed into something that looks like a rotation.\n+digests() {\n+  local name\n+  for name in \"${names[@]}\"; do\n+    if [ -f \"$tokens/$name\" ]; then\n+      printf '%s  %s\\n' \"$(sha256sum \"$tokens/$name\" | cut -d' ' -f1)\" \"$name\"\n+    else\n+      printf '%s  %s\\n' \"absent\" \"$name\"\n+    fi\n+  done\n+}\n+\n+echo '::group::Install agy into a directory this job owns'\n+# The vendor ships one installer and it serves the latest build for the platform, so there is\n+# no version to pin: the version this got is printed, and one below the floor is refused.\n+HOME=\"$home\" bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir \"$1\"' _ \"$work/bin\"\n+agy=\"$work/bin/agy\"\n+version=\"$(\"$agy\" --version 2>&1 | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -1 || true)\"\n+echo \"agy $version at $agy\"\n+if [ -z \"$version\" ] || [ \"$(printf '%s\\n%s\\n' \"$agy_floor\" \"$version\" | sort -V | head -1)\" != \"$agy_floor\" ]; then\n+  echo \"::error::agy $agy_floor or newer is required and this is '${version:-no version}', so nothing below measures the provider this repository supports.\"\n+  exit 1\n+fi\n+echo '::endgroup::'\n+\n+echo '::group::Place the token files where the provider places them'\n+token=\"${ANTIGRAVITY_OAUTH_TOKEN_FILE:?ANTIGRAVITY_OAUTH_TOKEN_FILE is not set: add the contents of the login file as a repository secret}\"\n+# Every name, for the reason the provider writes every name: the secret carries contents and\n+# not the name of the file they came out of, so a run cannot tell which shape of login it was\n+# given. The session half is empty when its secret is unset -- GitHub cannot store an empty\n+# secret, and the file was empty on the machine this shape was measured on.\n+printf '%s' \"$token\" > \"$tokens/antigravity-oauth-token\"\n+printf '%s' \"$token\" > \"$tokens/antigravity-oauth-token-unified\"\n+printf '%s' \"${ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE:-}\" > \"$tokens/antigravity-oauth-token-unified-session\"\n+for name in \"${names[@]}\"; do\n+  printf '  %s: %s bytes\\n' \"$name\" \"$(wc -c < \"$tokens/$name\")\"\n+done\n+echo '::endgroup::'\n+\n+echo '::group::Pick a model the CLI takes'\n+# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\n+# it does not know rather than falling back, so the slug is taken from the CLI itself.\n+# A slug is lower-case, which is what keeps a header such as `Available models:` from being\n+# taken for one.\n+model=\"$(\"$agy\" models 2>\"$work/models.log\" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)\"\n+sed 's/^/  agy models: /' \"$work/models.log\" || true\n+if [ -z \"$model\" ]; then\n+  echo \"::error::agy models named no model slug, so there is nothing to run a completion with.\"\n+  exit 1\n+fi\n+echo \"model: $model\"\n+echo '::endgroup::'\n+\n+# One headless completion, hashed on both sides.\n+#\n+# Sets last_rc, last_status, last_conversation and last_rotated for the caller.\n+completion() {\n+  local label=$1\n+  last_rc=0\n+  digests > \"$work/before\"\n+  printf '%s\\n' \"--- ${label}: token files before\"\n+  sed 's/^/  /' \"$work/before\"\n+\n+  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other\n+  # ways to authenticate are removed, exactly as the provider removes them -- a key exported\n+  # in this job's shell would otherwise be spent instead of the subscription.\n+  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\n+    HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\n+    \"$agy\" -p --input-format text --output-format json \\\n+    --model \"$model\" --disable-slash-commands --add-dir \"$PWD\" \\\n+    > \"$work/envelope.json\" 2> \"$work/agy.log\" <<< 'Reply with the single word OK.' || last_rc=$?\n+\n+  digests > \"$work/after\"\n+  printf '%s\\n' \"--- ${label}: token files after\"\n+  sed 's/^/  /' \"$work/after\"\n+\n+  last_status=\"$(jq -r '.status // \"no envelope\"' \"$work/envelope.json\" 2>/dev/null || printf 'no envelope')\"\n+  last_conversation=\"$(jq -r '.conversation_id // \"\"' \"$work/envelope.json\" 2>/dev/null || true)\"\n+  printf 'exit=%s status=%s conversation_id=%s\\n' \"$last_rc\" \"$last_status\" \"${last_conversation:-none}\"\n+  jq -r '.response // empty' \"$work/envelope.json\" 2>/dev/null | head -3 | sed 's/^/  answer: /' || true\n+  jq -r '.error // empty' \"$work/envelope.json\" 2>/dev/null | sed 's/^/  error: /' || true\n+  sed 's/^/  agy stderr: /' \"$work/agy.log\" || true\n+\n+  if cmp -s \"$work/before\" \"$work/after\"; then\n+    last_rotated=no\n+    printf '%s\\n' \"${label}: no rotation -- every token file is byte-identical\"\n+  else\n+    last_rotated=yes\n+    printf '%s\\n' \"${label}: ROTATION -- the CLI rewrote a token file:\"\n+    diff -u \"$work/before\" \"$work/after\" | sed 's/^/  /' || true\n+    printf '%s\\n' \"${label}: the token in ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale, and a later run starts from that one.\"\n+  fi\n+}\n+\n+completion \"first completion\"\n+first_rc=$last_rc\n+first_status=$last_status\n+first_conversation=$last_conversation\n+first_rotated=$last_rotated\n+\n+if [ \"$first_status\" != \"SUCCESS\" ] || [ -z \"$first_conversation\" ]; then\n+  echo \"::error::the headless completion did not report SUCCESS with a conversation_id (exit=$first_rc status=$first_status). That is the finding: this login does not work headlessly here, and the output above is its evidence.\"\n+  exit 1\n+fi\n+\n+echo '::group::Second completion, a minute later, for the rotation interval'\n+sleep \"$wait_seconds\"\n+completion \"second completion, ${wait_seconds}s after the first\"\n+second_rotated=$last_rotated\n+if [ \"$last_status\" != \"SUCCESS\" ]; then\n+  echo \"::error::the second completion came back $last_status (exit=$last_rc): the token the first run left behind, or the one in the secret, is no longer accepted. The digests above say which file changed.\"\n+  exit 1\n+fi\n+echo '::endgroup::'\n+\n+echo '::group::One completion through atoma antigravity provider'\n+cargo build --release --locked\n+cat > \"$work/agent.md\" <<EOF\n+---\n+name: oauth-verification\n+description: One headless completion through the antigravity provider, to prove the token transplant (#129).\n+model: $model\n+---\n+EOF\n+\n+atoma_rc=0\n+printf '%s\\n' 'Reply with the single word OK.' | \\\n+  ATOMA_PROVIDER=antigravity ATOMA_ANTIGRAVITY_BIN=\"$agy\" ATOMA_LLM_TIMEOUT=300 \\\n+  ./target/release/atoma run \\\n+    --agent-def \"$work/agent.md\" \\\n+    --in-session \"$work/session.json\" --out-session \"$work/session.json\" \\\n+    --max-iterations 1 --output json \\\n+    > \"$work/atoma.json\" 2> \"$work/atoma.log\" || atoma_rc=$?\n+\n+atoma_conversation=\"$(jq -r '.provider_session.state.conversation_id // \"\"' \"$work/session.json\" 2>/dev/null || true)\"\n+printf 'exit=%s conversation_id=%s\\n' \"$atoma_rc\" \"${atoma_conversation:-none}\"\n+sed 's/^/  atoma: /' \"$work/atoma.log\" || true\n+if grep -q 'rewrote its OAuth token file' \"$work/atoma.log\"; then\n+  atoma_rotated=yes\n+  echo 'atoma saw a rotation in this completion: the provider compared the file it wrote and the CLI left a different token there.'\n+else\n+  atoma_rotated=no\n+  echo 'atoma saw no rotation in this completion.'\n+fi\n+\n+if [ \"$atoma_rc\" -ne 0 ] || [ -z \"$atoma_conversation\" ]; then\n+  echo \"::error::atoma's antigravity provider did not answer with a conversation id (exit=$atoma_rc). The agy probe above is unaffected; this half is the provider's own path.\"\n+  exit 1\n+fi\n+echo '::endgroup::'\n+\n+echo '::group::What to paste into #129'\n+cat <<EOF\n+agy version:        $version\n+model:              $model\n+first completion:   exit=$first_rc status=$first_status conversation_id=$first_conversation\n+second completion:  ${wait_seconds}s later, status=$last_status\n+rotation:           first=$first_rotated second=$second_rotated (the per-completion digest diffs above say which token file changed)\n+atoma provider:     exit=$atoma_rc conversation_id=$atoma_conversation rotation=$atoma_rotated\n+EOF\n+echo 'Identical digests mean the token was still fresh; a changed line names the file the CLI actually rewrites, which is the answer to \"does the token rotate, and which shape of login does this CLI read\".'\n+echo '::endgroup::'\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex 69e5888..946e64c 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -195,10 +195,16 @@ running.\n \n `antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\n per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of\n-the OAuth token file an interactive `agy login` leaves at\n-`~/.gemini/antigravity-cli/antigravity-oauth-token`, because that is what a repository\n-secret can hold and what a person copies out of the file. It never reads\n-`GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API\n+the OAuth token file an interactive `agy login` writes under\n+`~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a\n+person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,\n+or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —\n+and the secret carries contents rather than the name of the file they came out of, so the\n+run writes the credential under every one of those names: each version of the CLI then finds\n+it under the name its own login used. The second half of the pair is a second variable,\n+`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be absent or empty — GitHub cannot store\n+an empty secret, and that file was empty on the machine the shape was measured on. It never\n+reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API\n account and the second a Google Cloud project, and neither is the subscription a run\n selects this provider to spend. For the same reason both are *removed* from the CLI's\n environment — a key exported in the run's shell cannot silently become the account that\n@@ -209,11 +215,11 @@ effort. A definition that selects this provider may set neither `extra_body` nor\n \n **The CLI runs under its own `~`.** `HOME` is pointed at\n `<session directory>/antigravity/home`, so everything `agy` reads or writes through `~` is\n-this run's: the token, its `settings.json`, its global `mcp_config.json`, and the\n+this run's: the token files, its `settings.json`, its global `mcp_config.json`, and the\n conversations a resumed turn continues. Every run has a home; one with no session file\n gets a private directory for the completion, because there is nowhere its state could\n-travel from. The settings, the MCP config and the token are written before each completion\n-and removed after it, so no credential outlives the turn. That is also the answer to which\n+travel from. The settings, the MCP config and the token files are written before each\n+completion and removed after it, so no credential outlives the turn. That is also the answer to which\n configuration sources are excluded: the home holds only what this provider wrote, so there\n is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`\n cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no\n@@ -335,16 +341,21 @@ resumed is logged and the record updated to the one the CLI used, so the session\n keep pointing at a conversation nobody continued.\n \n The CLI refreshes its OAuth token and rewrites the token file when it does. That is\n-detected — the file is compared with what the run wrote — and never treated as a failure:\n-the run keeps using the rotated token and logs one warning that the secret is now stale.\n-A GitHub secret cannot be written from a run, so the next run starts from the token in the\n-secret and may fail to authenticate; the fix is `agy login` again and a new secret.\n+detected — every file the run wrote is compared with what it holds — and never treated as a\n+failure: the run keeps using the rotated token and logs one warning that the secret is now\n+stale. A GitHub secret cannot be written from a run, so the next run starts from the token\n+in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.\n+Which file a refresh rewrites, and how often, is what the `antigravity-oauth-verification`\n+deployment in `.github/atomaton/config.yaml` measures: it runs two headless completions a\n+minute apart with SHA256 digests of the token files on both sides of each, then one\n+completion through this provider.\n \n CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept\n outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a\n-credential. For `antigravity`, two things are checked the same way: that `agy` accepts a\n+credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a\n bare `-p` with its prompt on stdin — what this provider does instead of putting a\n-conversation in one argument — and that a refresh really does rewrite the token file.\n+conversation in one argument — that it reads the credential out of the file names above, and\n+that a refresh really does rewrite one of them.\n \n Routers that attribute requests to an application receive Atoma's own name and\n repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:\ndiff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs\nindex aeecc16..574fb3d 100644\n--- a/src/infra/llm/antigravity.rs\n+++ b/src/infra/llm/antigravity.rs\n@@ -7,18 +7,36 @@\n //! # One credential, and it is the subscription's\n //!\n //! It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an\n-//! interactive `agy` login leaves at\n-//! `~/.gemini/antigravity-cli/antigravity-oauth-token` — and nothing else. That is the\n-//! line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118): `GEMINI_API_KEY`\n-//! bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a Google Cloud\n-//! project, and neither is the personal Pro/Ultra subscription a run of this provider\n-//! meant to spend. All of them are removed from the child's environment, so a key exported\n-//! in the run's shell cannot turn a subscription run into an API-billed one.\n+//! interactive `agy` login leaves under `~/.gemini/antigravity-cli/` — and nothing else.\n+//! That is the line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118):\n+//! `GEMINI_API_KEY` bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a\n+//! Google Cloud project, and neither is the personal Pro/Ultra subscription a run of this\n+//! provider meant to spend. All of them are removed from the child's environment, so a key\n+//! exported in the run's shell cannot turn a subscription run into an API-billed one.\n //!\n //! The credential is the file's *contents*, not its path, because that is what a\n //! repository secret holds and what a person copies out of the file. Putting it where\n //! `agy` looks is this provider's job.\n //!\n+//! # Two shapes of login, and the secret names neither\n+//!\n+//! A login writes either `antigravity-oauth-token`, or the pair\n+//! `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` (#129).\n+//! Which shape it is belongs to the CLI's version and to the login, and a secret carries\n+//! contents rather than the name of the file they came out of, so a run cannot tell which\n+//! one it was handed — and guessing wrong writes the token where the CLI does not look and\n+//! says nothing. So every name is written from the one credential. The bytes are the same\n+//! in all of them, so a version finds the credential under its own name whichever shape\n+//! produced it, and a name it does not use is a file it does not open. That last clause is\n+//! reasoning about the CLI rather than something its documentation promises, which is why\n+//! the `antigravity-oauth-verification` deployment in `.github/atomaton/config.yaml`\n+//! measures it against a real login.\n+//!\n+//! The second half of the pair is a variable of its own,\n+//! `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be empty: GitHub cannot store an\n+//! empty secret and the file was empty on the machine this shape was measured on, so a run\n+//! that supplies none gets the empty file the login itself would have left.\n+//!\n //! # The run gets its own `~`\n //!\n //! `HOME` is pointed at a directory under the run's session directory. Everything `agy`\n@@ -104,16 +122,16 @@\n //!\n //! # The token rotates, and a run cannot write it back\n //!\n-//! The CLI refreshes its OAuth token and rewrites the token file when it does. The file is\n-//! this run's, so a rotation is visible: before each completion it is written from the\n-//! credential, after the completion it is read back, and a difference is a rotation. This\n-//! run then keeps using the rotated token — writing the stale one back would spend a\n-//! credential the server may already have replaced — and logs one warning per run saying\n-//! that the secret is now stale. A GitHub secret cannot be written from a run, so the\n+//! The CLI refreshes its OAuth token and rewrites the token file when it does. The files are\n+//! this run's, so a rotation is visible: before each completion they are written from the\n+//! credential, after the completion each is read back, and a difference in any of them is a\n+//! rotation. This run then keeps using the rotated token — writing the stale one back would\n+//! spend a credential the server may already have replaced — and logs one warning per run\n+//! saying that the secret is now stale. A GitHub secret cannot be written from a run, so the\n //! detection is a report and never a failure: the turn it detected answered. The cost is\n //! named where it is paid: the *next* run starts from the token in the secret and may fail\n //! to authenticate, and the fix is `agy login` again and a new secret. Whether the CLI\n-//! rewrites the file at all is one of the things a real token has to answer (#129).\n+//! rewrites the file at all, and how often, are things only a real token answers (#129).\n //!\n //! # Version\n //!\n@@ -125,12 +143,13 @@\n //!\n //! # What a stub cannot show\n //!\n-//! Everything above about the token file — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the path\n-//! under `~`, whether a refresh rewrites it — comes from reports on the CLI's own issue\n-//! tracker (#127), not from its documentation, and a real credential is the only thing that\n-//! settles it. The tests here drive a stub, so they fix this provider's side of the\n-//! contract: the flags, the files, the envelope and the record. The pull request that\n-//! delivered this file names the check a person runs with a real token.\n+//! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names\n+//! under `~`, whether a refresh rewrites them and how often — comes from what a login did on\n+//! a real machine and from reports on the CLI's own issue tracker (#127, #129), not from its\n+//! documentation, and a real credential is the only thing that settles it. The tests here\n+//! drive a stub, so they fix this provider's side of the contract: the flags, the files, the\n+//! envelope and the record. `antigravity-oauth-verification` in\n+//! `.github/atomaton/config.yaml` is the check a person runs with a real token.\n \n use anyhow::{bail, Context, Result};\n use async_trait::async_trait;\n@@ -165,6 +184,11 @@ pub const BINARY_VAR: &str = \"ATOMA_ANTIGRAVITY_BIN\";\n /// how a person finds the value they put in the secret.\n pub const TOKEN_VAR: &str = \"ANTIGRAVITY_OAUTH_TOKEN_FILE\";\n \n+/// The other half of the pair a unified login writes: the contents of\n+/// `antigravity-oauth-token-unified-session`. Optional, and empty is a real answer — see\n+/// [`Credential`].\n+pub const SESSION_VAR: &str = \"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\";\n+\n /// The reasoning effort to pass, when a run wants one pinned. Unset by default: the CLI\n /// picks the level its model defaults to, and this is the provider's only per-run knob\n /// that the request does not carry.\n@@ -200,12 +224,44 @@ const HOME_VAR: &str = \"HOME\";\n /// resumes.\n const SESSION_DIR_NAME: &str = \"antigravity\";\n \n-/// Where the CLI looks for each of the three files this provider writes, relative to the\n-/// `HOME` it is given.\n+/// Where the CLI looks for each of the files this provider writes, relative to the `HOME` it\n+/// is given.\n+///\n+/// The token is one file or a pair, depending on the login that produced the credential; see\n+/// [`TOKEN_FILES`].\n const TOKEN_FILE: &str = \".gemini/antigravity-cli/antigravity-oauth-token\";\n+const UNIFIED_TOKEN_FILE: &str = \".gemini/antigravity-cli/antigravity-oauth-token-unified\";\n+const UNIFIED_SESSION_FILE: &str =\n+    \".gemini/antigravity-cli/antigravity-oauth-token-unified-session\";\n const SETTINGS_FILE: &str = \".gemini/antigravity-cli/settings.json\";\n const MCP_CONFIG_FILE: &str = \".gemini/config/mcp_config.json\";\n \n+/// Which half of the credential a file is written from.\n+#[derive(Clone, Copy, PartialEq)]\n+enum Half {\n+    /// The token itself, from [`TOKEN_VAR`].\n+    Token,\n+    /// The session half of a unified pair, from [`SESSION_VAR`].\n+    Session,\n+}\n+\n+/// Every file the credential goes into, relative to the CLI's `HOME`, and which half feeds\n+/// it.\n+///\n+/// All of them are written, and the reason is in the module's section on the two shapes: the\n+/// secret carries contents rather than the name of the file they came out of, the two shapes\n+/// are the same bytes in different names, and a run that guessed would write the token where\n+/// the CLI does not look without saying so. Writing every name is what makes either login\n+/// work, and it costs one file per completion in a `HOME` this provider already owns.\n+///\n+/// The order is the tie-break when two names for one half disagree — see [`changed`] — so the\n+/// unified name comes first: it is the one the login this was measured on writes.\n+const TOKEN_FILES: [(&str, Half); 3] = [\n+    (UNIFIED_TOKEN_FILE, Half::Token),\n+    (TOKEN_FILE, Half::Token),\n+    (UNIFIED_SESSION_FILE, Half::Session),\n+];\n+\n /// The keys of the record this provider keeps in [`Session::provider_session`]: the CLI's\n /// own name for the conversation, and how much of `messages` it already holds.\n const CONVERSATION_KEY: &str = \"conversation_id\";\n@@ -227,26 +283,47 @@ pub fn binary_from(raw: Option<&str>) -> String {\n     }\n }\n \n+/// The credential to hand the CLI: the token file's contents, and the session half of the\n+/// unified pair when the run has one.\n+///\n+/// Two values because the CLI's login writes two shapes — a single file, or a token and the\n+/// session it belongs to (#129) — and a run is handed whichever its secret holds.\n+#[derive(Debug, Clone)]\n+pub struct Credential {\n+    /// What every token file holds: the contents of the file the login wrote.\n+    pub token: String,\n+    /// What `antigravity-oauth-token-unified-session` holds. Empty when the run supplied no\n+    /// session secret, which is the state a person cannot avoid — GitHub cannot store an\n+    /// empty secret — and the state the file itself was in on the machine this was measured\n+    /// on.\n+    pub session: String,\n+}\n+\n /// The credential to hand the CLI, and the variable it came from.\n ///\n-/// One name, so there is nothing to resolve: the token file's contents are the credential,\n-/// and no API key is a fallback for it. A blank value counts as unset — a variable\n-/// exported empty is a workflow that meant to set a secret and did not. The lookup is\n+/// One advertised name, so there is nothing to resolve: the token file's contents are the\n+/// credential, and no API key is a fallback for it. A blank value counts as unset — a\n+/// variable exported empty is a workflow that meant to set a secret and did not. The second\n+/// name is optional and does not take part in the decision: it is the session half of one\n+/// shape of login, and a run without it gets the empty file the login left. The lookup is\n /// supplied rather than reached for so the rule is testable without writing into this\n /// process's environment.\n-fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {\n-    if let Some(value) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) {\n-        return Ok((TOKEN_VAR, value));\n-    }\n-    bail!(\n-        \"the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \\\n-         contents of ~/.gemini/antigravity-cli/antigravity-oauth-token, written by an \\\n-         interactive `agy login`; GEMINI_API_KEY and ADC are not fallbacks for it.\"\n-    )\n+fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Credential> {\n+    let Some(token) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) else {\n+        bail!(\n+            \"the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \\\n+             contents of the token file an interactive `agy login` leaves under \\\n+             ~/.gemini/antigravity-cli/; GEMINI_API_KEY and ADC are not fallbacks for it.\"\n+        );\n+    };\n+    Ok(Credential {\n+\n```\n\n*[Diff truncated at 30000 characters due to size]*",
       "atoma_metadata": {
         "author": "github",
-        "created_at": "2026-12-12T12:00:51Z",
+        "created_at": "2026-12-12T12:01:18Z",
         "event_type": "pr_diff",
         "id": "pr-132-diff",
         "layer": "github-context",
@@ -2049,7 +2049,7 @@
     },
     {
       "role": "user",
-      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-12T12:00:34Z",
@@ -2321,6 +2321,10 @@
     {
       "role": "assistant",
       "content": "main は `82d6fa2`(#131 の配送)のままで、#132 の変更は親ブランチ `atomaton/issue-127`(`6f6cf12`)にしかありません。つまり #129 の実装側は揃いましたが、close 条件(実トークンでのヘッドレス実行と回転の観察)は未達で、issue は閉じられません。\n\n| #129 の項目 | 判定 | 根拠 |\n| --- | --- | --- |\n| 1 シークレット設定と名前の確定 | 満たす | `ANTIGRAVITY_OAUTH_TOKEN_FILE` に `-unified` の中身、session は空。名前はコードと docs に確定 |\n| 2 ヘッドレス1回で `status: SUCCESS` と `conversation_id` | 未 | 実行機構(`deploy.on_demand` の `antigravity-oauth-verification` とその script)は用意したが、実トークンでは未実行 |\n| 3 前後ハッシュ比較と回転の観察、運用影響の記録 | 一部 | 観察手段は入った(script は completion ごとに3ファイルの digest、provider 側も両ファイルを比較)。実測は未。次回 run がシークレットの古いトークンで始まりうるという運用影響はコードと `docs/configuration.md` に記載済み |\n| 4 結果を #127 に報告 | 未 | 報告できる結果がまだ無い |\n| 5 close 条件 | 未 | 2〜4 が揃って初めて満たされる |\n\n止まっている原因は順序です。`deploy` を読む plan job はデフォルトブランチをチェックアウトするので、`antigravity-oauth-verification` は `main` に載るまで起動できません。一方 #127 の配送は子が片付いてから回るので、#129 の close 条件が #127 の配送を待ち、配送が #129 の完了を待つ循環になります。いまオープンな PR は0件なので、この循環を切る配送 PR 自体まだありません。\n\n<details><summary>この run で確かめたこと、できなかったこと</summary>\n\n- PR #132 は `atomaton/issue-127` にマージ済み、`main` は `82d6fa2`、`atomaton/issue-127` は `6f6cf12`。オープンな PR は0件、`6f6cf12` には check run なし(積み先が親ブランチのため必須 check が無い)。\n- この run ではコードも PR も作っていません。残りは人の操作だけで、`create_pr` はこの node のブランチからしか開けず、deploy の workflow を起動するツールもこの run にはありません。\n- 親スレッド(#127 のコメント11)に残っている `antigravity.rs:34` の \"The one source\" の指摘は、直前の文がすでにキーリングを挙げているので `Another source` が正確です。1語の修正なので、次にこのファイルへ触る run に任せます。\n\n</details>\n\n@yuma-seno\n\n循環を切るのは2手です。どちらも人にしかできません。\n\n1. `atomaton/issue-127` → `main` の配送 PR を作ってマージしてください(`.github/**` を含むので governed path、人のマージが要ります)。これで `antigravity-oauth-verification` が `main` に載り、起動できるようになります。\n2. Actions → **Atomaton Deploy** → *Run workflow* → `target: antigravity-oauth-verification` を実行し、出た summary(`agy` のバージョン、2回の completion の status と `conversation_id`、digest の差分 = 回転の有無と書き換わったファイル)を #129 に貼ってください。\n\n貼っていただければ close 条件が満たされるので、次の run で #127 のスレッドに結果を記録して #129 を閉じます。",
+      "atoma_metadata": {
+        "agent": "engineer",
+        "github_comment_id": 7651861550
+      },
       "provider_items": [
         {
           "content": [
@@ -2335,19 +2339,929 @@
           "type": "reasoning"
         }
       ],
-      "finish_reason": "stop",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\n\nPR #133 をマージし、antigravity-oauth-verification を実行しましたが失敗しました（run 48974438576）。原因を調べてください。",
       "atoma_metadata": {
-        "github_comment_id": 7651219730,
-        "agent": "engineer"
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T12:35:21Z",
+        "event_type": "issue_comment",
+        "id": 7651674811,
+        "layer": "github-context",
+        "source": "github"
       }
+    },
+    {
+      "role": "user",
+      "content": "原因を特定しました。CI の失敗は1つのスクリプトバグですが、ローカルで実物の agy(1.5.30、実バイナリを取得して再現)を動かしたところ、その奥に**プロバイダ本体の呼び出し形の欠陥**があることも分かりました。全部で3点です。\n\n## 1. 直接原因: `agy models` にトークンが見えていなかった\n\n`antigravity-oauth-verification.sh` の「Pick a model」ステップは `\"$agy\" models` を `HOME` も `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` も付けずに呼んでいます(スクリプト103行目付近)。CLI はランナー既定の HOME を見に行き、トークンファイルが無いので `Please sign in to view available models` を返して slug が1つも取れず、`::error::agy models named no model slug` で exit 1 しました。インストール・バージョン確認・トークン配置までは通過しています。**トークン移植そのものはまだ一度も試されていません。**\n\n## 2. 潜在バグ(重大): `-p` は値を取るフラグで、stdin渡しの呼び出し形が CLI に拒否される\n\n実物の agy 1.5.30 で、プロバイダとスクリプトが使っている形 `-p --input-format text ...` を再現すると:\n\n```\nError: -p took \"--input-format\" as its prompt, so the intended prompt was left as an argument and ignored.\nAttach the prompt to the flag (-p='your prompt') and move --input-format elsewhere on the command line.\n```\n\nで exit 2 になります。`-p` は次の引数をプロンプトとして呑み込む値付きフラグです。つまり `src/infra/llm/antigravity.rs:839` の `.arg(\"-p\")` とスクリプトの `completion()` は、トークンが正しくても**現在の agy では必ず失敗します**(PR #130 の「`-p` に値が必須だった場合」の懸念が実際起きた形です)。\n\n代替形を実測で確認済み: `--print=true --input-format text ... <<< プロンプト` は stdin をプロンプトとして読みます(空プロンプト検査が認証より先に走ることを利用して検証 — `--print=true` + stdin では認証エラーまで進み、`-p ''` では認証前に `empty prompt` で落ちる、の差で確認)。128 KiB の argv 上限を避ける stdin 渡しは `--print=true` で維持できます。\n\n## 3. 観察: トークンファイルは JSON として読まれる\n\nガラバゴを入れたトークンファイルで実行すると、CLI ログに `keyringAuth: failed to load stored token: failed to unmarshal token: invalid character 'g' ...` と出て、ファイルの中身を JSON トークンとしてパースしようとしていることが分かります。実トークン(unified の JSON)なら読み込まれる可能性が高いですが、**ヘッドレスで実際に認証が通るか(issue #223 のデバイスバインドの懸念)はまだ未検証**です。`agy models` はエラー時も exit 0 なので、slug が取れないことでのみ失敗を検知できます。\n\n`/engineer`\n\nCI run 48974438576 の失敗原因を修正してください。診断の詳細は上の通りです。\n\n## スコープ\n\n1. **`src/infra/llm/antigravity.rs` の呼び出し形修正**: `.arg(\"-p\")`(839行目)を `--print=true` に置き換え。実測根拠: agy 1.5.30 で `-p` は次引数をプロンプトとして呑む(`-p --input-format text` は `-p took \"--input-format\" as its prompt` で exit 2)、`--print=true --input-format text` + stdin は stdin をプロンプトとして読む(空プロンプト検査が認証より先に走ることを使って確認済み)。stdin 渡しの理由(128 KiB argv 上限)は変わらないので doc コメントは維持し、フラグ名の変更根拠を追記。stub テストのフラグ固定も更新。\n2. **`antigravity-oauth-verification.sh` 修正**:\n   - `agy models` 呼び出しに `HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を付ける(今回の直接原因)。`agy --version` は認証不要なのでそのままで可。\n   - `completion()` の `-p --input-format text` を `--print=true --input-format text` に変更(項目1と同じ根拠)。\n   - `agy models` はエラー時も exit 0 なので、slug 不取得時のエラーメッセージに models.log の内容を添えて「認証が通らなかったのか出力形式が違ったのか」を区別できるようにする。\n3. docs(`docs/configuration.md` 等)の `-p` 記述を `--print=true` 実態に合わせる。\n\n## 受け入れ基準\n- `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` 通過。\n- stub テストが `--print=true` と `--input-format text` + stdin の組み立てを固定している。\n- スクリプトの `bash -n` と shellcheck が通る。\n\n## 制約\n- 実トークンでの認証成否はこの PR では検証不可(マージ後、再度 `antigravity-oauth-verification` を起動するのが次の一手)。PR 本文にその手順を明記。\n- ADC / API キーへのフォールバック禁止は維持。\n\n\n---\n_Tokens: 2299609 total (2289814 prompt + 9795 completion, 2214464 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/atoma/actions/runs/48974885663) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_\n_Counted from the session: 5 refused or errored tool calls._",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T12:44:13Z",
+        "event_type": "issue_comment",
+        "id": 7651797957,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9faaeaaa307d24d1",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git status -sb | head -3 && git log --oneline -3 && grep -rn -- '\\\"-p\\\"' src/ | head; echo ===; grep -rn -- '\\\\-p\\\\b' src/infra/llm/antigravity.rs | grep -n \\\"print\\\\|-p \\\" | head -30\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-8b1e1ea0d1271ee7",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -rn -- 'agy -p\\\\|`-p`\\\\|-p --input\\\\|arg(\\\"-p\\\")\\\\|\\\" -p \\\"' docs/ src/ .github/atomaton/ 2>/dev/null | head -30\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "New task: fix the call shape in `src/infra/llm/antigravity.rs`, the script, and docs. Then validate, commit, PR.\n\nThe diagnosis is specific and evidence-backed:\n1. Script's `agy models` lacks HOME + AGY_CLI_FORCE_FILE_TOKEN_STORAGE.\n2. `.arg(\"-p\")` → `--print=true` because `-p` takes a value in agy 1.5.30.\n3. Observation about token file parsed as JSON (no code change demanded — it's an observation; maybe worth documenting? Scope says item 3 is docs `-p` → `--print=true`. The JSON observation isn't in scope for changes.)\n\nAlso: scope 2's third bullet: improve error message with models.log contents.\n\nAlso docs: `docs/configuration.md` mentions `agy -p` in several places (\"one `agy -p` process per completion\", \"a bare `-p` with its prompt on stdin\"). Need updating to `--print=true`.\n\nLet me start by reading the current code around the invocation, plus grep for `-p` mentions in docs and the script.\n\nLet me look at the file: `src/infra/llm/antigravity.rs` around line 800-900 (invocation), and grep for `\"-p\"` in src and tests.\n\nBatch: read the invocation region and grep for `-p` occurrences in src/docs/.github.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_2e8c7b3a-df41-4883-9781-98cdcee852c1",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"## main...origin/main\\n57dbc5c Merge pull request #133 from yuma-seno/atomaton/issue-127\\nsrc/infra/llm/claude_code.rs:451:            .arg(\\\"-p\\\")\\nsrc/infra/llm/claude_code.rs:1767:        assert!(args.contains(&\\\"-p\\\".to_string()), \\\"{args:?}\\\");\\nsrc/infra/llm/antigravity.rs:839:            .arg(\\\"-p\\\")\\n===\\n6:877:                    \\\"agy -p did not print the JSON envelope --output-format json asks for. It \\\\\\n7:886:                \\\"agy -p ended with {}: {}\\\",\\n8:895:                    format!(\\\"agy -p exited with {status} after reporting SUCCESS\\\"),\\n9:914:                    \\\"agy -p reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\n11:984:            let status = child.wait().await.context(\\\"agy -p did not exit\\\")?;\\n12:993:                \\\"agy -p did not finish within {}s, the ceiling one completion has \\\\\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":264}",
+      "tool_call_id": "chatcmpl-tool-9faaeaaa307d24d1"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"docs/configuration.md:196:`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\\ndocs/configuration.md:356:bare `-p` with its prompt on stdin — what this provider does instead of putting a\\nsrc/infra/llm/claude_code.rs:451:            .arg(\\\"-p\\\")\\nsrc/infra/llm/antigravity.rs:3://! One `chat_completion` is one `agy -p` process. There is no endpoint and no request\\nsrc/infra/llm/antigravity.rs:75://! alone either: `agy -p` runs in `auto` mode where that is available, which approves\\nsrc/infra/llm/antigravity.rs:349:/// An `LlmPort` that answers by running `agy -p` once per call.\\nsrc/infra/llm/antigravity.rs:354:    /// How long one `agy -p` may take, from `ATOMA_LLM_TIMEOUT`.\\nsrc/infra/llm/antigravity.rs:839:            .arg(\\\"-p\\\")\\nsrc/infra/llm/antigravity.rs:877:                    \\\"agy -p did not print the JSON envelope --output-format json asks for. It \\\\\\nsrc/infra/llm/antigravity.rs:886:                \\\"agy -p ended with {}: {}\\\",\\nsrc/infra/llm/antigravity.rs:895:                    format!(\\\"agy -p exited with {status} after reporting SUCCESS\\\"),\\nsrc/infra/llm/antigravity.rs:914:                    \\\"agy -p reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\nsrc/infra/llm/antigravity.rs:983:                .context(\\\"failed to read agy -p's output\\\")?;\\nsrc/infra/llm/antigravity.rs:984:            let status = child.wait().await.context(\\\"agy -p did not exit\\\")?;\\nsrc/infra/llm/antigravity.rs:993:                \\\"agy -p did not finish within {}s, the ceiling one completion has \\\\\\n.github/atomaton/scripts/antigravity-oauth-verification.sh:125:    \\\"$agy\\\" -p --input-format text --output-format json \\\\\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":195}",
+      "tool_call_id": "chatcmpl-tool-8b1e1ea0d1271ee7"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-95e12ed2dc826f16",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '800,870p' src/infra/llm/antigravity.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-a20babbbbe5efc0d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n -- '\\\"\\\\-p\\\"\\\\|-p ' src/infra/llm/antigravity.rs | sed -n '1,40p'\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Note: our cwd is on `main` at 57dbc5c (\"Merge pull request #133 from yuma-seno/atomaton/issue-127\"). So #133 delivered the parent branch (with #132's changes) to main — good, the person did that. My branch for this run will be cut from base on first commit — base is `main` presumably (this is issue #129, a sub-issue of #127; but #127's delivery already merged, so what's the parent's branch now? `atomaton/issue-127` still exists). Hmm: `create_pr`'s base for a sub-issue is its parent's branch → `atomaton/issue-127`. But that branch may be behind main now? #133 merged atomaton/issue-127 into main; the parent branch still exists at 6f6cf12.\n\nWhere should this fix land? The work is on #129 (still open). Base = parent's branch. Then delivery to main again (a person's merge). Hmm, that reintroduces the loop: the fix must be on main to run the job. Ugh.\n\nWait — the previous run's report said: \"次の run で #127 のスレッドに結果を記録して #129 を閉じます.\" And now the person merged #133 (delivery to main) and ran the job → failed. The person is now asking engineer to fix the failure. So the loop is resolved in practice: the fix will need to reach main again before the job can be re-run. If the base is the parent's branch, the person will need another delivery.\n\nHmm, what base does create_pr resolve now? \"a sub-issue's pull request targets its parent's branch\". The parent (#127) is open; its branch `atomaton/issue-127` exists. So likely base = `atomaton/issue-127`. That means after merge, another delivery PR is needed to get the fix onto main. That's the reality; I should say it in the PR body and report (accurately, per the previous finding).\n\nAlternatively, is there a chance the machinery's base resolution for #129 now targets main because the parent's branch was delivered? No, base is the parent's branch based on the tree.\n\nLet me check what base `commit_and_push`/`create_pr` would choose — I can inspect the local branch state: cwd is main at 57dbc5c, `## main...origin/main` means HEAD is `main`. Hmm! The checkout is `main`, not a new branch yet. commit_and_push \"creating one on the first commit if this run started from the base\".\n\nOK, the tooling will handle it. I'll write the PR body to state the re-delivery need.\n\nNow the code work. Let me read the invocation block in antigravity.rs (lines ~810-900) and the corresponding stub tests that fix the flags.\n\nPlan:\n1. `src/infra/llm/antigravity.rs:839`: `.arg(\"-p\")` → `.arg(\"--print=true\")`, with a doc comment explaining why (value-taking `-p` consumed the next argument; measured on 1.5.30; `--print=true` keeps stdin).\n2. Error messages mentioning `agy -p` — should they become `agy --print=true`? The messages say \"agy -p did not print the JSON envelope…\". If we pass `--print=true`, the message naming `agy -p` is still roughly the same flag family (`-p` is the short form of `--print`). Hmm, but `-p` in this version takes a value; `--print=true` is its explicit-bool form. A user reading \"agy -p did not print...\" understands. But accuracy: the command line we ran is `--print=true`. I'd update messages/doc mentions to `agy --print=true` where they describe the invocation... That's a lot of churn (11 occurrences). The docs style uses `agy -p` as shorthand for the CLI's print mode. Hmm.\n\nThe issue scope: \"docs(`docs/configuration.md` 等)の `-p` 記述を `--print=true` 実態に合わせる\" — align docs descriptions with `--print=true`. And \"argv 上限の理由は変わらないので doc コメントは維持し、フラグ名の変更根拠を追記\".\n\nSo docs should say `--print=true` where they describe what the provider passes. Module doc line 3: \"One `chat_completion` is one `agy -p` process\" → `agy --print=true`. Line 75 `agy -p runs in auto mode` → hmm, that's about the CLI's mode; keep as `agy -p`? It's describing CLI behaviour — the auto mode is a property of print mode. Writing `agy --print=true` there is odd but consistent.\n\nDecision: replace `agy -p` with `agy --print=true` in module docs and error messages where it refers to *our invocation*, and keep the flag-family naming simple. Actually simplest and most honest: use `agy --print=true` everywhere the text refers to the command this provider runs. 11 occurrences in this file, 2 in docs, 1 in the script. That's mechanical but accurate and cheap.\n\nHmm, but error messages like \"agy -p did not print the JSON envelope\" — after the change, if a user sees this, matching the actual flags is better. Do it.\n\nCareful: `claude_code.rs` uses `-p` for claude — leave alone (claude's `-p` is a boolean).\n\n3. Script:\n   - `models` call: add `HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` and also `env -u` the other credentials? The scope says add HOME and the force var. Should I also strip API keys for the models call? Being consistent with the completion (no fallback can pay) is good: use the same `env -u ...`. I'll wrap the models call the same way. Keep it simple.\n   - `completion()`: `-p` → `--print=true`.\n   - Error message when no slug: include models.log content; distinguish \"not signed in\" vs \"output format differs\". The models.log holds stderr; the earlier observed message \"Please sign in to view available models\" — is that on stdout or stderr? The diagnosis says `agy models` returns `Please sign in to view available models` — likely stdout (our stub test showed `agy models` prints list to stdout). If it goes to stdout, then `models.log` (stderr) may be empty. So the error message should show *both*: the stdout captured and the stderr. Currently stdout is piped to awk and stderr to models.log. Better: capture stdout to a file, print it (grouped) and stderr, then pick the slug from the file. Let me restructure:\n\n```sh\n\"$agy\" models > \"$work/models.txt\" 2> \"$work/models.log\" || true\nmodel=\"$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' \"$work/models.txt\")\"\nprintf '%s\\n' '--- agy models (stdout)'\nsed 's/^/  /' \"$work/models.txt\"\nprintf '%s\\n' '--- agy models (stderr)'\nsed 's/^/  /' \"$work/models.log\"\nif [ -z \"$model\" ]; then\n  echo \"::error::agy models named no model slug. If stdout says 'Please sign in', the CLI did not find the token file; if it lists models in another shape, the slug is the first column and this run's pattern missed it.\"\n  exit 1\nfi\n```\n\nThat is both simpler (one awk on a file) and gives the distinction.\n\nNote: `|| true` because `agy models` may exit non-zero in other situations.\n\n4. Stub tests: the test script writes a fake `agy` that records argv; assertions may check args contain `-p`. Let me grep the tests for `-p`.\n\nLet me read the invocation and the test assertions.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_92b9ad62-d538-4393-ae80-843a3ac93089",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"        // The history the CLI already has, and the messages it does not: a conversation\\n        // this run continues is resumed by id, and only the messages after the record's\\n        // `covers` are sent. A turn that is not of this session neither resumes nor\\n        // records. See [`Turn`].\\n        let resume: Option<(String, usize)> = match turn {\\n            Turn::Outside => None,\\n            Turn::Session => match self.record.lock().unwrap().clone() {\\n                Some(record) if record.covers > non_system_count(messages) => {\\n                    // The conversation is shorter than the record describes: compaction\\n                    // replaced its prefix with a summary partway through this run, so the\\n                    // CLI's conversation is not what these messages continue. The turn\\n                    // starts a new conversation from the messages as they are.\\n                    tracing::warn!(\\n                        covers = record.covers,\\n                        messages = non_system_count(messages),\\n                        \\\"antigravity: the conversation is shorter than this session's record -- \\\\\\n                         a compaction replaced its prefix -- so the CLI is not resumed for this \\\\\\n                         turn. It starts a new conversation from the messages as they are.\\\"\\n                    );\\n                    None\\n                }\\n                Some(record) => Some((record.conversation_id, record.covers)),\\n                None => None,\\n            },\\n        };\\n\\n        let workspace =\\n            std::env::current_dir().context(\\\"antigravity: could not read the working directory\\\")?;\\n        let prompt = render_prompt(\\n            system_prompt(messages),\\n            &messages[prompt_start(messages, resume.as_ref().map_or(0, |(_, covers)| *covers))..],\\n        );\\n\\n        let mut command = tokio::process::Command::new(&self.binary);\\n        command\\n            // Print mode. The prompt arrives on stdin rather than as this flag's value: a\\n            // conversation is resent whole on a first turn and one argv entry is capped at\\n            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format\\n            // text` is the CLI's documented way to read prompts from stdin.\\n            .arg(\\\"-p\\\")\\n            .args([\\\"--input-format\\\", \\\"text\\\"])\\n            .args([\\\"--output-format\\\", \\\"json\\\"])\\n            .args([\\\"--model\\\", model])\\n            // The run's tools are the ones its tools file declares, so the CLI's own slash\\n            // commands and skills are not expanded out of the prompt: it is atoma's text,\\n            // and a prompt that begins with `/` is a message rather than a command.\\n            .arg(\\\"--disable-slash-commands\\\")\\n            // Every turn, including a resumed one: headless print mode does not attach the\\n            // inherited working directory as a workspace on its own, and the workspace is\\n            // what the CLI reads `.agents/mcp_config.json` from and edits within.\\n            .arg(\\\"--add-dir\\\")\\n            .arg(&workspace)\\n            .current_dir(&workspace)\\n            .stdin(Stdio::piped())\\n            .stdout(Stdio::piped())\\n            .stderr(Stdio::piped())\\n            // Two things end this call before the child does -- the ceiling below and a\\n            // caller dropping the future -- and neither may leave a process running with\\n            // nobody reading its pipes.\\n            .kill_on_drop(true);\\n        if let Some((conversation, _)) = resume.as_ref() {\\n            command.arg(\\\"--conversation\\\").arg(conversation);\\n        }\\n        if let Some(effort) = self.effort.as_ref() {\\n            command.arg(\\\"--effort\\\").arg(effort);\\n        }\\n        child_environment(&mut command, &home.path);\\n\\n        let finished = self.run(command, &prompt).await;\\n        // Before the guards above drop the file: a rotation is what the CLI left in it.\\n        self.note_rotation(&home.path);\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":191}",
+      "tool_call_id": "chatcmpl-tool-95e12ed2dc826f16"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"839:            .arg(\\\"-p\\\")\\n877:                    \\\"agy -p did not print the JSON envelope --output-format json asks for. It \\\\\\n886:                \\\"agy -p ended with {}: {}\\\",\\n895:                    format!(\\\"agy -p exited with {status} after reporting SUCCESS\\\"),\\n914:                    \\\"agy -p reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\n984:            let status = child.wait().await.context(\\\"agy -p did not exit\\\")?;\\n993:                \\\"agy -p did not finish within {}s, the ceiling one completion has \\\\\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":195}",
+      "tool_call_id": "chatcmpl-tool-a20babbbbe5efc0d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8c228f9f1480b581",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n \\\"input-format\\\\|ARGV\\\\|argv\\\" src/infra/llm/antigravity.rs | head -30\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now let me see how the tests assert the argv (test script writes argv to a file; find assertions on `-p` in tests). Search the test module for \"input-format\" and for argv assertions.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_f18765bc-7f1b-4fae-bf90-e0db894bdb3c",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"836:            // conversation is resent whole on a first turn and one argv entry is capped at\\n837:            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format\\n840:            .args([\\\"--input-format\\\", \\\"text\\\"])\\n1765:    /// A stand-in for the CLI: it records the argv, the stdin and the files it was given,\\n1817:    /// The script itself: it records the argv, the stdin and every file the provider wrote,\\n1867:    /// The argv, as the pairs a flag and its value are read as.\\n1927:    /// it is a conversation, and one argv entry is capped at 128 KiB.\\n1953:            args.windows(2).any(|w| w == [\\\"--input-format\\\", \\\"text\\\"]),\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":192}",
+      "tool_call_id": "chatcmpl-tool-8c228f9f1480b581"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bc2f287962553a0f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1860,1975p' src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"        std::fs::read_to_string(dir.join(name)).unwrap_or_default()\\n    }\\n\\n    fn args_of(dir: &Path) -> Vec<String> {\\n        recorded(dir, ARGS).lines().map(str::to_string).collect()\\n    }\\n\\n    /// The argv, as the pairs a flag and its value are read as.\\n    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {\\n        args.iter()\\n            .position(|arg| arg == flag)\\n            .and_then(|at| args.get(at + 1))\\n            .map(String::as_str)\\n    }\\n\\n    /// A stub body that says exactly these lines, the way the CLI's stdout would.\\n    ///\\n    /// A quoted heredoc rather than one quoted argument per `printf`: the lines are JSON\\n    /// full of quotes, and the shell must see none of them as its own.\\n    fn says(lines: &[&str]) -> String {\\n        format!(\\\"cat <<'END'\\\\n{}\\\\nEND\\\\n\\\", lines.join(\\\"\\\\n\\\"))\\n    }\\n\\n    /// The envelope a CLI that answered prints, with the counts its documentation shows.\\n    fn answered_with(response: &str) -> String {\\n        serde_json::json!({\\n            \\\"conversation_id\\\": SESSION,\\n            \\\"status\\\": \\\"SUCCESS\\\",\\n            \\\"response\\\": response,\\n            \\\"usage\\\": {\\n                \\\"input_tokens\\\": 10415,\\n                \\\"output_tokens\\\": 657,\\n                \\\"thinking_tokens\\\": 616,\\n                \\\"cache_read_tokens\\\": 8113,\\n                \\\"total_tokens\\\": 11072,\\n            },\\n        })\\n        .to_string()\\n    }\\n\\n    fn result_for(conversation: &str) -> String {\\n        serde_json::json!({\\n            \\\"conversation_id\\\": conversation,\\n            \\\"status\\\": \\\"SUCCESS\\\",\\n            \\\"response\\\": \\\"Hello\\\",\\n        })\\n        .to_string()\\n    }\\n\\n    /// The session a run has after one completion: what it was given, plus the answer the\\n    /// runner appends.\\n    fn session_after(messages: &[Message], response: LlmResponse) -> Session {\\n        let mut session = Session {\\n            messages: messages.to_vec(),\\n            ..Default::default()\\n        };\\n        session.messages.push(response.choices[0].message.clone());\\n        session\\n    }\\n\\n    fn record_of(session: &Session) -> &Value {\\n        session\\n            .provider_state(NAME)\\n            .expect(\\\"the session carries this provider's record\\\")\\n    }\\n\\n    /// The prompt and the model reach the process's arguments, and the prompt does not:\\n    /// it is a conversation, and one argv entry is capped at 128 KiB.\\n    #[tokio::test]\\n    async fn the_model_and_the_flags_reach_the_process_arguments() {\\n        let dir = tempfile::tempdir().unwrap();\\n        let client = stub(dir.path(), &says(&[&answered_with(\\\"Hi\\\")]));\\n\\n        let messages = vec![\\n            Message::system(\\\"you are a test agent\\\"),\\n            Message::user(\\\"hello\\\"),\\n        ];\\n        client\\n            .chat_completion(\\\"gemini-4-neon-high\\\", &messages, None, &HashMap::new())\\n            .await\\n            .expect(\\\"the stub answered\\\");\\n\\n        let args = args_of(dir.path());\\n        assert!(\\n            args.windows(2).any(|w| w == [\\\"--output-format\\\", \\\"json\\\"]),\\n            \\\"{args:?}\\\"\\n        );\\n        assert!(\\n            args.windows(2)\\n                .any(|w| w == [\\\"--model\\\", \\\"gemini-4-neon-high\\\"]),\\n            \\\"{args:?}\\\"\\n        );\\n        assert!(\\n            args.windows(2).any(|w| w == [\\\"--input-format\\\", \\\"text\\\"]),\\n            \\\"the prompt is read from stdin: {args:?}\\\"\\n        );\\n        assert!(\\n            args.iter().any(|arg| arg == \\\"--disable-slash-commands\\\"),\\n            \\\"the prompt is text, not a CLI command: {args:?}\\\"\\n        );\\n        assert!(\\n            !args\\n                .iter()\\n                .any(|arg| arg == \\\"--dangerously-skip-permissions\\\"),\\n            \\\"permission skipping is what the allow rules replace: {args:?}\\\"\\n        );\\n        assert!(\\n            !args.iter().any(|arg| arg == \\\"--conversation\\\"),\\n            \\\"a new session resumes nothing: {args:?}\\\"\\n        );\\n        let add_dir = flag_value(&args, \\\"--add-dir\\\").expect(\\\"the workspace is named\\\");\\n        assert_eq!(add_dir, std::env::current_dir().unwrap().to_string_lossy());\\n    }\\n\\n    /// The conversation reaches the child on stdin, with the system prompt at the head —\\n    /// the CLI has no separate slot for it — and with each message's role named.\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":192}",
+      "tool_call_id": "chatcmpl-tool-bc2f287962553a0f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-aa80f9c292ba30e0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -rn \\\"agy -p\\\\|bare \\\\`-p\\\\`\\\\|\\\\`-p\\\\` \\\" docs/ README.md 2>/dev/null | head -20; echo ===; sed -n '68,80p' src/infra/llm/antigravity.rs; echo ===; sed -n '1,6p' src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The existing test asserts `--input-format text` and does not assert `-p`. I need a test that fixes `--print=true` and that `-p` is not passed *as a bare flag* (i.e. the argv has no `-p` entry, so nothing can swallow the next argument).\n\nBest: add to `the_model_and_the_flags_reach_the_process_arguments`:\n\n```rust\n        assert!(\n            args.iter().any(|arg| arg == \"--print=true\"),\n            \"print mode, with the prompt on stdin: `-p` is a flag that takes a value and would \\\n             swallow the next argument: {args:?}\"\n        );\n        assert!(\n            !args.iter().any(|arg| arg == \"-p\"),\n            \"the short form takes its value and would leave the prompt as a stray argument: \\\n             {args:?}\"\n        );\n```\n\nNow the doc comment on the invocation:\n\n```rust\n            // Print mode. The prompt arrives on stdin rather than as this flag's value: a\n            // conversation is resent whole on a first turn and one argv entry is capped at\n            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format\n            // text` is the CLI's documented way to read prompts from stdin.\n            .arg(\"-p\")\n```\n→\n```rust\n            // Print mode, as `--print=true` rather than its `-p` short form: `-p` takes a\n            // value, so `-p --input-format text` hands the flag itself to `-p` as a prompt\n            // and leaves the real one a stray argument — on 1.5.30 that is exit 2 with\n            // \"`-p` took \\\"--input-format\\\" as its prompt\", which is what the verification\n            // run reported (#129). The prompt still arrives on stdin rather than as this\n            // flag's value: a conversation is resent whole on a first turn and one argv entry\n            // is capped at 128 KiB on Linux, so a real agent conversation does not fit, and\n            // `--input-format text` is the CLI's documented way to read prompts from stdin.\n            .arg(\"--print=true\")\n```\n\nCareful: should the comment cite the issue number? The rule: comments carry the \"why not\" and pointer to a thread with a number is fine (\"#129\" exists and carries the narrative). Keep it short though. I'll mention the measured failure without the number? The measured error text is the value. I'll include both briefly: \"measured on 1.5.30 (#129)\". Fine.\n\nNow error messages: update `agy -p` → `agy --print=true`? Hmm, `--print=true` is what we pass; the messages read \"agy --print=true did not print the JSON envelope --output-format json asks for.\" That's fine and accurate.\n\nModule doc line 3: \"One `chat_completion` is one `agy -p` process.\" → \"one `agy --print=true` process\". Line 75: \"`agy -p` runs in `auto` mode where that is available\" → hmm. Let me look at line 70-80 to update coherently.\n\nDocs configuration.md lines 196, 356 and maybe elsewhere (`agy -p` occurrences). Let me grep docs for `agy -p` and `-p`.\n\nAlso check `docs/` other files (getting-started etc.).\n\nLet me grep the whole docs dir for \"-p\".",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_cc099952-7ec5-4d6f-8a93-0c4f60570cda",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"docs/configuration.md:196:`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\\ndocs/configuration.md:356:bare `-p` with its prompt on stdin — what this provider does instead of putting a\\n===\\n//!\\n//! `agy` has no `--mcp-config` flag: it loads `<workspace>/.agents/mcp_config.json` and\\n//! `~/.gemini/config/mcp_config.json`. This provider writes the latter from\\n//! [`ToolDef`] — `command`/`args`/`env` for a server it starts, `serverUrl`/`headers` for\\n//! one already running, `timeoutSeconds` from `request_timeout_secs`.\\n//!\\n//! It does not use `--dangerously-skip-permissions`, and it does not leave the default\\n//! alone either: `agy -p` runs in `auto` mode where that is available, which approves\\n//! workspace file edits and safe commands — the CLI's own built-in tools acting on the\\n//! checkout with atoma's tool layer out of the way. `settings.json` therefore pins\\n//! `\\\"agentMode\\\": \\\"\\\"` (the CLI's default mode, where an action that needs approval asks)\\n//! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that\\n//! can act are the ones the tools file declared, and the CLI's `run_command` /\\n===\\n//! `antigravity`: Google Antigravity's own CLI (`agy`), run as a subprocess.\\n//!\\n//! One `chat_completion` is one `agy -p` process. There is no endpoint and no request\\n//! body: the conversation goes in on the child's stdin, and the answer comes back as a\\n//! single JSON envelope on its stdout (`--output-format json`).\\n//!\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":196}",
+      "tool_call_id": "chatcmpl-tool-aa80f9c292ba30e0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b4438f2183d0c853",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nn=s.count('agy -p')\\ns=s.replace('agy -p','agy --print=true')\\nopen(p,'w').write(s)\\nprint('replaced', n)\\nPY\\ngrep -n \\\"agy --print=true\\\" src/infra/llm/antigravity.rs | head -15; echo ===; grep -n '\\\\.arg(\\\"-p\\\")' src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now let's make the edits. Files:\n\nA. `src/infra/llm/antigravity.rs`:\n1. line 3: `agy -p` → `agy --print=true`\n2. line 75: `agy -p` → `agy --print=true`\n3. invocation comment + `.arg(\"--print=true\")`\n4. error messages (5) `agy -p` → `agy --print=true`\n5. struct doc line 349 and field doc 354: `agy -p` → `agy --print=true`? \"An `LlmPort` that answers by running `agy -p` once per call.\" → `agy --print=true`. And \"How long one `agy -p` may take\" → same.\n6. test assertion additions.\n\nB. `docs/configuration.md` lines 196 and 356.\n\nC. script: models call (HOME + force var + stdout capture + better error) and `completion()` `--print=true`.\n\nLet me do A via a careful python replacement (since `agy -p` appears in many places, a global replace in this file is right), except the exception: any place where `-p` refers to the short form deliberately (the new comment I add). I'll do the global replace first, then insert the new comment and flag, then hand-edit the comment that explains `-p` (which I'm adding after the replace, so it won't be affected).\n\nCareful: `agy -p` also appears in strings like \"agy -p did not print\". Global replace of `agy -p` → `agy --print=true` handles all. Any other occurrence of `-p` alone? `sed`/grep shows only those. Let me apply the replace and then edit line 839's `.arg(\"-p\")`.\n\nWait, one more: line 354 vs 349 both say `agy -p`. Fine.\n\nAlso check: does anything else in the repo (src/cli.rs help text, docs elsewhere) mention `agy -p`? Only docs/configuration.md (2) and this file.\n\nLet me run the replacement, then edit the invocation block.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_d0d00c82-06a7-4776-9d17-954ba5e2dd9e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"replaced 11\\n3://! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no request\\n75://! alone either: `agy --print=true` runs in `auto` mode where that is available, which approves\\n349:/// An `LlmPort` that answers by running `agy --print=true` once per call.\\n354:    /// How long one `agy --print=true` may take, from `ATOMA_LLM_TIMEOUT`.\\n877:                    \\\"agy --print=true did not print the JSON envelope --output-format json asks for. It \\\\\\n886:                \\\"agy --print=true ended with {}: {}\\\",\\n895:                    format!(\\\"agy --print=true exited with {status} after reporting SUCCESS\\\"),\\n914:                    \\\"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\n983:                .context(\\\"failed to read agy --print=true's output\\\")?;\\n984:            let status = child.wait().await.context(\\\"agy --print=true did not exit\\\")?;\\n993:                \\\"agy --print=true did not finish within {}s, the ceiling one completion has \\\\\\n===\\n839:            .arg(\\\"-p\\\")\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":207}",
+      "tool_call_id": "chatcmpl-tool-b4438f2183d0c853"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b9073a5c5743278c",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"        let mut command = tokio::process::Command::new(&self.binary);\\n        command\\n            // Print mode, as `--print=true` rather than its `-p` short form: `-p` takes a\\n            // value, so `-p --input-format text` hands the flag to `-p` as the prompt and\\n            // leaves the real prompt a stray argument — agy 1.5.30 answers that with\\n            // \\\"`-p` took \\\\\\\"--input-format\\\\\\\" as its prompt\\\" and exit 2 (#129, the headless\\n            // verification run). The prompt still arrives on stdin rather than as this flag's\\n            // value: a conversation is resent whole on a first turn and one argv entry is\\n            // capped at 128 KiB on Linux, so a real agent conversation does not fit, and\\n            // `--input-format text` is the CLI's documented way to read prompts from stdin.\\n            .arg(\\\"--print=true\\\")\", \"old_string\": \"        let mut command = tokio::process::Command::new(&self.binary);\\n        command\\n            // Print mode. The prompt arrives on stdin rather than as this flag's value: a\\n            // conversation is resent whole on a first turn and one argv entry is capped at\\n            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format\\n            // text` is the CLI's documented way to read prompts from stdin.\\n            .arg(\\\"-p\\\")\", \"path\": \"src/infra/llm/antigravity.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-b504314d103358a2",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"        assert!(\\n            args.iter().any(|arg| arg == \\\"--print=true\\\"),\\n            \\\"print mode names its own value: `-p` is a flag that takes the next argument as \\\\\\n             its prompt, so a bare `-p` would eat the flag after it: {args:?}\\\"\\n        );\\n        assert!(\\n            !args.iter().any(|arg| arg == \\\"-p\\\"),\\n            \\\"the short form is what swallowed the flags: {args:?}\\\"\\n        );\\n        assert!(\\n            args.windows(2).any(|w| w == [\\\"--input-format\\\", \\\"text\\\"]),\\n            \\\"the prompt is read from stdin: {args:?}\\\"\\n        );\", \"old_string\": \"        assert!(\\n            args.windows(2).any(|w| w == [\\\"--input-format\\\", \\\"text\\\"]),\\n            \\\"the prompt is read from stdin: {args:?}\\\"\\n        );\", \"path\": \"src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/antigravity.rs.",
+      "tool_call_id": "chatcmpl-tool-b9073a5c5743278c"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/antigravity.rs.",
+      "tool_call_id": "chatcmpl-tool-b504314d103358a2"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ac929b97dd73586a",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \".github/atomaton/scripts/antigravity-oauth-verification.sh:92-140\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Oops — the second edit's old_string was ambiguous? It said 1 occurrence replaced, fine.\n\nNow the script:\n1. models call: add env, capture stdout and stderr, better error.\n2. completion: `-p` → `--print=true`.\n\nLet me read the current script section (lines 92-140) to edit precisely.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e4c4919c-9a71-4ebb-b26c-c049b7de560f",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": ".github/atomaton/scripts/antigravity-oauth-verification.sh lines 92-140 of 218\n\n92\t  printf '  %s: %s bytes\\n' \"$name\" \"$(wc -c < \"$tokens/$name\")\"\n93\tdone\n94\techo '::endgroup::'\n95\t\n96\techo '::group::Pick a model the CLI takes'\n97\t# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\n98\t# it does not know rather than falling back, so the slug is taken from the CLI itself.\n99\t# A slug is lower-case, which is what keeps a header such as `Available models:` from being\n100\t# taken for one.\n101\tmodel=\"$(\"$agy\" models 2>\"$work/models.log\" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)\"\n102\tsed 's/^/  agy models: /' \"$work/models.log\" || true\n103\tif [ -z \"$model\" ]; then\n104\t  echo \"::error::agy models named no model slug, so there is nothing to run a completion with.\"\n105\t  exit 1\n106\tfi\n107\techo \"model: $model\"\n108\techo '::endgroup::'\n109\t\n110\t# One headless completion, hashed on both sides.\n111\t#\n112\t# Sets last_rc, last_status, last_conversation and last_rotated for the caller.\n113\tcompletion() {\n114\t  local label=$1\n115\t  last_rc=0\n116\t  digests > \"$work/before\"\n117\t  printf '%s\\n' \"--- ${label}: token files before\"\n118\t  sed 's/^/  /' \"$work/before\"\n119\t\n120\t  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other\n121\t  # ways to authenticate are removed, exactly as the provider removes them -- a key exported\n122\t  # in this job's shell would otherwise be spent instead of the subscription.\n123\t  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\n124\t    HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\n125\t    \"$agy\" -p --input-format text --output-format json \\\n126\t    --model \"$model\" --disable-slash-commands --add-dir \"$PWD\" \\\n127\t    > \"$work/envelope.json\" 2> \"$work/agy.log\" <<< 'Reply with the single word OK.' || last_rc=$?\n128\t\n129\t  digests > \"$work/after\"\n130\t  printf '%s\\n' \"--- ${label}: token files after\"\n131\t  sed 's/^/  /' \"$work/after\"\n132\t\n133\t  last_status=\"$(jq -r '.status // \"no envelope\"' \"$work/envelope.json\" 2>/dev/null || printf 'no envelope')\"\n134\t  last_conversation=\"$(jq -r '.conversation_id // \"\"' \"$work/envelope.json\" 2>/dev/null || true)\"\n135\t  printf 'exit=%s status=%s conversation_id=%s\\n' \"$last_rc\" \"$last_status\" \"${last_conversation:-none}\"\n136\t  jq -r '.response // empty' \"$work/envelope.json\" 2>/dev/null | head -3 | sed 's/^/  answer: /' || true\n137\t  jq -r '.error // empty' \"$work/envelope.json\" 2>/dev/null | sed 's/^/  error: /' || true\n138\t  sed 's/^/  agy stderr: /' \"$work/agy.log\" || true\n139\t\n140\t  if cmp -s \"$work/before\" \"$work/after\"; then\n\n[78 more lines. Continue with read(path: \".github/atomaton/scripts/antigravity-oauth-verification.sh:141\"), or add offset: 141 to this call.]",
+      "tool_call_id": "chatcmpl-tool-ac929b97dd73586a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b8e77afe020f015a",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"echo '::group::Pick a model the CLI takes'\\n# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\\n# it does not know rather than falling back, so the slug is taken from the CLI itself.\\n#\\n# `models` needs the credential as much as a completion does: it reads the login out of the\\n# same `~`, so it gets the same `HOME` and the same forced file storage. Without them the\\n# first run of this job said \\\"Please sign in to view available models\\\" and named no slug\\n# (#129) -- the token was in place and nothing had looked at it yet.\\n#\\n# A slug is lower-case, which is what keeps a header such as `Available models:` from being\\n# taken for one. `models` exits 0 with no slug when it cannot list them, so both streams are\\n# printed: which one names the cause is then visible rather than guessed.\\nenv -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\\\\n  HOME=\\\"$home\\\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\\\\n  \\\"$agy\\\" models > \\\"$work/models.txt\\\" 2> \\\"$work/models.log\\\" || true\\nmodel=\\\"$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' \\\"$work/models.txt\\\")\\\"\\nprintf '%s\\\\n' '--- agy models (stdout)'\\nsed 's/^/  /' \\\"$work/models.txt\\\" || true\\nprintf '%s\\\\n' '--- agy models (stderr)'\\nsed 's/^/  /' \\\"$work/models.log\\\" || true\\nif [ -z \\\"$model\\\" ]; then\\n  echo \\\"::error::agy models named no model slug. If the output above says it cannot see a login, the credential is the problem; if it lists models in a shape this pattern does not read, the slug is the first column of a lower-case line. Either way nothing below ran.\\\"\\n  exit 1\\nfi\\necho \\\"model: $model\\\"\\necho '::endgroup::'\", \"old_string\": \"echo '::group::Pick a model the CLI takes'\\n# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\\n# it does not know rather than falling back, so the slug is taken from the CLI itself.\\n# A slug is lower-case, which is what keeps a header such as `Available models:` from being\\n# taken for one.\\nmodel=\\\"$(\\\"$agy\\\" models 2>\\\"$work/models.log\\\" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)\\\"\\nsed 's/^/  agy models: /' \\\"$work/models.log\\\" || true\\nif [ -z \\\"$model\\\" ]; then\\n  echo \\\"::error::agy models named no model slug, so there is nothing to run a completion with.\\\"\\n  exit 1\\nfi\\necho \\\"model: $model\\\"\\necho '::endgroup::'\", \"path\": \".github/atomaton/scripts/antigravity-oauth-verification.sh\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-b23f141ba9fe4ac3",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other\\n  # ways to authenticate are removed, exactly as the provider removes them -- a key exported\\n  # in this job's shell would otherwise be spent instead of the subscription.\\n  #\\n  # `--print=true` and not `-p`: `-p` takes a value, so `-p --input-format text` gives the\\n  # flag to `-p` as the prompt and leaves the real one stray, which is exit 2 on 1.5.30.\\n  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\\\\n    HOME=\\\"$home\\\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\\\\n    \\\"$agy\\\" --print=true --input-format text --output-format json \\\\\\n    --model \\\"$model\\\" --disable-slash-commands --add-dir \\\"$PWD\\\" \\\\\\n    > \\\"$work/envelope.json\\\" 2> \\\"$work/agy.log\\\" <<< 'Reply with the single word OK.' || last_rc=$?\", \"old_string\": \"  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other\\n  # ways to authenticate are removed, exactly as the provider removes them -- a key exported\\n  # in this job's shell would otherwise be spent instead of the subscription.\\n  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\\\\n    HOME=\\\"$home\\\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\\\\n    \\\"$agy\\\" -p --input-format text --output-format json \\\\\\n    --model \\\"$model\\\" --disable-slash-commands --add-dir \\\"$PWD\\\" \\\\\\n    > \\\"$work/envelope.json\\\" 2> \\\"$work/agy.log\\\" <<< 'Reply with the single word OK.' || last_rc=$?\", \"path\": \".github/atomaton/scripts/antigravity-oauth-verification.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in .github/atomaton/scripts/antigravity-oauth-verification.sh.",
+      "tool_call_id": "chatcmpl-tool-b8e77afe020f015a"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in .github/atomaton/scripts/antigravity-oauth-verification.sh.",
+      "tool_call_id": "chatcmpl-tool-b23f141ba9fe4ac3"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a78791101f86c41d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && bash -n .github/atomaton/scripts/antigravity-oauth-verification.sh && shellcheck -x .github/atomaton/scripts/antigravity-oauth-verification.sh && echo \\\"shellcheck clean\\\"; grep -n \\\"print=true\\\\|models.txt\\\\|models.log\\\" .github/atomaton/scripts/antigravity-oauth-verification.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"shellcheck clean\\n110:  \\\"$agy\\\" models > \\\"$work/models.txt\\\" 2> \\\"$work/models.log\\\" || true\\n111:model=\\\"$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' \\\"$work/models.txt\\\")\\\"\\n113:sed 's/^/  /' \\\"$work/models.txt\\\" || true\\n115:sed 's/^/  /' \\\"$work/models.log\\\" || true\\n137:  # `--print=true` and not `-p`: `-p` takes a value, so `-p --input-format text` gives the\\n141:    \\\"$agy\\\" --print=true --input-format text --output-format json \\\\\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":1142}",
+      "tool_call_id": "chatcmpl-tool-a78791101f86c41d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9fcd1334750e80b1",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"docs/configuration.md:350-362\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now docs/configuration.md: lines 196 and 356.\n\nLine 196: \"`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process per completion\" → `agy --print=true`.\nLine 356: \"bare `-p` with its prompt on stdin — what this provider does instead of putting a conversation in one argument\" → reword: \"`--print=true` with its prompt on stdin — what this provider does instead of putting a conversation in one argument, and the reason `-p` is not used: it takes the next argument as its prompt\".\n\nLet me read the exact text around 350-360 to edit that sentence sensibly.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_b920f773-6184-4375-a690-162fababfef3",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "docs/configuration.md lines 350-362 of 464\n\n350\tminute apart with SHA256 digests of the token files on both sides of each, then one\n351\tcompletion through this provider.\n352\t\n353\tCI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept\n354\toutside `~/.claude` when it is given `--resume <path>` is checked after merge, with a\n355\tcredential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a\n356\tbare `-p` with its prompt on stdin — what this provider does instead of putting a\n357\tconversation in one argument — that it reads the credential out of the file names above, and\n358\tthat a refresh really does rewrite one of them.\n359\t\n360\tRouters that attribute requests to an application receive Atoma's own name and\n361\trepository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:\n362\tthe question they answer is which application is asking, and that is this one\n\n[102 more lines. Continue with read(path: \"docs/configuration.md:363\"), or add offset: 363 to this call.]",
+      "tool_call_id": "chatcmpl-tool-9fcd1334750e80b1"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8e584c62dfb359df",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\\nprocess\", \"old_string\": \"`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\", \"path\": \"docs/configuration.md\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-a279b901e129126a",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts\\n`--print=true` with its prompt on stdin — what this provider does instead of putting a\\nconversation in one argument, and the reason it passes the long form: `-p` takes the next\\nargument as its prompt, so `-p --input-format text` hands the flag itself to `-p` and leaves\\nthe real prompt a stray argument — that it reads the credential out of the file names above,\\nand that a refresh really does rewrite one of them.\", \"old_string\": \"credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a\\nbare `-p` with its prompt on stdin — what this provider does instead of putting a\\nconversation in one argument — that it reads the credential out of the file names above, and\\nthat a refresh really does rewrite one of them.\", \"path\": \"docs/configuration.md\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in docs/configuration.md.",
+      "tool_call_id": "chatcmpl-tool-8e584c62dfb359df"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in docs/configuration.md.",
+      "tool_call_id": "chatcmpl-tool-a279b901e129126a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bf30a8007d5f15af",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -rn \\\"agy -p\\\\b\\\\|bare \\\\`-p\\\\`\\\" --include='*.md' --include='*.rs' --include='*.sh' --include='*.yaml' . | grep -v '^./target/' | head\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now check other places that describe the invocation: `docs/` other files? grep for `-p` in docs and README for antigravity. Also `src/cli.rs` help? Let me grep repo-wide (excluding target) for \"agy -p\" and \"bare `-p`\".\n\nThen run the cargo gates.\n\nAlso: should the script's header or config comment mention `--print=true`? Not needed.\n\nAnother thought: the diagnosis item 3 (token file parsed as JSON) — no code change requested. But is there something worth doing: the provider writes plain text token files; if the CLI expects JSON, the real token (JSON) works. Nothing to change. Not in scope.\n\nNow: does anything else in the codebase reference the invocation shape in docs (e.g. `docs/pipeline`)? grep.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_649d43dc-f32c-47aa-bcb3-beee9c601919",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"./src/infra/llm/antigravity.rs:1959:             its prompt, so a bare `-p` would eat the flag after it: {args:?}\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":194}",
+      "tool_call_id": "chatcmpl-tool-bf30a8007d5f15af"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-989993ac07e82e55",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo fmt --check && cargo clippy -- -D warnings 2>&1 | tail -3 && cargo test --locked 2>&1 | grep -E \\\"^test result|FAILED|panicked\\\" | head -12\", \"timeout_seconds\": 1200}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":1,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"Diff in /home/runner/work/atoma/atoma/src/infra/llm/antigravity.rs:985:\\n                 .read_to_string(&mut out)\\n                 .await\\n                 .context(\\\"failed to read agy --print=true's output\\\")?;\\n-            let status = child.wait().await.context(\\\"agy --print=true did not exit\\\")?;\\n+            let status = child\\n+                .wait()\\n+                .await\\n+                .context(\\\"agy --print=true did not exit\\\")?;\\n             Ok::<_, anyhow::Error>((status, out))\\n         })\\n         .await;\\nDiff in /home/runner/work/atoma/atoma/src/infra/llm/antigravity.rs:985:\\n                 .read_to_string(&mut out)\\n                 .await\\n                 .context(\\\"failed to read agy --print=true's output\\\")?;\\n-            let status = child.wait().await.context(\\\"agy --print=true did not exit\\\")?;\\n+            let status = child\\n+                .wait()\\n+                .await\\n+                .context(\\\"agy --print=true did not exit\\\")?;\\n             Ok::<_, anyhow::Error>((status, out))\\n         })\\n         .await;\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":695}",
+      "tool_call_id": "chatcmpl-tool-989993ac07e82e55"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-882df76df0efd1dc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo fmt && cargo fmt --check && cargo clippy -- -D warnings 2>&1 | tail -2 && cargo test --locked 2>&1 | grep -E \\\"^test result|FAILED|panicked\\\" | head -12\", \"timeout_seconds\": 1200}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"    Checking atoma v0.9.0 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 31.30s\\ntest result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.40s\\ntest result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.40s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":85749}",
+      "tool_call_id": "chatcmpl-tool-882df76df0efd1dc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8aece1858c7c0938",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cp src/infra/llm/antigravity.rs /tmp/atomaton-workspace/antigravity.rs.bak && python3 - <<'PY'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nassert s.count('.arg(\\\"--print=true\\\")')==1\\ns=s.replace('.arg(\\\"--print=true\\\")','.arg(\\\"-p\\\")',1)\\nopen(p,'w').write(s)\\nPY\\ncargo test --locked the_model_and_the_flags_reach_the_process_arguments 2>&1 | grep -E \\\"^test |panicked|test result: FAILED|the short form\\\" | head -5; cp /tmp/atomaton-workspace/antigravity.rs.bak src/infra/llm/antigravity.rs && git diff --stat src/infra/llm/antigravity.rs\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All green. But I should verify the *stub* test actually asserts `--print=true` — it does (I added assertions) and tests pass, meaning the provider now passes `--print=true`.\n\nBetter: prove the assertion bites — revert `.arg(\"--print=true\")` to `.arg(\"-p\")` and confirm `the_model_and_the_flags_reach_the_process_arguments` fails. Cheap (~5s incremental). Worth it.\n\nThen also re-run the end-to-end script simulation with the stub agy to be sure the restructured models step works (and that the stub gets `--print=true`). The stub prints models to stdout regardless; and the completion path calls the provider with `--print=true` — the stub ignores args. Let me redo the simulation to validate the new `models` block (awk on a file, both streams printed, `env -u` prefix) and the failure path when no slug.\n\nTwo simulations:\n(a) stub with a \"sign-in\" style output (`Please sign in to view available models` on stdout, nothing else) → expect exit 1 and error message with the stdout shown.\n(b) normal stub → full pass.\n\nLet me do (a) and (b) quickly.\n\nNote the script now already ran fine before; re-run both to be safe.\n\nAlso: verify the provider gives `--print=true` through the stub (the sim's atoma run uses the stub agy which ignores args, so no assertion there — the unit test covers it).\n\nLet me do the revert check + simulations.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_a805e50a-d4ab-4270-8a08-df9d6bba7da6",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test infra::llm::antigravity::tests::the_model_and_the_flags_reach_the_process_arguments ... FAILED\\nthread 'infra::llm::antigravity::tests::the_model_and_the_flags_reach_the_process_arguments' (14432) panicked at src/infra/llm/antigravity.rs:1959:9:\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 500 filtered out; finished in 0.02s\\n src/infra/llm/antigravity.rs | 48 +++++++++++++++++++++++++++++---------------\\n 1 file changed, 32 insertions(+), 16 deletions(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":6406}",
+      "tool_call_id": "chatcmpl-tool-8aece1858c7c0938"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b502cb4ec24b5779",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cat > /tmp/atomaton-workspace/stub-agy-nosignin <<'EOF'\\n#!/bin/sh\\nset -eu\\ncase \\\"${1:-}\\\" in\\n  --version) printf 'agy 1.5.14\\\\n'; exit 0 ;;\\n  models) printf 'Please sign in to view available models\\\\n'; exit 0 ;;\\nesac\\ncat > /dev/null\\nprintf '{\\\"conversation_id\\\":\\\"\\\",\\\"status\\\":\\\"ERROR\\\",\\\"error\\\":\\\"should not run\\\"}\\\\n'\\nexit 1\\nEOF\\nchmod +x /tmp/atomaton-workspace/stub-agy-nosignin\\nsed -e \\\"s|^HOME=\\\\\\\"\\\\$home\\\\\\\" bash -c 'curl.*|cp /tmp/atomaton-workspace/stub-agy-nosignin \\\\\\\"\\\\$work/bin/agy\\\\\\\"; chmod +x \\\\\\\"\\\\$work/bin/agy\\\\\\\"|\\\" -e 's/^wait_seconds=60/wait_seconds=0/' -e 's|^cargo build --release --locked|true|' -e \\\"s|\\\\./target/release/atoma|/home/runner/work/atoma/atoma/target/debug/atoma|\\\" .github/atomaton/scripts/antigravity-oauth-verification.sh > /tmp/atomaton-workspace/verify-sim-nosignin.sh\\nANTIGRAVITY_OAUTH_TOKEN_FILE='{\\\"access_token\\\":\\\"s\\\"}' bash /tmp/atomaton-workspace/verify-sim-nosignin.sh 2>&1 | sed -n '/Pick a model/,$p' | head -12; echo \\\"EXIT=${PIPESTATUS[0]}\\\"\", \"timeout_seconds\": 300}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The test fails at line 1959 — that's either the `--print=true` assertion or the `!args.any(\"-p\")` one. Line 1959 is within the new block. Good enough: it bites.\n\nRestored. Now re-run the script simulations.\n\n(a) sign-in stub: `agy models` prints \"Please sign in to view available models\" to stdout, exits 0. Expect exit 1 with the message and stdout shown.\n\n(b) normal stub: full pass.\n\nReuse the sed transformation for the sim.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_20071396-0992-4297-b155-f07d80ee039b",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"::group::Pick a model the CLI takes\\n--- agy models (stdout)\\n  Please sign in to view available models\\n--- agy models (stderr)\\n::error::agy models named no model slug. If the output above says it cannot see a login, the credential is the problem; if it lists models in a shape this pattern does not read, the slug is the first column of a lower-case line. Either way nothing below ran.\\nEXIT=1\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":237}",
+      "tool_call_id": "chatcmpl-tool-b502cb4ec24b5779"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ba72b28ae5c3f8f8",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -e \\\"s|^HOME=\\\\\\\"\\\\$home\\\\\\\" bash -c 'curl.*|cp /tmp/atomaton-workspace/stub-agy \\\\\\\"\\\\$work/bin/agy\\\\\\\"; chmod +x \\\\\\\"\\\\$work/bin/agy\\\\\\\"|\\\" -e 's/^wait_seconds=60/wait_seconds=0/' -e 's|^cargo build --release --locked|true|' -e \\\"s|\\\\./target/release/atoma|/home/runner/work/atoma/atoma/target/debug/atoma|\\\" .github/atomaton/scripts/antigravity-oauth-verification.sh > /tmp/atomaton-workspace/verify-sim.sh\\nANTIGRAVITY_OAUTH_TOKEN_FILE='{\\\"access_token\\\":\\\"s\\\"}' bash /tmp/atomaton-workspace/verify-sim.sh 2>&1 | grep -E \\\"^(model:|agy version|first completion|second completion|rotation|atoma provider|exit=)\\\" ; echo \\\"EXIT=${PIPESTATUS[0]}\\\"\", \"timeout_seconds\": 300}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"model: gemini-4-hydrogen-medium\\nexit=0 status=SUCCESS conversation_id=055a398f-db14-4c5f-abbb-1bf03f8120a7\\nfirst completion: ROTATION -- the CLI rewrote a token file:\\nfirst completion: the token in ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale, and a later run starts from that one.\\nexit=0 status=SUCCESS conversation_id=055a398f-db14-4c5f-abbb-1bf03f8120a7\\nsecond completion, 0s after the first: no rotation -- every token file is byte-identical\\nexit=0 conversation_id=055a398f-db14-4c5f-abbb-1bf03f8120a7\\nagy version:        1.5.14\\nmodel:              gemini-4-hydrogen-medium\\nfirst completion:   exit=0 status=SUCCESS conversation_id=055a398f-db14-4c5f-abbb-1bf03f8120a7\\nsecond completion:  0s later, status=SUCCESS\\nrotation:           first=yes second=no (the per-completion digest diffs above say which token file changed)\\natoma provider:     exit=0 conversation_id=055a398f-db14-4c5f-abbb-1bf03f8120a7 rotation=yes\\nEXIT=0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":346}",
+      "tool_call_id": "chatcmpl-tool-ba72b28ae5c3f8f8"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ba210ef1f592f45c",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git diff --stat && git diff src/infra/llm/antigravity.rs | head -120\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Both simulations behave. Now, one more consideration: the *stub agy* in the sim ignores argv, so the sim doesn't prove `--print=true` reaches agy. But the unit test does, and the script's `--print=true` is right there.\n\nWait — one important detail: the stub in my sim is invoked by the *provider* with argv; the stub's `case \"${1:-}\"` matches `--version`, `models`... and for the completion, the provider's first arg is now `--print=true`, so it falls through to the completion branch. Good — that's actually confirmation that the first arg is no longer `-p` (previously first arg was `-p`, also fell through). Hmm, not a distinguishing proof. Fine; unit test is the proof.\n\nNow: also worth checking `agy models` exit code handling: we do `|| true`, so a non-zero exit doesn't abort; good.\n\nNext: the PR. But first — where does this land? The checkout is `main` (57dbc5c). commit_and_push will create a branch from... \"creating one on the first commit if this run started from the base\". Base for issue #129 = parent's branch `atomaton/issue-127` (exists at 6f6cf12, now behind main which includes the #133 delivery merge). If commit_and_push cuts from the parent's branch, my branch would be based on 6f6cf12 — but main is ahead (57dbc5c includes #132 already, so equivalent content). Actually #133 merged atomaton/issue-127 into main, so main ⊇ atomaton/issue-127 content. If my branch is cut from atomaton/issue-127, then a PR to that branch, then delivery to main again — extra step.\n\nHmm. Alternatively the base resolution might now be `main` since... no, the parent issue #127 is still open and has a branch.\n\nImportant: the fix must reach `main` for the job to run. If it lands on `atomaton/issue-127`, a person must deliver again (#133-style). My report must say that. Or maybe the mechanical answer: since the checkout is main, maybe commit_and_push cuts from main and create_pr's base is the parent branch → then the branch would contain main's commits ahead of base... that would be odd (a PR containing extra commits).\n\nLet me just do it and read what create_pr says the base is. Before that, review the diff.\n\nAlso: I'm modifying `.github/atomaton/scripts/...` which is a governed path (`.github/**`), so a person merges. Fine.\n\nLet me review the full diff now.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_2c4decfe-ea1b-4549-88f0-5aaf133094be",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\" .../scripts/antigravity-oauth-verification.sh      | 26 +++++++++---\\n docs/configuration.md                              | 13 +++---\\n src/infra/llm/antigravity.rs                       | 48 ++++++++++++++--------\\n 3 files changed, 61 insertions(+), 26 deletions(-)\\ndiff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs\\nindex 574fb3d..0e1fe46 100644\\n--- a/src/infra/llm/antigravity.rs\\n+++ b/src/infra/llm/antigravity.rs\\n@@ -1,6 +1,6 @@\\n //! `antigravity`: Google Antigravity's own CLI (`agy`), run as a subprocess.\\n //!\\n-//! One `chat_completion` is one `agy -p` process. There is no endpoint and no request\\n+//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no request\\n //! body: the conversation goes in on the child's stdin, and the answer comes back as a\\n //! single JSON envelope on its stdout (`--output-format json`).\\n //!\\n@@ -72,7 +72,7 @@\\n //! one already running, `timeoutSeconds` from `request_timeout_secs`.\\n //!\\n //! It does not use `--dangerously-skip-permissions`, and it does not leave the default\\n-//! alone either: `agy -p` runs in `auto` mode where that is available, which approves\\n+//! alone either: `agy --print=true` runs in `auto` mode where that is available, which approves\\n //! workspace file edits and safe commands — the CLI's own built-in tools acting on the\\n //! checkout with atoma's tool layer out of the way. `settings.json` therefore pins\\n //! `\\\"agentMode\\\": \\\"\\\"` (the CLI's default mode, where an\\n\\n[728 characters dropped from the middle; 6000 shown]\\n\\nthe stop file are only read between iterations — and a\\n@@ -832,11 +832,15 @@ impl AntigravityClient {\\n \\n         let mut command = tokio::process::Command::new(&self.binary);\\n         command\\n-            // Print mode. The prompt arrives on stdin rather than as this flag's value: a\\n-            // conversation is resent whole on a first turn and one argv entry is capped at\\n-            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format\\n-            // text` is the CLI's documented way to read prompts from stdin.\\n-            .arg(\\\"-p\\\")\\n+            // Print mode, as `--print=true` rather than its `-p` short form: `-p` takes a\\n+            // value, so `-p --input-format text` hands the flag to `-p` as the prompt and\\n+            // leaves the real prompt a stray argument — agy 1.5.30 answers that with\\n+            // \\\"`-p` took \\\\\\\"--input-format\\\\\\\" as its prompt\\\" and exit 2 (#129, the headless\\n+            // verification run). The prompt still arrives on stdin rather than as this flag's\\n+            // value: a conversation is resent whole on a first turn and one argv entry is\\n+            // capped at 128 KiB on Linux, so a real agent conversation does not fit, and\\n+            // `--input-format text` is the CLI's documented way to read prompts from stdin.\\n+            .arg(\\\"--print=true\\\")\\n             .args([\\\"--input-format\\\", \\\"text\\\"])\\n             .args([\\\"--output-format\\\", \\\"json\\\"])\\n             .args([\\\"--model\\\", model])\\n@@ -874,7 +878,7 @@ impl AntigravityClient {\\n         let envelope: Envelope = serde_json::from_str(stdout.trim()).with_context(|| {\\n             with_stderr(\\n                 format!(\\n-                    \\\"agy -p did not print the JSON envelope --output-format json asks for. It \\\\\\n+                    \\\"agy --print=true did not print the JSON envelope --output-format json asks for. It \\\\\\n                      printed: {}\\\",\\n                     clip(&one_line(&stdout))\\n                 ),\\n@@ -883,7 +887,7 @@ impl AntigravityClient {\\n         })?;\\n         if envelope.status != \\\"SUCCESS\\\" {\\n             bail!(\\n-                \\\"agy -p ended with {}: {}\\\",\\n+                \\\"agy --print=true ended with {}: {}\\\",\\n                 envelope.status,\\n                 envelope.detail()\\n             );\\n@@ -892,7 +896,7 @@ impl AntigravityClient {\\n             bail!(\\n                 \\\"{}\\\",\\n                 with_stderr(\\n-                    format!(\\\"agy -p exited with {status} after reporting SUCCESS\\\"),\\n+                    format!(\\\"agy --print=true exited with {status} after reporting SUCCESS\\\"),\\n                     stderr,\\n                 )\\n             );\\n@@ -911,7 +915,7 @@ impl AntigravityClient {\\n             bail!(\\n                 \\\"{}\\\",\\n                 with_stderr(\\n-                    \\\"agy -p reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\n+                    \\\"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\n                      could not get approval for is soft-denied and the run continues, so this \\\\\\n                      is what a refusal looks like from here; the notice naming the tool is on \\\\\\n                      stderr\\\"\\n@@ -980,8 +984,11 @@ impl AntigravityClient {\\n             BufReader::new(stdout)\\n                 .read_to_string(&mut out)\\n                 .await\\n-                .context(\\\"failed to read agy -p's output\\\")?;\\n-            let status = child.wait().await.context(\\\"agy -p did not exit\\\")?;\\n+                .context(\\\"failed to read agy --print=true's output\\\")?;\\n+            let status = child\\n+                .wait()\\n+                .await\\n+                .context(\\\"agy --print=true did not exit\\\")?;\\n             Ok::<_, anyhow::Error>((status, out))\\n         })\\n         .await;\\n@@ -990,7 +997,7 @@ impl AntigravityClient {\\n         // that a kill rather than a process left running with nobody reading it.\\n         let Ok(finished) = finished else {\\n             bail!(\\n-                \\\"agy -p did not finish within {}s, the ceiling one completion has \\\\\\n+                \\\"agy --print=true did not finish within {}s, the ceiling one completion has \\\\\\n                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \\\\\\n                  legitimately takes longer per turn.\\\",\\n                 ceiling.as_secs()\\n@@ -1949,6 +1956,15 @@ warehouse:\\n                 .any(|w| w == [\\\"--model\\\", \\\"gemini-4-neon-high\\\"]),\\n             \\\"{args:?}\\\"\\n         );\\n\",\"stderr\":\"\",\"output_truncated\":true,\"execution_time_ms\":199}",
+      "tool_call_id": "chatcmpl-tool-ba210ef1f592f45c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a1cfe7f9fdb056cc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && awk 'length > 95 {printf \\\"%d: %d %s\\\\n\\\", FNR, length, $0}' src/infra/llm/antigravity.rs | head -20\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Diff looks right. Minor: the doc-comment line in the invocation has an escaped quote `` \"`-p` took \\\"--input-format\\\" as its prompt\" `` — in Rust source that's fine inside a `//` comment; but writing `\\\"` in a comment is odd. In a `//` comment, quotes need no escaping. Better: `` `-p` took \"--input-format\" as its prompt ``. Let me fix that for readability.\n\nAlso the wrapped lines got longer than 100 chars (line 3 and 878, 915) due to `--print=true` being longer. Rustfmt doesn't reflow comments, so `cargo fmt --check` passed, but readability: line 3 is now ~104 chars. Let me rewrap those comment/text lines to keep ~95.\n\nWhich lines:\n- module doc line 3: \"One `chat_completion` is one `agy --print=true` process. There is no endpoint and no request\" — rewrap.\n- line 75: \"alone either: `agy --print=true` runs in `auto` mode where that is available, which approves\" — rewrap.\n- line 878: \"agy --print=true did not print the JSON envelope --output-format json asks for. It \\\" — inside a string literal; the string is continuation-joined, so wrapping must respect how the `\\` continuation works: `\"... asks for. It \\` then newline and more text — the escaped newline in Rust strings eats leading whitespace, so I can rewrap freely within the literal.\n- line 915 similarly.\n- 349/354 doc lines are fine length?\n\nLet me check lengths > 96 in the file and fix the ones I touched.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_748ddb19-519d-4426-bd10-3ff03daa2666",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"3: 96 //! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no request\\n75: 96 //! alone either: `agy --print=true` runs in `auto` mode where that is available, which approves\\n167: 98 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};\\n447: 96          so there is nothing to resume from. Restore the session file from a copy that has it, \\\\\\n532: 96                 \\\"antigravity: {} tool server(s) will be written into the run's mcp_config.json\\\",\\n760: 97                     \\\"antigravity: `agy --version` did not report a version this provider reads, \\\\\\n815: 97                         \\\"antigravity: the conversation is shorter than this session's record -- \\\\\\n816: 97                          a compaction replaced its prefix -- so the CLI is not resumed for this \\\\\\n827: 98             std::env::current_dir().context(\\\"antigravity: could not read the working directory\\\")?;\\n830: 98             &messages[prompt_start(messages, resume.as_ref().map_or(0, |(_, covers)| *covers))..],\\n881: 105                     \\\"agy --print=true did not print the JSON envelope --output-format json asks for. It \\\\\\n918: 105                     \\\"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\n1101: 96                     \\\"antigravity: could not remove a file this completion wrote into the run's \\\\\\n1170: 97                 \\\"antigravity: this session continues in a conversation of its own, and this run \\\\\\n1186: 98                         \\\"antigravity: the session's conversation covers more of the conversation \\\\\\n1187: 97                          than the session now holds -- a compaction or an edit removed messages \\\\\\n1216: 96                 \\\"antigravity: the conversation kept for this session covers more messages than \\\\\\n2253: 97         let config = mcp_config(&servers(dir.path(), TOOLS_FILE)).expect(\\\"both are expressible\\\");\\n2499: 98         let only_api_key = |name: &str| (name == \\\"GEMINI_API_KEY\\\").then(|| \\\"api-key\\\".to_string());\\n2844: 98             .chat_completion_outside_session(\\\"m\\\", &messages, None, &HashMap::new(), &mut on_delta)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":194}",
+      "tool_call_id": "chatcmpl-tool-a1cfe7f9fdb056cc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a73b1e3f389f7328",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nreps=[\\n(\\\"\\\"\\\"//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no request\\n//! body: the conversation goes in on the child's stdin, and the answer comes back as a\\\"\\\"\\\",\\n \\\"\\\"\\\"//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\\n//! request body: the conversation goes in on the child's stdin, and the answer comes back as a\\\"\\\"\\\"),\\n(\\\"\\\"\\\"//! alone either: `agy --print=true` runs in `auto` mode where that is available, which approves\\n//! workspace file edits and safe commands\\\"\\\"\\\",\\n \\\"\\\"\\\"//! alone either: `agy --print=true` runs in `auto` mode where that is available, which\\n//! approves workspace file edits and safe commands\\\"\\\"\\\"),\\n(\\\"\\\"\\\"            // \\\\\\\"`-p` took \\\\\\\\\\\\\\\"--input-format\\\\\\\\\\\\\\\" as its prompt\\\\\\\" and exit 2 (#129, the headless\\\"\\\"\\\",\\n \\\"\\\"\\\"            // \\\"`-p` took `--input-format` as its prompt\\\" and exit 2 (#129, the headless\\\"\\\"\\\"),\\n(\\\"\\\"\\\"                    \\\\\\\"agy --print=true did not print the JSON envelope --output-format json asks for. It \\\\\\\\\\n                     printed: {}\\\\\\\",\\\"\\\"\\\",\\n \\\"\\\"\\\"                    \\\\\\\"agy --print=true did not print the JSON envelope --output-format json asks \\\\\\\\\\n                     for. It printed: {}\\\\\\\",\\\"\\\"\\\"),\\n(\\\"\\\"\\\"                    \\\\\\\"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call it \\\\\\\\\\n                     could not get approval for is soft-denied and the run continues, so this \\\\\\\\\\\"\\\"\\\",\\n \\\"\\\"\\\"                    \\\\\\\"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call \\\\\\\\\\n                     it could not get approval for is soft-denied and the run continues, so this \\\\\\\\\\\"\\\"\\\"),\\n]\\nfor old,new in reps:\\n    assert s.count(old)==1, old[:60]\\n    s=s.replace(old,new,1)\\nopen(p,'w').write(s)\\nprint('ok')\\nPY\\nsed -n '830,845p' src/infra/llm/antigravity.rs; awk 'length > 95 && FNR < 1000 {printf \\\"%d: %d\\\\n\\\", FNR, length}' src/infra/llm/antigravity.rs | head -5\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Fix lines 3, 75 (96 → wrap) and 881, 918 (105 → wrap). Let me edit them.\n\nLine 3: \n```\n//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no request\n//! body: the conversation goes in on the child's stdin, and the answer comes back as a\n```\n→\n```\n//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\n//! request body: the conversation goes in on the child's stdin, and the answer comes back as a\n```\n\nLine 75:\n```\n//! alone either: `agy --print=true` runs in `auto` mode where that is available, which approves\n//! workspace file edits and safe commands — the CLI's own built-in tools acting on the\n```\n→\n```\n//! alone either: `agy --print=true` runs in `auto` mode where that is available, which\n//! approves workspace file edits and safe commands — the CLI's own built-in tools acting on the\n```\n\nLine 881:\n```\n                    \"agy --print=true did not print the JSON envelope --output-format json asks for. It \\\n                     printed: {}\",\n```\n→\n```\n                    \"agy --print=true did not print the JSON envelope --output-format json asks \\\n                     for. It printed: {}\",\n```\nCareful: the original string is \"…asks for. It printed: {}\" — inserting a line break after \"asks\" is fine.\n\nLine 918:\n```\n                    \"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call it \\\n                     could not get approval for is soft-denied and the run continues, so this \\\n```\n→\n```\n                    \"agy --print=true reported SUCCESS and produced no answer. Headless, a tool call \\\n                     it could not get approval for is soft-denied and the run continues, so this \\\n```\n\nAlso fix the escaped quotes in the comment. Let me apply.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_82348a2c-4949-4ccb-9af0-dd3c2f1015d4",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n            &messages[prompt_start(messages, resume.as_ref().map_or(0, |(_, covers)| *covers))..],\\n        );\\n\\n        let mut command = tokio::process::Command::new(&self.binary);\\n        command\\n            // Print mode, as `--print=true` rather than its `-p` short form: `-p` takes a\\n            // value, so `-p --input-format text` hands the flag to `-p` as the prompt and\\n            // leaves the real prompt a stray argument — agy 1.5.30 answers that with\\n            // \\\"`-p` took `--input-format` as its prompt\\\" and exit 2 (#129, the headless\\n            // verification run). The prompt still arrives on stdin rather than as this flag's\\n            // value: a conversation is resent whole on a first turn and one argv entry is\\n            // capped at 128 KiB on Linux, so a real agent conversation does not fit, and\\n            // `--input-format text` is the CLI's documented way to read prompts from stdin.\\n            .arg(\\\"--print=true\\\")\\n            .args([\\\"--input-format\\\", \\\"text\\\"])\\n            .args([\\\"--output-format\\\", \\\"json\\\"])\\n76: 96\\n167: 98\\n447: 96\\n532: 96\\n760: 97\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":208}",
+      "tool_call_id": "chatcmpl-tool-a73b1e3f389f7328"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-84cde391bf95e6c4",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/antigravity.rs:70-84\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Hmm, two issues:\n1. The escaped-quote replacement did not apply as intended: the comment now reads `// \\\"`-p` took `--input-format` as its prompt\\\"` — i.e. it still has escaped quotes at the ends. My replacement string in python had `\\\"` escapes which produced literal `\"`... let me look: the output shows `// \\\"`-p` took ...` — wait, that's the *display* from sed inside JSON output. The tool output is JSON-escaped: `\\\"` in JSON = `\"`. Let me check: the JSON shows `// \\\"`-p` took `--input-format` as its prompt\\\" and exit 2`. In JSON, `\\\"` decodes to `\"`. So the actual file content is `// \"`-p` took `--input-format` as its prompt\" and exit 2`. Good — that's what I wanted. \n\n2. Line 76 is still 96 chars — my second replacement targeted lines 75-76 and split \"which approves\" onto line 76, making line 76 = \"//! approves workspace file edits and safe commands — the CLI's own built-in tools acting on the\" = 96. Slightly over. Let me re-wrap that paragraph properly.\n\nLet me view lines 70-82 and rewrite the paragraph cleanly.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e619cf79-91de-447c-97ec-4ce1cd08be96",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/antigravity.rs lines 70-84 of 2951\n\n70\t//! `~/.gemini/config/mcp_config.json`. This provider writes the latter from\n71\t//! [`ToolDef`] — `command`/`args`/`env` for a server it starts, `serverUrl`/`headers` for\n72\t//! one already running, `timeoutSeconds` from `request_timeout_secs`.\n73\t//!\n74\t//! It does not use `--dangerously-skip-permissions`, and it does not leave the default\n75\t//! alone either: `agy --print=true` runs in `auto` mode where that is available, which\n76\t//! approves workspace file edits and safe commands — the CLI's own built-in tools acting on the\n77\t//! checkout with atoma's tool layer out of the way. `settings.json` therefore pins\n78\t//! `\"agentMode\": \"\"` (the CLI's default mode, where an action that needs approval asks)\n79\t//! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that\n80\t//! can act are the ones the tools file declared, and the CLI's `run_command` /\n81\t//! `write_to_file` cannot: headless, an action that needs an approval it cannot get is\n82\t//! soft-denied, the run continues, and it exits 0. That is the failure this provider has\n83\t//! to make audible rather than mistake for an empty answer: a `SUCCESS` envelope with no\n84\t//! response is an error here, and a run that answered while writing to stderr is logged,\n\n[2867 more lines. Continue with read(path: \"src/infra/llm/antigravity.rs:85\"), or add offset: 85 to this call.]",
+      "tool_call_id": "chatcmpl-tool-84cde391bf95e6c4"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-88a38a0940d3ad2d",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"//! It does not use `--dangerously-skip-permissions`, and it does not leave the default\\n//! alone either: `agy --print=true` runs in `auto` mode where that is available, which\\n//! approves workspace file edits and safe commands — the CLI's own built-in tools acting\\n//! on the checkout with atoma's tool layer out of the way. `settings.json` therefore pins\", \"old_string\": \"//! It does not use `--dangerously-skip-permissions`, and it does not leave the default\\n//! alone either: `agy --print=true` runs in `auto` mode where that is available, which\\n//! approves workspace file edits and safe commands — the CLI's own built-in tools acting on the\\n//! checkout with atoma's tool layer out of the way. `settings.json` therefore pins\", \"path\": \"src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/antigravity.rs.",
+      "tool_call_id": "chatcmpl-tool-88a38a0940d3ad2d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9f6fd705976eb5c6",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && awk 'length > 95 && FNR < 1000 {printf \\\"%d: %d %s\\\\n\\\", FNR, length, substr($0,1,60)}' src/infra/llm/antigravity.rs | head -6; sed -n '1,6p' src/infra/llm/antigravity.rs; cargo fmt --check && cargo clippy -- -D warnings 2>&1 | tail -2\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"167: 98 use crate::domain::ports::{DeltaHandler, FinishReason, LlmCh\\n447: 96          so there is nothing to resume from. Restore the ses\\n532: 96                 \\\"antigravity: {} tool server(s) will be writ\\n760: 97                     \\\"antigravity: `agy --version` did not re\\n815: 97                         \\\"antigravity: the conversation is sh\\n816: 97                          a compaction replaced its prefix --\\n//! `antigravity`: Google Antigravity's own CLI (`agy`), run as a subprocess.\\n//!\\n//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\\n//! request body: the conversation goes in on the child's stdin, and the answer comes back as a\\n//! single JSON envelope on its stdout (`--output-format json`).\\n//!\\n    Checking atoma v0.9.0 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.70s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":4452}",
+      "tool_call_id": "chatcmpl-tool-9f6fd705976eb5c6"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a8284b0c33b91cd0",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\\n//! request body: the conversation goes in on the child's stdin, and the answer comes back\\n//! as a single JSON envelope on its stdout (`--output-format json`).\", \"old_string\": \"//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\\n//! request body: the conversation goes in on the child's stdin, and the answer comes back as a\\n//! single JSON envelope on its stdout (`--output-format json`).\", \"path\": \"src/infra/llm/antigravity.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-8a35c690924d9276",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo fmt --check && cargo test --locked 2>&1 | grep -cE \\\"^test result: ok\\\" && git diff --stat\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Line 4 is now 96 (slightly over) — the remaining long lines are pre-existing (167, 447, 532, 760, 815). Let me fix lines 3-4 to be even:\n\n```\n//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\n//! request body: the conversation goes in on the child's stdin, and the answer comes back as a\n//! single JSON envelope on its stdout (`--output-format json`).\n```\n→\n```\n//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no\n//! request body: the conversation goes in on the child's stdin, and the answer comes back\n//! as a single JSON envelope on its stdout (`--output-format json`).\n```\n\nThen run full tests once more (fmt changed nothing). Then commit + PR.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e2a8f16b-2b20-4f5c-8323-1a0db201a074",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/antigravity.rs.",
+      "tool_call_id": "chatcmpl-tool-a8284b0c33b91cd0"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"8\\n .../scripts/antigravity-oauth-verification.sh      | 26 ++++++++--\\n docs/configuration.md                              | 13 +++--\\n src/infra/llm/antigravity.rs                       | 60 ++++++++++++++--------\\n 3 files changed, 67 insertions(+), 32 deletions(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":11156}",
+      "tool_call_id": "chatcmpl-tool-8a35c690924d9276"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-905634dfc1007364",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git diff .github/atomaton/scripts/antigravity-oauth-verification.sh docs/configuration.md\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"diff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh\\nindex 8630903..84334b3 100755\\n--- a/.github/atomaton/scripts/antigravity-oauth-verification.sh\\n+++ b/.github/atomaton/scripts/antigravity-oauth-verification.sh\\n@@ -96,12 +96,25 @@ echo '::endgroup::'\\n echo '::group::Pick a model the CLI takes'\\n # atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\\n # it does not know rather than falling back, so the slug is taken from the CLI itself.\\n+#\\n+# `models` needs the credential as much as a completion does: it reads the login out of the\\n+# same `~`, so it gets the same `HOME` and the same forced file storage. Without them the\\n+# first run of this job said \\\"Please sign in to view available models\\\" and named no slug\\n+# (#129) -- the token was in place and nothing had looked at it yet.\\n+#\\n # A slug is lower-case, which is what keeps a header such as `Available models:` from being\\n-# taken for one.\\n-model=\\\"$(\\\"$agy\\\" models 2>\\\"$work/models.log\\\" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)\\\"\\n-sed 's/^/  agy models: /' \\\"$work/models.log\\\" || true\\n+# taken for one. `models` exits 0 with no slug when it cannot list them, so both streams are\\n+# printed: which one names the cause is then visible rather than guessed.\\n+env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\\\\n+  HOME=\\\"$home\\\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\\\\n+  \\\"$agy\\\" models > \\\"$work/models.txt\\\" 2> \\\"$work/models.log\\\" || true\\n+model=\\\"$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' \\\"$work/models.txt\\\")\\\"\\n+printf '%s\\\\n' '--- agy models (stdout)'\\n+sed 's/^/  /' \\\"$work/models.txt\\\" || true\\n+printf '%s\\\\n' '--- agy models (stderr)'\\n+sed 's/^/  /' \\\"$work/models.log\\\" || true\\n if [ -z \\\"$model\\\" ]; then\\n-  echo \\\"::error::agy models named no model slug, so there is nothing to run a completion with.\\\"\\n+  echo \\\"::error::agy models named no model slug. If the output above says it cannot see a login, the credential is the problem; if it lists models in a shape this pattern does not read, the slug is the first column of a lower-case line. Either way nothing below ran.\\\"\\n   exit 1\\n fi\\n echo \\\"model: $model\\\"\\n@@ -120,9 +133,12 @@ completion() {\\n   # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other\\n   # ways to authenticate are removed, exactly as the provider removes them -- a key exported\\n   # in this job's shell would otherwise be spent instead of the subscription.\\n+  #\\n+  # `--print=true` and not `-p`: `-p` takes a value, so `-p --input-format text` gives the\\n+  # flag to `-p` as the prompt and leaves the real one stray, which is exit 2 on 1.5.30.\\n   env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\\\\n     HOME=\\\"$home\\\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\\\\n-    \\\"$agy\\\" -p --input-format text --output-format json \\\\\\n+    \\\"$agy\\\" --print=true --input-format text --output-format json \\\\\\n     --model \\\"$model\\\" --disable-slash-commands --add-dir \\\"$PWD\\\" \\\\\\n     > \\\"$work/envelope.json\\\" 2> \\\"$work/agy.log\\\" <<< 'Reply with the single word OK.' || last_rc=$?\\n \\ndiff --git a/docs/configuration.md b/docs/configuration.md\\nindex 946e64c..5081044 100644\\n--- a/docs/configuration.md\\n+++ b/docs/configuration.md\\n@@ -193,7 +193,8 @@ call, so the model can see, and try, a tool that will be refused. And a hook tha\\n starts none, so the field arrives empty where atoma's own path would have named the agent\\n running.\\n \\n-`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\\n+`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\\n+process\\n per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of\\n the OAuth token file an interactive `agy login` writes under\\n `~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a\\n@@ -352,10 +353,12 @@ completion through this provider.\\n \\n CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept\\n outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a\\n-credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a\\n-bare `-p` with its prompt on stdin — what this provider does instead of putting a\\n-conversation in one argument — that it reads the credential out of the file names above, and\\n-that a refresh really does rewrite one of them.\\n+credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts\\n+`--print=true` with its prompt on stdin — what this provider does instead of putting a\\n+conversation in one argument, and the reason it passes the long form: `-p` takes the next\\n+argument as its prompt, so `-p --input-format text` hands the flag itself to `-p` and leaves\\n+the real prompt a stray argument — that it reads the credential out of the file names above,\\n+and that a refresh really does rewrite one of them.\\n \\n Routers that attribute requests to an application receive Atoma's own name and\\n repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":193}",
+      "tool_call_id": "chatcmpl-tool-905634dfc1007364"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bb49dbbde83ec77b",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\\nprocess per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the\\n*contents* of the OAuth token file an interactive `agy login` writes under\", \"old_string\": \"`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\\nprocess\\nper completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of\\nthe OAuth token file an interactive `agy login` writes under\", \"path\": \"docs/configuration.md\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Fix the docs line where \"process\" is now alone on a line:\n\n```\n`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\nprocess\nper completion — and its credential is ...\n```\nRewrap that paragraph start:\n```\n`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\nprocess per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the\n*contents* of the OAuth token file ...\n```\nLet me edit to join \"process per completion — and its credential is ...\" lines.\n\nCurrent lines (after edit):\n```\n`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\nprocess\nper completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of\nthe OAuth token file an interactive `agy login` writes under\n```\n→\n```\n`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\nprocess per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the\n*contents* of the OAuth token file an interactive `agy login` writes under\n```\n\nAlso the script's `models` error line is very long (one-line echo) — acceptable for an `::error::` annotation.\n\nLet me fix docs.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_51dfc837-25db-4c9e-8d33-173b15b8512f",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in docs/configuration.md.",
+      "tool_call_id": "chatcmpl-tool-bb49dbbde83ec77b"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b97bdf56e71f5aff",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '192,200p' docs/configuration.md; git status --short\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"`payload.agent` gets `\\\"\\\"`: the CLI names an agent only for a subagent, and this provider\\nstarts none, so the field arrives empty where atoma's own path would have named the agent\\nrunning.\\n\\n`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`\\nprocess per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the\\n*contents* of the OAuth token file an interactive `agy login` writes under\\n`~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a\\nperson copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,\\n M .github/atomaton/scripts/antigravity-oauth-verification.sh\\n M docs/configuration.md\\n M src/infra/llm/antigravity.rs\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":194}",
+      "tool_call_id": "chatcmpl-tool-b97bdf56e71f5aff"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b9da4b921f15106e",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\": \"antigravity: pass print mode as --print=true, and give `models` the login\\n\\nThe verification job's first run never reached a completion: `agy models` was invoked\\nwithout the run's HOME or AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so it read the runner's own\\nhome, found no token and answered \\\"Please sign in to view available models\\\" with no slug.\\nIt now gets the environment a completion gets, and both streams are printed, because\\n`models` exits 0 when it can list nothing and that message is the only thing telling a\\nmissing login apart from an output shape this pattern does not read.\\n\\nBehind it was the shape that would have failed next: `-p` takes a value, so\\n`-p --input-format text` hands the flag itself to `-p` as the prompt and leaves the real\\nprompt a stray argument -- exit 2 on agy 1.5.30, measured against the real binary. Print\\nmode is now `--print=true`, which names its own value and still reads the prompt from\\nstdin, so the 128 KiB argv ceiling that made stdin the way to send a conversation still\\nholds. The stub test fails if `-p` comes back in either form.\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Docs good. Now commit and push.\n\nCommit message (the why):\n- The verification run failed because `agy models` ran without the run's HOME/forced file storage, so it saw no login.\n- The real cause behind it: `-p` takes a value; `-p --input-format text` feeds the flag as the prompt and leaves the real prompt stray (exit 2 on 1.5.30). Use `--print=true`, which keeps the stdin prompt and is the flag whose value is its own.\n\nThen create_pr. Base resolution will be reported.\n\nCommit message draft:\n\n```\nantigravity: pass print mode as --print=true, and give `models` the login\n\nThe verification job's first run never reached the completion: `agy models` was\ninvoked without the run's HOME or AGY_CLI_FORCE_FILE_TOKEN_STORAGE, so it looked\nat the runner's own home, found no token and answered \"Please sign in to view\navailable models\" with no slug. It now gets the same environment a completion\ndoes, and both its streams are printed, because `models` exits 0 when it can\nlist nothing and the message is the only thing that distinguishes a missing\nlogin from an output shape this pattern does not read.\n\nBehind that is the shape that would have failed next: `-p` takes a value, so\n`-p --input-format text` hands the flag itself to `-p` as the prompt and leaves\nthe real prompt a stray argument -- exit 2 on agy 1.5.30, measured against the\nreal binary. Print mode is now `--print=true`, which names its own value and\nstill reads the prompt from stdin, so the 128 KiB argv ceiling that made stdin\nthe way to send a conversation still holds. The stub test fails if `-p` comes\nback in either form.\n```\n\nThen PR body: behaviour, verification (cargo gates, the test verified to fail without the fix, script simulated both paths, shellcheck), that the job can't run until this reaches main (base = parent's branch → another delivery), the observation about JSON token parsing and what remains unverified (auth over headless with real token), and the next step (re-run after merge/delivery).\n\nLet me commit then see the PR result.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_06d11adb-ec4f-4eb2-b4d9-185bdd49c22a",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true}",
+      "tool_call_id": "chatcmpl-tool-b9da4b921f15106e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-98f35121aa659c73",
+          "type": "function",
+          "function": {
+            "name": "create_pr",
+            "arguments": "{\"body\": \"## What this changes\\n\\n**The direct cause of run 48974438576.** The script's \\\"Pick a model\\\" step called\\n`\\\"$agy\\\" models` with neither `HOME` nor `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`\\n(`.github/atomaton/scripts/antigravity-oauth-verification.sh:104`). The CLI therefore read the\\nrunner's own home, found no token file and answered `Please sign in to view available models` with\\nno slug, so the job exited before any completion ran. It now gets the same environment a completion\\ngets, and both streams are printed: `agy models` exits 0 when it can list nothing, so the message\\nis what tells a missing login apart from a listing this pattern does not read.\\n\\n**The shape that would have failed next.** Print mode was passed as a bare `-p`. `-p` takes a\\nvalue, so `-p --input-format text` gives the flag itself to `-p` as the prompt and leaves the real\\nprompt a stray argument — agy 1.5.30 answers that with exit 2 and\\n`` `-p` took \\\"--input-format\\\" as its prompt ``. `src/infra/llm/antigravity.rs:838` now passes\\n`--print=true`, which carries its own value and still reads the prompt from stdin, so the reason\\nstdin was chosen at all (one argv entry is capped at 128 KiB, and a conversation resent whole does\\nnot fit) still holds. The verification script passes the same flag, and\\n`the_model_and_the_flags_reach_the_process_arguments` now fails if either form of `-p` comes back.\\n\\nEvery `agy -p` in this module's docs and error messages, and the two in `docs/configuration.md`,\\nnow say `agy --print=true`, so the text matches the command line a reader would reproduce.\\n\\nNo other provider, no request shape and no credential path is touched. The ban on falling back to\\n`GEMINI_API_KEY` / ADC is unchanged.\\n\\n## Verification\\n\\n- `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked` — 8 suites green.\\n- The new assertions were checked against the old code: with `.arg(\\\"-p\\\")` restored,\\n  `the_model_and_the_flags_reach_the_process_arguments` fails; with `--print=true` it passes.\\n- `bash -n` and `shellcheck -x` on the script are clean.\\n- The script was run end to end twice against stub `agy` binaries from `/tmp/atomaton-workspace`:\\n\\n<details><summary>Stub runs: a sign-in failure and a full pass</summary>\\n\\n1. A stub whose `models` prints `Please sign in to view available models` and exits 0: the job\\n   printed both streams, exited 1 with the new `::error::` message, and ran no completion.\\n2. The stub that answers: model slug taken, both completions `status=SUCCESS` with a\\n   `conversation_id`, the digest diff naming `antigravity-oauth-token-unified` as the rewritten\\n   file, and one completion through the provider binary that reported the rotation and saved the\\n   conversation id.\\n\\nNeither reaches a real login, so neither says whether headless authentication works.\\n\\n</details>\\n\\n## What is still unverified, and the next step\\n\\nThe token transplant itself is still unproven: run 48974438576 stopped before the first\\ncompletion, so no real-token request has been made in CI. The diagnosis also observed that the CLI\\nparses the token file as JSON (`failed to unmarshal token: invalid character 'g'`), which a real\\nunified token satisfies and which this run cannot check.\\n\\nThis pull request changes `.github/**`, so it is a person's merge. It lands on\\n`atomaton/issue-127`, which is where the previous delivery came from, so the entry and script reach\\n`main` only with that branch's next delivery. After that: Actions → **Atomaton Deploy** →\\n*Run workflow* → `target: antigravity-oauth-verification`, and its summary block belongs on #129 —\\n`agy` version, both completions' status and `conversation_id`, and the digest diffs that say\\nwhether the token rotated and in which file.\\n\", \"reviewer\": \"reviewer\", \"title\": \"antigravity: pass print mode as --print=true, and give `agy models` the login\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":134,\"url\":\"https://github.com/yuma-seno/atoma/pull/134\",\"base\":\"atomaton/issue-127\",\"validation_dispatched\":true}",
+      "tool_call_id": "chatcmpl-tool-98f35121aa659c73"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 9,
+      "event_count": 11,
       "session_number": "129",
-      "snapshot_hash": "81fd137cb9a9293c0acdb0559ccdbb13d1ef1b2b48267dd356374f587cd77232",
+      "snapshot_hash": "96994abc0a4c7b7c1262982ee668f76589ffd18a532b82c7588c499473540dca",
       "type": "issue",
       "version": 1
     }
@@ -2437,6 +3351,29 @@
         }
       },
       "started": "2026-12-12T12:01:24Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T12:48:50Z",
+      "ended_because": "completed",
+      "iterations": 30,
+      "loop_recoveries": 0,
+      "messages": 240,
+      "seconds": 199,
+      "server_calls": {
+        "files": {
+          "edit": 9,
+          "read": 3
+        },
+        "github": {
+          "commit_and_push": 1,
+          "create_pr": 1
+        },
+        "shell": {
+          "bash": 22
+        }
+      },
+      "started": "2026-12-12T12:45:31Z"
     }
   ]
 }
