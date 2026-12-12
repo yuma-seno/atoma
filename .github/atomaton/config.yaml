@@ -140,10 +140,32 @@ deploy:
 
   # Never ships by itself. Run one of these by name from the Actions tab, or with
   # `gh workflow run atomaton-deploy.yml -f target=rollback`.
-  on_demand: []
-  # on_demand:
-  #   - name: rollback
-  #     commands: ["./rollback.sh"]
+  on_demand:
+    # The one thing a stub cannot check: that a real OAuth login survives the move into a
+    # headless runner, and whether `agy` rotates the token when it refreshes (#129). It
+    # installs the CLI into a directory the job owns, writes the credential under every name
+    # a login uses, runs two headless completions a minute apart with SHA256 digests of those
+    # files taken on both sides of each, and then runs one completion through atoma's own
+    # `antigravity` provider. The script is
+    # `.github/atomaton/scripts/antigravity-oauth-verification.sh`, and its header says what
+    # the output means.
+    #
+    # Two repository secrets, set before this is run by hand from the Actions tab:
+    #
+    #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote
+    #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one
+    #
+    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry is
+    # selectable only once it is there. Merging this into `atomaton/issue-127` is not enough:
+    # what carries it to the default branch is that branch's own delivery to `main`. After
+    # that, Actions -> Atomaton Deploy -> Run workflow -> target:
+    # antigravity-oauth-verification, and put the status, the conversation ids and the digest
+    # diffs on #129.
+    - name: antigravity-oauth-verification
+      runs_on: ubuntu-latest
+      secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]
+      commands:
+        - bash .github/atomaton/scripts/antigravity-oauth-verification.sh
 
   # your_workflow: cd.yml
 
