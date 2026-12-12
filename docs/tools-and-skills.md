@@ -315,7 +315,9 @@ Hook rules:
 These rules are the run's whatever selects the provider. On `claude-code` they are
 enforced through Claude Code's own hook events rather than by atoma, which sees none of
 the calls — the same order and the same directions, carried by a generated settings file.
-See [configuration.md](configuration.md#provider-selection).
+On `antigravity` they do not apply at all: `agy` has its own hook mechanism and none of
+these lists or scripts is written into it. See
+[configuration.md](configuration.md#provider-selection).
 
 Related env timeouts:
 
