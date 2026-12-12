@@ -1008,6 +1008,9 @@ function threadHold(events, openClaim) {
     return { kind: "chain" };
   return { kind: "with-person" };
 }
+function wasLaunched(comments, readers) {
+  return comments.some((entry) => readers.isDispatchMarker(entry.body));
+}
 
 // src/adapters/github/thread.ts
 function claimOf(body) {
@@ -1133,6 +1136,9 @@ function newestWaiting(entries) {
       return { at: entry.at ?? "", answers: ended.answers, awaitingChecks: isResultComment(entry.body) };
   }
   return;
+}
+function wasLaunchedOn(repo, number) {
+  return wasLaunched(readComments(repo, number).comments, readers);
 }
 function checkDispatchMarker(repo, number, markerId, peersWith) {
   const comments = listComments(repo, number);
@@ -3539,6 +3545,14 @@ function findSubIssueReport(repo, parent, child) {
   return;
 }
 
+// src/adapters/github/sibling-check.ts
+function mergedPullRequestOf(repo, child) {
+  const links = issueLinks(repo, child);
+  if (links.unavailable !== undefined)
+    return false;
+  return links.pullRequests.some((pr) => pr.state === "done");
+}
+
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
 function sessionDir(type, number) {
@@ -3850,7 +3864,9 @@ function siblingsOn(repo, parent) {
     children: links.children.map((child) => ({
       number: child.number,
       state: child.state,
-      reported: findSubIssueReport(repo, parent, child.number) !== undefined
+      launched: wasLaunchedOn(repo, child.number),
+      reported: findSubIssueReport(repo, parent, child.number) !== undefined,
+      merged: mergedPullRequestOf(repo, child.number)
     })),
     pullRequests: links.pullRequests.map((pr) => ({ number: pr.number, state: pr.state }))
   };
