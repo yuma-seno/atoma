@@ -2686,12 +2686,12 @@
   {
     "path": "sessions/issue-143/antigravity-test.json",
     "agent": "antigravity-test",
-    "messages": 4,
+    "messages": 9,
     "calls": 0,
     "failed": 0,
     "refused": 0,
     "skills": [],
-    "reported": false,
+    "reported": true,
     "tools": {},
     "acts": {},
     "runs": [
@@ -2716,6 +2716,28 @@
         "seconds": 2,
         "server_calls": {},
         "started": "2026-12-12T19:31:45Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-12T19:37:57Z",
+        "ended_because": "completed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 7,
+        "seconds": 3,
+        "server_calls": {},
+        "started": "2026-12-12T19:37:54Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-12T19:38:01Z",
+        "ended_because": "completed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 9,
+        "seconds": 3,
+        "server_calls": {},
+        "started": "2026-12-12T19:37:58Z"
       }
     ]
   },
