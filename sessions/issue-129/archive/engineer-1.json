@@ -1,0 +1,64 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #129: OAuth トークン移植のヘッドレス CI 実証検証（トークン回転の観察を含む）\n**Labels:** atomaton/in-progress, atomaton/sub-issue\n**Sub-issue of:** #127\n\n## 背景\n#128(antigravity プロバイダ本体)では実トークンが使えず、ヘッドレス CI での OAuth トークン移植が成立するかは確認できない。本 issue はその検証だけを担う。ただし**実トークンが必要で、このリポジトリの run 環境にはない** — 人が GitHub シークレットを設定した後でなければ始められない。\n\n## スコープ\n1. 人が `agy login` をローカルで実行し、`~/.gemini/antigravity-cli/antigravity-oauth-token` を取得してシークレットに設定する(仮名 `ANTIGRAVITY_OAUTH_TOKEN_FILE`、#128 と合わせて確定)。`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を想定。\n2. CI(run 環境)でトークンファイルを所定の場所に配置し、ヘッドレス `agy -p \"...\" --output-format json` を1回実行して `status: SUCCESS` と `conversation_id` が取れることを確認する。\n3. **トークン回転の確認**: 実行前後でトークンファイルの内容(ハッシュ)を比較し、agy がリフレッシュでファイルを書き換えるかを観察する。書き換わる場合、その周期と、回転したトークンをシークレットへ書き戻せないことが運用上どう響くか(次回 run が古いリフレッシュトークンで失敗するか、サーバ側で旧トークンが失効するか)を記録する。\n4. 結果を #127 のスレッドに報告する。**移植が不成立の場合**(issue #223 の報告どおりサーバ側デバイスバインドで拒否される場合)、API キーへの切り替えではなく、個人 OAuth 枠での代替(例: self-hosted runner で永続 home を持たせる等)の選択肢を調べて報告すること。ADC / GEMINI_API_KEY への黙って切り替えは禁止。\n\n## 依存\n- 人がシークレットを設定していること(これが未済なら、本 issue は「シークレット設定待ち」として待つ)。\n- agy 1.1.8+ が使える環境であること。\n\n## Close 条件\n- 実トークンでのヘッドレス実行が1回成功し、回転の観察結果(書き換わる/書き換わらない、書き換わる場合の周期)が #127 スレッドに記録されていること。不成立の場合は、不成立の証拠(エラー出力)と代替案の報告が記録されていること。\n",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-129",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T10:37:01Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "実機で確認したところ、ファイル保存を強制してログインすると antigravity-oauth-token ではなく antigravity-oauth-token-unified と antigravity-oauth-token-unified-session の2ファイルができました。環境やバージョンでできるファイルが違うようなので、どちらの形でも受け入れられるようにしてください。シークレットは2ファイル分を用意する形で進めます。",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7650778841,
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T11:30:47Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\n\nシークレットを登録しました。antigravity-oauth-token-unified の中身が ANTIGRAVITY_OAUTH_TOKEN_FILE に入っています。antigravity-oauth-token-unified-session は空でした。検証を進めてください。",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7650810420,
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T11:33:05Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "`agy` もシークレットもこの run のシェルからは届かないため、検証は「シークレットを受け取る CI ジョブ」として組み、人が Actions から起動する形にします。また PR #130 の実装は単一の `antigravity-oauth-token` 前提で、実機で確認された `-unified` 2ファイル形に対応していません。この2点を1つの engineer リーフとして渡します。\n\n`/engineer`\n\nissue #129(OAuth トークン移植のヘッドレス CI 実証検証)の準備として、次の2つを1つの PR で実装してください。\n\n## スコープ\n\n1. **トークンファイルの2形式対応**(`src/infra/llm/antigravity.rs`)\n   - 現状は単一ファイル `~/.gemini/antigravity-cli/antigravity-oauth-token` 固定(TOKEN_FILE 定数)。実機で `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 付きログインをすると `antigravity-oauth-token-unified` と `antigravity-oauth-token-unified-session` の2ファイルができ、環境・バージョンで形が違うことが確認された。\n   - credential は `ANTIGRAVITY_OAUTH_TOKEN_FILE`(unified 本体、シークレット設定済み)+ 任意の `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`(session 側、中身が空のときもある — GitHub シークレットは空値を保存できないので、変数が無い場合は空ファイルを書く)を受け取り、`-unified` / `-unified-session` の2ファイルを所定の場所に書く経路を追加。単一ファイル形も引き続き受け付けること(どちらの形でも受け入れられる、が要求)。形式の判別と書き分けの実装手段はあなたの裁量で、根拠を doc コメントに書くこと。\n   - 既存の回転検出(compare before/after)は unified 形では**両ファイル**を比較対象にすること。\n   - 既存36件の stub テストを壊さず、2形式分のテストを足すこと。\n\n2. **CI 実証検証ジョブ**(`.github/atomaton/config.yaml`)\n   - `deploy.on_demand` に検証ジョブを追加(名前例: `antigravity-oauth-verification`)。`secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`。\n   - コマンド内容: agy 固定バージョンの取得・導入 → run 専用 HOME に2トークンファイル配置 → 実行前の両ファイルの SHA256 を記録 → `ATOMA_PROVIDER=antigravity` でヘッドレス実行1回(`status: SUCCESS` と `conversation_id` を確認)→ 実行後のハッシュ比較で回転の有無を出力。回転の周期観察のため、2回目の completion を数十秒置いて追加実行し、同様に比較。\n   - `environment.setup_commands` には agy の導入は入れないこと(PR #130 の方針継承。検証ジョブ内で導入する)。\n   - checks の commands はデフォルトブランチから読まれるため、このジョブがこの PR 自身の CI では実行されない点を PR 本文に明記し、マージ後に人が Actions タブから on_demand ジョブを起動する手順を書くこと。\n\n## 受け入れ基準\n- `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` が通る。\n- 単一ファイル形・unified 2ファイル形の双方で、stub agy に対するトークン配置と回転検出のテストが通る。\n- on_demand ジョブの YAML が正当で、secrets スロットを持つ。\n\n## 制約\n- ADC / `GEMINI_API_KEY` へのフォールバックは禁止(#128 と同じ線引き)。\n- `config.yaml` は governed path なのでこの PR は人のマージ待ちになる。PR 本文に「マージ後: Actions タブで antigravity-oauth-verification を run → 出力(実行成否・conversation_id・前後ハッシュ)を #129 に貼る」を明記すること。\n\n## 検証\n- 上記 cargo 3点。stub スクリプトによるサブプロセス経路のテスト。実トークンでの実行は本 PR では不可(ジョブの起動はマージ後の人の作業)。\n\n\n---\n_Tokens: 198689 total (192873 prompt + 5816 completion, 155200 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/atoma/actions/runs/48969207421) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_\n_Counted from the session: 1 refused or errored tool call._",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7650857103,
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T11:36:33Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "2446a86ee5af8b3ac8dd223353bb1ca2002839f2c8af6f67b6ba0471382a721f",
+      "event_count": 4,
+      "agent": "engineer"
+    }
+  }
+}
