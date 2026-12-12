@@ -415,8 +415,18 @@ function endingCallProblem(calls) {
 }
 
 // src/domain/work/stalled-continuation.ts
+// A completed report never ends its last sentence with a colon; an introduction
+// that hands off to work that never came does (the criterion `atoma` itself uses in
+// `src/application/runner/execution.rs` `reads_as_introduction`). Without this check a
+// run that finished its report with no changes was judged stalled, the machinery asked
+// it to continue, and the second answer — near-identical to the first — was concatenated
+// onto the first, showing the same report twice in the closing comment.
+function readsAsIntroduction(text) {
+  const trimmed = text.trimEnd();
+  return trimmed.endsWith(":") || trimmed.endsWith("：");
+}
 function shouldAskToContinue(facts) {
-  return facts.endedBecause === "completed" && !facts.lastTurnCalledTools && !facts.changed && !facts.calledSomeone;
+  return facts.endedBecause === "completed" && !facts.lastTurnCalledTools && !facts.changed && !facts.calledSomeone && readsAsIntroduction(facts.lastMessage);
 }
 
 // src/domain/work/reask-decision.ts
@@ -430,7 +440,8 @@ function decideReask({ standing, record }) {
       endedBecause: record.endedBecause,
       lastTurnCalledTools: record.lastTurnCalledTools,
       changed: record.changed,
-      calledSomeone: callCount(record.calls) > 0
+      calledSomeone: callCount(record.calls) > 0,
+      lastMessage: record.lastMessageText
     }) ? "stalled" : "";
   }
   return record.loopAbort === undefined ? "" : "loop";
@@ -488,6 +499,13 @@ function lastAssistantMessage(session) {
   }
   return;
 }
+function lastMessageText(message) {
+  if (typeof message?.content === "string")
+    return message.content;
+  if (Array.isArray(message?.content))
+    return message.content.filter((part) => typeof part?.text === "string").map((part) => part.text).join("");
+  return "";
+}
 function lastTurnCalledTools(session) {
   const last = lastAssistantMessage(session);
   if (last === undefined)
@@ -504,6 +522,7 @@ function readRunRecord(reads) {
     exitCode: reads.exitCode,
     endedBecause: endedBecauseFromSession(session),
     lastTurnCalledTools: lastTurnCalledTools(session),
+    lastMessageText: lastMessageText(lastAssistantMessage(session)),
     loopAbort: loopAbortFromSession(session),
     changed: reads.changed,
     calls: endingCalls(reads.closingMessage, { resolveAgent: reads.resolveAgent, humans: reads.humans })
