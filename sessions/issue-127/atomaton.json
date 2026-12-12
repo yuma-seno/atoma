@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #127: Antigravity プロバイダを追加する\n**Labels:** atomaton/waiting-for-person\n\nGemini の Antigravity を、Claude Code 対応と同じ形でプロバイダとして追加してください。プロバイダ名は antigravity です。公式 TypeScript SDK は無いため、CLI（agy）を駆動する形を想定しています。CLI 1.1.8 以降は --output-format json があり、結果と conversation_id が取れます。詳細は transcript JSONL を翻訳し、session.json 一本化の方針どおり Antigravity 固有項目に入れてください。transcript 形式に公式保証は無いため、agy のバージョン固定を前提にしてください。\n\n最初の関門として、ヘッドレス CI で認証が成立するか検証してください。Google アカウントの OAuth 枠（Pro/Ultra）を使う想定で、CI のシークレットに置ける形があるか、トークンのリフレッシュで回転した資格情報が揮発環境と一緒に消えないかを確認してください。成立しない場合に API キーへ黙って切り替えないでください（Claude Code で ANTHROPIC_API_KEY を読まないと決めたのと同じ線引きです）。シークレット名は決める前に確認を入れてください。\n\nあわせて、atoma のツールを agy へどう渡すか（MCP 設定）、--add-dir を付けないと cwd を無視する点、権限スキップの指定、モデル選択の可否を検証してください。",
+      "content": "Issue #127: Antigravity プロバイダを追加する\n**Labels:** atomaton/in-progress\n\nGemini の Antigravity を、Claude Code 対応と同じ形でプロバイダとして追加してください。プロバイダ名は antigravity です。公式 TypeScript SDK は無いため、CLI（agy）を駆動する形を想定しています。CLI 1.1.8 以降は --output-format json があり、結果と conversation_id が取れます。詳細は transcript JSONL を翻訳し、session.json 一本化の方針どおり Antigravity 固有項目に入れてください。transcript 形式に公式保証は無いため、agy のバージョン固定を前提にしてください。\n\n最初の関門として、ヘッドレス CI で認証が成立するか検証してください。Google アカウントの OAuth 枠（Pro/Ultra）を使う想定で、CI のシークレットに置ける形があるか、トークンのリフレッシュで回転した資格情報が揮発環境と一緒に消えないかを確認してください。成立しない場合に API キーへ黙って切り替えないでください（Claude Code で ANTHROPIC_API_KEY を読まないと決めたのと同じ線引きです）。シークレット名は決める前に確認を入れてください。\n\nあわせて、atoma のツールを agy へどう渡すか（MCP 設定）、--add-dir を付けないと cwd を無視する点、権限スキップの指定、モデル選択の可否を検証してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-12T10:24:06Z",
@@ -682,7 +682,7 @@
       "content": "調査がまとまりました。ヘッドレス CI 認証の成立性と、CLI 駆動に必要な各要素の検証結果を報告します。実運用の判断材料として、決めてほしい点も最後に置きます。\n\n## 結論:Pro/Ultra の個人 OAuth 枠は CI では成立しません\n\n公式ドキュメントと antigravity-cli の issue #223 の確認結果です。\n\n<details><summary>認証まわりの調査内容(出典つき)</summary>\n\n- ヘッドレスモード公式ドキュメント(antigravity.google/docs/cli/headless):「ヘッドレスモードはキャッシュ済み credential を使う。非対話環境で未認証のまま実行すると `authentication required` で終了する」。\n- antigravity-cli issue #223(2026年5月〜10月):OAuth トークンの書き出し・移植(keyring 再構築、`~/.gemini/antigravity-cli/` 全体コピー)を複数人が試したが、**トークンはサーバ側でデバイス/セッションに紐づいており、新規環境では再生不可**と報告されている。GitHub Actions のシークレットに「個人 OAuth のトークン」を置いて使い回す形はこの時点で不成立。\n- 同 issue でコラボレータが解決として挙げたのが **v1.1.10〜1.1.12 の service-account/ADC サインイン** と **v1.1.13 の GEMINI_API_KEY 認証**。どちらも実装済み。\n- 公式認証ドキュメント(antigravity.google/docs/install):ADC は `AGY_ADC_AUTH=true` と `GOOGLE_APPLICATION_CREDENTIALS`(サービスアカウントの JSON キー)で成立し、キーファイルは CI シークレットに置ける。ただしこれは **Google Cloud プロジェクトの課金(PAYG / Gemini Enterprise)で、Pro/Ultra の個人枠ではない**。GEMINI_API_KEY は `settings.json` に `modelProvider: \"gemini\"` の設定が必須で、環境変数だけでは無効。課金は Gemini Developer API 側。\n\n</details>\n\nつまり、issue の前提「Pro/Ultra 枠を使う想定」は CI で満たせません。選択肢は ADC(Cloud プロジェクト課金)か GEMINI_API_KEY(AI Studio 課金)のどちらかで、どちらも Claude Code で `ANTHROPIC_API_KEY` を読まないと決めたのと同じ「枠の線引き」問題になります。黙って API キーへ切り替えるのは避け、この判断を持ち越します。ADC のキーはリフレッシュで揮発しない(JSON キーが実体で、アクセストークンはそれから都度取得)ため、シークレットに置ける形としては成立します。\n\n## その他の検証結果\n\n- **MCP 設定**:Claude Code のような `--mcp-config` フラグは無く、`~/.gemini/config/mcp_config.json`(グローバル)か `<workspace>/.agents/mcp_config.json`(ワークスペース単位)へのファイル配置で渡す形です。プロバイダは session ディレクトリに `.agents/mcp_config.json` を書き、`--add-dir` でその親を workspace として渡す構成が素直です。`--strict-mcp-config` 相当の「他源の設定を排除」手段は確認できていません。\n- **cwd**:ヘッドレス `-p` モードでは継承した cwd だけでは workspace が張り付かないケースがあり、`--add-dir <repoRoot>` を毎回渡すのが定石です(個人検証記事の再現報告あり)。`--continue`/`--conversation` の再開時にも必要。\n- **権限スキップ**:`--dangerously-skip-permissions` は存在しますが、ヘッドレスでは許可ルール外のツール呼び出しが**黙って拒否され、stdout が空で exit 0 のまま終わる**報告が複数あります。これは atoma 側から見ると成功扱いの危険な失敗なので、プロバイダは `--output-format stream-json` で `step_update` の拒否イベントを拾うか、`--settings` で `toolPermission` と allow ルールを渡す設計にするべきです。\n- **モデル選択**:`--model <slug>` と `--effort` はヘッドレスで使えます。未知の slug は exit 1 でエラー envelope を返すため、固定モデルのパイプラインは音を立てて失敗します。`agy models` で slug 一覧が取れます。\n- **出力と再開**:`--output-format json` で `conversation_id`/`status`/`response`/`usage` の envelope、`stream-json` で `init`/`step_update`/`result` の NDJSON。再開は `--conversation <id>`。transcript の JSONL 形式は公式保証がなく、issue の前提どおり agy のバージョン固定が妥当です。\n\n## 決めてほしいこと\n\n1. **認証経路**：ADC(`GOOGLE_APPLICATION_CREDENTIALS` + Cloud プロジェクト課金)にするか、`GEMINI_API_KEY`(AI Studio 課金)にするか。ADC なら Claude Code と同じ「環境変数一つ」の構造に近く、GEMINI_API_KEY は `settings.json` の `modelProvider` 書き込みもプロバイダが担う必要があります。Pro/Ultra 個人枠は CI で使えないため、この二択から外れる選択肢は現状ありません。\n2. **シークレット名**:`ANTIGRAVITY_GOOGLE_APPLICATION_CREDENTIALS`(ADC)または `ANTIGRAVITY_GEMINI_API_KEY`(API キー)を仮案にしています。確定はどちらの経路を選ぶかにかかっているので、経路と合わせてご確認ください。\n\n判断をいただければ、その経路で claude-code と同形の `antigravity` プロバイダ実装を分解・着手します。\n\n@yuma-seno 認証経路(ADC か GEMINI_API_KEY か)とシークレット名の確認をお願いします。ADC を仮に選ぶなら、シークレット名は `ANTIGRAVITY_GOOGLE_APPLICATION_CREDENTIALS` を提案します。",
       "atoma_metadata": {
         "agent": "atomaton",
-        "github_comment_id": 7650063727
+        "github_comment_id": 7650459872
       },
       "reasoning_content": "I now have the investigation results. Key findings:\n\n1. Headless auth: before agy v1.1.10-1.1.13, NO non-interactive auth. Now (v1.1.10+): service-account/ADC sign-in (`AGY_ADC_AUTH=true` + ADC credentials from `GOOGLE_APPLICATION_CREDENTIALS`), v1.1.13+: GEMINI_API_KEY auth (requires `modelProvider: \"gemini\"` in settings.json). OAuth token capture/transplant is NOT replayable (device/session-bound server-side per issue #223 comments). Token refresh: ADC tokens refresh from the credential file (JSON key), which CAN live in a CI secret. But ADC path uses Google Cloud project quota (PAYG/Enterprise), not Pro/Ultra personal plan quota. Personal OAuth (Pro/Ultra) cannot be headless-authenticated: token transplant fails (server-side device binding), so Pro/Ultra OAuth in CI is not established.\n\n2. The Claude-Code-style \"don't silently fall back to API key\" line: the Pro/Ultra OAuth gate fails in CI; ADC is a different quota (Cloud project). GEMINI_API_KEY is explicitly a different billing — needs explicit decision, secret name confirmation.\n\n3. Tools/MCP: agy uses `~/.gemini/config/mcp_config.json` global or `<workspace>/.agents/mcp_config.json` — no `--mcp-config` flag like Claude Code. So the provider would write a workspace `.agents/mcp_config.json` in the session dir / repo root. No `--strict-mcp-config` equivalent; must manage global config separately.\n\n4. cwd: agy ignores cwd in headless; must pass `--add-dir <repoRoot>` on every invocation, including --continue/--conversation.\n\n5. Permission skip: `--dangerously-skip-permissions` exists; scoped alternative: `--settings '{\"toolPermission\":\"always-proceed\"}'` or allow rules `permissions.allow`, `--mode accept-edits`/`auto`. Notably agy auto-denies unlisted tools in -p mode (exit 0 with empty output!) — dangerous: silent soft-deny.\n\n6. Model selection: `--model <slug>` supported, unknown model exits 1 loudly. `--effort` too.\n\n7. --output-format json exists (docs), with conversation_id, status; stream-json with init/step_update/result; resume via --conversation <id>. Transcript: agy keeps its own transcript/SQLite; docs don't guarantee a JSONL format — consistent with issue's assumption of version pinning.\n\nDecision needed from yuma-seno: secret name choice + which auth path (ADC vs GEMINI_API_KEY) since OAuth Pro/Ultra is not CI-viable. Per the issue: \"シークレット名は決める前に確認を入れてください\" — so this is explicitly a point to ask before deciding.\n\nNow: this is an investigation/verification issue — the deliverable is the findings + the question. The issue says verification is the first gate, plus verifying tool passing etc. I've done the doc verification. What I could NOT establish: actually running agy in CI (no Google account/secret available here). So the verification is documentary, not live.\n\nShould I decompose into sub-issues now? The auth gate blocks the design; the issue says decide secret name after confirmation. Best outcome: answer with findings + ask @yuma-seno the decision (secret name and auth path). That's the \"ask when you cannot work it out\" exit — this is a genuine product decision (auth path + secret name), explicitly flagged in the issue as needing confirmation.\n\nWrite the report in Japanese, ending with @yuma-seno mention.",
       "finish_reason": "stop"
@@ -760,14 +760,221 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#128→atomaton\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "call_565dabfa06604e56b4b1cce1"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #128**\n\n#128 の受け入れ条件は満たされています。PR #130 は親ブランチ `atomaton/issue-127` にマージされ、close 条件の2つ（単体テストが `cargo test` で通る／実トークンでの検証手順が PR 本文にある）はどちらも成立しています。\n\n| issue の項目 | 判定 | 根拠 |\n| --- | --- | --- |\n| 1 サブプロセス包装・envelope・`--conversation` 再開 | 満たす | 1 completion = 1 `agy -p`。`--output-format json` をパースし `status != SUCCESS`・非 JSON・空 stdout をエラー化。再開は `--conversation <id>` |\n| 2 認証は1つの credential | 満たす | `ANTIGRAVITY_OAUTH_TOKEN_FILE` のみ。`GEMINI_API_KEY` / `GOOGLE_API_KEY` / ADC / `GOOGLE_APPLICATION_CREDENTIALS` を子プロセスから削除（テストあり） |\n| 3 トークン回転の検出と挙動の明記 | 満たす（実機の書き換え有無は未検証） | completion 前後の内容比較、警告1回、失敗にしない。根拠を doc コメントと docs に記載。CLI が実際に書き換えるかは実トークンでの確認項目 |\n| 4 MCP 設定の生成 | 満たす（置き場所は issue 案と別） | run 専用 `HOME` の `~/.gemini/config/mcp_config.json` に書く。session 配下の `.agents/mcp_config.json` ではなくグローバル側にした理由は doc に記載 |\n| 5 `--add-dir` と他源の排除 | 満たす（1文に誤り。下記） | `--add-dir <repo絶対パス>` を再開時も含め毎回。排除の判断と根拠は doc にあるが、キーリングについて過大な記述が1文残った |\n| 6 権限 | 満たす（`--settings` は存在せず代替） | `--dangerously-skip-permissions` 不使用。`settings.json` の `mcp(<server>/*)` 許可と `agentMode: \"\"` 固定で内蔵ツールを止め、空応答＋stderr で soft-deny を検出してエラー化 |\n| 7 モデル・effort | 満たす | `--model` は呼び出しから、`--effort` は `ATOMA_ANTIGRAVITY_EFFORT` から。未知値は実行前に拒否 |\n| 8 session record とバージョン検出 | 満たす | `provider_session` に `conversation_id` と `covers`。`MIN_VERSION 1.1.8`、古ければ最初の completion 前に拒否 |\n| 9 config.yaml を触らない | 満たす | `config.yaml` は無変更。agy 固定導入の依頼は PR 本文に記載済み |\n| close 条件: テストが通る PR のマージ | 満たす | `atomaton-check` が head で `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` を通過 |\n| close 条件: 実トークン手順が PR 本文にある | 満たす | シークレット配置 → ヘッドレス1回 → 回転警告の観察、の4手順を記載 |\n\n未解決は1点だけ、レビューが名指しした doc の一文です。run 専用 `HOME` の説明に「グローバル MCP 設定もキーリングの状態も引き継がない」と書きましたが、キーリングは `HOME` の下にないため、これは `HOME` の効果として過大です。`src/infra/llm/antigravity.rs` の module doc セクション `# The run gets its own ~` と、`docs/configuration.md` の **The CLI runs under its own `~`.** 段落が同じことを言っています。置き換え案は「`HOME` を差し替えて排除できるのは `~` 配下のファイル設定（グローバル `mcp_config.json`、`settings.json`、保存された会話）です。キーリングは `HOME` の下にないので、そこに署名済みプロファイルを持つ機械では `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` が効いているかどうかで決まります（ヘッドレス runner には無く、開発者の機械にはあり得ます）。このフラグの効果自体も実トークンで確かめる項目です」。\n\nこの修正をこの run からは出せませんでした。作業ツリーが `main`（ed97f76）にあり、マージ先の `atomaton/issue-127`（d8f3257）はまだ `main` に届いていないため、`src/infra/llm/antigravity.rs` は手元に存在しません。ここで新規ファイルとして作り直すと、`commit_and_push` は「両側が変更したファイル」として拒否します。修正は 2 文・2 箇所なので、`atomaton/issue-127` 上で直接入れるか、`main` に届いたあとの小さな PR として渡してください。\n\nもう1つの持ち越しである `-p` に値を付けずプロンプトを stdin で渡す形は、コードの欠陥ではなく実トークンでの確認項目です。CLI のドキュメント自体が `-p \"<prompt>\"` の例と「stdin からプロンプトを読む」の記述を併記しており、stub では決められません。PR 本文のチェックリストと #129 の範囲です。\n\nLinked pull requests:\n- #130 antigravity プロバイダのコア実装（agy サブプロセス包装・OAuth トークンファイル認証・トークン回転検出） (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T11:04:50Z",
+        "event_type": "issue_comment",
+        "id": 7650427459,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #128). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T11:04:53Z",
+        "event_type": "issue_comment",
+        "id": 7650428112,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_8196188b87b9400e902ca88c",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git status --porcelain && git log --oneline -3 && git branch -a | head\"}"
+          }
+        },
+        {
+          "id": "call_59e756a12b3447c5971c6992",
+          "type": "function",
+          "function": {
+            "name": "get_issue",
+            "arguments": "{\"issue_number\":129}"
+          }
+        }
+      ],
+      "reasoning_content": "Aggregation time. Sub-issue #128 done, PR #130 merged into parent branch atomaton/issue-127. #129 still pending (waiting on person's secret). Child reported a 2-sentence doc fix needed on atomaton/issue-127.\n\nFirst: check #129 status. It's blocked on the person setting secrets. Also the doc fix — I can fix it myself: it's small and mechanical. My worktree is on main though? Check current branch. The child said worktree is on main; I need to switch to atomaton/issue-127 to apply the doc fix, commit_and_push there, then create_pr for issue 127's branch.\n\nLet me check git state and #129.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"d8f3257 Merge pull request #130 from yuma-seno/atomaton/issue-128\\n6e92ee1 antigravity: run Google Antigravity's CLI as a provider\\ned97f76 Merge pull request #126 from yuma-seno/atomaton/update-v0.40.2\\n* atomaton/issue-127\\n  main\\n  remotes/origin/atomaton-data\\n  remotes/origin/atomaton/issue-127\\n  remotes/origin/main\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":236}",
+      "tool_call_id": "call_8196188b87b9400e902ca88c"
+    },
+    {
+      "role": "tool",
+      "content": "{\"kind\":\"issue\",\"closedAt\":null,\"createdAt\":\"2026-12-12T10:37:01Z\",\"labels\":[{\"id\":\"LA_kwDOUuDyMM8AAAADHRvCSg\",\"name\":\"atomaton/sub-issue\",\"description\":\"Child delivery task managed by Atomaton\",\"color\":\"8250df\"}],\"number\":129,\"state\":\"OPEN\",\"title\":\"OAuth トークン移植のヘッドレス CI 実証検証（トークン回転の観察を含む）\",\"body\":\"## 背景\\n#128(antigravity プロバイダ本体)では実トークンが使えず、ヘッドレス CI での OAuth トークン移植が成立するかは確認できない。本 issue はその検証だけを担う。ただし**実トークンが必要で、このリポジトリの run 環境にはない** — 人が GitHub シークレットを設定した後でなければ始められない。\\n\\n## スコープ\\n1. 人が `agy login` をローカルで実行し、`~/.gemini/antigravity-cli/antigravity-oauth-token` を取得してシークレットに設定する(仮名 `ANTIGRAVITY_OAUTH_TOKEN_FILE`、#128 と合わせて確定)。`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を想定。\\n2. CI(run 環境)でトークンファイルを所定の場所に配置し、ヘッドレス `agy -p \\\"...\\\" --output-format json` を1回実行して `status: SUCCESS` と `conversation_id` が取れることを確認する。\\n3. **トークン回転の確認**: 実行前後でトークンファイルの内容(ハッシュ)を比較し、agy がリフレッシュでファイルを書き換えるかを観察する。書き換わる場合、その周期と、回転したトークンをシークレットへ書き戻せないことが運用上どう響くか(次回 run が古いリフレッシュトークンで失敗するか、サーバ側で旧トークンが失効するか)を記録する。\\n4. 結果を #127 のスレッドに報告する。**移植が不成立の場合**(issue #223 の報告どおりサーバ側デバイスバインドで拒否される場合)、API キーへの切り替えではなく、個人 OAuth 枠での代替(例: self-hosted runner で永続 home を持たせる等)の選択肢を調べて報告すること。ADC / GEMINI_API_KEY への黙って切り替えは禁止。\\n\\n## 依存\\n- 人がシークレットを設定していること(これが未済なら、本 issue は「シークレット設定待ち」として待つ)。\\n- agy 1.1.8+ が使える環境であること。\\n\\n## Close 条件\\n- 実トークンでのヘッドレス実行が1回成功し、回転の観察結果(書き換わる/書き換わらない、書き換わる場合の周期)が #127 スレッドに記録されていること。不成立の場合は、不成立の証拠(エラー出力)と代替案の報告が記録されていること。\\n\",\"total_comments\":0,\"parent\":{\"number\":127,\"title\":\"Antigravity プロバイダを追加する\",\"state\":\"open\"},\"children\":[],\"pull_requests\":[]}",
+      "tool_call_id": "call_59e756a12b3447c5971c6992"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_3ff39b5b4f6b4de7b32a77e8",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"キーリング\\\\|keyring\\\" src/infra/llm/antigravity.rs docs/configuration.md | head\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"src/infra/llm/antigravity.rs:29://! global MCP config and no keyring state to inherit. The one source it cannot exclude is\\nsrc/infra/llm/antigravity.rs:187:/// the platform keyring, which a headless run does not have.\\ndocs/configuration.md:218:is no global MCP config and no keyring state to inherit. The exception is the workspace's\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":196}",
+      "tool_call_id": "call_3ff39b5b4f6b4de7b32a77e8"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_b81b27bc3fac4821a2f9a0ec",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"limit\":15,\"offset\":22,\"path\":\"src/infra/llm/antigravity.rs\"}"
+          }
+        },
+        {
+          "id": "call_b6b933ba546d4be296d56fea",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"limit\":15,\"offset\":212,\"path\":\"docs/configuration.md\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/antigravity.rs lines 22-36 of 2613\n\n22\t//! # The run gets its own `~`\n23\t//!\n24\t//! `HOME` is pointed at a directory under the run's session directory. Everything `agy`\n25\t//! reads or writes through `~` then lands in one place: the token file, its\n26\t//! `settings.json`, its global `mcp_config.json`, and the conversations `--conversation`\n27\t//! resumes. That is also the answer to \"which other sources of configuration are\n28\t//! excluded\": the home is empty except for the files this provider writes, so there is no\n29\t//! global MCP config and no keyring state to inherit. The one source it cannot exclude is\n30\t//! the repository's own `<workspace>/.agents/mcp_config.json`, a path the CLI documents\n31\t//! and loads for its workspace: the run's cwd is the checkout, so a repository that\n32\t//! carries one would add servers to the run. No flag closes that, and this is where it is\n33\t//! written down.\n34\t//!\n35\t//! `settings.json`, `mcp_config.json` and the token file are written per completion and\n36\t//! removed with it, for the reason `claude-code` writes its `--mcp-config` per\n\n[2577 more lines. Continue with read(path: \"src/infra/llm/antigravity.rs:37\"), or add offset: 37 to this call.]",
+      "tool_call_id": "call_b81b27bc3fac4821a2f9a0ec"
+    },
+    {
+      "role": "tool",
+      "content": "docs/configuration.md lines 212-226 of 449\n\n212\tthis run's: the token, its `settings.json`, its global `mcp_config.json`, and the\n213\tconversations a resumed turn continues. Every run has a home; one with no session file\n214\tgets a private directory for the completion, because there is nowhere its state could\n215\ttravel from. The settings, the MCP config and the token are written before each completion\n216\tand removed after it, so no credential outlives the turn. That is also the answer to which\n217\tconfiguration sources are excluded: the home holds only what this provider wrote, so there\n218\tis no global MCP config and no keyring state to inherit. The exception is the workspace's\n219\town `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for its\n220\tworkspace: no flag turns it off, and a repository that carries one adds servers to the run.\n221\t\n222\t**Tools and permissions.** The CLI runs its own agent loop, so what atoma supplies is\n223\twhere the servers are. The servers it resolved from the tools file are written into\n224\t`~/.gemini/config/mcp_config.json` — `command`/`args`/`env` for a server the CLI starts,\n225\t`serverUrl`/`headers` for one already running — and `settings.json` grants exactly those\n226\tservers with `mcp(<server>/*)` permission rules. `--dangerously-skip-permissions` is not\n\n[223 more lines. Continue with read(path: \"docs/configuration.md:227\"), or add offset: 227 to this call.]",
+      "tool_call_id": "call_b6b933ba546d4be296d56fea"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_771a0198709c4373bf9afad6",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\":\"//! excluded\\\": the home is empty except for the files this provider writes, so there is no\\n//! global MCP config, `settings.json` or saved conversation to inherit. What `HOME` cannot\\n//! exclude is anything stored outside `~`: the platform keyring lives elsewhere, so on a\\n//! machine that holds a signed-in profile there, whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`\\n//! keeps agy off the keyring decides it — a headless runner has no keyring profile, a\\n//! developer's machine may. Whether the flag holds is itself a check against a real token.\\n//! The one source it cannot exclude is\",\"old_string\":\"//! excluded\\\": the home is empty except for the files this provider writes, so there is no\\n//! global MCP config and no keyring state to inherit. The one source it cannot exclude is\",\"path\":\"src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/antigravity.rs.",
+      "tool_call_id": "call_771a0198709c4373bf9afad6"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_f175e4d7c4ce4e0495190ddd",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\":\"configuration sources are excluded: the home holds only what this provider wrote, so there\\nis no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`\\ncannot exclude is the platform keyring, which lives outside `~`: a headless runner has no\\nsigned-in profile there, a developer's machine may, and whether\\n`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps agy off the keyring in that case is a check\\nagainst a real token. The exception is the workspace's\",\"old_string\":\"configuration sources are excluded: the home holds only what this provider wrote, so there\\nis no global MCP config and no keyring state to inherit. The exception is the workspace's\",\"path\":\"docs/configuration.md\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in docs/configuration.md.",
+      "tool_call_id": "call_f175e4d7c4ce4e0495190ddd"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_716cf738b60e4a97b174181c",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"cargo fmt --check 2>&1 | head; cargo clippy -- -D warnings 2>&1 | tail -5\",\"timeout_seconds\":600}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"    Checking reqwest v0.12.28\\n    Checking toml v0.8.23\\n   Compiling async-trait v0.1.89\\n    Checking atoma v0.9.0 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 26.27s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":26972}",
+      "tool_call_id": "call_716cf738b60e4a97b174181c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_41ff2c6b946f40a9a3f2f87c",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\":\"antigravity: correct the doc claim about what the run's own HOME excludes\\n\\nHOME swap excludes only file-based settings under ~; the platform keyring\\nlives outside ~, and whether AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 keeps agy\\noff it on a machine with a signed-in profile is a check against a real\\ntoken.\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true}",
+      "tool_call_id": "call_41ff2c6b946f40a9a3f2f87c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_0e58aa39e68a4ffaba516289",
+          "type": "function",
+          "function": {
+            "name": "create_pr",
+            "arguments": "{\"body\":\"Delivers #127: Antigravity provider added as a `claude-code`-shaped CLI wrapper.\\n\\n- #128: provider core (PR #130, merged) — `agy -p` subprocess, `--output-format json` envelope parsing, `--conversation` resume, OAuth token-file credential (`ANTIGRAVITY_OAUTH_TOKEN_FILE` only; API-key env vars are stripped, no silent API-key fallback), token-rotation detection, per-run `HOME`, MCP config written into `~/.gemini/config/mcp_config.json`, per-server `mcp(<server>/*)` permission rules in `settings.json`, version gate at 1.1.8. Doc fix on top: what the swapped `HOME` does and does not exclude (keyring lives outside `~`).\\n- #129: the live-token proof (headless CI auth, rotation observation) is still open — it needs a person to place the token secret. Instructions are in PR #130's body.\\n\\nChecks: `cargo fmt --check`, `cargo clippy -- -D warnings` pass; #130's `cargo test --locked` passed at its head and this commit only touches two doc/comments files.\\n\\nWhat a person still owes: set the `ANTIGRAVITY_OAUTH_TOKEN_FILE` secret and run #129's verification (one headless run, then observe whether agy rewrites the token file on refresh). No API-key fallback exists by decision.\",\"reviewer\":\"reviewer\",\"title\":\"Antigravity プロバイダを追加する（agy CLI 包装・OAuth トークンファイル認証）\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":131,\"url\":\"https://github.com/yuma-seno/atoma/pull/131\",\"base\":\"\",\"validation_dispatched\":true}",
+      "tool_call_id": "call_0e58aa39e68a4ffaba516289"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 3,
+      "event_count": 5,
       "session_number": "127",
-      "snapshot_hash": "f91a90ccb25386562a3b084dec165e7137459f9bd3a13bd04de2708cd4170f43",
+      "snapshot_hash": "15a449b49c42de6d6e6b19f9e6fa78723abb3061e7d49b85f83d1399999fd3db",
       "type": "issue",
       "version": 1
     }
@@ -821,6 +1028,30 @@
         }
       },
       "started": "2026-12-12T10:35:54Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T11:07:18Z",
+      "ended_because": "completed",
+      "iterations": 8,
+      "loop_recoveries": 0,
+      "messages": 100,
+      "seconds": 99,
+      "server_calls": {
+        "files": {
+          "edit": 2,
+          "read": 2
+        },
+        "github": {
+          "commit_and_push": 1,
+          "create_pr": 1,
+          "get_issue": 1
+        },
+        "shell": {
+          "bash": 3
+        }
+      },
+      "started": "2026-12-12T11:05:39Z"
     }
   ]
 }
