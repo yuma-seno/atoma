@@ -395,7 +395,9 @@ impl Provider for ClaudeCode {
 /// It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
 /// interactive `agy` login writes — and that is the one credential auto-detection can
 /// answer with here. `GEMINI_API_KEY` and ADC are another account's, and this provider
-/// removes them from the child's environment rather than spending them.
+/// removes them from the child's environment rather than spending them. The session half of
+/// a unified login is `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`: optional, empty when the run
+/// has none, and kept out of tool servers like the token.
 #[derive(Debug)]
 struct Antigravity;
 
@@ -408,6 +410,15 @@ impl Provider for Antigravity {
     /// The subscription's token file, and the only credential this provider reads.
     fn credential(&self) -> &'static str {
         antigravity::TOKEN_VAR
+    }
+
+    /// Both halves of the login, so neither reaches a tool server's environment.
+    ///
+    /// The session file is not a credential auto-detection keys on — it is optional and may
+    /// be empty — but it holds the same login's secrets, and a name left out of this list is
+    /// a name a `shell` server can read out of its own environment.
+    fn credential_names(&self) -> Vec<&'static str> {
+        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]
     }
 
     /// The binary, because a subprocess is where this provider's requests go.
@@ -1365,7 +1376,12 @@ mod tests {
         let provider = by_name(PROVIDERS, "antigravity").expect("antigravity");
         assert_eq!(
             provider.credential_names(),
-            vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE"]
+            vec![
+                "ANTIGRAVITY_OAUTH_TOKEN_FILE",
+                "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE"
+            ],
+            "the advertised name, and the optional session half of the same login kept out of \
+             every tool server"
         );
         assert!(!provider.over_http());
         assert!(!provider.accepts_extra());

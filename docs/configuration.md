@@ -195,10 +195,16 @@ running.
 
 `antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process
 per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of
-the OAuth token file an interactive `agy login` leaves at
-`~/.gemini/antigravity-cli/antigravity-oauth-token`, because that is what a repository
-secret can hold and what a person copies out of the file. It never reads
-`GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API
+the OAuth token file an interactive `agy login` writes under
+`~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a
+person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,
+or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —
+and the secret carries contents rather than the name of the file they came out of, so the
+run writes the credential under every one of those names: each version of the CLI then finds
+it under the name its own login used. The second half of the pair is a second variable,
+`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be absent or empty — GitHub cannot store
+an empty secret, and that file was empty on the machine the shape was measured on. It never
+reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API
 account and the second a Google Cloud project, and neither is the subscription a run
 selects this provider to spend. For the same reason both are *removed* from the CLI's
 environment — a key exported in the run's shell cannot silently become the account that
@@ -209,11 +215,11 @@ effort. A definition that selects this provider may set neither `extra_body` nor
 
 **The CLI runs under its own `~`.** `HOME` is pointed at
 `<session directory>/antigravity/home`, so everything `agy` reads or writes through `~` is
-this run's: the token, its `settings.json`, its global `mcp_config.json`, and the
+this run's: the token files, its `settings.json`, its global `mcp_config.json`, and the
 conversations a resumed turn continues. Every run has a home; one with no session file
 gets a private directory for the completion, because there is nowhere its state could
-travel from. The settings, the MCP config and the token are written before each completion
-and removed after it, so no credential outlives the turn. That is also the answer to which
+travel from. The settings, the MCP config and the token files are written before each
+completion and removed after it, so no credential outlives the turn. That is also the answer to which
 configuration sources are excluded: the home holds only what this provider wrote, so there
 is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
 cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no
@@ -335,16 +341,21 @@ resumed is logged and the record updated to the one the CLI used, so the session
 keep pointing at a conversation nobody continued.
 
 The CLI refreshes its OAuth token and rewrites the token file when it does. That is
-detected — the file is compared with what the run wrote — and never treated as a failure:
-the run keeps using the rotated token and logs one warning that the secret is now stale.
-A GitHub secret cannot be written from a run, so the next run starts from the token in the
-secret and may fail to authenticate; the fix is `agy login` again and a new secret.
+detected — every file the run wrote is compared with what it holds — and never treated as a
+failure: the run keeps using the rotated token and logs one warning that the secret is now
+stale. A GitHub secret cannot be written from a run, so the next run starts from the token
+in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.
+Which file a refresh rewrites, and how often, is what the `antigravity-oauth-verification`
+deployment in `.github/atomaton/config.yaml` measures: it runs two headless completions a
+minute apart with SHA256 digests of the token files on both sides of each, then one
+completion through this provider.
 
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
 outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
-credential. For `antigravity`, two things are checked the same way: that `agy` accepts a
+credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a
 bare `-p` with its prompt on stdin — what this provider does instead of putting a
-conversation in one argument — and that a refresh really does rewrite the token file.
+conversation in one argument — that it reads the credential out of the file names above, and
+that a refresh really does rewrite one of them.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
