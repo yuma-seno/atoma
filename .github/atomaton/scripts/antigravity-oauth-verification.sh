@@ -26,6 +26,10 @@
 # This runs on the default branch, started by a person, with a real login behind it. It
 # prints what it found; a failure here is an answer about the CLI or the token, not a flake
 # to retry past.
+#
+# It is selectable only once its `deploy.on_demand` entry is on the default branch, because
+# the plan job checks out that branch to read `deploy`. A merge into a sub-issue's branch
+# does not publish it; the branch that has to reach the default branch is the parent's.
 set -euo pipefail
 
 # The access token's own lifetime is the only thing that decides whether a refresh happens,

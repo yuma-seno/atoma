@@ -147,8 +147,23 @@ pub trait Provider: Sync + std::fmt::Debug {
     /// environment. Copilot reads three names and advertises one, so a list built from
     /// `credential` alone would leave the other two inheritable — the failure just fixed
     /// for the router keys, one level down.
+    ///
+    /// Being read is not the same as being enough, which is what
+    /// [`authenticating_credentials`](Self::authenticating_credentials) answers.
     fn credential_names(&self) -> Vec<&'static str> {
         vec![self.credential()]
+    }
+
+    /// The names any one of which means a run of this provider can authenticate.
+    ///
+    /// `credential_names` answers "what must not leak", and that is not the same list: a
+    /// name a provider reads may be a second half of one login rather than a way in, and
+    /// calling that one a credential turns `check_credentials` inside out — it would pass a
+    /// run whose only name is the half that authenticates nothing. The default is every name
+    /// the provider reads, which is right wherever the names are alternatives to each other
+    /// rather than parts of one thing.
+    fn authenticating_credentials(&self) -> Vec<&'static str> {
+        self.credential_names()
     }
 
     /// The endpoint in effect: the default, or what the environment replaced it with.
@@ -419,6 +434,14 @@ impl Provider for Antigravity {
     /// a name a `shell` server can read out of its own environment.
     fn credential_names(&self) -> Vec<&'static str> {
         vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]
+    }
+
+    /// The token alone: a session file with no token is a login with its other half missing,
+    /// and a run holding only that one fails at the first completion rather than authenticating
+    /// with it. `credential_from` refuses exactly this, and `check_credentials` has to agree
+    /// with it.
+    fn authenticating_credentials(&self) -> Vec<&'static str> {
+        vec![antigravity::TOKEN_VAR]
     }
 
     /// The binary, because a subprocess is where this provider's requests go.
@@ -889,8 +912,12 @@ fn credentials_checked<'a>(
     //
     // Found in review of the delivery template's pull request #793, by reading what
     // `api_key` accepts rather than what this function assumed it accepted.
+    //
+    // `authenticating_credentials` rather than `credential_names`, because the other
+    // direction of the same mistake is passing a run that cannot work: antigravity reads
+    // the session half of its login, which cannot authenticate on its own.
     if provider
-        .credential_names()
+        .authenticating_credentials()
         .iter()
         .any(|name| present.iter().any(|set| set.as_str() == *name))
     {
@@ -1387,6 +1414,42 @@ mod tests {
         assert!(!provider.accepts_extra());
         assert_eq!(provider.base_url_var(), "ATOMA_ANTIGRAVITY_BIN");
         assert!(provider_credential_names().contains(&"ANTIGRAVITY_OAUTH_TOKEN_FILE"));
+    }
+
+    /// The session half is stripped like the token and authenticates like nothing: a run
+    /// holding only it is a login with a file missing, which `credential_from` refuses at
+    /// connect and `check_credentials` refuses before the runner starts. The two lists answer
+    /// different questions — what must not leak, and what makes a run possible — and neither
+    /// one implies the other.
+    #[test]
+    fn the_antigravity_session_half_is_not_a_credential_on_its_own() {
+        let provider = by_name(PROVIDERS, "antigravity").expect("antigravity");
+        assert_eq!(
+            provider.authenticating_credentials(),
+            vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE"],
+            "the session file is half of a login, not a way in"
+        );
+        assert!(
+            provider
+                .credential_names()
+                .contains(&"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE"),
+            "and it is still stripped from every tool server"
+        );
+
+        let session_only = vec!["ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE".to_string()];
+        let error = check_credentials(Some("antigravity"), &session_only)
+            .expect_err("the session half alone authenticates nothing");
+        assert!(
+            error.to_string().contains("ANTIGRAVITY_OAUTH_TOKEN_FILE"),
+            "the name to set is the token's, not the one that was present: {error}"
+        );
+
+        let token = vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE".to_string()];
+        let message = check_credentials(Some("antigravity"), &token).expect("the token is one");
+        assert!(
+            message.contains("ANTIGRAVITY_OAUTH_TOKEN_FILE"),
+            "{message}"
+        );
     }
 
     /// The connect-time half of the `extra_headers` refusal: a definition that skipped
