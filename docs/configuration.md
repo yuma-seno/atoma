@@ -215,7 +215,11 @@ gets a private directory for the completion, because there is nowhere its state 
 travel from. The settings, the MCP config and the token are written before each completion
 and removed after it, so no credential outlives the turn. That is also the answer to which
 configuration sources are excluded: the home holds only what this provider wrote, so there
-is no global MCP config and no keyring state to inherit. The exception is the workspace's
+is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
+cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no
+signed-in profile there, a developer's machine may, and whether
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps agy off the keyring in that case is a check
+against a real token. The exception is the workspace's
 own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for its
 workspace: no flag turns it off, and a repository that carries one adds servers to the run.
 

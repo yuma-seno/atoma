@@ -26,7 +26,12 @@
 //! `settings.json`, its global `mcp_config.json`, and the conversations `--conversation`
 //! resumes. That is also the answer to "which other sources of configuration are
 //! excluded": the home is empty except for the files this provider writes, so there is no
-//! global MCP config and no keyring state to inherit. The one source it cannot exclude is
+//! global MCP config, `settings.json` or saved conversation to inherit. What `HOME` cannot
+//! exclude is anything stored outside `~`: the platform keyring lives elsewhere, so on a
+//! machine that holds a signed-in profile there, whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
+//! keeps agy off the keyring decides it — a headless runner has no keyring profile, a
+//! developer's machine may. Whether the flag holds is itself a check against a real token.
+//! The one source it cannot exclude is
 //! the repository's own `<workspace>/.agents/mcp_config.json`, a path the CLI documents
 //! and loads for its workspace: the run's cwd is the checkout, so a repository that
 //! carries one would add servers to the run. No flag closes that, and this is where it is
