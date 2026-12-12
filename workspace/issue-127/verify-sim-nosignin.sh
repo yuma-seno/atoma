@@ -130,17 +130,18 @@ completion() {
   printf '%s\n' "--- ${label}: token files before"
   sed 's/^/  /' "$work/before"
 
-  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other
-  # ways to authenticate are removed, exactly as the provider removes them -- a key exported
-  # in this job's shell would otherwise be spent instead of the subscription.
-  #
-  # `--print=true` and not `-p`: `-p` takes a value, so `-p --input-format text` gives the
-  # flag to `-p` as the prompt and leaves the real one stray, which is exit 2 on 1.5.30.
+  # The shape the provider runs: the prompt as the value of `-p`, one JSON envelope on
+  # stdout. `-p` takes that value -- the CLI exits 2 when the next argument is another flag
+  # -- and there is no text-mode prompt on stdin: `--input-format stream-json` is the only
+  # input mode that reads stdin, and it needs `--output-format stream-json`, which this job
+  # does not parse. The other ways to authenticate are removed, exactly as the provider
+  # removes them -- a key exported in this job's shell would otherwise be spent instead of
+  # the subscription.
   env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
     HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
-    "$agy" --print=true --input-format text --output-format json \
+    "$agy" -p 'Reply with the single word OK.' --output-format json \
     --model "$model" --disable-slash-commands --add-dir "$PWD" \
-    > "$work/envelope.json" 2> "$work/agy.log" <<< 'Reply with the single word OK.' || last_rc=$?
+    > "$work/envelope.json" 2> "$work/agy.log" || last_rc=$?
 
   digests > "$work/after"
   printf '%s\n' "--- ${label}: token files after"
@@ -149,9 +150,18 @@ completion() {
   last_status="$(jq -r '.status // "no envelope"' "$work/envelope.json" 2>/dev/null || printf 'no envelope')"
   last_conversation="$(jq -r '.conversation_id // ""' "$work/envelope.json" 2>/dev/null || true)"
   printf 'exit=%s status=%s conversation_id=%s\n' "$last_rc" "$last_status" "${last_conversation:-none}"
-  jq -r '.response // empty' "$work/envelope.json" 2>/dev/null | head -3 | sed 's/^/  answer: /' || true
+  last_answer="$(jq -r '.response // empty' "$work/envelope.json" 2>/dev/null | head -3 || true)"
+  printf '%s\n' "${last_answer:-none}" | sed 's/^/  answer: /'
   jq -r '.error // empty' "$work/envelope.json" 2>/dev/null | sed 's/^/  error: /' || true
   sed 's/^/  agy stderr: /' "$work/agy.log" || true
+
+  # The prompt asked for one specific word, so the answer has to contain it: a `SUCCESS`
+  # status and a conversation id say a turn ran, not that the prompt arrived. Without this,
+  # a call shape that sends something else entirely still looks like a passing verification.
+  if [ "$last_status" = "SUCCESS" ] && [ "${last_answer#*OK}" = "$last_answer" ]; then
+    echo "::error::${label}: SUCCESS, but the answer does not contain OK. The prompt asked for that word, so the prompt this job sent is not the prompt the CLI ran -- the completions below are not evidence of anything until the call shape is right."
+    exit 1
+  fi
 
   if cmp -s "$work/before" "$work/after"; then
     last_rotated=no
