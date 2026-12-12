@@ -23,14 +23,57 @@
     {
       "role": "user",
       "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "/antigravity-test\n短く返事をしてください。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T19:36:28Z",
+        "event_type": "issue_comment",
+        "id": 7658461163,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "content": "はい、Antigravity provider の実走確認の返事です。正常に起動し、応答できています。\n",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "Your last message ended the run, and this run changed nothing: no commit was pushed, and no pull request was opened or merged.\n\nA message that calls no tool ends the run, so a step your message announced never happened. If work remains, make that tool call now.\n\nIf the run is complete without a change -- you investigated and nothing needs editing -- say so and give the grounds: that is a finished report. Do not end on a sentence that introduces a next step."
+    },
+    {
+      "role": "assistant",
+      "content": "はい、Antigravity provider の実走確認の返事です。正常に起動し、応答できています。指示どおりコードは変更せず、これで完了です。\n",
+      "finish_reason": "stop",
+      "atoma_metadata": {
+        "github_comment_id": 7658487210,
+        "agent": "antigravity-test"
+      }
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "antigravity-test",
-      "event_count": 1,
-      "snapshot_hash": "ecbd9e6b665a787f2df523d332402fcf8ce7f7bc4567f168f719255c1457c38e",
-      "version": 1
+      "event_count": 2,
+      "snapshot_hash": "590e1cba3c319cad835c390c6128bbac520f65c0db8e5e67d17d463de426b08a",
+      "version": 1,
+      "type": "issue",
+      "session_number": "143"
+    }
+  },
+  "provider_session": {
+    "provider": "antigravity",
+    "state": {
+      "conversation_id": "4abdf801-ebbe-453e-b35a-629de0328d13",
+      "covers": 8
     }
   },
   "atoma_runs": [
@@ -55,6 +98,28 @@
       "seconds": 2,
       "server_calls": {},
       "started": "2026-12-12T19:31:45Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T19:37:57Z",
+      "ended_because": "completed",
+      "iterations": 1,
+      "loop_recoveries": 0,
+      "messages": 7,
+      "seconds": 3,
+      "server_calls": {},
+      "started": "2026-12-12T19:37:54Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T19:38:01Z",
+      "ended_because": "completed",
+      "iterations": 1,
+      "loop_recoveries": 0,
+      "messages": 9,
+      "seconds": 3,
+      "server_calls": {},
+      "started": "2026-12-12T19:37:58Z"
     }
   ]
 }
