@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #143: Antigravity provider実走確認\n\n/antigravity-test\n短く返事をしてください。",
+      "content": "Issue #143: Antigravity provider実走確認\n**Labels:** atomaton/waiting-for-person\n\n/antigravity-test\n短く返事をしてください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-12T19:29:24Z",
@@ -19,13 +19,17 @@
     {
       "role": "user",
       "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "antigravity-test",
       "event_count": 1,
-      "snapshot_hash": "e6594f7d56881b1d104a09bf7f66a5cc1d8e4fa128caa2e9a41d022ca0d4a889",
+      "snapshot_hash": "ecbd9e6b665a787f2df523d332402fcf8ce7f7bc4567f168f719255c1457c38e",
       "version": 1
     }
   },
@@ -40,6 +44,17 @@
       "seconds": 1,
       "server_calls": {},
       "started": "2026-12-12T19:30:15Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T19:31:47Z",
+      "ended_because": "failed",
+      "iterations": 0,
+      "loop_recoveries": 0,
+      "messages": 4,
+      "seconds": 2,
+      "server_calls": {},
+      "started": "2026-12-12T19:31:45Z"
     }
   ]
 }
