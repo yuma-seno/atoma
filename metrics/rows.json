@@ -2684,6 +2684,31 @@
     ]
   },
   {
+    "path": "sessions/issue-143/antigravity-test.json",
+    "agent": "antigravity-test",
+    "messages": 3,
+    "calls": 0,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {},
+    "acts": {},
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-12T19:30:16Z",
+        "ended_because": "failed",
+        "iterations": 0,
+        "loop_recoveries": 0,
+        "messages": 3,
+        "seconds": 1,
+        "server_calls": {},
+        "started": "2026-12-12T19:30:15Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-16/atomaton.json",
     "agent": "atomaton",
     "messages": 56,
