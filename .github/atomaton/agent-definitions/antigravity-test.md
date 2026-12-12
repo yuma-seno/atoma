@@ -2,7 +2,7 @@
 name: antigravity-test
 description: Antigravity providerの実走確認用テストエージェント。短く返事をするだけ。
 provider: antigravity
-model: gemini-3-flash
+model: Gemini 4 Hydrogen (Low)
 vision: false
 ---
 
