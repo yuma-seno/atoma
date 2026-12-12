@@ -1502,11 +1502,11 @@
           }
         }
       ],
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7651000265,
-        "agent": "engineer"
-      }
+        "agent": "engineer",
+        "github_comment_id": 7651000265
+      },
+      "finish_reason": "stop"
     },
     {
       "role": "tool",
@@ -2565,16 +2565,1002 @@
       "role": "tool",
       "content": "{\"number\":132,\"url\":\"https://github.com/yuma-seno/atoma/pull/132\",\"base\":\"atomaton/issue-127\",\"validation_dispatched\":true}",
       "tool_call_id": "chatcmpl-tool-9dc44f457baf7a09"
+    },
+    {
+      "role": "user",
+      "content": "Issue #129: OAuth トークン移植のヘッドレス CI 実証検証（トークン回転の観察を含む）\n**Labels:** atomaton/in-progress, atomaton/sub-issue\n**Sub-issue of:** #127\n\n## 背景\n#128(antigravity プロバイダ本体)では実トークンが使えず、ヘッドレス CI での OAuth トークン移植が成立するかは確認できない。本 issue はその検証だけを担う。ただし**実トークンが必要で、このリポジトリの run 環境にはない** — 人が GitHub シークレットを設定した後でなければ始められない。\n\n## スコープ\n1. 人が `agy login` をローカルで実行し、`~/.gemini/antigravity-cli/antigravity-oauth-token` を取得してシークレットに設定する(仮名 `ANTIGRAVITY_OAUTH_TOKEN_FILE`、#128 と合わせて確定)。`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を想定。\n2. CI(run 環境)でトークンファイルを所定の場所に配置し、ヘッドレス `agy -p \"...\" --output-format json` を1回実行して `status: SUCCESS` と `conversation_id` が取れることを確認する。\n3. **トークン回転の確認**: 実行前後でトークンファイルの内容(ハッシュ)を比較し、agy がリフレッシュでファイルを書き換えるかを観察する。書き換わる場合、その周期と、回転したトークンをシークレットへ書き戻せないことが運用上どう響くか(次回 run が古いリフレッシュトークンで失敗するか、サーバ側で旧トークンが失効するか)を記録する。\n4. 結果を #127 のスレッドに報告する。**移植が不成立の場合**(issue #223 の報告どおりサーバ側デバイスバインドで拒否される場合)、API キーへの切り替えではなく、個人 OAuth 枠での代替(例: self-hosted runner で永続 home を持たせる等)の選択肢を調べて報告すること。ADC / GEMINI_API_KEY への黙って切り替えは禁止。\n\n## 依存\n- 人がシークレットを設定していること(これが未済なら、本 issue は「シークレット設定待ち」として待つ)。\n- agy 1.1.8+ が使える環境であること。\n\n## Close 条件\n- 実トークンでのヘッドレス実行が1回成功し、回転の観察結果(書き換わる/書き換わらない、書き換わる場合の周期)が #127 スレッドに記録されていること。不成立の場合は、不成立の証拠(エラー出力)と代替案の報告が記録されていること。\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T10:37:01Z",
+        "event_type": "issue_opened",
+        "id": "issue-129",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "実機で確認したところ、ファイル保存を強制してログインすると antigravity-oauth-token ではなく antigravity-oauth-token-unified と antigravity-oauth-token-unified-session の2ファイルができました。環境やバージョンでできるファイルが違うようなので、どちらの形でも受け入れられるようにしてください。シークレットは2ファイル分を用意する形で進めます。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T11:30:47Z",
+        "event_type": "issue_comment",
+        "id": 7650778841,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\n\nシークレットを登録しました。antigravity-oauth-token-unified の中身が ANTIGRAVITY_OAUTH_TOKEN_FILE に入っています。antigravity-oauth-token-unified-session は空でした。検証を進めてください。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T11:33:05Z",
+        "event_type": "issue_comment",
+        "id": 7650810420,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "`agy` もシークレットもこの run のシェルからは届かないため、検証は「シークレットを受け取る CI ジョブ」として組み、人が Actions から起動する形にします。また PR #130 の実装は単一の `antigravity-oauth-token` 前提で、実機で確認された `-unified` 2ファイル形に対応していません。この2点を1つの engineer リーフとして渡します。\n\n`/engineer`\n\nissue #129(OAuth トークン移植のヘッドレス CI 実証検証)の準備として、次の2つを1つの PR で実装してください。\n\n## スコープ\n\n1. **トークンファイルの2形式対応**(`src/infra/llm/antigravity.rs`)\n   - 現状は単一ファイル `~/.gemini/antigravity-cli/antigravity-oauth-token` 固定(TOKEN_FILE 定数)。実機で `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` 付きログインをすると `antigravity-oauth-token-unified` と `antigravity-oauth-token-unified-session` の2ファイルができ、環境・バージョンで形が違うことが確認された。\n   - credential は `ANTIGRAVITY_OAUTH_TOKEN_FILE`(unified 本体、シークレット設定済み)+ 任意の `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`(session 側、中身が空のときもある — GitHub シークレットは空値を保存できないので、変数が無い場合は空ファイルを書く)を受け取り、`-unified` / `-unified-session` の2ファイルを所定の場所に書く経路を追加。単一ファイル形も引き続き受け付けること(どちらの形でも受け入れられる、が要求)。形式の判別と書き分けの実装手段はあなたの裁量で、根拠を doc コメントに書くこと。\n   - 既存の回転検出(compare before/after)は unified 形では**両ファイル**を比較対象にすること。\n   - 既存36件の stub テストを壊さず、2形式分のテストを足すこと。\n\n2. **CI 実証検証ジョブ**(`.github/atomaton/config.yaml`)\n   - `deploy.on_demand` に検証ジョブを追加(名前例: `antigravity-oauth-verification`)。`secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`。\n   - コマンド内容: agy 固定バージョンの取得・導入 → run 専用 HOME に2トークンファイル配置 → 実行前の両ファイルの SHA256 を記録 → `ATOMA_PROVIDER=antigravity` でヘッドレス実行1回(`status: SUCCESS` と `conversation_id` を確認)→ 実行後のハッシュ比較で回転の有無を出力。回転の周期観察のため、2回目の completion を数十秒置いて追加実行し、同様に比較。\n   - `environment.setup_commands` には agy の導入は入れないこと(PR #130 の方針継承。検証ジョブ内で導入する)。\n   - checks の commands はデフォルトブランチから読まれるため、このジョブがこの PR 自身の CI では実行されない点を PR 本文に明記し、マージ後に人が Actions タブから on_demand ジョブを起動する手順を書くこと。\n\n## 受け入れ基準\n- `cargo fmt --check` / `cargo clippy -- -D warnings` / `cargo test --locked` が通る。\n- 単一ファイル形・unified 2ファイル形の双方で、stub agy に対するトークン配置と回転検出のテストが通る。\n- on_demand ジョブの YAML が正当で、secrets スロットを持つ。\n\n## 制約\n- ADC / `GEMINI_API_KEY` へのフォールバックは禁止(#128 と同じ線引き)。\n- `config.yaml` は governed path なのでこの PR は人のマージ待ちになる。PR 本文に「マージ後: Actions タブで antigravity-oauth-verification を run → 出力(実行成否・conversation_id・前後ハッシュ)を #129 に貼る」を明記すること。\n\n## 検証\n- 上記 cargo 3点。stub スクリプトによるサブプロセス経路のテスト。実トークンでの実行は本 PR では不可(ジョブの起動はマージ後の人の作業)。\n\n\n---\n_Tokens: 198689 total (192873 prompt + 5816 completion, 155200 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/atoma/actions/runs/48969207421) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_\n_Counted from the session: 1 refused or errored tool call._",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T11:36:33Z",
+        "event_type": "issue_comment",
+        "id": 7650857103,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "PR #132: antigravity: write both shapes of OAuth login, and add the headless verification job\n**Labels:** atomaton/in-progress\n**Linked Issue:** #129\n\n/reviewer\n\nPart of #129\n## What this changes\n\n**The provider accepts both shapes of login.** #129 measured a real login and found it writing\n`antigravity-oauth-token-unified` plus `antigravity-oauth-token-unified-session`, not the\n`antigravity-oauth-token` this provider wrote. A secret carries the file's *contents* and not the\nname they came from, so a run cannot tell which shape it was handed — and guessing wrong writes the\ntoken where the CLI does not look and reports nothing. The provider therefore writes every name a\nlogin uses, from the one credential (`src/infra/llm/antigravity.rs:250`): the same bytes under\n`antigravity-oauth-token`, `antigravity-oauth-token-unified`, and the session half under\n`antigravity-oauth-token-unified-session`. Whichever name a version reads, it gets its own format;\na name it does not use is a file it does not open.\n\n**The session half is a second, optional variable.** `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` may be\nabsent or empty — GitHub cannot store an empty secret, and that file was empty on the machine the\nshape was measured on — and a run without it gets the empty file the login itself leaves. It is not\na second way in: it never stands in for the token, and auto-detection still keys on\n`ANTIGRAVITY_OAUTH_TOKEN_FILE` alone. It *is* added to `credential_names()`\n(`src/infra/llm/mod.rs:415`), so both names are stripped from tool servers and the CLI's own\nenvironment, like the token.\n\n**Rotation compares both halves, and adopts before it writes.** Every file is read before any is\nadopted. Adopting inside the write loop made a name the CLI had not touched read as a second\nrotation, and the stale copy then overwrote the rotation — the one thing rotation handling must not\nundo. The tests below pin that order.\n\n`POST` bodies, unrelated providers and the wire format are untouched. `docs/configuration.md` says\nwhat a person setting the secret now has to know.\n\n## The verification job\n\n`.github/atomaton/config.yaml` gains one `deploy.on_demand` entry,\n`antigravity-oauth-verification`, with `secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE,\nANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`. Its one command is\n`.github/atomaton/scripts/antigravity-oauth-verification.sh`, which:\n\n1. installs `agy` into a directory the job owns (never into `environment.setup_commands`, so no\n   other run inherits it) and refuses a version below 1.1.8, the floor this provider's envelope\n   needs;\n2. writes the credential under all three names, exactly as the provider does, in a run-private\n   `HOME`;\n3. runs one headless completion with the provider's own invocation shape, taking SHA256 digests of\n   those three files on both sides of it;\n4. waits 60s and runs a second completion the same way, so a refresh between runs is visible;\n5. runs one completion through atoma's own `antigravity` provider and reads the `conversation_id`\n   out of the session it saves.\n\nIt fails the job on a non-`SUCCESS` status or a missing `conversation_id`, and prints a summary\nblock naming what to paste into #129. `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and\n`GOOGLE_APPLICATION_CREDENTIALS` are removed before every `agy` invocation, so no fallback can pay\nfor the run.\n\n## Verification\n\nRun in this worktree, all green:\n\n- `cargo fmt --check`\n- `cargo clippy -- -D warnings`\n- `cargo test --locked` — 8 suites, 548 tests, including the 36 existing antigravity stub tests\n  unchanged in intent and two new ones: `a_unified_login_writes_both_of_its_files` and\n  `a_rotation_in_the_unified_file_is_adopted_too`. `the_config_and_the_token_live_under_the_session_and_not_past_the_turn`\n  now checks all three token files are placed and all are removed with the completion, and\n  `the_credential_is_the_token_file_and_nothing_else` covers the absent session half and refuses a\n  session with no token.\n\nThe script itself was exercised end to end against a stub `agy` (not committed, run from\n`/tmp/atomaton-workspace`): with the stub accepted, the run printed `status=SUCCESS`, a\n`conversation_id`, a digest diff naming `antigravity-oauth-token-unified` as the rewritten file, and\none completion through the real provider binary that reported the rotation and saved the\nconversation id; with a stub returning `status: ERROR`, it printed the envelope's error and exited\n1 with an `::error::` annotation. `shellcheck` and `bash -n` are clean, and the `on_demand` entry\nparses with only the keys `config-declaration.json` allows for it.\n\n## What does not run in this pull request's own CI\n\nThe `on_demand` job cannot run here. Check and deploy commands are read from the **default branch**,\nso a pull request cannot add one — that is the property that stops a PR from widening what CI\nreaches. It runs once a person has merged this and started it:\n\n1. Merge this (`.github/**` is a governed path, so a person merges it).\n2. Actions → **Atomaton Deploy** → *Run workflow* → `target: antigravity-oauth-verification`.\n3. Paste its summary block into #129: `agy` version, model, both completions' status and\n   `conversation_id`, and the digest diffs that say whether the token rotated and in which file.\n\nThe two repository secrets already exist per the issue thread; if\n`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` is still unset, the job says so and runs with the empty\nsession file, which is one of the two shapes it is meant to cover.\n\n## What I could not establish here\n\n- Whether the real CLI reads `antigravity-oauth-token`, the `-unified` name, or both: the CLI's\n  documentation does not name these files, and only the after-merge run answers it. Writing every\n  name is the choice that does not depend on the answer.\n- Whether a refresh happens inside a minute. The digests are the record either way; \"no rotation\"\n  means the credential was still fresh, not that rotation is impossible.\n- A pinned `agy`. The vendor publishes one installer and it serves the latest build for the\n  platform, so there is no version to pin against; the job prints the version it got and refuses\n  below the floor instead. If a pin is required, it needs a version-addressed URL the vendor does\n  not document, and that is a question for them rather than something to invent here.\n\nAlso fixed in passing: `assert_eq!(… .is_err(), true)` in\n`the_credential_is_the_token_file_and_nothing_else` is now `assert!(… .is_err())`, since clippy's\n`bool_assert_comparison` fires on it under `--all-targets`.\n\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/48969553933)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T11:46:50Z",
+        "event_type": "pr_opened",
+        "id": "pr-132",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer\n\nこのPRは2点を直すまでマージできません。1つは #129 の受け入れ検証を「マージ直後に起動する」手順になっていること、もう1つはセッション側の変数だけで資格情報が揃ったと答えてしまう検査です。\n\n**1. `antigravity-oauth-verification` はこのPRのマージ直後には選べません**\n\n`deploy` を読むのは `.github/workflows/atomaton-deploy.yml:58-61` でデフォルトブランチをチェックアウトする plan ジョブで、その config を `plan-deploy.ts:1145` が読み、名前が無ければ `plan-deploy.ts:1176` が `No deployment named '...'` で exit 1 します。一方このPRの base は `atomaton/issue-127` で、その先端は今 `main` と同じ `82d6fa2` です。マージしてもエントリとスクリプトは `atomaton/issue-127` にしか載らず、`main` には載りません。本文の「Merge this → Actions → Run workflow → target: ...」と `.github/atomaton/config.yaml:158-160` の「start it from the Actions tab once this has merged」は、そのまま実行すると `No deployment named 'antigravity-oauth-verification'` で終わります。\n\n直すこと: 本文と config のコメントを実際の条件に書き換えてください。job が起動できるのは、このコミットがデフォルトブランチに載った後 — `atomaton/issue-127` → `main` の配送が通ってから — です。人の次の手順としてそこまで明記してください。順序を一行変える話ではなく、#129 の Close 条件がこの job の出力を要求しているので、いつ何をすれば起動できるかを読み手が誤らないことが必要です。\n\n**2. セッション側の変数だけで「資格情報あり」と答えます**\n\n`src/infra/llm/mod.rs:420-422` で `credential_names()` に `SESSION_VAR` を足した結果、`check_credentials` (`src/infra/llm/mod.rs:892-898`) が「この名前のどれかが present なら満たされた」と判定します。`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` だけを渡すと成功し、`src/infra/llm/mod.rs:862-869` の文言が `ANTIGRAVITY_OAUTH_TOKEN_FILE is set` と、設定されていない変数名を印字します(`src/application/validator.rs:331`)。同じPRの `credential_from` はセッションだけを拒否しており、`the_credential_is_the_token_file_and_nothing_else` がそれを固定しています。リポジトリ内で「セッションだけで足りるか」の答えが2つあります。\n\n直すこと: strip する名前(`credential_names`)と「満たす」名前を分けてください。既定を `credential_names()` に置いた別メソッドを provider 側に持たせ、antigravity が token 名だけを返す形が最小です。セッションだけを present にしたとき `check_credentials` が失敗するテストを1本足してください。\n\n今日の呼び出し元(`.github/workflows/atomaton-runner.yml:433` の固定6名リスト)には antigravity の名前が入っていないので実害はまだ出ていませんが、`--credentials-present` は「走らせる前にシークレットの欠けを知る」ための検査なので、セッション側を満たす名前として数えると検査の向きが反転します。\n\n<details><summary>確認したこと、確認できなかったこと</summary>\n\ncargo は走らせていません。以下はすべてコードとワークフローを読んだ結果です。\n\n- ヘッドコミットの `atomaton-check` は success です。\n- スクリプトの `agy` 起動形(`-p --input-format text --output-format json --model --disable-slash-commands --add-dir`)は `src/infra/llm/antigravity.rs:839-851` と一致し、`env -u` の4名は `src/infra/llm/antigravity.rs:208-213` の `OTHER_CREDENTIALS` と一致します。\n- `atoma run` のフラグ(`--agent-def` / `--in-session` / `--out-session` / `--max-iterations` / `--output json`)は `src/cli.rs:42-44` にあり、`agent.md` の `name`/`description`/`model` は `src/domain/agent.rs:10-13` の必須項目を満たします。`--in-session` のファイルが無い場合は空セッションで始まります(`src/infra/persistence/session.rs:10-19`)。\n- `conversation_id` の読み取り先 `.provider_session.state.conversation_id` は `src/domain/session.rs:352-379` の形と一致します。\n- `deploy.on_demand` のキーは `runs_on`/`secrets` を含めて `.github/atomaton-runtime/config-declaration.json:170-175` が許容し、deploy の matrix は `secrets` と `commands` を実際に渡します(`.github/workflows/atomaton-deploy.yml:116-149`)。スクリプト内の `cargo build --release --locked` は `environment.setup_commands`(`.github/atomaton/config.yaml:20-28`)の 1.95.0 で走ります。\n- generated output(`.github/workflows/`、`.github/atomaton-runtime/`)には触れていません。agent definition と `tools.servers` の変更もありません。削除された `AntigravityClient` の `credential` フィールドと `child_environment` の引数は、`self.credential` の参照が残っていないことを grep で確認しました。\n- 確かめられなかったこと: `agy` の installer URL と `agy models` サブコマンドが実在するか(このリポジトリからは検証できない)、実 CLI が `-unified` を読むか(検証 job の目的そのもの)、配送PRが自動で開くかどうか。\n\n</details>\n\n\n---\n_Tokens: 3416656 total (3374491 prompt + 42165 completion, 3248132 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/48970648795) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T11:53:45Z",
+        "event_type": "pr_comment",
+        "id": 7651094721,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml\nindex d3536e7..9f18d9d 100644\n--- a/.github/atomaton/config.yaml\n+++ b/.github/atomaton/config.yaml\n@@ -140,10 +140,29 @@ deploy:\n \n   # Never ships by itself. Run one of these by name from the Actions tab, or with\n   # `gh workflow run atomaton-deploy.yml -f target=rollback`.\n-  on_demand: []\n-  # on_demand:\n-  #   - name: rollback\n-  #     commands: [\"./rollback.sh\"]\n+  on_demand:\n+    # The one thing a stub cannot check: that a real OAuth login survives the move into a\n+    # headless runner, and whether `agy` rotates the token when it refreshes (#129). It\n+    # installs the CLI into a directory the job owns, writes the credential under every name\n+    # a login uses, runs two headless completions a minute apart with SHA256 digests of those\n+    # files taken on both sides of each, and then runs one completion through atoma's own\n+    # `antigravity` provider. The script is\n+    # `.github/atomaton/scripts/antigravity-oauth-verification.sh`, and its header says what\n+    # the output means.\n+    #\n+    # Two repository secrets, set before this is run by hand from the Actions tab:\n+    #\n+    #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote\n+    #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one\n+    #\n+    # The commands here are read from the DEFAULT BRANCH, so this job does not run on the\n+    # pull request that adds it: start it from the Actions tab once this has merged, and put\n+    # the status, the conversation ids and the digest diffs on #129.\n+    - name: antigravity-oauth-verification\n+      runs_on: ubuntu-latest\n+      secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]\n+      commands:\n+        - bash .github/atomaton/scripts/antigravity-oauth-verification.sh\n \n   # your_workflow: cd.yml\n \ndiff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh\nnew file mode 100755\nindex 0000000..462fa72\n--- /dev/null\n+++ b/.github/atomaton/scripts/antigravity-oauth-verification.sh\n@@ -0,0 +1,214 @@\n+#!/usr/bin/env bash\n+#\n+# The headless proof that an OAuth login survives the move into CI (#129).\n+#\n+#   Actions -> Atomaton Deploy -> Run workflow -> target: antigravity-oauth-verification\n+#\n+# Two repository secrets are expected:\n+#\n+#   ANTIGRAVITY_OAUTH_TOKEN_FILE           the contents of the file `agy login` wrote\n+#   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE   the `-unified-session` half, when there is one\n+#\n+# Three questions are answered, in the order the evidence needs them:\n+#\n+#   1. Does an `agy` installed fresh in a directory this job owns accept the token it was\n+#      given, headlessly, and report `status: SUCCESS` with a `conversation_id`?\n+#   2. Which of the three token file names does it read, and does it rewrite that file --\n+#      that is, does the token rotate? Both are read off SHA256 digests taken before and\n+#      after each completion, so the answer is a diff rather than a claim.\n+#   3. Does atoma's own `antigravity` provider work with the same credential, and does the\n+#      session it keeps carry the conversation id? That is the half the provider's code owns.\n+#\n+# A rotation is reported and not repaired: a run cannot write a GitHub secret, so the next\n+# run starts from the token in the secret. Whether that token is still good is what the\n+# second completion below is for.\n+#\n+# This runs on the default branch, started by a person, with a real login behind it. It\n+# prints what it found; a failure here is an answer about the CLI or the token, not a flake\n+# to retry past.\n+set -euo pipefail\n+\n+# The access token's own lifetime is the only thing that decides whether a refresh happens,\n+# so this wait is not a threshold to tune: a run that sees no rotation is reporting that the\n+# credential was still fresh.\n+wait_seconds=60\n+\n+# The envelope this provider parses and `--conversation` are the CLI's as of this version.\n+agy_floor=1.1.8\n+\n+work=\"$(mktemp -d)\"\n+home=\"$work/home\"\n+tokens=\"$home/.gemini/antigravity-cli\"\n+mkdir -p \"$home\" \"$tokens\" \"$work/bin\"\n+# The credential is in this directory, so nothing here outlives the job either way.\n+trap 'rm -rf \"$work\"' EXIT\n+\n+names=(\n+  antigravity-oauth-token\n+  antigravity-oauth-token-unified\n+  antigravity-oauth-token-unified-session\n+)\n+\n+# One digest per token file, in the order above. An absent file is said to be absent rather\n+# than hashed into something that looks like a rotation.\n+digests() {\n+  local name\n+  for name in \"${names[@]}\"; do\n+    if [ -f \"$tokens/$name\" ]; then\n+      printf '%s  %s\\n' \"$(sha256sum \"$tokens/$name\" | cut -d' ' -f1)\" \"$name\"\n+    else\n+      printf '%s  %s\\n' \"absent\" \"$name\"\n+    fi\n+  done\n+}\n+\n+echo '::group::Install agy into a directory this job owns'\n+# The vendor ships one installer and it serves the latest build for the platform, so there is\n+# no version to pin: the version this got is printed, and one below the floor is refused.\n+HOME=\"$home\" bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir \"$1\"' _ \"$work/bin\"\n+agy=\"$work/bin/agy\"\n+version=\"$(\"$agy\" --version 2>&1 | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -1 || true)\"\n+echo \"agy $version at $agy\"\n+if [ -z \"$version\" ] || [ \"$(printf '%s\\n%s\\n' \"$agy_floor\" \"$version\" | sort -V | head -1)\" != \"$agy_floor\" ]; then\n+  echo \"::error::agy $agy_floor or newer is required and this is '${version:-no version}', so nothing below measures the provider this repository supports.\"\n+  exit 1\n+fi\n+echo '::endgroup::'\n+\n+echo '::group::Place the token files where the provider places them'\n+token=\"${ANTIGRAVITY_OAUTH_TOKEN_FILE:?ANTIGRAVITY_OAUTH_TOKEN_FILE is not set: add the contents of the login file as a repository secret}\"\n+# Every name, for the reason the provider writes every name: the secret carries contents and\n+# not the name of the file they came out of, so a run cannot tell which shape of login it was\n+# given. The session half is empty when its secret is unset -- GitHub cannot store an empty\n+# secret, and the file was empty on the machine this shape was measured on.\n+printf '%s' \"$token\" > \"$tokens/antigravity-oauth-token\"\n+printf '%s' \"$token\" > \"$tokens/antigravity-oauth-token-unified\"\n+printf '%s' \"${ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE:-}\" > \"$tokens/antigravity-oauth-token-unified-session\"\n+for name in \"${names[@]}\"; do\n+  printf '  %s: %s bytes\\n' \"$name\" \"$(wc -c < \"$tokens/$name\")\"\n+done\n+echo '::endgroup::'\n+\n+echo '::group::Pick a model the CLI takes'\n+# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\n+# it does not know rather than falling back, so the slug is taken from the CLI itself.\n+# A slug is lower-case, which is what keeps a header such as `Available models:` from being\n+# taken for one.\n+model=\"$(\"$agy\" models 2>\"$work/models.log\" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)\"\n+sed 's/^/  agy models: /' \"$work/models.log\" || true\n+if [ -z \"$model\" ]; then\n+  echo \"::error::agy models named no model slug, so there is nothing to run a completion with.\"\n+  exit 1\n+fi\n+echo \"model: $model\"\n+echo '::endgroup::'\n+\n+# One headless completion, hashed on both sides.\n+#\n+# Sets last_rc, last_status, last_conversation and last_rotated for the caller.\n+completion() {\n+  local label=$1\n+  last_rc=0\n+  digests > \"$work/before\"\n+  printf '%s\\n' \"--- ${label}: token files before\"\n+  sed 's/^/  /' \"$work/before\"\n+\n+  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other\n+  # ways to authenticate are removed, exactly as the provider removes them -- a key exported\n+  # in this job's shell would otherwise be spent instead of the subscription.\n+  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\n+    HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\n+    \"$agy\" -p --input-format text --output-format json \\\n+    --model \"$model\" --disable-slash-commands --add-dir \"$PWD\" \\\n+    > \"$work/envelope.json\" 2> \"$work/agy.log\" <<< 'Reply with the single word OK.' || last_rc=$?\n+\n+  digests > \"$work/after\"\n+  printf '%s\\n' \"--- ${label}: token files after\"\n+  sed 's/^/  /' \"$work/after\"\n+\n+  last_status=\"$(jq -r '.status // \"no envelope\"' \"$work/envelope.json\" 2>/dev/null || printf 'no envelope')\"\n+  last_conversation=\"$(jq -r '.conversation_id // \"\"' \"$work/envelope.json\" 2>/dev/null || true)\"\n+  printf 'exit=%s status=%s conversation_id=%s\\n' \"$last_rc\" \"$last_status\" \"${last_conversation:-none}\"\n+  jq -r '.response // empty' \"$work/envelope.json\" 2>/dev/null | head -3 | sed 's/^/  answer: /' || true\n+  jq -r '.error // empty' \"$work/envelope.json\" 2>/dev/null | sed 's/^/  error: /' || true\n+  sed 's/^/  agy stderr: /' \"$work/agy.log\" || true\n+\n+  if cmp -s \"$work/before\" \"$work/after\"; then\n+    last_rotated=no\n+    printf '%s\\n' \"${label}: no rotation -- every token file is byte-identical\"\n+  else\n+    last_rotated=yes\n+    printf '%s\\n' \"${label}: ROTATION -- the CLI rewrote a token file:\"\n+    diff -u \"$work/before\" \"$work/after\" | sed 's/^/  /' || true\n+    printf '%s\\n' \"${label}: the token in ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale, and a later run starts from that one.\"\n+  fi\n+}\n+\n+completion \"first completion\"\n+first_rc=$last_rc\n+first_status=$last_status\n+first_conversation=$last_conversation\n+first_rotated=$last_rotated\n+\n+if [ \"$first_status\" != \"SUCCESS\" ] || [ -z \"$first_conversation\" ]; then\n+  echo \"::error::the headless completion did not report SUCCESS with a conversation_id (exit=$first_rc status=$first_status). That is the finding: this login does not work headlessly here, and the output above is its evidence.\"\n+  exit 1\n+fi\n+\n+echo '::group::Second completion, a minute later, for the rotation interval'\n+sleep \"$wait_seconds\"\n+completion \"second completion, ${wait_seconds}s after the first\"\n+second_rotated=$last_rotated\n+if [ \"$last_status\" != \"SUCCESS\" ]; then\n+  echo \"::error::the second completion came back $last_status (exit=$last_rc): the token the first run left behind, or the one in the secret, is no longer accepted. The digests above say which file changed.\"\n+  exit 1\n+fi\n+echo '::endgroup::'\n+\n+echo '::group::One completion through atoma antigravity provider'\n+cargo build --release --locked\n+cat > \"$work/agent.md\" <<EOF\n+---\n+name: oauth-verification\n+description: One headless completion through the antigravity provider, to prove the token transplant (#129).\n+model: $model\n+---\n+EOF\n+\n+atoma_rc=0\n+printf '%s\\n' 'Reply with the single word OK.' | \\\n+  ATOMA_PROVIDER=antigravity ATOMA_ANTIGRAVITY_BIN=\"$agy\" ATOMA_LLM_TIMEOUT=300 \\\n+  ./target/release/atoma run \\\n+    --agent-def \"$work/agent.md\" \\\n+    --in-session \"$work/session.json\" --out-session \"$work/session.json\" \\\n+    --max-iterations 1 --output json \\\n+    > \"$work/atoma.json\" 2> \"$work/atoma.log\" || atoma_rc=$?\n+\n+atoma_conversation=\"$(jq -r '.provider_session.state.conversation_id // \"\"' \"$work/session.json\" 2>/dev/null || true)\"\n+printf 'exit=%s conversation_id=%s\\n' \"$atoma_rc\" \"${atoma_conversation:-none}\"\n+sed 's/^/  atoma: /' \"$work/atoma.log\" || true\n+if grep -q 'rewrote its OAuth token file' \"$work/atoma.log\"; then\n+  atoma_rotated=yes\n+  echo 'atoma saw a rotation in this completion: the provider compared the file it wrote and the CLI left a different token there.'\n+else\n+  atoma_rotated=no\n+  echo 'atoma saw no rotation in this completion.'\n+fi\n+\n+if [ \"$atoma_rc\" -ne 0 ] || [ -z \"$atoma_conversation\" ]; then\n+  echo \"::error::atoma's antigravity provider did not answer with a conversation id (exit=$atoma_rc). The agy probe above is unaffected; this half is the provider's own path.\"\n+  exit 1\n+fi\n+echo '::endgroup::'\n+\n+echo '::group::What to paste into #129'\n+cat <<EOF\n+agy version:        $version\n+model:              $model\n+first completion:   exit=$first_rc status=$first_status conversation_id=$first_conversation\n+second completion:  ${wait_seconds}s later, status=$last_status\n+rotation:           first=$first_rotated second=$second_rotated (the per-completion digest diffs above say which token file changed)\n+atoma provider:     exit=$atoma_rc conversation_id=$atoma_conversation rotation=$atoma_rotated\n+EOF\n+echo 'Identical digests mean the token was still fresh; a changed line names the file the CLI actually rewrites, which is the answer to \"does the token rotate, and which shape of login does this CLI read\".'\n+echo '::endgroup::'\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex 69e5888..946e64c 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -195,10 +195,16 @@ running.\n \n `antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\n per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of\n-the OAuth token file an interactive `agy login` leaves at\n-`~/.gemini/antigravity-cli/antigravity-oauth-token`, because that is what a repository\n-secret can hold and what a person copies out of the file. It never reads\n-`GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API\n+the OAuth token file an interactive `agy login` writes under\n+`~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a\n+person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,\n+or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —\n+and the secret carries contents rather than the name of the file they came out of, so the\n+run writes the credential under every one of those names: each version of the CLI then finds\n+it under the name its own login used. The second half of the pair is a second variable,\n+`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be absent or empty — GitHub cannot store\n+an empty secret, and that file was empty on the machine the shape was measured on. It never\n+reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API\n account and the second a Google Cloud project, and neither is the subscription a run\n selects this provider to spend. For the same reason both are *removed* from the CLI's\n environment — a key exported in the run's shell cannot silently become the account that\n@@ -209,11 +215,11 @@ effort. A definition that selects this provider may set neither `extra_body` nor\n \n **The CLI runs under its own `~`.** `HOME` is pointed at\n `<session directory>/antigravity/home`, so everything `agy` reads or writes through `~` is\n-this run's: the token, its `settings.json`, its global `mcp_config.json`, and the\n+this run's: the token files, its `settings.json`, its global `mcp_config.json`, and the\n conversations a resumed turn continues. Every run has a home; one with no session file\n gets a private directory for the completion, because there is nowhere its state could\n-travel from. The settings, the MCP config and the token are written before each completion\n-and removed after it, so no credential outlives the turn. That is also the answer to which\n+travel from. The settings, the MCP config and the token files are written before each\n+completion and removed after it, so no credential outlives the turn. That is also the answer to which\n configuration sources are excluded: the home holds only what this provider wrote, so there\n is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`\n cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no\n@@ -335,16 +341,21 @@ resumed is logged and the record updated to the one the CLI used, so the session\n keep pointing at a conversation nobody continued.\n \n The CLI refreshes its OAuth token and rewrites the token file when it does. That is\n-detected — the file is compared with what the run wrote — and never treated as a failure:\n-the run keeps using the rotated token and logs one warning that the secret is now stale.\n-A GitHub secret cannot be written from a run, so the next run starts from the token in the\n-secret and may fail to authenticate; the fix is `agy login` again and a new secret.\n+detected — every file the run wrote is compared with what it holds — and never treated as a\n+failure: the run keeps using the rotated token and logs one warning that the secret is now\n+stale. A GitHub secret cannot be written from a run, so the next run starts from the token\n+in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.\n+Which file a refresh rewrites, and how often, is what the `antigravity-oauth-verification`\n+deployment in `.github/atomaton/config.yaml` measures: it runs two headless completions a\n+minute apart with SHA256 digests of the token files on both sides of each, then one\n+completion through this provider.\n \n CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept\n outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a\n-credential. For `antigravity`, two things are checked the same way: that `agy` accepts a\n+credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a\n bare `-p` with its prompt on stdin — what this provider does instead of putting a\n-conversation in one argument — and that a refresh really does rewrite the token file.\n+conversation in one argument — that it reads the credential out of the file names above, and\n+that a refresh really does rewrite one of them.\n \n Routers that attribute requests to an application receive Atoma's own name and\n repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:\ndiff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs\nindex aeecc16..574fb3d 100644\n--- a/src/infra/llm/antigravity.rs\n+++ b/src/infra/llm/antigravity.rs\n@@ -7,18 +7,36 @@\n //! # One credential, and it is the subscription's\n //!\n //! It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an\n-//! interactive `agy` login leaves at\n-//! `~/.gemini/antigravity-cli/antigravity-oauth-token` — and nothing else. That is the\n-//! line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118): `GEMINI_API_KEY`\n-//! bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a Google Cloud\n-//! project, and neither is the personal Pro/Ultra subscription a run of this provider\n-//! meant to spend. All of them are removed from the child's environment, so a key exported\n-//! in the run's shell cannot turn a subscription run into an API-billed one.\n+//! interactive `agy` login leaves under `~/.gemini/antigravity-cli/` — and nothing else.\n+//! That is the line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118):\n+//! `GEMINI_API_KEY` bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a\n+//! Google Cloud project, and neither is the personal Pro/Ultra subscription a run of this\n+//! provider meant to spend. All of them are removed from the child's environment, so a key\n+//! exported in the run's shell cannot turn a subscription run into an API-billed one.\n //!\n //! The credential is the file's *contents*, not its path, because that is what a\n //! repository secret holds and what a person copies out of the file. Putting it where\n //! `agy` looks is this provider's job.\n //!\n+//! # Two shapes of login, and the secret names neither\n+//!\n+//! A login writes either `antigravity-oauth-token`, or the pair\n+//! `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` (#129).\n+//! Which shape it is belongs to the CLI's version and to the login, and a secret carries\n+//! contents rather than the name of the file they came out of, so a run cannot tell which\n+//! one it was handed — and guessing wrong writes the token where the CLI does not look and\n+//! says nothing. So every name is written from the one credential. The bytes are the same\n+//! in all of them, so a version finds the credential under its own name whichever shape\n+//! produced it, and a name it does not use is a file it does not open. That last clause is\n+//! reasoning about the CLI rather than something its documentation promises, which is why\n+//! the `antigravity-oauth-verification` deployment in `.github/atomaton/config.yaml`\n+//! measures it against a real login.\n+//!\n+//! The second half of the pair is a variable of its own,\n+//! `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be empty: GitHub cannot store an\n+//! empty secret and the file was empty on the machine this shape was measured on, so a run\n+//! that supplies none gets the empty file the login itself would have left.\n+//!\n //! # The run gets its own `~`\n //!\n //! `HOME` is pointed at a directory under the run's session directory. Everything `agy`\n@@ -104,16 +122,16 @@\n //!\n //! # The token rotates, and a run cannot write it back\n //!\n-//! The CLI refreshes its OAuth token and rewrites the token file when it does. The file is\n-//! this run's, so a rotation is visible: before each completion it is written from the\n-//! credential, after the completion it is read back, and a difference is a rotation. This\n-//! run then keeps using the rotated token — writing the stale one back would spend a\n-//! credential the server may already have replaced — and logs one warning per run saying\n-//! that the secret is now stale. A GitHub secret cannot be written from a run, so the\n+//! The CLI refreshes its OAuth token and rewrites the token file when it does. The files are\n+//! this run's, so a rotation is visible: before each completion they are written from the\n+//! credential, after the completion each is read back, and a difference in any of them is a\n+//! rotation. This run then keeps using the rotated token — writing the stale one back would\n+//! spend a credential the server may already have replaced — and logs one warning per run\n+//! saying that the secret is now stale. A GitHub secret cannot be written from a run, so the\n //! detection is a report and never a failure: the turn it detected answered. The cost is\n //! named where it is paid: the *next* run starts from the token in the secret and may fail\n //! to authenticate, and the fix is `agy login` again and a new secret. Whether the CLI\n-//! rewrites the file at all is one of the things a real token has to answer (#129).\n+//! rewrites the file at all, and how often, are things only a real token answers (#129).\n //!\n //! # Version\n //!\n@@ -125,12 +143,13 @@\n //!\n //! # What a stub cannot show\n //!\n-//! Everything above about the token file — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the path\n-//! under `~`, whether a refresh rewrites it — comes from reports on the CLI's own issue\n-//! tracker (#127), not from its documentation, and a real credential is the only thing that\n-//! settles it. The tests here drive a stub, so they fix this provider's side of the\n-//! contract: the flags, the files, the envelope and the record. The pull request that\n-//! delivered this file names the check a person runs with a real token.\n+//! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names\n+//! under `~`, whether a refresh rewrites them and how often — comes from what a login did on\n+//! a real machine and from reports on the CLI's own issue tracker (#127, #129), not from its\n+//! documentation, and a real credential is the only thing that settles it. The tests here\n+//! drive a stub, so they fix this provider's side of the contract: the flags, the files, the\n+//! envelope and the record. `antigravity-oauth-verification` in\n+//! `.github/atomaton/config.yaml` is the check a person runs with a real token.\n \n use anyhow::{bail, Context, Result};\n use async_trait::async_trait;\n@@ -165,6 +184,11 @@ pub const BINARY_VAR: &str = \"ATOMA_ANTIGRAVITY_BIN\";\n /// how a person finds the value they put in the secret.\n pub const TOKEN_VAR: &str = \"ANTIGRAVITY_OAUTH_TOKEN_FILE\";\n \n+/// The other half of the pair a unified login writes: the contents of\n+/// `antigravity-oauth-token-unified-session`. Optional, and empty is a real answer — see\n+/// [`Credential`].\n+pub const SESSION_VAR: &str = \"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\";\n+\n /// The reasoning effort to pass, when a run wants one pinned. Unset by default: the CLI\n /// picks the level its model defaults to, and this is the provider's only per-run knob\n /// that the request does not carry.\n@@ -200,12 +224,44 @@ const HOME_VAR: &str = \"HOME\";\n /// resumes.\n const SESSION_DIR_NAME: &str = \"antigravity\";\n \n-/// Where the CLI looks for each of the three files this provider writes, relative to the\n-/// `HOME` it is given.\n+/// Where the CLI looks for each of the files this provider writes, relative to the `HOME` it\n+/// is given.\n+///\n+/// The token is one file or a pair, depending on the login that produced the credential; see\n+/// [`TOKEN_FILES`].\n const TOKEN_FILE: &str = \".gemini/antigravity-cli/antigravity-oauth-token\";\n+const UNIFIED_TOKEN_FILE: &str = \".gemini/antigravity-cli/antigravity-oauth-token-unified\";\n+const UNIFIED_SESSION_FILE: &str =\n+    \".gemini/antigravity-cli/antigravity-oauth-token-unified-session\";\n const SETTINGS_FILE: &str = \".gemini/antigravity-cli/settings.json\";\n const MCP_CONFIG_FILE: &str = \".gemini/config/mcp_config.json\";\n \n+/// Which half of the credential a file is written from.\n+#[derive(Clone, Copy, PartialEq)]\n+enum Half {\n+    /// The token itself, from [`TOKEN_VAR`].\n+    Token,\n+    /// The session half of a unified pair, from [`SESSION_VAR`].\n+    Session,\n+}\n+\n+/// Every file the credential goes into, relative to the CLI's `HOME`, and which half feeds\n+/// it.\n+///\n+/// All of them are written, and the reason is in the module's section on the two shapes: the\n+/// secret carries contents rather than the name of the file they came out of, the two shapes\n+/// are the same bytes in different names, and a run that guessed would write the token where\n+/// the CLI does not look without saying so. Writing every name is what makes either login\n+/// work, and it costs one file per completion in a `HOME` this provider already owns.\n+///\n+/// The order is the tie-break when two names for one half disagree — see [`changed`] — so the\n+/// unified name comes first: it is the one the login this was measured on writes.\n+const TOKEN_FILES: [(&str, Half); 3] = [\n+    (UNIFIED_TOKEN_FILE, Half::Token),\n+    (TOKEN_FILE, Half::Token),\n+    (UNIFIED_SESSION_FILE, Half::Session),\n+];\n+\n /// The keys of the record this provider keeps in [`Session::provider_session`]: the CLI's\n /// own name for the conversation, and how much of `messages` it already holds.\n const CONVERSATION_KEY: &str = \"conversation_id\";\n@@ -227,26 +283,47 @@ pub fn binary_from(raw: Option<&str>) -> String {\n     }\n }\n \n+/// The credential to hand the CLI: the token file's contents, and the session half of the\n+/// unified pair when the run has one.\n+///\n+/// Two values because the CLI's login writes two shapes — a single file, or a token and the\n+/// session it belongs to (#129) — and a run is handed whichever its secret holds.\n+#[derive(Debug, Clone)]\n+pub struct Credential {\n+    /// What every token file holds: the contents of the file the login wrote.\n+    pub token: String,\n+    /// What `antigravity-oauth-token-unified-session` holds. Empty when the run supplied no\n+    /// session secret, which is the state a person cannot avoid — GitHub cannot store an\n+    /// empty secret — and the state the file itself was in on the machine this was measured\n+    /// on.\n+    pub session: String,\n+}\n+\n /// The credential to hand the CLI, and the variable it came from.\n ///\n-/// One name, so there is nothing to resolve: the token file's contents are the credential,\n-/// and no API key is a fallback for it. A blank value counts as unset — a variable\n-/// exported empty is a workflow that meant to set a secret and did not. The lookup is\n+/// One advertised name, so there is nothing to resolve: the token file's contents are the\n+/// credential, and no API key is a fallback for it. A blank value counts as unset — a\n+/// variable exported empty is a workflow that meant to set a secret and did not. The second\n+/// name is optional and does not take part in the decision: it is the session half of one\n+/// shape of login, and a run without it gets the empty file the login left. The lookup is\n /// supplied rather than reached for so the rule is testable without writing into this\n /// process's environment.\n-fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {\n-    if let Some(value) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) {\n-        return Ok((TOKEN_VAR, value));\n-    }\n-    bail!(\n-        \"the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \\\n-         contents of ~/.gemini/antigravity-cli/antigravity-oauth-token, written by an \\\n-         interactive `agy login`; GEMINI_API_KEY and ADC are not fallbacks for it.\"\n-    )\n+fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Credential> {\n+    let Some(token) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) else {\n+        bail!(\n+            \"the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \\\n+             contents of the token file an interactive `agy login` leaves under \\\n+             ~/.gemini/antigravity-cli/; GEMINI_API_KEY and ADC are not fallbacks for it.\"\n+        );\n+    };\n+    Ok(Credential {\n+        token,\n+        session: lookup(SESSION_VAR).unwrap_or_default(),\n+    })\n }\n \n /// The credential for this run, resolved against what the caller holds.\n-pub fn auth(credentials: &Credentials) -> Result<(&'static str, String)> {\n+pub fn auth(credentials: &Credentials) -> Result<Credential> {\n     credential_from(|name| credentials.get(name))\n }\n \n@@ -272,9 +349,6 @@ pub fn effort_from(raw: Option<&str>) -> Result<Option<String>> {\n /// An `LlmPort` that answers by \n```\n\n*[Diff truncated at 30000 characters due to size]*",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-12T11:54:11Z",
+        "event_type": "pr_diff",
+        "id": "pr-132-diff",
+        "layer": "github-context",
+        "sha": "da249a96",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-98565e8ad626c3a9",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:60-140\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-9cfa81039b1fc933",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:845,910\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The reviewer requested two changes. I need to address both, validate, commit, and update the PR.\n\nFinding 1: config.yaml comment and PR body must say the job can only be started after this work reaches the *default branch* (`main`), i.e. after the delivery from `atomaton/issue-127` → `main`. So update the config comment.\n\nFinding 2: `credential_names()` (strip list) vs \"satisfies a credential\" set are conflated by `check_credentials`. Need to look at `src/infra/llm/mod.rs:892-898` and the Provider trait to add a separate method, e.g. `satisfying_credential_names()` (or `required_credentials`), defaulting to `credential_names()`, and have antigravity return only `[TOKEN_VAR]`. Plus a test that `check_credentials` fails when only SESSION_VAR is present.\n\nLet me read the relevant code: Provider trait (around :71-200), `check_credentials` (:880-900), and the error message at :862-869, and validator.rs:331.\n\nLet me start by reading those regions.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_bd1ed18d-06f7-467c-90ed-3aec08bc4aca",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/mod.rs lines 60-140 of 1632\n\n60\t/// environment variable with their own default — which is how `github-copilot` came to\n61\t/// have no configurable endpoint with nothing saying whether that was deliberate, and\n62\t/// how one router's attribution headers came to be sent to every provider. Then a data\n63\t/// table with an enum that `build_llm_client` matched on, which put \"which client does\n64\t/// this one build\" back into shared control flow.\n65\t///\n66\t/// The defaults below are the whole of what is common: an endpoint is a default plus\n67\t/// the variable that moves it, and a credential is a name looked up with an error that\n68\t/// says which provider wanted it. Anything a provider does differently, it does in its\n69\t/// own implementation.\n70\t#[async_trait]\n71\tpub trait Provider: Sync + std::fmt::Debug {\n72\t    /// The name in `ATOMA_PROVIDER`, and in an agent definition's `provider:`.\n73\t    fn name(&self) -> &'static str;\n74\t\n75\t    /// The credential this provider authenticates with.\n76\t    ///\n77\t    /// One provider, one name, which is what makes auto-detection an answer rather\n78\t    /// than a guess. `OPENAI_API_KEY` used to authenticate anything speaking OpenAI's\n79\t    /// dialect, OpenRouter included, so the name said nothing about where the key\n80\t    /// would be sent.\n81\t    fn credential(&self) -> &'static str;\n82\t\n83\t    /// Where its requests go, unless an operator says otherwise.\n84\t    fn default_base_url(&self) -> &'static str;\n85\t\n86\t    /// What says otherwise. Every provider has one; none is a special case.\n87\t    fn base_url_var(&self) -> &'static str;\n88\t\n89\t    /// Headers this provider wants that no other should receive.\n90\t    ///\n91\t    /// On the trait rather than on one dialect's struct. It was a field on\n92\t    /// `ChatCompletions` alone, so `openrouter` was attributed and\n93\t    /// `openrouter-responses` was not -- picking the newer dialect dropped the run's\n94\t    /// identity, OpenRouter's dashboard stopped naming the app, and nothing failed or\n95\t    /// said so. Attribution is a property of who is being asked, not of which of two\n96\t    /// wire formats the asking uses.\n97\t    ///\n98\t    /// Empty for most, which is an answer rather than an omission: the generic client\n99\t    /// used to attach OpenRouter's headers unconditionally, so real OpenAI received\n100\t    /// `X-OpenRouter-Title` too.\n101\t    fn headers(&self) -> Vec<(String, String)> {\n102\t        Vec::new()\n103\t    }\n104\t\n105\t    /// The wire format, for the log line and for tests.\n106\t    ///\n107\t    /// An endpoint alone leaves \"is this host being asked for `/chat/completions` or\n108\t    /// `/responses`\" unanswered, which is what an operator pointing a base URL at\n109\t    /// their own gateway needs to know.\n110\t    fn dialect(&self) -> &'static str;\n111\t\n112\t    /// Whether requests reach this provider over HTTP.\n113\t    ///\n114\t    /// Every provider here does but `claude-code` and `antigravity`, which run a\n115\t    /// subprocess: for them `default_base_url` is the binary and `base_url_var` the\n116\t    /// variable that moves it. That is the same question the others answer — where does\n117\t    /// this go, and what moves it — but the answers are not both URLs, so the checks that\n118\t    /// hold HTTP providers to an `https://` default and a `*_BASE_URL` ask this first\n119\t    /// rather than interpreting the value.\n120\t    fn over_http(&self) -> bool {\n121\t        true\n122\t    }\n123\t\n124\t    /// Whether a definition may hand this provider `extra_body` and `extra_headers`.\n125\t    ///\n126\t    /// Every provider here reads both. `claude-code` and `antigravity` read neither —\n127\t    /// their request is an argv and a pipe — so a definition that set one would be\n128\t    /// silently ignored, and `validate` refuses it. On the trait rather than as a provider name in the\n129\t    /// validator, which is where the reserved keys and headers already live and for the\n130\t    /// same reason: a rule about one provider belongs to that provider.\n131\t    fn accepts_extra(&self) -> bool {\n132\t        true\n133\t    }\n134\t\n135\t    /// Build the client. How this provider is reached is entirely in here.\n136\t    async fn connect(\n137\t        &self,\n138\t        http: reqwest::Client,\n139\t        credentials: &Credentials,\n140\t        agent_headers: &HashMap<String, String>,\n\n[1492 more lines. Continue with read(path: \"src/infra/llm/mod.rs:141\"), or add offset: 141 to this call.]",
+      "tool_call_id": "chatcmpl-tool-98565e8ad626c3a9"
+    },
+    {
+      "role": "tool",
+      "content": "Error: Tool 'read' on MCP server 'files' reported an error: Error: 'src/infra/llm/mod.rs:845,910' does not exist.",
+      "tool_call_id": "chatcmpl-tool-9cfa81039b1fc933"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9c9a9d0820c5abeb",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:141\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-926fcf8421afbc4c",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:840-940\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/mod.rs lines 141-366 of 1632\n\n141\t    ) -> Result<Box<dyn LlmPort + Send + Sync>>;\n142\t\n143\t    /// Every credential name this provider might read, not only the one it advertises.\n144\t    ///\n145\t    /// The two differ for exactly one reason and it matters: `credential` is what\n146\t    /// auto-detection keys on, and this is what has to be kept out of a tool server's\n147\t    /// environment. Copilot reads three names and advertises one, so a list built from\n148\t    /// `credential` alone would leave the other two inheritable — the failure just fixed\n149\t    /// for the router keys, one level down.\n150\t    fn credential_names(&self) -> Vec<&'static str> {\n151\t        vec![self.credential()]\n152\t    }\n153\t\n154\t    /// The endpoint in effect: the default, or what the environment replaced it with.\n155\t    fn base_url(&self) -> String {\n156\t        std::env::var(self.base_url_var()).unwrap_or_else(|_| self.default_base_url().to_string())\n157\t    }\n158\t\n159\t    /// The credential's value, or an error naming what to set and for whom.\n160\t    fn api_key(&self, credentials: &Credentials) -> Result<String> {\n161\t        credentials\n162\t            .get(self.credential())\n163\t            .with_context(|| credential_missing(self.credential(), self.name()))\n164\t    }\n165\t}\n166\t\n167\t/// A provider reached over OpenAI's chat-completions dialect.\n168\t///\n169\t/// Three providers are this and differ only in a name, a credential, a host and which\n170\t/// headers they read — so they are three instances rather than three implementations.\n171\t/// One that needed to do something differently would be its own type, the way\n172\t/// `Anthropic` and `GitHubCopilot` are.\n173\t#[derive(Debug)]\n174\tstruct ChatCompletions {\n175\t    name: &'static str,\n176\t    credential: &'static str,\n177\t    default_base_url: &'static str,\n178\t    base_url_var: &'static str,\n179\t    /// Headers this provider wants that no other should receive.\n180\t    ///\n181\t    /// `no_headers` for most, which is an answer rather than an omission. The generic\n182\t    /// client used to attach OpenRouter's attribution headers unconditionally, so real\n183\t    /// OpenAI received `X-OpenRouter-Title` too.\n184\t    headers: fn() -> Vec<(String, String)>,\n185\t}\n186\t\n187\t#[async_trait]\n188\timpl Provider for ChatCompletions {\n189\t    fn name(&self) -> &'static str {\n190\t        self.name\n191\t    }\n192\t    fn credential(&self) -> &'static str {\n193\t        self.credential\n194\t    }\n195\t    fn default_base_url(&self) -> &'static str {\n196\t        self.default_base_url\n197\t    }\n198\t    fn base_url_var(&self) -> &'static str {\n199\t        self.base_url_var\n200\t    }\n201\t    fn headers(&self) -> Vec<(String, String)> {\n202\t        (self.headers)()\n203\t    }\n204\t    fn dialect(&self) -> &'static str {\n205\t        \"chat-completions\"\n206\t    }\n207\t\n208\t    async fn connect(\n209\t        &self,\n210\t        http: reqwest::Client,\n211\t        credentials: &Credentials,\n212\t        agent_headers: &HashMap<String, String>,\n213\t    ) -> Result<Box<dyn LlmPort + Send + Sync>> {\n214\t        Ok(Box::new(OpenAIClient::new(\n215\t            http,\n216\t            self.base_url(),\n217\t            self.api_key(credentials)?,\n218\t            merged_headers(self, agent_headers),\n219\t        )))\n220\t    }\n221\t}\n222\t\n223\t/// A provider reached over OpenAI's Responses API.\n224\t///\n225\t/// Its own type rather than a flag on the one above, because what differs is a URL\n226\t/// path, a request shape and a response shape — code, not data.\n227\t#[derive(Debug)]\n228\tstruct Responses {\n229\t    name: &'static str,\n230\t    credential: &'static str,\n231\t    default_base_url: &'static str,\n232\t    base_url_var: &'static str,\n233\t    /// See `Provider::headers`. Present here for the same reason it is present on\n234\t    /// `ChatCompletions`: the router behind this dialect still wants to be told who\n235\t    /// is asking.\n236\t    headers: fn() -> Vec<(String, String)>,\n237\t}\n238\t\n239\t#[async_trait]\n240\timpl Provider for Responses {\n241\t    fn name(&self) -> &'static str {\n242\t        self.name\n243\t    }\n244\t    fn credential(&self) -> &'static str {\n245\t        self.credential\n246\t    }\n247\t    fn default_base_url(&self) -> &'static str {\n248\t        self.default_base_url\n249\t    }\n250\t    fn base_url_var(&self) -> &'static str {\n251\t        self.base_url_var\n252\t    }\n253\t    fn headers(&self) -> Vec<(String, String)> {\n254\t        (self.headers)()\n255\t    }\n256\t    fn dialect(&self) -> &'static str {\n257\t        \"responses\"\n258\t    }\n259\t\n260\t    async fn connect(\n261\t        &self,\n262\t        http: reqwest::Client,\n263\t        credentials: &Credentials,\n264\t        agent_headers: &HashMap<String, String>,\n265\t    ) -> Result<Box<dyn LlmPort + Send + Sync>> {\n266\t        Ok(Box::new(OpenAIResponsesClient::new(\n267\t            http,\n268\t            self.base_url(),\n269\t            self.api_key(credentials)?,\n270\t            merged_headers(self, agent_headers),\n271\t        )))\n272\t    }\n273\t}\n274\t\n275\t/// Anthropic, over its own Messages format.\n276\t#[derive(Debug)]\n277\tstruct Anthropic;\n278\t\n279\t#[async_trait]\n280\timpl Provider for Anthropic {\n281\t    fn name(&self) -> &'static str {\n282\t        \"anthropic\"\n283\t    }\n284\t    fn credential(&self) -> &'static str {\n285\t        \"ANTHROPIC_API_KEY\"\n286\t    }\n287\t    fn default_base_url(&self) -> &'static str {\n288\t        \"https://api.anthropic.com\"\n289\t    }\n290\t    fn base_url_var(&self) -> &'static str {\n291\t        \"ANTHROPIC_BASE_URL\"\n292\t    }\n293\t    fn dialect(&self) -> &'static str {\n294\t        \"anthropic-messages\"\n295\t    }\n296\t\n297\t    async fn connect(\n298\t        &self,\n299\t        http: reqwest::Client,\n300\t        credentials: &Credentials,\n301\t        agent_headers: &HashMap<String, String>,\n302\t    ) -> Result<Box<dyn LlmPort + Send + Sync>> {\n303\t        Ok(Box::new(AnthropicClient::new(\n304\t            http,\n305\t            self.base_url(),\n306\t            self.api_key(credentials)?,\n307\t            merged_headers(self, agent_headers),\n308\t        )))\n309\t    }\n310\t}\n311\t\n312\t/// Claude Code's CLI, run as a subprocess rather than reached over HTTP.\n313\t///\n314\t/// Its own type because almost everything about it is its own: there is no endpoint,\n315\t/// no request body and no header set. The adapter that runs the process is\n316\t/// [`claude_code::ClaudeCodeClient`].\n317\t///\n318\t/// It advertises `CLAUDE_CODE_OAUTH_TOKEN`, the subscription token the CLI reads, and\n319\t/// that is the one credential auto-detection can answer with here. `ANTHROPIC_API_KEY`\n320\t/// is `anthropic`'s and this provider never reads it: a subscription and an API account\n321\t/// are two ways to pay, and one credential name must not stand for both.\n322\t#[derive(Debug)]\n323\tstruct ClaudeCode;\n324\t\n325\t#[async_trait]\n326\timpl Provider for ClaudeCode {\n327\t    fn name(&self) -> &'static str {\n328\t        claude_code::NAME\n329\t    }\n330\t\n331\t    /// The subscription token, and the only credential this provider reads.\n332\t    fn credential(&self) -> &'static str {\n333\t        claude_code::OAUTH_VAR\n334\t    }\n335\t\n336\t    /// The binary, because a subprocess is where this provider's requests go.\n337\t    fn default_base_url(&self) -> &'static str {\n338\t        claude_code::DEFAULT_BINARY\n339\t    }\n340\t\n341\t    fn base_url_var(&self) -> &'static str {\n342\t        claude_code::BINARY_VAR\n343\t    }\n344\t\n345\t    fn dialect(&self) -> &'static str {\n346\t        \"claude-stream-json\"\n347\t    }\n348\t\n349\t    fn over_http(&self) -> bool {\n350\t        false\n351\t    }\n352\t\n353\t    /// Neither, which `validate` refuses a definition for naming.\n354\t    fn accepts_extra(&self) -> bool {\n355\t        false\n356\t    }\n357\t\n358\t    /// A blank `ATOMA_CLAUDE_BIN` is no override, which `base_url`'s default does not\n359\t    /// say on its own.\n360\t    fn base_url(&self) -> String {\n361\t        claude_code::binary_from(std::env::var(claude_code::BINARY_VAR).ok().as_deref())\n362\t    }\n363\t\n364\t    async fn connect(\n365\t        &self,\n366\t        _http: reqwest::Client,\n\n[1266 more lines. Continue with read(path: \"src/infra/llm/mod.rs:367\"), or add offset: 367 to this call.]",
+      "tool_call_id": "chatcmpl-tool-9c9a9d0820c5abeb"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/mod.rs lines 840-940 of 1632\n\n840\t/// one they happened to hit.\n841\tfn credential_missing(credential: &str, provider: &str) -> String {\n842\t    format!(\n843\t        \"{credential} is not set, and the {provider} provider authenticates with it. Set it, \\\n844\t         or choose another provider with ATOMA_PROVIDER (one of: {}).\",\n845\t        provider_names(),\n846\t    )\n847\t}\n848\t\n849\t/// Whether the credential this run needs is among the ones that are set.\n850\t///\n851\t/// Names, never values. `resolve_provider` already takes presence as a function\n852\t/// because that is all the decision needs, and this is the same decision asked one\n853\t/// step earlier -- before a runner has checked out, installed and started tool\n854\t/// servers, rather than after. So a caller can answer it holding no secret: a\n855\t/// workflow step can test whether a secret is empty without materialising it, and a\n856\t/// check that demanded the values would put them in the one step with no use for them.\n857\t///\n858\t/// Deliberately not part of `validate`. That command asks whether a definition is\n859\t/// correct and runs where no credential exists -- a pull request checking a file --\n860\t/// and `a_known_provider_passes_without_its_credential` fixes that judgement. This is\n861\t/// a different question, asked by whoever is about to run the definition.\n862\tpub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {\n863\t    let provider = credentials_checked(PROVIDERS, provider_hint, present)?;\n864\t    Ok(format!(\n865\t        \"{} is set, and the {} provider authenticates with it\",\n866\t        provider.credential(),\n867\t        provider.name()\n868\t    ))\n869\t}\n870\t\n871\t/// The list is supplied rather than reached for, as everywhere else in this file.\n872\tfn credentials_checked<'a>(\n873\t    providers: &'a [&'a dyn Provider],\n874\t    provider_hint: Option<&str>,\n875\t    present: &[String],\n876\t) -> Result<&'a dyn Provider> {\n877\t    // Resolution keys on the advertised name, which is what `detect` does and what the\n878\t    // auto-detection rule is written in terms of.\n879\t    let provider = resolve_provider(providers, provider_hint, |name| {\n880\t        present.iter().any(|set| set.as_str() == name)\n881\t    })?;\n882\t\n883\t    // Satisfaction does not. `api_key` is what this is predicting, and for GitHub\n884\t    // Copilot that accepts `GITHUB_TOKEN` and `GH_TOKEN` as well as the name it\n885\t    // advertises -- so keying this on `credential()` alone refused a run that would\n886\t    // have authenticated perfectly well. Refusing a healthy run is the worse direction\n887\t    // for this check to be wrong in: the cost of not catching a missing credential is\n888\t    // one wasted runner, and the cost of this is a run that never starts.\n889\t    //\n890\t    // Found in review of the delivery template's pull request #793, by reading what\n891\t    // `api_key` accepts rather than what this function assumed it accepted.\n892\t    if provider\n893\t        .credential_names()\n894\t        .iter()\n895\t        .any(|name| present.iter().any(|set| set.as_str() == *name))\n896\t    {\n897\t        return Ok(provider);\n898\t    }\n899\t    // Named as the one to set, not as the list that would work: an adopter setting the\n900\t    // provider's own credential is right every time, and offering three names invites\n901\t    // the question of which.\n902\t    anyhow::bail!(\n903\t        \"{}\",\n904\t        credential_missing(provider.credential(), provider.name())\n905\t    )\n906\t}\n907\t\n908\t/// Which provider this run is for.\n909\t///\n910\t/// Takes the list, so a caller supplies it rather than this function reaching for a\n911\t/// global — and takes \"is this credential present\" as a function, because that is all\n912\t/// the decision needs.\n913\t///\n914\t/// Priority: the agent definition's `provider:`, then `ATOMA_PROVIDER`, then the\n915\t/// credential that is present.\n916\tfn resolve_provider<'a>(\n917\t    providers: &'a [&'a dyn Provider],\n918\t    provider_hint: Option<&str>,\n919\t    present: impl Fn(&str) -> bool,\n920\t) -> Result<&'a dyn Provider> {\n921\t    if let Some(name) = provider_hint {\n922\t        return by_name(providers, name);\n923\t    }\n924\t    if let Ok(name) = std::env::var(\"ATOMA_PROVIDER\") {\n925\t        let name = name.trim();\n926\t        if !name.is_empty() {\n927\t            return by_name(providers, name);\n928\t        }\n929\t    }\n930\t    detect(providers, present)\n931\t}\n932\t\n933\tfn by_name<'a>(providers: &'a [&'a dyn Provider], name: &str) -> Result<&'a dyn Provider> {\n934\t    providers\n935\t        .iter()\n936\t        .copied()\n937\t        .find(|p| p.name() == name)\n938\t        .with_context(|| {\n939\t            format!(\n940\t                \"Unknown provider '{name}'. Valid values: {}\",\n\n[692 more lines. Continue with read(path: \"src/infra/llm/mod.rs:941\"), or add offset: 941 to this call.]",
+      "tool_call_id": "chatcmpl-tool-926fcf8421afbc4c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a4dbc362e5c9e3fb",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -rn \\\"credential_names()\\\" src/ | grep -v \\\"^src/infra/llm/mod.rs:1[0-9][0-9][0-9]\\\" | head -20; echo ===; grep -rn \\\"check_credentials\\\" src/ tests/ | head -10\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The reviewer's finding 2 is exactly right: `credentials_checked` uses `credential_names()` for satisfaction, which now includes SESSION_VAR. Fix: add a new trait method for the \"satisfies\" set, defaulting to `credential_names()`, and have `Antigravity` override it to `[TOKEN_VAR]`.\n\nNaming: the existing method is `credential_names()` — \"every credential name this provider might read\". The satisfaction question is \"which names make a run possible\" — Copilot's fallbacks. Name it `credentials_that_authenticate()`? Or `acceptable_credentials()`? Let me look for how the trait documents the copilot case: `github-copilot` reads three names and advertises one. Its `credential_names()` returns three (for stripping) and there's presumably an override for satisfaction? Currently satisfaction == credential_names for copilot, which is correct there.\n\nProposed method:\n\n```rust\n    /// The names any one of which makes a run possible, for `check_credentials`.\n    ///\n    /// Separate from [`credential_names`] because the two questions have opposite failure\n    /// directions ... defaults to `credential_names()`.\n    fn acceptable_credentials(&self) -> Vec<&'static str> {\n        self.credential_names()\n    }\n```\n\nHmm, \"acceptable\" vs \"satisfying\". I'll use `satisfying_credentials` — in the sentence \"{} is set, and the {} provider authenticates with it\" the value reported is `credential()`. Wait — if copilot accepts GITHUB_TOKEN and it's the one present, the message says \"ATOMA_COPILOT_TOKEN is set\" which is wrong (reviewer notes this exists at mod.rs:862-869 for antigravity; for copilot it's the same pre-existing inaccuracy). The reviewer says: with session-only present, the message prints `ANTIGRAVITY_OAUTH_TOKEN_FILE is set`. My antigravity override returns `[TOKEN_VAR]` so session-only → not satisfied → error message names the token missing. Good, that fixes it for antigravity.\n\nBut there's still the copilot inaccuracy (message names `credential()` even when a fallback satisfied it) — pre-existing and not in scope. Actually, should I fix the message to name the name that satisfied it? The reviewer didn't ask. It would be a small improvement: `check_credentials` could return which name satisfied. That changes the signature/behavior; skip it — but I must not make it worse.\n\nImplementation plan:\n\nIn `Provider` trait, after `credential_names()`:\n\n```rust\n    /// Which names, one of them being set, mean a run of this provider can authenticate.\n    ///\n    /// `credential_names` answers \"what has to be kept out of a tool server's environment\",\n    /// and that is not the same list: `antigravity`'s session half is part of the login and\n    /// must be stripped, and on its own it authenticates nothing. So `check_credentials`\n    /// asks this, and the default — every name this provider reads — is right for a provider\n    /// whose names are alternatives, which is every one of them but that.\n    fn credential_names_that_authenticate(&self) -> Vec<&'static str> {\n        self.credential_names()\n    }\n```\n\nHmm, long name. Alternatives: `authenticating_credentials()`. I like that. Then:\n\n```rust\nfn authenticating_credentials(&self) -> Vec<&'static str> { self.credential_names() }\n```\n\nAnd in `credentials_checked`: replace `provider.credential_names()` with `provider.authenticating_credentials()`.\n\nAntigravity override:\n\n```rust\n    /// The token alone: the session half is part of the same login and authenticates\n    /// nothing by itself, so a run holding only that is a run that will fail.\n    fn authenticating_credentials(&self) -> Vec<&'static str> {\n        vec![antigravity::TOKEN_VAR]\n    }\n```\n\nNote `credential()` already returns TOKEN_VAR, so `vec![self.credential()]`.\n\nThen docs on `credential_names()` should point at the distinction. Update its doc briefly.\n\nTest: in mod.rs tests, add a test like:\n\n```rust\n    /// A run whose only antigravity name is the session half holds no credential: the\n    /// session file is part of the login, not a way in. The two lists differ here for the\n    /// same reason they differ for Copilot's fallbacks, and `check_credentials` must ask the\n    /// one that answers \"can this run authenticate\".\n    #[test]\n    fn the_antigravity_session_half_alone_is_not_a_credential() {\n        let error = check_credentials(Some(\"antigravity\"), &[\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\".to_string()])\n            .expect_err(\"the session half alone authenticates nothing\");\n        assert!(error.to_string().contains(\"ANTIGRAVITY_OAUTH_TOKEN_FILE\"), \"{error}\");\n\n        let reported = check_credentials(Some(\"antigravity\"), &[\"ANTIGRAVITY_OAUTH_TOKEN_FILE\".to_string()])\n            .expect(\"the token is the credential\");\n        assert!(reported.contains(\"ANTIGRAVITY_OAUTH_TOKEN_FILE\"), \"{reported}\");\n    }\n```\n\nCheck how existing tests call check_credentials — look at existing test around line 1300ish for the pattern (`credential_missing` test). Let me grep for check_credentials in tests.\n\nAlso the find: review said `--credentials-present` in workflow uses a fixed 6-name list (runner.yml:433) — not our concern.\n\nFinding 1: config comment + PR body. New wording:\n\n```\n    # The commands here are read from the DEFAULT BRANCH, so this job cannot run from the\n    # pull request that adds it -- and it cannot run from the branch it lands on either,\n    # because that is atomaton/issue-127's branch and not the default one. It is startable\n    # once this entry is on `main`: when the parent issue's delivery merges atomaton/issue-127\n    # into the default branch. Then: Actions -> Atomaton Deploy -> Run workflow ->\n    # target: antigravity-oauth-verification, and put the status, the conversation ids and the\n    # digest diffs on #129.\n```\n\nLet me verify the claim: PR base is `atomaton/issue-127`; the deploy plan reads config from the default branch (`main`). So the on_demand entry becomes selectable only once `atomaton/issue-127` merges into `main`. Is that right? The reviewer says plan checks out `github.event.repository.default_branch`. Yes.\n\nHmm, but wait: when someone runs the workflow with `ref` input set to a branch, the plan job still checks out the default branch for config, and then `--ref` selects what to deploy. So even a ref override wouldn't help. Right: the config is always the default branch's. So: entry must be on `main`.\n\nSo the comment should say: \"It becomes runnable once this entry is on the default branch — that is, after `atomaton/issue-127` (this sub-issue's parent) is delivered to `main` — because the plan job checks out the default branch to read `deploy`.\"\n\nAnd the PR body: rewrite the \"What does not run in this PR's own CI\" section with the correct order:\n1. This PR merges into `atomaton/issue-127` (not main).\n2. The entry and script reach `main` only when `atomaton/issue-127` merges into the default branch.\n3. Then Actions → Atomaton Deploy → Run workflow → target... \n4. Paste into #129.\n\nAlso `docs/configuration.md` says the deployment \"measures\" it — no timing claim there. Fine. And the script header says \"Actions -> Atomaton Deploy -> Run workflow -> target: antigravity-oauth-verification\" without saying when. Should I add a line there? It says \"This runs on the default branch, started by a person\". That's accurate. Maybe fine.\n\nLet me also double check the close condition question: the issue's close condition requires the run output recorded in #127. That's after merge of the whole tree — a person's job. Nothing for me to change beyond wording.\n\nNow implement.\n\nAlso: are there other places where `credential_names` is used for the \"satisfies\" semantics? Let me grep `credential_names(` across src.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e19e7b37-bfb5-4c4c-bd81-e9b41abb4d5e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"src/infra/credentials.rs:142:    let mut names: Vec<String> = crate::infra::llm::provider_credential_names()\\nsrc/infra/llm/mod.rs:816:pub fn provider_credential_names() -> Vec<&'static str> {\\nsrc/infra/llm/mod.rs:819:        .flat_map(|p| p.credential_names())\\nsrc/infra/llm/mod.rs:893:        .credential_names()\\n===\\nsrc/application/validator.rs:6:use crate::infra::llm::{check_credentials, check_provider_name, provider_accepts_extra};\\nsrc/application/validator.rs:331:    println!(\\\"  ✓ {}\\\", check_credentials(hint, present)?);\\nsrc/infra/llm/mod.rs:838:/// run has already started, and `check_credentials`, whose whole purpose is to say it\\nsrc/infra/llm/mod.rs:862:pub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {\\nsrc/infra/llm/mod.rs:1343:        let message = check_credentials(Some(\\\"claude-code\\\"), &oauth).expect(\\\"the one it reads\\\");\\nsrc/infra/llm/mod.rs:1347:        let error = check_credentials(Some(\\\"claude-code\\\"), &api_key)\\nsrc/infra/llm/mod.rs:1493:        let message = check_credentials(Some(\\\"anthropic\\\"), &present).expect(\\\"present\\\");\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":225}",
+      "tool_call_id": "chatcmpl-tool-a4dbc362e5c9e3fb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9ce95440c6d50f8d",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:1480-1520\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/mod.rs lines 1480-1520 of 1632\n\n1480\t            credential_missing(\"ORCAROUTER_API_KEY\", \"orcarouter-responses\")\n1481\t        );\n1482\t        assert!(error.contains(\"ORCAROUTER_API_KEY\"), \"{error}\");\n1483\t    }\n1484\t\n1485\t    /// Detection is not re-tested here: the early check reaches it through\n1486\t    /// `resolve_provider`, which is the run's own function, and the tests above cover\n1487\t    /// what it answers for none and for several. Re-testing it through this door would\n1488\t    /// read `ATOMA_PROVIDER` from the environment, which is what those tests avoid by\n1489\t    /// calling `detect` directly.\n1490\t    #[test]\n1491\t    fn the_early_check_carries_no_credential_value_in_its_answer() {\n1492\t        let present = vec![\"ANTHROPIC_API_KEY\".to_string()];\n1493\t        let message = check_credentials(Some(\"anthropic\"), &present).expect(\"present\");\n1494\t        assert!(message.contains(\"ANTHROPIC_API_KEY\"), \"{message}\");\n1495\t        // The name, and nothing that could be a value: this string is printed.\n1496\t        assert!(!message.contains(\"sk-\"), \"{message}\");\n1497\t    }\n1498\t    #[test]\n1499\t    fn every_provider_credential_is_published() {\n1500\t        let names = provider_credential_names();\n1501\t        for provider in PROVIDERS {\n1502\t            assert!(\n1503\t                names.contains(&provider.credential()),\n1504\t                \"{} authenticates with {}, which nothing would strip\",\n1505\t                provider.name(),\n1506\t                provider.credential()\n1507\t            );\n1508\t        }\n1509\t        assert!(names.contains(&\"OPENROUTER_API_KEY\"), \"{names:?}\");\n1510\t        assert!(names.contains(&\"ORCAROUTER_API_KEY\"), \"{names:?}\");\n1511\t    }\n1512\t\n1513\t    /// A provider that READS a name it does not advertise has to publish it anyway, or\n1514\t    /// the union that strips credentials from tool servers leaves it inheritable.\n1515\t    /// Copilot is the one that does this, and it did.\n1516\t    #[test]\n1517\t    fn a_credential_a_provider_only_falls_back_to_is_still_published() {\n1518\t        let names = provider_credential_names();\n1519\t        for name in [\"ATOMA_COPILOT_TOKEN\", \"GITHUB_TOKEN\", \"GH_TOKEN\"] {\n1520\t            assert!(names.contains(&name), \"{name} is missing from {names:?}\");\n\n[112 more lines. Continue with read(path: \"src/infra/llm/mod.rs:1521\"), or add offset: 1521 to this call.]",
+      "tool_call_id": "chatcmpl-tool-9ce95440c6d50f8d"
+    },
+    {
+      "role": "assistant",
+      "content": "Now the trait method and the antigravity override:\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a1b25f6b5065d453",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"    /// Every credential name this provider might read, not only the one it advertises.\\n    ///\\n    /// The two differ for exactly one reason and it matters: `credential` is what\\n    /// auto-detection keys on, and this is what has to be kept out of a tool server's\\n    /// environment. Copilot reads three names and advertises one, so a list built from\\n    /// `credential` alone would leave the other two inheritable — the failure just fixed\\n    /// for the router keys, one level down.\\n    ///\\n    /// Being read is not the same as being enough, which is what\\n    /// [`authenticating_credentials`](Self::authenticating_credentials) answers.\\n    fn credential_names(&self) -> Vec<&'static str> {\\n        vec![self.credential()]\\n    }\\n\\n    /// The names any one of which means a run of this provider can authenticate.\\n    ///\\n    /// `credential_names` answers \\\"what must not leak\\\", and that is not the same list: a\\n    /// name a provider reads may be a second half of one login rather than a way in, and\\n    /// calling that one a credential turns `check_credentials` inside out — it would pass a\\n    /// run whose only name is the half that authenticates nothing. The default is every name\\n    /// the provider reads, which is right wherever the names are alternatives to each other\\n    /// rather than parts of one thing.\\n    fn authenticating_credentials(&self) -> Vec<&'static str> {\\n        self.credential_names()\\n    }\", \"old_string\": \"    /// Every credential name this provider might read, not only the one it advertises.\\n    ///\\n    /// The two differ for exactly one reason and it matters: `credential` is what\\n    /// auto-detection keys on, and this is what has to be kept out of a tool server's\\n    /// environment. Copilot reads three names and advertises one, so a list built from\\n    /// `credential` alone would leave the other two inheritable — the failure just fixed\\n    /// for the router keys, one level down.\\n    fn credential_names(&self) -> Vec<&'static str> {\\n        vec![self.credential()]\\n    }\", \"path\": \"src/infra/llm/mod.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-9d96f7662db4faeb",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"    if provider\\n        .authenticating_credentials()\\n        .iter()\\n        .any(|name| present.iter().any(|set| set.as_str() == *name))\\n    {\\n        return Ok(provider);\\n    }\", \"old_string\": \"    if provider\\n        .credential_names()\\n        .iter()\\n        .any(|name| present.iter().any(|set| set.as_str() == *name))\\n    {\\n        return Ok(provider);\\n    }\", \"path\": \"src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/mod.rs.",
+      "tool_call_id": "chatcmpl-tool-a1b25f6b5065d453"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/mod.rs.",
+      "tool_call_id": "chatcmpl-tool-9d96f7662db4faeb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a4797aa83beafe31",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"    // Satisfaction does not. `api_key` is what this is predicting, and for GitHub\\n    // Copilot that accepts `GITHUB_TOKEN` and `GH_TOKEN` as well as the name it\\n    // advertises -- so keying this on `credential()` alone refused a run that would\\n    // have authenticated perfectly well. Refusing a healthy run is the worse direction\\n    // for this check to be wrong in: the cost of not catching a missing credential is\\n    // one wasted runner, and the cost of this is a run that never starts.\\n    //\\n    // Found in review of the delivery template's pull request #793, by reading what\\n    // `api_key` accepts rather than what this function assumed it accepted.\\n    //\\n    // `authenticating_credentials` rather than `credential_names`, because the other\\n    // direction of the same mistake is passing a run that cannot work: antigravity reads\\n    // the session half of its login, which cannot authenticate on its own.\", \"old_string\": \"    // Satisfaction does not. `api_key` is what this is predicting, and for GitHub\\n    // Copilot that accepts `GITHUB_TOKEN` and `GH_TOKEN` as well as the name it\\n    // advertises -- so keying this on `credential()` alone refused a run that would\\n    // have authenticated perfectly well. Refusing a healthy run is the worse direction\\n    // for this check to be wrong in: the cost of not catching a missing credential is\\n    // one wasted runner, and the cost of this is a run that never starts.\\n    //\\n    // Found in review of the delivery template's pull request #793, by reading what\\n    // `api_key` accepts rather than what this function assumed it accepted.\", \"path\": \"src/infra/llm/mod.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-887d0c2cfa1abcb2",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"    /// Both halves of the login, so neither reaches a tool server's environment.\\n    ///\\n    /// The session file is not a credential auto-detection keys on — it is optional and may\\n    /// be empty — but it holds the same login's secrets, and a name left out of this list is\\n    /// a name a `shell` server can read out of its own environment.\\n    fn credential_names(&self) -> Vec<&'static str> {\\n        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]\\n    }\\n\\n    /// The token alone: a session file with no token is a login with its other half missing,\\n    /// and a run holding only that one fails at the first completion rather than authenticating\\n    /// with it. `credential_from` refuses exactly this, and `check_credentials` has to agree\\n    /// with it.\\n    fn authenticating_credentials(&self) -> Vec<&'static str> {\\n        vec![antigravity::TOKEN_VAR]\\n    }\", \"old_string\": \"    /// Both halves of the login, so neither reaches a tool server's environment.\\n    ///\\n    /// The session file is not a credential auto-detection keys on — it is optional and may\\n    /// be empty — but it holds the same login's secrets, and a name left out of this list is\\n    /// a name a `shell` server can read out of its own environment.\\n    fn credential_names(&self) -> Vec<&'static str> {\\n        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]\\n    }\", \"path\": \"src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Also update the comment above the satisfaction block in `credentials_checked` — it currently explains the copilot reason. Add that the list is now `authenticating_credentials`. Let me read it and adjust the last line: \"if provider.credential_names()\" comment says \"Satisfaction does not. `api_key` is what this is predicting...\" — that stays valid; but mention the antigravity case briefly? The doc on the trait covers it. Add one clause: \"which is why it asks `authenticating_credentials` rather than `credential_names`: a provider may read a name that is half of one login rather than a way in.\" Let me edit that comment lightly.\n\nThen the antigravity override.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_4e1d36f8-879b-49b3-b75a-e0475950c0da",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/mod.rs.",
+      "tool_call_id": "chatcmpl-tool-a4797aa83beafe31"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/mod.rs.",
+      "tool_call_id": "chatcmpl-tool-887d0c2cfa1abcb2"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-908aa44f9ce90dd7",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '400,450p' src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Oops, the second edit's `old_string` was the block *before* reordering — it matched? It said replaced 1 occurrence. But my new_string includes both `credential_names` and `authenticating_credentials`, while old_string had only credential_names... wait, old_string was:\n\n```\n    /// Both halves of the login, so neither reaches a tool server's environment.\n    ///\n    /// The session file is not a credential auto-detection keys on — it is optional and may\n    /// be empty — but it holds the same login's secrets, and a name left out of this list is\n    /// a name a `shell` server can read out of its own environment.\n    fn credential_names(&self) -> Vec<&'static str> {\n        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]\n    }\n```\nand new adds `authenticating_credentials`. So now there's exactly one of each. Good — that's what I intended (the first edit was on the trait).\n\nLet me verify by reading the antigravity impl block.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_8fe7b65d-04cd-4fdc-96b8-e050d2fb62cb",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"        )))\\n    }\\n}\\n\\n/// Google Antigravity's CLI, run as a subprocess rather than reached over HTTP.\\n///\\n/// Its own type for the same reason as [`ClaudeCode`]: there is no endpoint, no request\\n/// body and no header set. The adapter that runs the process is\\n/// [`antigravity::AntigravityClient`].\\n///\\n/// It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an\\n/// interactive `agy` login writes — and that is the one credential auto-detection can\\n/// answer with here. `GEMINI_API_KEY` and ADC are another account's, and this provider\\n/// removes them from the child's environment rather than spending them. The session half of\\n/// a unified login is `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`: optional, empty when the run\\n/// has none, and kept out of tool servers like the token.\\n#[derive(Debug)]\\nstruct Antigravity;\\n\\n#[async_trait]\\nimpl Provider for Antigravity {\\n    fn name(&self) -> &'static str {\\n        antigravity::NAME\\n    }\\n\\n    /// The subscription's token file, and the only credential this provider reads.\\n    fn credential(&self) -> &'static str {\\n        antigravity::TOKEN_VAR\\n    }\\n\\n    /// Both halves of the login, so neither reaches a tool server's environment.\\n    ///\\n    /// The session file is not a credential auto-detection keys on — it is optional and may\\n    /// be empty — but it holds the same login's secrets, and a name left out of this list is\\n    /// a name a `shell` server can read out of its own environment.\\n    fn credential_names(&self) -> Vec<&'static str> {\\n        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]\\n    }\\n\\n    /// The token alone: a session file with no token is a login with its other half missing,\\n    /// and a run holding only that one fails at the first completion rather than authenticating\\n    /// with it. `credential_from` refuses exactly this, and `check_credentials` has to agree\\n    /// with it.\\n    fn authenticating_credentials(&self) -> Vec<&'static str> {\\n        vec![antigravity::TOKEN_VAR]\\n    }\\n\\n    /// The binary, because a subprocess is where this provider's requests go.\\n    fn default_base_url(&self) -> &'static str {\\n        antigravity::DEFAULT_BINARY\\n    }\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":165}",
+      "tool_call_id": "chatcmpl-tool-908aa44f9ce90dd7"
+    },
+    {
+      "role": "assistant",
+      "content": "Now the regression test for the split, next to the existing provider tests:\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-98fdcc4b202d96cc",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:1400,1440\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Error: Tool 'read' on MCP server 'files' reported an error: Error: 'src/infra/llm/mod.rs:1400,1440' does not exist.",
+      "tool_call_id": "chatcmpl-tool-98fdcc4b202d96cc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9e17881ae80e1c19",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"src/infra/llm/mod.rs:1380-1430\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "src/infra/llm/mod.rs lines 1380-1430 of 1659\n\n1380\t        );\n1381\t    }\n1382\t\n1383\t    /// `antigravity` is `claude-code`'s shape with its own credential: the token file's\n1384\t    /// name selects it, no API key is a second name for the same provider, and it is a\n1385\t    /// subprocess rather than an endpoint.\n1386\t    #[test]\n1387\t    fn antigravity_is_a_provider_the_token_file_selects() {\n1388\t        assert!(describe_providers().contains(\"antigravity\"));\n1389\t        assert!(check_provider_name(\"antigravity\").is_ok());\n1390\t\n1391\t        let detected =\n1392\t            detect(PROVIDERS, |name| name == \"ANTIGRAVITY_OAUTH_TOKEN_FILE\").expect(\"one provider\");\n1393\t        assert_eq!(detected.name(), \"antigravity\");\n1394\t\n1395\t        // Holding the API key as well does not make it ambiguous: this provider does not\n1396\t        // read that name, so only one provider is selected.\n1397\t        let detected = detect(PROVIDERS, |name| {\n1398\t            matches!(name, \"ANTIGRAVITY_OAUTH_TOKEN_FILE\" | \"GEMINI_API_KEY\")\n1399\t        })\n1400\t        .expect(\"one provider\");\n1401\t        assert_eq!(detected.name(), \"antigravity\");\n1402\t\n1403\t        let provider = by_name(PROVIDERS, \"antigravity\").expect(\"antigravity\");\n1404\t        assert_eq!(\n1405\t            provider.credential_names(),\n1406\t            vec![\n1407\t                \"ANTIGRAVITY_OAUTH_TOKEN_FILE\",\n1408\t                \"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\"\n1409\t            ],\n1410\t            \"the advertised name, and the optional session half of the same login kept out of \\\n1411\t             every tool server\"\n1412\t        );\n1413\t        assert!(!provider.over_http());\n1414\t        assert!(!provider.accepts_extra());\n1415\t        assert_eq!(provider.base_url_var(), \"ATOMA_ANTIGRAVITY_BIN\");\n1416\t        assert!(provider_credential_names().contains(&\"ANTIGRAVITY_OAUTH_TOKEN_FILE\"));\n1417\t    }\n1418\t\n1419\t    /// The connect-time half of the `extra_headers` refusal: a definition that skipped\n1420\t    /// validation still gets told, rather than having the header dropped.\n1421\t    #[tokio::test]\n1422\t    async fn antigravity_refuses_extra_headers_at_connect() {\n1423\t        let dir = tempfile::tempdir().unwrap();\n1424\t        let path = dir.path().join(\"credentials.json\");\n1425\t        std::fs::write(&path, r#\"{\"ANTIGRAVITY_OAUTH_TOKEN_FILE\": \"token\"}\"#).unwrap();\n1426\t        let credentials = Credentials::from_file(&path).unwrap();\n1427\t\n1428\t        let mut headers = HashMap::new();\n1429\t        headers.insert(\"X-Test\".to_string(), \"something\".to_string());\n1430\t        let refused = Antigravity\n\n[229 more lines. Continue with read(path: \"src/infra/llm/mod.rs:1431\"), or add offset: 1431 to this call.]",
+      "tool_call_id": "chatcmpl-tool-9e17881ae80e1c19"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a745ce0ab89cd93c",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"        assert!(!provider.over_http());\\n        assert!(!provider.accepts_extra());\\n        assert_eq!(provider.base_url_var(), \\\"ATOMA_ANTIGRAVITY_BIN\\\");\\n        assert!(provider_credential_names().contains(&\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"));\\n    }\\n\\n    /// The session half is stripped like the token and authenticates like nothing: a run\\n    /// holding only it is a login with a file missing, which `credential_from` refuses at\\n    /// connect and `check_credentials` refuses before the runner starts. Both lists matter\\n    /// and they are not one list -- this is the reviewer's finding on #132.\\n    #[test]\\n    fn the_antigravity_session_half_is_not_a_credential_on_its_own() {\\n        let provider = by_name(PROVIDERS, \\\"antigravity\\\").expect(\\\"antigravity\\\");\\n        assert_eq!(\\n            provider.authenticating_credentials(),\\n            vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"],\\n            \\\"the session file is half of a login, not a way in\\\"\\n        );\\n        assert!(\\n            provider\\n                .credential_names()\\n                .contains(&\\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\"),\\n            \\\"and it is still stripped from every tool server\\\"\\n        );\\n\\n        let session_only = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\".to_string()];\\n        let error = check_credentials(Some(\\\"antigravity\\\"), &session_only)\\n            .expect_err(\\\"the session half alone authenticates nothing\\\");\\n        assert!(\\n            error.to_string().contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"),\\n            \\\"the name to set is the token's, not the one that was present: {error}\\\"\\n        );\\n\\n        let token = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\".to_string()];\\n        let message = check_credentials(Some(\\\"antigravity\\\"), &token).expect(\\\"the token is one\\\");\\n        assert!(message.contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"), \\\"{message}\\\");\\n    }\", \"old_string\": \"        assert!(!provider.over_http());\\n        assert!(!provider.accepts_extra());\\n        assert_eq!(provider.base_url_var(), \\\"ATOMA_ANTIGRAVITY_BIN\\\");\\n        assert!(provider_credential_names().contains(&\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"));\\n    }\", \"path\": \"src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/mod.rs.",
+      "tool_call_id": "chatcmpl-tool-a745ce0ab89cd93c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9f1c760d503e7d6d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo test --locked 2>&1 | grep -E \\\"^test result|FAILED|panicked|^error\\\" | head -20\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.44s\\ntest result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":51202}",
+      "tool_call_id": "chatcmpl-tool-9f1c760d503e7d6d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b88395a5ad9e3a96",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cp src/infra/llm/mod.rs /tmp/atomaton-workspace/mod.rs.bak && python3 - <<'PY'\\np='src/infra/llm/mod.rs'\\ns=open(p).read()\\nold=\\\"\\\"\\\"    if provider\\n        .authenticating_credentials()\\\"\\\"\\\"\\nnew=\\\"\\\"\\\"    if provider\\n        .credential_names()\\\"\\\"\\\"\\nassert old in s\\ns=s.replace(old,new,1)\\nopen(p,'w').write(s)\\nPY\\ncargo test --locked the_antigravity_session_half_is_not_a_credential_on_its_own 2>&1 | grep -E \\\"^test |test result|panicked|left:|right:\\\" | head -8; cp /tmp/atomaton-workspace/mod.rs.bak src/infra/llm/mod.rs && git diff --stat src/infra/llm/mod.rs\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "501 tests now (was 500) — the new test passes.\n\nVerify the test actually would fail before the fix? I can reason: before, `credentials_checked` used credential_names which includes SESSION_VAR → session-only present → Ok → `expect_err` panics. So the test does pin the fix. Good. I could quickly prove it by temporarily reverting... that costs a build cycle (~40s). It's worth being able to say \"the test fails without the fix\" — but I can state it as reasoning only. Actually let me verify cheaply: temporarily change `authenticating_credentials()` → `credential_names()` in credentials_checked and run the one test. ~40s. Worth it for a measured claim.\n\nThen finding 1: fix the config comment and docs if needed.\n\nLet me do the temporary revert test.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_f4fb4d4d-ce51-42e5-854b-ed592fbe6ce3",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test infra::llm::tests::the_antigravity_session_half_is_not_a_credential_on_its_own ... FAILED\\nthread 'infra::llm::tests::the_antigravity_session_half_is_not_a_credential_on_its_own' (11690) panicked at src/infra/llm/mod.rs:1440:14:\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 500 filtered out; finished in 0.00s\\n src/infra/llm/mod.rs | 61 +++++++++++++++++++++++++++++++++++++++++++++++++++-\\n 1 file changed, 60 insertions(+), 1 deletion(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":4734}",
+      "tool_call_id": "chatcmpl-tool-b88395a5ad9e3a96"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b5c455d5d99f2700",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry is\\n    # selectable only once it is there. Merging this into `atomaton/issue-127` is not enough:\\n    # what carries it to the default branch is that branch's own delivery to `main`. After\\n    # that, Actions -> Atomaton Deploy -> Run workflow -> target:\\n    # antigravity-oauth-verification, and put the status, the conversation ids and the digest\\n    # diffs on #129.\", \"old_string\": \"    # The commands here are read from the DEFAULT BRANCH, so this job does not run on the\\n    # pull request that adds it: start it from the Actions tab once this has merged, and put\\n    # the status, the conversation ids and the digest diffs on #129.\", \"path\": \".github/atomaton/config.yaml\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-8160bcfcbe70ac93",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"# This runs on the default branch, started by a person, with a real login behind it. It\\n# prints what it found; a failure here is an answer about the CLI or the token, not a flake\\n# to retry past.\\n#\\n# It is selectable only once its `deploy.on_demand` entry is on the default branch, because\\n# the plan job checks out that branch to read `deploy`. A merge into a sub-issue's branch\\n# does not publish it; the branch that has to reach the default branch is the parent's.\", \"old_string\": \"# This runs on the default branch, started by a person, with a real login behind it. It\\n# prints what it found; a failure here is an answer about the CLI or the token, not a flake\\n# to retry past.\", \"path\": \".github/atomaton/scripts/antigravity-oauth-verification.sh\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Confirmed: with `credential_names()` the test fails at the `expect_err`; with the fix it passes. File restored (diff stat 60 insertions, matching the fix+test).\n\nLet me re-run the fmt/clippy to be sure the restore is intact, then fix finding 1 (config comment wording about when the job can start).\n\nConfig comment replacement:\n\n```\n    # The commands here are read from the DEFAULT BRANCH, so this job does not run on the\n    # pull request that adds it: start it from the Actions tab once this has merged, and put\n    # the status, the conversation ids and the digest diffs on #129.\n```\n→\n```\n    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry becomes\n    # selectable only once it is there: merging this into atomaton/issue-127 is not enough,\n    # and the step that carries it to the default branch is atomaton/issue-127's own delivery\n    # to main. After that: Actions -> Atomaton Deploy -> Run workflow ->\n    # target: antigravity-oauth-verification, and put the status, the conversation ids and the\n    # digest diffs on #129.\n```\n\nAlso the script header says \"Actions -> Atomaton Deploy -> Run workflow -> target: antigravity-oauth-verification\" — add \"(once this entry is on the default branch)\"? The script's header line 5 says \"This runs on the default branch, started by a person\" further down. Let me add to the script's instruction block a short clarifier at the end: \"It is selectable once this entry is on the default branch; the plan job reads `deploy` from there, not from the branch the pull request landed on.\" Good place: near the end of the header where it says \"This runs on the default branch, started by a person\".\n\nAlso docs/configuration.md: does it claim \"after merge\"? It says the deployment measures it — no timing claim. Fine.\n\nLet me apply.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_9ebf3bb4-dcf4-4765-b9b9-4d8df1246705",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in .github/atomaton/config.yaml.",
+      "tool_call_id": "chatcmpl-tool-b5c455d5d99f2700"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in .github/atomaton/scripts/antigravity-oauth-verification.sh.",
+      "tool_call_id": "chatcmpl-tool-8160bcfcbe70ac93"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-99b73623f8d26fc6",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 -c \\\"import yaml;yaml.safe_load(open('.github/atomaton/config.yaml'));print('yaml ok')\\\" && bash -n .github/atomaton/scripts/antigravity-oauth-verification.sh && shellcheck -x .github/atomaton/scripts/antigravity-oauth-verification.sh && echo \\\"shellcheck clean\\\" && cargo fmt --check && cargo clippy -- -D warnings 2>&1 | tail -3\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":1,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"yaml ok\\nshellcheck clean\\nDiff in /home/runner/work/atoma/atoma/src/infra/llm/mod.rs:1445:\\n \\n         let token = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\".to_string()];\\n         let message = check_credentials(Some(\\\"antigravity\\\"), &token).expect(\\\"the token is one\\\");\\n-        assert!(message.contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"), \\\"{message}\\\");\\n+        assert!(\\n+            message.contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"),\\n+            \\\"{message}\\\"\\n+        );\\n     }\\n \\n     /// The connect-time half of the `extra_headers` refusal: a definition that skipped\\nDiff in /home/runner/work/atoma/atoma/src/infra/llm/mod.rs:1445:\\n \\n         let token = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\".to_string()];\\n         let message = check_credentials(Some(\\\"antigravity\\\"), &token).expect(\\\"the token is one\\\");\\n-        assert!(message.contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"), \\\"{message}\\\");\\n+        assert!(\\n+            message.contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"),\\n+            \\\"{message}\\\"\\n+        );\\n     }\\n \\n     /// The connect-time half of the `extra_headers` refusal: a definition that skipped\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":1477}",
+      "tool_call_id": "chatcmpl-tool-99b73623f8d26fc6"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bb65897a57bb309e",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo fmt && cargo fmt --check && cargo clippy -- -D warnings 2>&1 | tail -3 && cargo test --locked 2>&1 | grep -E \\\"^test result\\\" \", \"timeout_seconds\": 1200}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"    Checking toml v0.8.23\\n    Checking atoma v0.9.0 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 17.06s\\ntest result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s\\ntest result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":26897}",
+      "tool_call_id": "chatcmpl-tool-bb65897a57bb309e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a210e476cb8d25bd",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git diff src/infra/llm/mod.rs .github/atomaton/config.yaml .github/atomaton/scripts/antigravity-oauth-verification.sh\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All green. Now review the diff of the fix round, then commit and update the PR body.\n\nAlso should docs mention the delivery order? `docs/configuration.md` mentions the deployment measures it — no \"after merge\" claim. But maybe worth adding nothing.\n\nLet me check git diff for the fix.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_3782cefa-a877-498d-bd8c-5159716bf493",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"diff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml\\nindex 9f18d9d..7e66e71 100644\\n--- a/.github/atomaton/config.yaml\\n+++ b/.github/atomaton/config.yaml\\n@@ -155,9 +155,12 @@ deploy:\\n     #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote\\n     #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one\\n     #\\n-    # The commands here are read from the DEFAULT BRANCH, so this job does not run on the\\n-    # pull request that adds it: start it from the Actions tab once this has merged, and put\\n-    # the status, the conversation ids and the digest diffs on #129.\\n+    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry is\\n+    # selectable only once it is there. Merging this into `atomaton/issue-127` is not enough:\\n+    # what carries it to the default branch is that branch's own delivery to `main`. After\\n+    # that, Actions -> Atomaton Deploy -> Run workflow -> target:\\n+    # antigravity-oauth-verification, and put the status, the conversation ids and the digest\\n+    # diffs on #129.\\n     - name: antigravity-oauth-verification\\n       runs_on: ubuntu-latest\\n       secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]\\ndiff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh\\nindex 462fa72..8630903 100755\\n--- a/.github/atomaton/scripts/antigravity-oauth-verification.s\\n\\n[1194 characters dropped from the middle; 6000 shown]\\n\\n [`authenticating_credentials`](Self::authenticating_credentials) answers.\\n     fn credential_names(&self) -> Vec<&'static str> {\\n         vec![self.credential()]\\n     }\\n \\n+    /// The names any one of which means a run of this provider can authenticate.\\n+    ///\\n+    /// `credential_names` answers \\\"what must not leak\\\", and that is not the same list: a\\n+    /// name a provider reads may be a second half of one login rather than a way in, and\\n+    /// calling that one a credential turns `check_credentials` inside out — it would pass a\\n+    /// run whose only name is the half that authenticates nothing. The default is every name\\n+    /// the provider reads, which is right wherever the names are alternatives to each other\\n+    /// rather than parts of one thing.\\n+    fn authenticating_credentials(&self) -> Vec<&'static str> {\\n+        self.credential_names()\\n+    }\\n+\\n     /// The endpoint in effect: the default, or what the environment replaced it with.\\n     fn base_url(&self) -> String {\\n         std::env::var(self.base_url_var()).unwrap_or_else(|_| self.default_base_url().to_string())\\n@@ -421,6 +436,14 @@ impl Provider for Antigravity {\\n         vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]\\n     }\\n \\n+    /// The token alone: a session file with no token is a login with its other half missing,\\n+    /// and a run holding only that one fails at the first completion rather than authenticating\\n+    /// with it. `credential_from` refuses exactly this, and `check_credentials` has to agree\\n+    /// with it.\\n+    fn authenticating_credentials(&self) -> Vec<&'static str> {\\n+        vec![antigravity::TOKEN_VAR]\\n+    }\\n+\\n     /// The binary, because a subprocess is where this provider's requests go.\\n     fn default_base_url(&self) -> &'static str {\\n         antigravity::DEFAULT_BINARY\\n@@ -889,8 +912,12 @@ fn credentials_checked<'a>(\\n     //\\n     // Found in review of the delivery template's pull request #793, by reading what\\n     // `api_key` accepts rather than what this function assumed it accepted.\\n+    //\\n+    // `authenticating_credentials` rather than `credential_names`, because the other\\n+    // direction of the same mistake is passing a run that cannot work: antigravity reads\\n+    // the session half of its login, which cannot authenticate on its own.\\n     if provider\\n-        .credential_names()\\n+        .authenticating_credentials()\\n         .iter()\\n         .any(|name| present.iter().any(|set| set.as_str() == *name))\\n     {\\n@@ -1389,6 +1416,41 @@ mod tests {\\n         assert!(provider_credential_names().contains(&\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"));\\n     }\\n \\n+    /// The session half is stripped like the token and authenticates like nothing: a run\\n+    /// holding only it is a login with a file missing, which `credential_from` refuses at\\n+    /// connect and `check_credentials` refuses before the runner starts. Both lists matter\\n+    /// and they are not one list -- this is the reviewer's finding on #132.\\n+    #[test]\\n+    fn the_antigravity_session_half_is_not_a_credential_on_its_own() {\\n+        let provider = by_name(PROVIDERS, \\\"antigravity\\\").expect(\\\"antigravity\\\");\\n+        assert_eq!(\\n+            provider.authenticating_credentials(),\\n+            vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"],\\n+            \\\"the session file is half of a login, not a way in\\\"\\n+        );\\n+        assert!(\\n+            provider\\n+                .credential_names()\\n+                .contains(&\\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\"),\\n+            \\\"and it is still stripped from every tool server\\\"\\n+        );\\n+\\n+        let session_only = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\".to_string()];\\n+        let error = check_credentials(Some(\\\"antigravity\\\"), &session_only)\\n+            .expect_err(\\\"the session half alone authenticates nothing\\\");\\n+        assert!(\\n+            error.to_string().contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"),\\n+            \\\"the name to set is the token's, not the one that was present: {error}\\\"\\n+        );\\n+\\n+        let token = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\".to_string()];\\n+        let message = check_credentials(Some(\\\"antigravity\\\"), &token).expect(\\\"the token is one\\\");\\n+        assert!(\\n+            message.contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"),\\n+            \\\"{message}\\\"\\n+        );\\n+    }\\n+\\n     /// The connect-time half of the `extra_headers` refusal: a definition that skipped\\n     /// validation still gets told, rather than having the header dropped.\\n     #[tokio::test]\\n\",\"stderr\":\"\",\"output_truncated\":true,\"execution_time_ms\":171}",
+      "tool_call_id": "chatcmpl-tool-a210e476cb8d25bd"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b2da3259526f3e2e",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"    /// The session half is stripped like the token and authenticates like nothing: a run\\n    /// holding only it is a login with a file missing, which `credential_from` refuses at\\n    /// connect and `check_credentials` refuses before the runner starts. The two lists answer\\n    /// different questions — what must not leak, and what makes a run possible — and neither\\n    /// one implies the other.\", \"old_string\": \"    /// The session half is stripped like the token and authenticates like nothing: a run\\n    /// holding only it is a login with a file missing, which `credential_from` refuses at\\n    /// connect and `check_credentials` refuses before the runner starts. Both lists matter\\n    /// and they are not one list -- this is the reviewer's finding on #132.\", \"path\": \"src/infra/llm/mod.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-be075ddef338fb53",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo fmt --check && cargo clippy -- -D warnings 2>&1 | tail -2 && cargo test --locked the_antigravity 2>&1 | grep -E \\\"^test |test result\\\" | head -8\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "One nit in the test doc: \"this is the reviewer's finding on #132\" — that's history that belongs in the thread, not the code. Per the \"where why-not ends\" rule, drop that clause. Replace with the why: \"Both lists matter and they are not one list: the first keeps the session file out of a tool server, the second keeps `check_credentials` from passing a run that cannot authenticate.\"\n\nLet me fix that, then commit and update the PR.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_0d0e34ae-1d6d-4e02-a55f-b33b7dc330bc",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in src/infra/llm/mod.rs.",
+      "tool_call_id": "chatcmpl-tool-b2da3259526f3e2e"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"    Checking atoma v0.9.0 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.06s\\ntest infra::llm::tests::the_antigravity_session_half_is_not_a_credential_on_its_own ... ok\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 500 filtered out; finished in 0.00s\\ntest infra::llm::tests::the_antigravity_session_half_is_not_a_credential_on_its_own ... ok\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 500 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 37 filtered out; finished in 0.00s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":8778}",
+      "tool_call_id": "chatcmpl-tool-be075ddef338fb53"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-93c6526217c7176d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo test --locked 2>&1 | grep -E \\\"^test result\\\" && git status --short\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s\\ntest result: ok. 501 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.33s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n M .github/atomaton/config.yaml\\n M .github/atomaton/scripts/antigravity-oauth-verification.sh\\n M src/infra/llm/mod.rs\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":3469}",
+      "tool_call_id": "chatcmpl-tool-93c6526217c7176d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-80fe626feb00ebd1",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\": \"antigravity: split \\\"what must leak\\\" from \\\"what authenticates\\\"\\n\\nThe review found `check_credentials` passing a run whose only antigravity name\\nwas the session half: adding SESSION_VAR to credential_names() to keep it out of\\ntool servers also made it a name that satisfies the credential check, so a run\\nthat cannot authenticate reported success and printed the token name as set.\\n\\nThe two questions are now two methods. `credential_names` is what has to be\\nstripped from a tool server's environment, and the session half belongs there;\\n`authenticating_credentials` is what makes a run possible, defaults to the same\\nlist so every provider whose names are alternatives is unchanged, and antigravity\\nnarrows to the token alone -- which is what `credential_from` already refused.\\n\\nAlso says when the on_demand job becomes startable: the plan job reads `deploy`\\nfrom the default branch, so merging into atomaton/issue-127 publishes nothing and\\nthe entry is selectable only after that branch reaches main.\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true}",
+      "tool_call_id": "chatcmpl-tool-80fe626feb00ebd1"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bad228606403977f",
+          "type": "function",
+          "function": {
+            "name": "update_pr",
+            "arguments": "{\"body\": \"## What this changes\\n\\n**The provider accepts both shapes of login.** #129 measured a real login and found it writing\\n`antigravity-oauth-token-unified` plus `antigravity-oauth-token-unified-session`, not the\\n`antigravity-oauth-token` this provider wrote. A secret carries the file's *contents* and not the\\nname they came from, so a run cannot tell which shape it was handed — and guessing wrong writes the\\ntoken where the CLI does not look and reports nothing. The provider therefore writes every name a\\nlogin uses, from the one credential (`src/infra/llm/antigravity.rs:250`): the same bytes under\\n`antigravity-oauth-token`, `antigravity-oauth-token-unified`, and the session half under\\n`antigravity-oauth-token-unified-session`. Whichever name a version reads, it gets its own format;\\na name it does not use is a file it does not open.\\n\\n**The session half is a second, optional variable.** `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` may be\\nabsent or empty — GitHub cannot store an empty secret, and that file was empty on the machine the\\nshape was measured on — and a run without it gets the empty file the login itself leaves. It is not\\na second way in: it never stands in for the token, and auto-detection still keys on\\n`ANTIGRAVITY_OAUTH_TOKEN_FILE` alone.\\n\\n**What must not leak and what makes a run possible are now two answers.** The session file is part\\nof the login, so it is stripped from tool servers (`credential_names()`), but a run holding only it\\ncannot authenticate. Putting it in one list made `check_credentials` pass a run that would fail at\\nits first completion, and print \\\"`ANTIGRAVITY_OAUTH_TOKEN_FILE` is set\\\" for a variable that was not.\\nA new `Provider::authenticating_credentials()` answers the second question\\n(`src/infra/llm/mod.rs:154`), defaults to the first list — so Copilot's fallback names and every\\nother provider behave exactly as before — and antigravity narrows it to the token alone, which is\\nwhat `credential_from` already refused at connect.\\n\\n**Rotation compares both halves, and adopts before it writes.** Every file is read before any is\\nadopted. Adopting inside the write loop made a name the CLI had not touched read as a second\\nrotation, and the stale copy then overwrote the rotation — the one thing rotation handling must not\\nundo.\\n\\n`POST` bodies, unrelated providers and the wire format are untouched. `docs/configuration.md` says\\nwhat a person setting the secret now has to know.\\n\\n## The verification job\\n\\n`.github/atomaton/config.yaml` gains one `deploy.on_demand` entry,\\n`antigravity-oauth-verification`, with `secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE,\\nANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`. Its one command is\\n`.github/atomaton/scripts/antigravity-oauth-verification.sh`, which:\\n\\n1. installs `agy` into a directory the job owns (never into `environment.setup_commands`, so no\\n   other run inherits it) and refuses a version below 1.1.8, the floor this provider's envelope\\n   needs;\\n2. writes the credential under all three names, exactly as the provider does, in a run-private\\n   `HOME`;\\n3. runs one headless completion with the provider's own invocation shape, taking SHA256 digests of\\n   those three files on both sides of it;\\n4. waits 60s and runs a second completion the same way, so a refresh between runs is visible;\\n5. runs one completion through atoma's own `antigravity` provider and reads the `conversation_id`\\n   out of the session it saves.\\n\\nIt fails the job on a non-`SUCCESS` status or a missing `conversation_id`, and prints a summary\\nblock naming what to paste into #129. `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and\\n`GOOGLE_APPLICATION_CREDENTIALS` are removed before every `agy` invocation, so no fallback can pay\\nfor the run.\\n\\n## Verification\\n\\nRun in this worktree, all green:\\n\\n- `cargo fmt --check`\\n- `cargo clippy -- -D warnings`\\n- `cargo test --locked` — 8 suites, 549 tests, including the existing antigravity stub tests and\\n  the new ones: `a_unified_login_writes_both_of_its_files`,\\n  `a_rotation_in_the_unified_file_is_adopted_too`, and\\n  `the_antigravity_session_half_is_not_a_credential_on_its_own`.\\n  `the_config_and_the_token_live_under_the_session_and_not_past_the_turn` now checks all three\\n  token files are placed and removed with the completion, and\\n  `the_credential_is_the_token_file_and_nothing_else` covers the absent session half and refuses a\\n  session with no token.\\n\\nThe last test was checked against both versions of the code: with\\n`check_credentials` reading `credential_names()` again, it fails at the `expect_err` (the\\nsession-only run is accepted); with `authenticating_credentials()` it passes.\\n\\nThe script itself was exercised end to end against a stub `agy` (not committed, run from\\n`/tmp/atomaton-workspace`): with the stub accepted, the run printed `status=SUCCESS`, a\\n`conversation_id`, a digest diff naming `antigravity-oauth-token-unified` as the rewritten file, and\\none completion through the real provider binary that reported the rotation and saved the\\nconversation id; with a stub returning `status: ERROR`, it printed the envelope's error and exited\\n1 with an `::error::` annotation. `shellcheck` and `bash -n` are clean, and the `on_demand` entry\\nparses with only the keys `config-declaration.json` allows for it.\\n\\n## When the job can actually be started\\n\\nNot from this pull request, and not from its merge either. `deploy` is read by the plan job from the\\n**default branch** (`.github/workflows/atomaton-deploy.yml:58-61`), so the entry is selectable only\\nonce it is on `main`. This PR's base is `atomaton/issue-127`, which is the same commit `main` is at\\nnow, so:\\n\\n1. This PR merges into `atomaton/issue-127` — a person merges it, since `.github/**` is a governed\\n   path.\\n2. `atomaton/issue-127` is delivered to `main`. Only then is `antigravity-oauth-verification` a\\n   target the plan job can find; until then a run fails with `No deployment named\\n   'antigravity-oauth-verification'`.\\n3. Actions → **Atomaton Deploy** → *Run workflow* → `target: antigravity-oauth-verification`.\\n4. Paste its summary block into #129: `agy` version, model, both completions' status and\\n   `conversation_id`, and the digest diffs that say whether the token rotated and in which file.\\n\\nBoth the config comment and the script header say this now, so a reader who starts from either one\\ndoes not try it one step early. The two repository secrets already exist per the issue thread; if\\n`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` is still unset, the job says so and runs with the empty\\nsession file, which is one of the two shapes it is meant to cover.\\n\\n## What I could not establish here\\n\\n- Whether the real CLI reads `antigravity-oauth-token`, the `-unified` name, or both: the CLI's\\n  documentation does not name these files, and only the after-merge run answers it. Writing every\\n  name is the choice that does not depend on the answer.\\n- Whether a refresh happens inside a minute. The digests are the record either way; \\\"no rotation\\\"\\n  means the credential was still fresh, not that rotation is impossible.\\n- A pinned `agy`. The vendor publishes one installer and it serves the latest build for the\\n  platform, so there is no version to pin against; the job prints the version it got and refuses\\n  below the floor instead. If a pin is required, it needs a version-addressed URL the vendor does\\n  not document, and that is a question for them rather than something to invent here.\\n\\nAlso fixed in passing: `assert_eq!(… .is_err(), true)` in\\n`the_credential_is_the_token_file_and_nothing_else` is now `assert!(… .is_err())`, since clippy's\\n`bool_assert_comparison` fires on it under `--all-targets`.\\n\", \"pull_number\": 132}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now update the PR body to describe the change as it now stands, including the corrected after-merge order and the credential-list split.\n\nI must not include `/reviewer` line, tags, `Part of #N`, `Closes #N`. update_pr keeps those.\n\nWrite the new body: same as before but corrected section and new section on the review fix.\n\nStructure:\n## What this changes\n- provider shapes (unchanged)\n- session half optional\n- rotation\n- two lists (new)\n## The verification job\n## Verification (updated numbers: 501 lib tests)\n## What does not run in this PR's own CI — corrected: order is this PR → atomaton/issue-127, then atomaton/issue-127 → main, then run.\n## What I could not establish here\n\nLet me write it.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_3477656b-e857-4da8-b274-998c396b27ea",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":132,\"url\":\"https://github.com/yuma-seno/atoma/pull/132\"}",
+      "tool_call_id": "chatcmpl-tool-bad228606403977f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-babc492f854e4f9f",
+          "type": "function",
+          "function": {
+            "name": "check_merge_readiness",
+            "arguments": "{\"pull_number\": 132}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "PR body updated. Now, the reviewer needs to be re-dispatched? The tool `update_pr` doesn't dispatch. The reviewer comment asked for changes; my role says: \"If a review requests changes, inspect the current pull request and address only concrete findings, then validate, commit, and update the same pull request.\" After that, the PR's reviewer line (`/reviewer`) was already written by create_pr — does the machinery dispatch a validation when I push? `commit_and_push` pushes; the CI workflow runs on the branch (atomaton-check validated the first commit). The reviewer line on the PR body names `/reviewer`, which is kept by update_pr.\n\nDoes pushing trigger a validation dispatch? Typically the check workflow runs on push and then dispatches. To be safe, I should verify merge readiness / whether checks are pending on the new head. `check_merge_readiness(pull_number=132)` dispatches CI when nothing has started for the head commit and reports state. That's the recommended call.\n\nLet me call it and report.\n\nActually careful: the role's outcome table says \"The work is implemented and validated → commit_and_push, then create_pr\". On a re-entry after review, the analogous step is to commit and make sure validation runs. `check_merge_readiness` is read-only apart from that dispatch. Let me call it.\n\nThen write the closing report in Japanese (thread language), first sentence = answer, ending with exactly one call or none. Per role: the work is delivered via the PR; the report should say what changed and what remains (a person's merge, then the delivery to main, then the run). The reviewer is the holder now (dispatched via check_merge_readiness or CI). Should I end with `/reviewer`? No — the PR carries the reviewer line; the machinery dispatches. My report: end with no call (the machinery tells @yuma-seno) or call the person?\n\nConsider: the reviewer asked for changes in this run's context — the reviewer will be re-dispatched by CI once checks pass (per create_pr's contract, the reviewer line). So the work is in the reviewer's hands after validation. The person @yuma-seno is who the work belongs to and who must merge (governed path). Hmm: \"Report to whoever started this run\" — this run was started by... The session was started by the request `/engineer` from the orchestrator/atomaton? The instructions say when another agent started it, that agent is named at start. Earlier context: the issue thread shows `/engineer` then a run. Honestly the closing must be a report; per role table, \"The work is implemented and validated → commit_and_push, then create_pr\" and the report ends. Two calls are refused; I already called update_pr (a tool, not a call).\n\nSince CI dispatch happens via check_merge_readiness, the ball is with the machinery/reviewer. I'll end with no call — but then the machinery notifies @yuma-seno that nothing is running, which is fine and correct: a person merges.\n\nHmm, but is it better to call `/reviewer` explicitly? The role says the PR is opened with reviewer=\"reviewer\" so the reviewer is dispatched automatically once CI passes. Adding `/reviewer` in my report would be a second dispatch request — the machinery treats a slug line as a call and dispatches. That could duplicate. The role table for this run's outcome: implemented and validated → commit_and_push then create_pr (already done in the prior run). Now in re-entry: address findings, validate, commit, update the same PR. No outcome row requires a call. So end with no call.\n\nLet me run check_merge_readiness first.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_0bd195a2-a202-493d-91f7-7b90d40338da",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":132,\"ready\":true,\"blockers\":[],\"stacked_merge\":true,\"stacked_merge_note\":\"this pull request delivers #129, whose parent is #127, and it merges into atomaton/issue-127 — the branch that parent owns. That makes this a checkpoint inside the tree, not the merge that delivers the work: `merge.policy`, `merge.governed_paths` and `merge.gates` describe the delivery merge and were not applied here. The pull request that carries atomaton/issue-127 to the base branch is judged on that aggregate instead.\",\"required_checks\":[],\"checks\":[],\"ci_dispatched\":false,\"validation_dispatched\":false,\"summary\":\"Ready to merge.\"}",
+      "tool_call_id": "chatcmpl-tool-babc492f854e4f9f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-85730db47f0dc8da",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"atomaton/issue-129\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "`ready: true`, no blockers, checks empty, `validation_dispatched: false`, `ci_dispatched: false`. Hmm — the note says this is a stacked merge into `atomaton/issue-127`. There are no required checks registered yet on the head commit and nothing was dispatched. The role says: when `validation_dispatched` is false on create_pr, call check_merge_readiness \"which dispatches a validation for a head commit nothing has started for\". It reported `validation_dispatched: false` and `ci_dispatched: false` — meaning it did not dispatch, presumably because the check workflow already ran or required checks aren't registered? Let me check the check runs on the branch head to see whether CI ran for my new commits.\n\nLet me get check runs for the branch.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_189bdcd2-f259-4b9b-a99e-eeef12dd4187",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-85730db47f0dc8da"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-83d24a59496551aa",
+          "type": "function",
+          "function": {
+            "name": "get_pr",
+            "arguments": "{\"pull_number\": 132}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No check runs at all for the branch head?! Hmm, but the previous session's PR was created and `validation_dispatched: true`. Let me check the branch name — maybe it isn't `atomaton/issue-129`. Let me get the PR metadata to see head ref.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_56ff08b7-83fd-44bc-a1fd-4f7dada26a23",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"baseRefName\":\"atomaton/issue-127\",\"createdAt\":\"2026-12-12T11:46:50Z\",\"headRefName\":\"atomaton/issue-129\",\"number\":132,\"state\":\"OPEN\",\"title\":\"antigravity: write both shapes of OAuth login, and add the headless verification job\",\"body\":\"/reviewer\\n\\nPart of #129\\n## What this changes\\n\\n**The provider accepts both shapes of login.** #129 measured a real login and found it writing\\n`antigravity-oauth-token-unified` plus `antigravity-oauth-token-unified-session`, not the\\n`antigravity-oauth-token` this provider wrote. A secret carries the file's *contents* and not the\\nname they came from, so a run cannot tell which shape it was handed — and guessing wrong writes the\\ntoken where the CLI does not look and reports nothing. The provider therefore writes every name a\\nlogin uses, from the one credential (`src/infra/llm/antigravity.rs:250`): the same bytes under\\n`antigravity-oauth-token`, `antigravity-oauth-token-unified`, and the session half under\\n`antigravity-oauth-token-unified-session`. Whichever name a version reads, it gets its own format;\\na name it does not use is a file it does not open.\\n\\n**The session half is a second, optional variable.** `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` may be\\nabsent or empty — GitHub cannot store an empty secret, and that file was empty on the machine the\\nshape was measured on — and a run without it gets the empty file the login itself leaves. It is not\\na second way in: it never stands in for the token, and auto-detection still keys on\\n`ANTIGRAVITY_OAUTH_TOKEN_FILE` alone.\\n\\n**What must not leak and what makes a run possible are now two answers.** The session file is part\\nof the login, so it is stripped from tool servers (`credential_names()`), but a run holding only it\\ncannot authenticate. Putting it in one list made `check_credentials` pass a run that would fail at\\nits first completion, and print \\\"`ANTIGRAVITY_OAUTH_TOKEN_FILE` is set\\\" for a variable that was not.\\nA new `Provider::authenticating_credentials()` answers the second question\\n(`src/infra/llm/mod.rs:154`), defaults to the first list — so Copilot's fallback names and every\\nother provider behave exactly as before — and antigravity narrows it to the token alone, which is\\nwhat `credential_from` already refused at connect.\\n\\n**Rotation compares both halves, and adopts before it writes.** Every file is read before any is\\nadopted. Adopting inside the write loop made a name the CLI had not touched read as a second\\nrotation, and the stale copy then overwrote the rotation — the one thing rotation handling must not\\nundo.\\n\\n`POST` bodies, unrelated providers and the wire format are untouched. `docs/configuration.md` says\\nwhat a person setting the secret now has to know.\\n\\n## The verification job\\n\\n`.github/atomaton/config.yaml` gains one `deploy.on_demand` entry,\\n`antigravity-oauth-verification`, with `secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE,\\nANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]`. Its one command is\\n`.github/atomaton/scripts/antigravity-oauth-verification.sh`, which:\\n\\n1. installs `agy` into a directory the job owns (never into `environment.setup_commands`, so no\\n   other run inherits it) and refuses a version below 1.1.8, the floor this provider's envelope\\n   needs;\\n2. writes the credential under all three names, exactly as the provider does, in a run-private\\n   `HOME`;\\n3. runs one headless completion with the provider's own invocation shape, taking SHA256 digests of\\n   those three files on both sides of it;\\n4. waits 60s and runs a second completion the same way, so a refresh between runs is visible;\\n5. runs one completion through atoma's own `antigravity` provider and reads the `conversation_id`\\n   out of the session it saves.\\n\\nIt fails the job on a non-`SUCCESS` status or a missing `conversation_id`, and prints a summary\\nblock naming what to paste into #129. `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and\\n`GOOGLE_APPLICATION_CREDENTIALS` are removed before every `agy` invocation, so no fallback can pay\\nfor the run.\\n\\n## Verification\\n\\nRun in this worktree, all green:\\n\\n- `cargo fmt --check`\\n- `cargo clippy -- -D warnings`\\n- `cargo test --locked` — 8 suites, 549 tests, including the existing antigravity stub tests and\\n  the new ones: `a_unified_login_writes_both_of_its_files`,\\n  `a_rotation_in_the_unified_file_is_adopted_too`, and\\n  `the_antigravity_session_half_is_not_a_credential_on_its_own`.\\n  `the_config_and_the_token_live_under_the_session_and_not_past_the_turn` now checks all three\\n  token files are placed and removed with the completion, and\\n  `the_credential_is_the_token_file_and_nothing_else` covers the absent session half and refuses a\\n  session with no token.\\n\\nThe last test was checked against both versions of the code: with\\n`check_credentials` reading `credential_names()` again, it fails at the `expect_err` (the\\nsession-only run is accepted); with `authenticating_credentials()` it passes.\\n\\nThe script itself was exercised end to end against a stub `agy` (not committed, run from\\n`/tmp/atomaton-workspace`): with the stub accepted, the run printed `status=SUCCESS`, a\\n`conversation_id`, a digest diff naming `antigravity-oauth-token-unified` as the rewritten file, and\\none completion through the real provider binary that reported the rotation and saved the\\nconversation id; with a stub returning `status: ERROR`, it printed the envelope's error and exited\\n1 with an `::error::` annotation. `shellcheck` and `bash -n` are clean, and the `on_demand` entry\\nparses with only the keys `config-declaration.json` allows for it.\\n\\n## When the job can actually be started\\n\\nNot from this pull request, and not from its merge either. `deploy` is read by the plan job from the\\n**default branch** (`.github/workflows/atomaton-deploy.yml:58-61`), so the entry is selectable only\\nonce it is on `main`. This PR's base is `atomaton/issue-127`, which is the same commit `main` is at\\nnow, so:\\n\\n1. This PR merges into `atomaton/issue-127` — a person merges it, since `.github/**` is a governed\\n   path.\\n2. `atomaton/issue-127` is delivered to `main`. Only then is `antigravity-oauth-verification` a\\n   target the plan job can find; until then a run fails with `No deployment named\\n   'antigravity-oauth-verification'`.\\n3. Actions → **Atomaton Deploy** → *Run workflow* → `target: antigravity-oauth-verification`.\\n4. Paste its summary block into #129: `agy` version, model, both completions' status and\\n   `conversation_id`, and the digest diffs that say whether the token rotated and in which file.\\n\\nBoth the config comment and the script header say this now, so a reader who starts from either one\\ndoes not try it one step early. The two repository secrets already exist per the issue thread; if\\n`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` is still unset, the job says so and runs with the empty\\nsession file, which is one of the two shapes it is meant to cover.\\n\\n## What I could not establish here\\n\\n- Whether the real CLI reads `antigravity-oauth-token`, the `-unified` name, or both: the CLI's\\n  documentation does not name these files, and only the after-merge run answers it. Writing every\\n  name is the choice that does not depend on the answer.\\n- Whether a refresh happens inside a minute. The digests are the record either way; \\\"no rotation\\\"\\n  means the credential was still fresh, not that rotation is impossible.\\n- A pinned `agy`. The vendor publishes one installer and it serves the latest build for the\\n  platform, so there is no version to pin against; the job prints the version it got and refuses\\n  below the floor instead. If a pin is required, it needs a version-addressed URL the vendor does\\n  not document, and that is a question for them rather than something to invent here.\\n\\nAlso fixed in passing: `assert_eq!(… .is_err(), true)` in\\n`the_credential_is_the_token_file_and_nothing_else` is now `assert!(… .is_err())`, since clippy's\\n`bool_assert_comparison` fires on it under `--all-targets`.\\n\\n---\\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/48969553933)_\\n\"}",
+      "tool_call_id": "chatcmpl-tool-83d24a59496551aa"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-82679cf91f78d765",
+          "type": "function",
+          "function": {
+            "name": "get_branch",
+            "arguments": "{\"branch\": \"atomaton/issue-129\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Interesting: the body kept `/reviewer` and `Part of #129` — good.\n\nBut `get_check_runs` for `atomaton/issue-129` returned [] — no checks at all, even though the previous run's create_pr reported `validation_dispatched: true`. Hmm, maybe the first commit's validation ran and then the reviewer commented (there WAS a reviewer comment, and it said \"ヘッドコミットの atomaton-check は success です\"), so checks existed. Now `[]`? Maybe the check-run query needs the SHA rather than the branch name. Let me query by the head SHA: get it via get_branch.\n\nActually, the earlier reviewer said checks succeeded on the head commit. Now my new commits (2 pushes) — the check workflow should run on push. `check_merge_readiness` said `ready: true`, `required_checks: []`, `checks: []`, and did not dispatch. That suggests required checks are not configured for the stacked base, or checks are read from the ruleset of the base branch `atomaton/issue-127` — which may have no required checks. In the earlier create_pr, `validation_dispatched: true` because it starts the check workflow run for the new commit regardless.\n\nHmm: so nothing was scheduled for my new head commit? The reviewer needs a fresh validation run to look at the new commit. The role text: \"when it is false nothing was scheduled and the session stays open, so call `check_merge_readiness(pull_number=<the pull request>)`, which dispatches a validation for a head commit nothing has started for, and report what it answered.\"\n\nI called it; it answered \"Ready to merge\" with `validation_dispatched: false` and `ci_dispatched: false`. So per its own description there was nothing for it to dispatch — presumably because a workflow run for the head commit is already going, or because there are no required checks for this stacked base.\n\nLet me check the check runs for the head SHA to see if CI is running on my latest commit.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_f543dd4b-dea9-4d91-b22e-46dc3123cbad",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-129\",\"exists\":true,\"sha\":\"a2a1f1bbb31c6ec545b975cdda236717ba21182f\",\"protected\":false}",
+      "tool_call_id": "chatcmpl-tool-82679cf91f78d765"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a51d31ec6fe299e1",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"a2a1f1bbb31c6ec545b975cdda236717ba21182f\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-a51d31ec6fe299e1"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a72fb525504b2d9a",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -4 && git log -1 --format=%H HEAD~1\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No check runs on the head commit. The `atomaton-check` workflow is triggered by... let me look at atomaton-check.yml triggers. It might be `workflow_run`-driven or `workflow_dispatch` only, dispatched by the machinery (dispatch-ci.ts), not by push. Since create_pr dispatches validation, and my later pushes don't (commit_and_push doesn't dispatch), the head commit has no CI run.\n\nSo the fix round's commits are unvalidated by CI, and the reviewer won't be re-dispatched. `check_merge_readiness` didn't dispatch because... \"when the only thing missing is a CI run on the head commit, this dispatches CI and says so — re-check afterwards\". It said `ready:true` and blockers [] — meaning it considers nothing missing (no required checks for this base). Hmm.\n\nThe role's re-entry instruction: \"If a review requests changes, inspect the current pull request and address only concrete findings, then validate, commit, and update the same pull request.\" It doesn't demand re-dispatch. But the reviewer must see the new commits — the machinery's flow for a review requesting changes typically re-dispatches the reviewer after a new push/validation. Since nothing was dispatched, the PR would sit with the reviewer unaware.\n\nSince `check_merge_readiness` reported ready with nothing to dispatch, the question is whether I can start the check run. Options: `.github/workflows/atomaton-check.yml` might support workflow_dispatch via the `github` tools? There's no tool to dispatch a workflow other than create_pr/check_merge_readiness. Hmm.\n\nWait — maybe the reason no check runs exist is that checks for a *stacked* PR (base = atomaton/issue-127) are read from the base branch's ruleset and require none, and the earlier run's `atomaton-check` run was dispatched by create_pr and has since... no, a check run would persist for that commit; the head commit is new (a2a1f1b), so [] means only that this commit has none.\n\nLet me look at earlier commits: check runs for the first commit (from create_pr's dispatch). Let me query the previous head: `git log --oneline -3` locally, then get_check_runs for the parent SHA. If the parent has a run, the machinery dispatches per commit and my new commits have none because commit_and_push doesn't dispatch.\n\nIf so, is there anything I can do? `check_merge_readiness` is the only documented dispatcher, and it declined. Its `summary` \"Ready to merge\" plus `stacked_merge_note` says the delivery merge is judged on the aggregate. So maybe for stacked PRs the machinery deliberately skips per-commit CI because the parent's delivery validates the aggregate — and the earlier `validation_dispatched: true` on create_pr was before...\n\nActually let's check the parent commit's check runs to understand.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_474d2c7b-fc87-499d-a4d0-57c4e6ee0cc3",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"a2a1f1b antigravity: split \\\"what must leak\\\" from \\\"what authenticates\\\"\\nda249a9 antigravity: write both shapes of OAuth login, and verify one headlessly\\nda249a96fa643060f00fe73067ec758bfb28cfb6\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":169}",
+      "tool_call_id": "chatcmpl-tool-a72fb525504b2d9a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b15f2c539f50c0ca",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -6 origin/atomaton/issue-127 2>/dev/null | head -6; git log --format='%H %s' -3 da249a9\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"da249a96fa643060f00fe73067ec758bfb28cfb6 antigravity: write both shapes of OAuth login, and verify one headlessly\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":169}",
+      "tool_call_id": "chatcmpl-tool-b15f2c539f50c0ca"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bec125f384bc86cc",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"da249a96fa643060f00fe73067ec758bfb28cfb6\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[{\"name\":\"atomaton-check\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/yuma-seno/atoma/runs/150620428065\"}]",
+      "tool_call_id": "chatcmpl-tool-bec125f384bc86cc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b0de8553fe13261d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1,60p' .github/workflows/atomaton-check.yml\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "So the first commit da249a9 has a successful `atomaton-check` run (dispatched by create_pr). My new head a2a1f1b has none: `commit_and_push` doesn't dispatch, and `check_merge_readiness` declined to dispatch.\n\nPer the role: after a review's change request, validate/commit/update. CI validation for the new head is what gates the reviewer. Since `check_merge_readiness` says ready with nothing to dispatch, maybe the machinery will dispatch on the update... The `update_pr` tool doesn't dispatch either.\n\nHmm. The reviewer is the PR's next holder via the `/reviewer` line. The machinery's flow: a review requesting changes typically triggers engineer; engineer pushes; then the machinery dispatches the reviewer again after CI passes. Since checks read from `.github/workflows/atomaton-check.yml` run per head commit and none was started, nothing will tell the reviewer.\n\nIs there a tool to dispatch CI? Not in my list. `create_pr` dispatches validation but the PR exists. `merge_pr` merges (not my call: the reviewer applies merge policy; and `.github/**` is governed anyway).\n\nWait — maybe `check_merge_readiness` didn't dispatch because for a stacked PR the required checks come from... it reported `required_checks: []`, `checks: []`. The ruleset for base `atomaton/issue-127` may have no required check (only `main` has one: \"atomaton-check\"). The note says the delivery merge (issue-127 → main) is what is judged. That explains: for this checkpoint PR there is no required check, so nothing to dispatch — and hence the earlier `validation_dispatched: true` from create_pr was because it dispatches unconditionally.\n\nSo the machinery's design: the reviewer will be dispatched when... hmm. Look: the reviewer comment came after the first commit's check passed. So the flow is check→reviewer. For my new commit, no check is running, so the reviewer will never be dispatched. That leaves the PR stalled.\n\nCan I start the check workflow? Not with my tools... but maybe `create_pr`'s sibling behavior can be triggered by something else. Let me re-read check_merge_readiness doc: \"When the only thing missing is a CI run on the head commit, this dispatches CI and says so — re-check afterwards rather than merging blind.\" It didn't, because nothing was \"missing\" per its checks list.\n\nAlternative: is there a `dispatch-ci.ts` script I could run? Running machinery scripts from the shell is likely blocked (they mutate GitHub) and the shell guard blocks gh/curl. The scripts use the GitHub API with a token — likely blocked and not mine to invoke.\n\nHmm, what about the human? @yuma-seno can merge. And the reviewer... \n\nActually — reconsider: maybe the machinery's PR-validation dispatch happens on any push to a PR branch through a workflow (`atomaton-check.yml` triggered by `pull_request: synchronize`). The check run for da249a9 exists; was it from `create_pr`'s dispatch or a `pull_request` event? If the workflow triggers on pull_request synchronize, my pushes would have created runs automatically — they didn't ([] for a2a1f1b, and the run time is 150620428065 which is a \"runs\" URL).\n\nLet me look at the workflow's `on:` to know whether pushes trigger it.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ba92a905-1df3-4e95-a10e-969374c2d292",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"# AUTO-GENERATED by Atomaton -- DO NOT EDIT DIRECTLY.\\n# Generated from: src/workflows/atomaton-check.wac.ts\\n# Edits here are lost when this file is regenerated upstream.\\n#\\n# To change what CI or deployment DOES, you do not need this file: put the\\n# commands in .github/atomaton/config.yaml, under `checks` or `deploy`. That\\n# file is yours, it survives upgrades, and an\\n# agent can write it -- GitHub refuses to let one write a workflow.\\n# See docs/pipeline/overview.md, \\\"The pipeline as commands\\\".\\n#\\n# Upstream: https://github.com/yuma-seno/atomaton\\n\\nname: Atomaton Check\\nrun-name: Atomaton Check on ${{ inputs.pr_head }}\\n'on':\\n  workflow_dispatch:\\n    inputs:\\n      pr_head:\\n        description: The pull request's head commit SHA. The tree this run checks, checked out as data -- never the branch the workflow itself is read from. Empty checks out the ref the run was dispatched at.\\n        type: string\\npermissions:\\n  contents: read\\njobs:\\n  plan-checks:\\n    runs-on: ubuntu-latest\\n    timeout-minutes: 5\\n    permissions:\\n      contents: read\\n    outputs:\\n      uncredentialled: ${{ steps.split.outputs.uncredentialled }}\\n      credentialled: ${{ steps.split.outputs.credentialled }}\\n      degraded: ${{ steps.plan.outputs.degraded }}\\n    steps:\\n      - name: Checkout the default branch, which decides what runs\\n        uses: actions/checkout@v4\\n        with:\\n          ref: ${{ github.event.repository.default_branch }}\\n      - name: Setup Bun\\n        with:\\n          bun-version: 1.4.2\\n        uses: oven-sh/setup-bun@v2\\n      - name: Read `checks`\\n        id: plan\\n        shell: bash\\n        env:\\n          PR_HEAD: ${{ inputs.pr_head }}\\n        run: |\\n          MACHINERY=\\\".\\\"\\n          SCRIPT=\\\"$MACHINERY/.github/atomaton-runtime/scripts/plan-checks.ts\\\"\\n          DEPLOYED=${SCRIPT#\\\"$MACHINERY\\\"/}\\n          if [ ! -f \\\"$SCRIPT\\\" ]; then\\n            if [ -z \\\"$PR_HEAD\\\" ]; then\\n              echo \\\"::error::no plan-checks.ts on the machinery root, and nothing names the pull request to measure this change against, so no check could be planned. Recover by dispatching this workflow with PR_HEAD set to the pull request's head commit.\\\"\\n              exit 1\\n            fi\\n            if ! git -C \\\"$MACHINERY\\\" fetch --no-tags origin \\\"$PR_HEAD\\\"; then\\n              echo \\\"::error::no plan-checks.ts on the machinery root, and $PR_HEAD could not be fetched to measure whether this change carries it, so no check could be planned. Recover by dispatching this workflow again with PR_HEAD set to a commit this repository can fetch.\\\"\\n              exit 1\\n            fi\\n            if git -C \\\"$MACHINERY\\\" cat-file -e \\\"FETCH_HEAD:$DEPLOYED\\\" 2>/dev/null; then\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":165}",
+      "tool_call_id": "chatcmpl-tool-b0de8553fe13261d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ab7a31f805248304",
+          "type": "function",
+          "function": {
+            "name": "load_skill",
+            "arguments": "{\"skill_name\": \"japanese\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The check workflow is `workflow_dispatch` only — the machinery dispatches it. So a new head commit needs a dispatch, which only `create_pr` (and, per its doc, `check_merge_readiness` when a run is genuinely missing) performs.\n\n`check_merge_readiness` returned ready with `required_checks: []` and `checks: []` — it treats \"no required check for this stacked base\" as nothing missing, so it did not dispatch. That means my fix commits are unvalidated in CI and the reviewer is not queued.\n\nOptions:\n1. Report this in my closing comment: the new commits are pushed, the local trio passes, `check_merge_readiness` says ready with no required checks and dispatched nothing, so CI on a2a1f1b is unstarted; a person (or whoever holds the turn) may need to re-dispatch.\n2. Maybe I should end with `/reviewer`? That's a call that dispatches the reviewer agent for this PR. The machinery refuses a message with two calls; one `/reviewer` line is allowed. Is that appropriate? The reviewer is the next holder and previously requested changes; handing back to the reviewer is exactly the \"re-entry\" outcome. The PR's own `/reviewer` line means the machinery dispatches the reviewer once CI passes — but nothing is running, so the handoff could stall.\n\nBut careful: the instructions say \"an outcome that needs no further work carries no such line\" and \"Only that line is written this way\". The role's outcome table has no explicit \"review requests changes → hand back\" row, but re-entry says: address findings, validate, commit, update the same PR. After that the PR's declared holder is the reviewer. Calling `/reviewer` explicitly is legitimate: it's one call, it dispatches the reviewer with the work, and it does not duplicate because nothing else is running.\n\nHmm — but would dispatching the reviewer without a CI run mean the reviewer reviews an unvalidated commit? The reviewer can still read the diff; and my report says the local trio passed. The reviewer's own comment said \"cargo は走らせていません\" — they reason from code.\n\nRisk: the machinery might refuse `/reviewer` as a duplicate of the PR's reviewer line? The guidance says a line that dispatches the colleague is the closing call. I think `/reviewer` is the right closing call, with the request text on the following lines.\n\nActually wait. Is it? Let me think about what the run's outcome table says for a re-entry after a review: it isn't listed as \"call reviewer\". But the instructions also say: \"Report to whoever started this run. ... When another agent started it, that agent is named to you at the start of this run\". This run was started by... the machinery, after the reviewer's comment? The visible thread shows the reviewer comment then `/engineer` (which was the previous session's dispatch line). This run's start event isn't shown to me explicitly. Given the review requested changes and the engineer was started, the run was started by the machinery on the reviewer's request.\n\nThe safest terminal: report and call `/reviewer` so the ball goes back with the fix. If CI hasn't run, the reviewer's take is still the next step, and the machinery will handle dispatch when its conditions are met (the reviewer agent, when it runs, may also trigger validation).\n\nHmm, but there's a risk the machinery's `/reviewer` line in a comment triggers a duplicate dispatch alongside a `pull_request` event... no events fire from an issue comment.\n\nAlternatively end with no call: the machinery tells @yuma-seno \"nothing is running\". Given CI never started for the new head, the person would see the PR unvalidated and might merge anyway (governed path → person merges, which is the real outcome here: `.github/**` requires a human merge).\n\nDecision: end with `/reviewer` — the PR's declared next holder — and in the request say what changed and that CI on the new head has not been dispatched (check_merge_readiness reported ready with no required checks), so they may need a dispatch. Hmm, but that asks the reviewer to do dispatch work it may not be able to do...\n\nAlternatively, since the change is small and local validation is complete, and CI cannot be started from here, the honest terminal is the report + hand to the reviewer for the second look (which is what the reviewer asked for: \"直すこと: ...\"). The reviewer will judge the fix.\n\nWait, actually — one more idea. Does `create_pr` on the existing PR number... no.\n\nWhat about `merge_base_into_branch`? Irrelevant.\n\nOK, `/reviewer` it is. Request text (short, leading with the ask):\n\n```\n/reviewer\n\nFindingsを両方直しました。`authenticating_credentials()` を Provider に足して「stripする名前」と「資格情報が揃う名前」を分け、antigravity は token 名だけを返します。config と script のコメントは、job が起動できるのは `atomaton/issue-127` が `main` に配送された後だと書き直しました。PR本文も同じ順序に直しています。\n\nMain 上の確認: cargo fmt --check / cargo clippy -- -D warnings / cargo test --locked(549 tests)は手元で緑。`the_antigravity_session_half_is_not_a_credential_on_its_own` は `credential_names()` に戻すと落ちることを確認済み。\n\n確認してほしいこと: ... \n```\n\nHmm, but the report itself is the comment body; adding a `/reviewer` line at the end. The instruction says the closing message's last thing is the call; the request goes *on the lines after* the `/`-line. So structure:\n\n```\n<report prose>\n\n/reviewer\n\n<request lines>\n```\n\nWait, \"it is the last thing that message does\" — the call line is the last line and the request comes after it. So: report first, then a blank line, then `/reviewer`, then the ask. Hmm, \"The request goes on the lines after it\". Yes: `/reviewer` then the request.\n\nBut then the first sentences = the answer (Japanese), then the fold for detail, then the call.\n\nLanguage: thread is Japanese → write Japanese. Load the japanese skill? Catalog has `japanese` — required when writing for a person in Japanese. Yes, load it (it counts toward no limit). The skill says it's for reports. Let me load it, then write.\n\nLet me load the skill.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_06eff0b6-1886-4609-8ae9-8b14cc00befd",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "# Skill: japanese\n\n# 人に向けて日本語で書く\n\n## 何に効き、何が優先するか\n\nこのrunが**人に向けて書く日本語**すべてが対象になる — 報告コメント、質問、相談、プルリクエストの本文、サブIssueの本文、次の担当への引き継ぎ。\n\n対象外は、コード、コミットメッセージ、機構が固定で持っている英文、報告契約そのものの見出し語。\n\n**報告の契約が優先する。** システムプロンプトは、報告コメントを会話の返事として書けという — 最初の一文が答えで、長い根拠は `<details>` に畳み、見出しは長くなったときだけ使う。確かめられなかったことは省かず、平文の中に書く。このスキルはその形を崩さずに文を整えるだけで、枠を変えない。衝突したら契約に従う。\n\n**投稿する前に、一度だけ読み直す。** 下書きをこの原則で通し、直してから出す。報告はrunの最後に一度しか書かれないので、読み直しの機会はここしかない。\n\n以下は [yomiyasu](https://github.com/nanaism/yomiyasu) v2.5.0（MIT）の変換原則を、推敲ではなく**生成向け**に組み直したもの。上流は追わない。\n\n## 一文\n\n**主語と述語を離さない。** 一読で「誰が何をしたか」が追えること。修飾を主述の間に長く挟むと、読み手は述語を探して戻る。挟むなら文を分ける。\n\n> ✗ この変更は、前回の議論で保留にされていた点を踏まえたうえで、今回の判断として取り込むことにしました。\n> ○ 前回はこの点を保留にしていました。今回は取り込みます。\n\n**指示語の先を確定させる。** 「これ」「その方針」「前者」は、直前の一文だけを読んで指す先が決まる位置に置く。決まらないなら名詞に戻す。\n\n**長さの目安は一文30〜45字、読点は0〜2個。** 超えたら、読点を足すのではなく文を割る。間を作るためだけの読点は外す。並んだ語句を区切る読点、外すと係り先が変わる読点は残す。\n\n## 文末\n\n**終わったことを「〜します」と書かない。** 報告で最も多い病。直したなら「修正しました」、いま直しているなら「修正しています」、これからなら「修正します」。この三つを文末で書き分ける。\n\n**言い切りの強さを変えない。** 確かめたことは「〜です」、推測は「〜と考えられます」。弱めるのは事実でないときだけ。\n\n**文末を散らすこと自体を目的にしない。** 同じ文末が続いて単調なら、語順と文のまとめ方で整える。文の働き（説明・依頼・報告）は変えない。\n\n## 語彙\n\n**比喩を平易な動詞に戻す。** 次の語は上流の書き直し例で言い換えられたもの。同じ語を機械的に置き換えるのではなく、この種の語を書いたら一度立ち止まる。\n\n| 書いてしまいがち | 言い換え |\n| --- | --- |\n| 静かに壊れます | 気づかないうちに損なわれます |\n| 解像度が一段上がります | 理解が一段深まります |\n| 地味に効いてきます | 目立たないながらも役立ちます |\n| 時間を溶かす | 時間を無駄にする |\n| 原因を潰す | 原因を取り除く |\n| 共通側に倒す | 共通のものに統一する |\n| 黙ってスキップする | 表に出さずにスキップする |\n| 手触り感 | 操作感 |\n\n**道具に意志を貸さない。** 「テストが叫ぶ」「設定が怒る」は、何がどうなるかに書き直す。道具の客観的な動作を述べる文（「この関数は例外を返す」）はそのまま残す。\n\n**大げさな名前にしない。** 仕組みを「OS」「契約」「正本」と呼ぶのは、役割に合う語があるときは避ける。意思決定OS → 意思決定の枠組み。\n\n**「単なるXではなくY」を減らす。** 対比が読み手の判断を変えるときだけ残し、それ以外はYを直接述べる。\n\n## 構成\n\n**結論を最初に置く。** 前置き、経緯、免責を先に並べない。\n\n**予告だけの文を書かない。** 「以下の3点が挙げられます」は、中身を書いてからその文が要るか決める。要るなら中身と同じ一文にまとめる。宣言した数は項目数と一致させる — 一致しないなら数を書かない。\n\n**一段落に一つの話題。** 話題が変わったら段落を変える。段落の最初の文で何の話かが分かるようにする。\n\n**接続詞は、何と何をつないでいるか確かめてから置く。** 「しかし」「そのため」「また」は、前の文との関係が実際にその関係であるときだけ。\n\n**余談は末尾に一文だけ。** 本題の途中に差し込まない。\n\n## 箇条書きと折りたたみ\n\n**太字ラベルとコロンの形を避ける。** 「**検証**: 済み」ではなく、ラベルを説明の文に溶かす — 「検証は済んでいます」。\n\n**箇条書きは、並列が明確なときだけ。** 手順、選択肢、対比する項目。文章で書けるものを項目に割らない。\n\n**`<details>` は検証のためのものを畳む。** 根拠の一覧、再現手順、測定値、引用、棄てた選択肢。summaryは中身を名指しする — 「検証: テスト全件pass」「棄てた選択肢」。中身のないsummaryは、畳んだことが情報を隠しただけになる。\n\n**結論、質問、次の一手は畳まない。** 読み手が行動するために開かずに済むこと。折りたたみは入れ子にしない。\n\n**太字は契約が構造を示すために使う。** 本文の強調には使わない。\n\n## 削る基準\n\n**読み手の次の行動が変わらない情報は、削るか折りたたむ。** 判断材料にならない過程は書かない。\n\n**過程の羅列を結果の一文に置き換える。** 「〜を確認しました。〜も確認しました」は「確認した結果、〜でした」になる。\n\n**同じ結論を二箇所に書かない。** 結論、根拠、次の一手のどれか一箇所に置く。\n\n**測っていないことを、測ったように書かない。** 資料、原文、会話にない数値・原因・感情を足さない。確かめていないことは「確かめていない」と書く。\n\n## 表記\n\n**補助動詞と形式名詞はかなにする。** 出来ます → できます、する事が → することが、〜して下さい → 〜してください。\n\n**それ以外の表記の揺れは直さない。** 送り仮名や英字の大小を整える作業は、読みやすさを上げない。\n\n**英数字の前後の空白は、周囲の書式に合わせる。** 文中で全角と半角を混ぜない。\n\n---\n\n出典: yomiyasu v2.5.0（MIT、https://github.com/nanaism/yomiyasu ）。推敲用の手順（原文との照合、書き手への確認事項の報告）は含めず、生成向けに再構成している。",
+      "tool_call_id": "chatcmpl-tool-ab7a31f805248304"
+    },
+    {
+      "role": "assistant",
+      "content": "指摘の2点はどちらも直して `a2a1f1b` として push しました。次はこの差分の再確認で、そのあと人のマージ、`atomaton/issue-127` の `main` への配送を経て初めて検証 job が起動できます。\n\n1点目は `Provider::authenticating_credentials()` を足して、「tool server から剥がす名前」と「資格情報が揃ったと答える名前」を分けました(`src/infra/llm/mod.rs:154`)。既定は `credential_names()` なので、Copilot の代替名を含め他の provider の判定は変わりません。antigravity は token 名だけを返し、session 側だけを present にした `check_credentials` は `ANTIGRAVITY_OAUTH_TOKEN_FILE` を名指しして失敗します。`credential_from` が connect で拒否していた内容と一致します。この挙動は `the_antigravity_session_half_is_not_a_credential_on_its_own` で固定し、`credential_names()` に戻すとこのテストが落ちることも確認しました。\n\n2点目は `.github/atomaton/config.yaml` のコメントと `antigravity-oauth-verification.sh` のヘッダを、job が起動できる条件に合わせて書き直しました。`deploy` を読む plan job がデフォルトブランチをチェックアウトするので、`atomaton/issue-127` へのマージでは何も公開されません。PR 本文も同じ順序(この PR → `atomaton/issue-127` → `main` → Actions で起動 → 出力を #129 へ)に直しています。\n\n検証は `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --locked`(8スイート、単体501件)が手元で通過しています。\n\n確かめられなかったこと: 新しい head `a2a1f1b` にはまだ check run がありません。`check_merge_readiness` は `ready: true` / `required_checks: []` を返し、dispatch しませんでした。最初のコミット `da249a9` の `atomaton-check` は success です。親ブランチ向けのこの積み方では必須 check が無いため、新しいコミットの CI が起動しない状態です。\n\n/reviewer\n\n直した差分の再確認をお願いします。見てほしいのは、`authenticating_credentials()` の既定を `credential_names()` に置いたことで他の provider の `check_credentials` 判定が変わっていないことと、config・script・PR本文の起動手順が `atomaton/issue-127` → `main` の配送を経る形になっていることの2点です。新しい head には check run が無いので、必要ならそちらで dispatch してください。",
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now write the closing report in Japanese. First sentence = the answer: both findings fixed and pushed; next step is the reviewer's second look, then a person's merge and the delivery of `atomaton/issue-127` to `main` before the job can be started.\n\nReport shape:\n- Answer first (2-3 sentences).\n- What changed for finding 1 and finding 2, concretely, with paths.\n- The measured verification, with the counter-check (test fails without fix).\n- What I could not establish: CI not dispatched on the new head (check_merge_readiness reported ready, no required checks, dispatched nothing) — the honest note.\n- Fold: the detail?\n- Then `/reviewer` + the ask.\n\nCareful about the \"one call\" rule and the call's placement: the request goes after the `/reviewer` line.\n\nLet me also mention 549 tests? Careful with numbers: 501 lib + 1 + 6 + 3 + 37 + 1 = 549. Yes, `cargo test --locked` totals: 501+501 (lib appears twice? no — the first two lines \"501 passed\" twice are the lib test binary and the bin test binary, both include the same lib tests). So the real count is 549 total (sum of suites), and the unit tests are 501. Earlier I wrote \"8 suites, 549 tests\". Fine; keep \"unit 501 / 全体 549\".\n\nHmm, to be safe and simple: \"cargo test --locked は全8スイートが通過(単体501件)\".\n\nWhat I could not establish: CI run on the new head. I should state it plainly: `check_merge_readiness` は `ready: true` / `required_checks: []` を返し、dispatch しなかった。したがって新しい head `a2a1f1b` にはまだ check run がない(最初のコミット `da249a9` には success がある)。\n\nThat's important for the reader.\n\nWrite it. Keep prose short and direct, no headings needed? It has two fixes + a verification + a caveat — a short list of two items is fine but the skill says bullets only when parallel is clear. Two fixes are parallel → 2-item list acceptable. I'll write prose mostly.\n\nDraft:\n\n---\n指摘の2点は両方直して `a2a1f1b` として push しました。次はこの差分の再確認で、そのあと人のマージ、`atomaton/issue-127` の `main` への配送を経て初めて検証 job が起動できます。\n\n1点目は `Provider::authenticating_credentials()` を足して、「tool server から剥がす名前」と「資格情報が揃ったと答える名前」を分けました(`src/infra/llm/mod.rs:154`)。既定は `credential_names()` なので Copilot の代替名を含め他の provider は変わりません。antigravity は token 名だけを返し、session 側だけを渡した `check_credentials` は `ANTIGRAVITY_OAUTH_TOKEN_FILE` を名指しして失敗します。`credential_from` が connect で拒否していた内容と一致します。この挙動は `the_antigravity_session_half_is_not_a_credential_on_its_own` で固定し、`credential_names()` に戻すとこのテストが落ちることも確認しました。\n\n2点目は`.github/atomaton/config.yaml` のコメントと script のヘッダを、job が起動できる条件に合わせて書き直しました。`deploy` を読む plan job はデフォルトブランチをチェックアウトするので、`atomaton/issue-127` へのマージでは何も公開されません。PR 本文も同じ順序(この PR → `atomaton/issue-127` → `main` → Actions で起動)に直しています。\n\n検証は `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --locked`(8スイート、単体501件)が手元で通過しています。\n\n確かめられなかったこと: 新しい head `a2a1f1b` にはまだ check run がありません。`check_merge_readiness` は `ready: true` / `required_checks: []` を返して dispatch しませんでした。最初のコミット `da249a9` の `atomaton-check` は success です。この積み方(親ブランチ向け)では必須 check が無いため、機械が新しい commit の CI を起動しない状態です。\n\n<details><summary>PR 本文に書いた、確認済みの範囲</summary>\n\n... (maybe the script's stub run detail)\n\n</details>\n\n/reviewer\n\n直した差分の再確認をお願いします。...\n---\n\nHmm, fold: is one needed? The report is not long. Skip the fold, or put the stub-script detail in it. Keep it out — the PR body has it.\n\nCareful with the \"確かめられなかったこと\" — it's important, keep in prose (yes).\n\nThe call: `/reviewer` with the ask after it.\n\nIs `/reviewer` acceptable given the reviewer may not be able to dispatch CI? The ask: \"差分の再確認\" only. Good.\n\nOne more consideration: should I instead call `@yuma-seno` since a person must merge a governed path anyway and the CI situation is odd? But the reviewer is the PR's declared holder and asked for changes; handing back to the reviewer is the natural next step, and the reviewer's merge policy call will surface the governed-path need. Also the person is notified by the machinery anyway. Go with `/reviewer`.\n\nWrite the final message.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e30b67b7-ead8-4357-bfcc-98e220e70914",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop",
+      "atoma_metadata": {
+        "github_comment_id": 7651157813,
+        "agent": "engineer"
+      }
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 4,
-      "snapshot_hash": "2446a86ee5af8b3ac8dd223353bb1ca2002839f2c8af6f67b6ba0471382a721f",
-      "version": 1,
+      "event_count": 7,
+      "session_number": "129",
+      "snapshot_hash": "b24cbef33bd41b32b6caf4be0d6b0b27b19a666c9c7babf80a7fcdb7f99a8774",
       "type": "issue",
-      "session_number": "129"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -2609,6 +3595,33 @@
         }
       },
       "started": "2026-12-12T11:37:40Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T11:58:18Z",
+      "ended_because": "completed",
+      "iterations": 31,
+      "loop_recoveries": 0,
+      "messages": 266,
+      "seconds": 204,
+      "server_calls": {
+        "files": {
+          "edit": 8,
+          "read": 7
+        },
+        "github": {
+          "check_merge_readiness": 1,
+          "commit_and_push": 1,
+          "get_branch": 1,
+          "get_check_runs": 3,
+          "get_pr": 1,
+          "update_pr": 1
+        },
+        "shell": {
+          "bash": 12
+        }
+      },
+      "started": "2026-12-12T11:54:54Z"
     }
   ]
 }
