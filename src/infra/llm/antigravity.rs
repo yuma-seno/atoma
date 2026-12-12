@@ -1,0 +1,2613 @@
+//! `antigravity`: Google Antigravity's own CLI (`agy`), run as a subprocess.
+//!
+//! One `chat_completion` is one `agy -p` process. There is no endpoint and no request
+//! body: the conversation goes in on the child's stdin, and the answer comes back as a
+//! single JSON envelope on its stdout (`--output-format json`).
+//!
+//! # One credential, and it is the subscription's
+//!
+//! It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
+//! interactive `agy` login leaves at
+//! `~/.gemini/antigravity-cli/antigravity-oauth-token` — and nothing else. That is the
+//! line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118): `GEMINI_API_KEY`
+//! bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a Google Cloud
+//! project, and neither is the personal Pro/Ultra subscription a run of this provider
+//! meant to spend. All of them are removed from the child's environment, so a key exported
+//! in the run's shell cannot turn a subscription run into an API-billed one.
+//!
+//! The credential is the file's *contents*, not its path, because that is what a
+//! repository secret holds and what a person copies out of the file. Putting it where
+//! `agy` looks is this provider's job.
+//!
+//! # The run gets its own `~`
+//!
+//! `HOME` is pointed at a directory under the run's session directory. Everything `agy`
+//! reads or writes through `~` then lands in one place: the token file, its
+//! `settings.json`, its global `mcp_config.json`, and the conversations `--conversation`
+//! resumes. That is also the answer to "which other sources of configuration are
+//! excluded": the home is empty except for the files this provider writes, so there is no
+//! global MCP config and no keyring state to inherit. The one source it cannot exclude is
+//! the repository's own `<workspace>/.agents/mcp_config.json`, a path the CLI documents
+//! and loads for its workspace: the run's cwd is the checkout, so a repository that
+//! carries one would add servers to the run. No flag closes that, and this is where it is
+//! written down.
+//!
+//! `settings.json`, `mcp_config.json` and the token file are written per completion and
+//! removed with it, for the reason `claude-code` writes its `--mcp-config` per
+//! completion: a run ends through `std::process::exit` on every soft stop, which runs no
+//! destructors, and a file holding what the tools file routes to each server — or the
+//! credential itself — outliving the run is a secret left behind. The conversations stay,
+//! because resuming them is what the session record is for. A run with no session
+//! directory has no place that survives anyway: its `HOME` is this completion's, removed
+//! with it.
+//!
+//! # Tools are the CLI's own agent loop, gated by its permission rules
+//!
+//! `agy` has no `--mcp-config` flag: it loads `<workspace>/.agents/mcp_config.json` and
+//! `~/.gemini/config/mcp_config.json`. This provider writes the latter from
+//! [`ToolDef`] — `command`/`args`/`env` for a server it starts, `serverUrl`/`headers` for
+//! one already running, `timeoutSeconds` from `request_timeout_secs`.
+//!
+//! It does not use `--dangerously-skip-permissions`, and it does not leave the default
+//! alone either: `agy -p` runs in `auto` mode where that is available, which approves
+//! workspace file edits and safe commands — the CLI's own built-in tools acting on the
+//! checkout with atoma's tool layer out of the way. `settings.json` therefore pins
+//! `"agentMode": ""` (the CLI's default mode, where an action that needs approval asks)
+//! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that
+//! can act are the ones the tools file declared, and the CLI's `run_command` /
+//! `write_to_file` cannot: headless, an action that needs an approval it cannot get is
+//! soft-denied, the run continues, and it exits 0. That is the failure this provider has
+//! to make audible rather than mistake for an empty answer: a `SUCCESS` envelope with no
+//! response is an error here, and a run that answered while writing to stderr is logged,
+//! because a soft-deny notice is printed there.
+//!
+//! There is no `--settings` flag — the CLI's own flag table has none — so `settings.json`
+//! in the home this run owns is where those rules go. Its `toolPermission` key is left at
+//! the default (`request-review`) rather than written out: the home is empty, so the
+//! default is already in force, and the other values either approve everything
+//! (`always-proceed`) or grant sandboxed commands nobody declared — which is the same
+//! mistake as `--dangerously-skip-permissions` in a different spelling.
+//!
+//! Atoma's in-process tools (`load_skill`) have no server behind them and cannot be given
+//! to the CLI at all; those are named once, in a warning, rather than dropped in silence,
+//! as `claude-code` does. The run's tool *hooks* are not carried either: `agy` has its own
+//! hook mechanism, and this provider does not write one.
+//!
+//! # The conversation is the CLI's, and the session carries its id
+//!
+//! The transcript format has no published guarantee, so none of it is read. What
+//! `session.json` carries in [`Session::provider_session`] is the envelope's
+//! `conversation_id` and how much of `messages` that conversation already holds —
+//! `{"provider": "antigravity", "state": {"conversation_id": …, "covers": …}}` — and a
+//! resumed turn passes `--conversation <id>` and sends only the messages after `covers`.
+//! `covers` is what keeps a resumed session facing forwards: a session another provider
+//! appended to sends that tail, and one that was compacted down to fewer messages than the
+//! record covers is not resumed at all — the run says so and starts a new conversation
+//! rather than continuing one that no longer matches.
+//!
+//! The conversation itself is a file under the run's `HOME`, which is under the session
+//! directory. A `session.json` moved somewhere without that directory names a conversation
+//! the CLI does not have; whatever the CLI answers is reported, and an answer carrying a
+//! different `conversation_id` than the one resumed is logged and the record updated,
+//! because continuing something else in silence is the history loss this design exists to
+//! make visible.
+//!
+//! Only a turn of the conversation resumes or replaces the record, which is why [`Turn`]
+//! exists: compaction runs one inference over a prefix of the conversation to summarize
+//! it, and resuming for it would hand the CLI a prompt older than the one it is
+//! summarizing.
+//!
+//! # The token rotates, and a run cannot write it back
+//!
+//! The CLI refreshes its OAuth token and rewrites the token file when it does. The file is
+//! this run's, so a rotation is visible: before each completion it is written from the
+//! credential, after the completion it is read back, and a difference is a rotation. This
+//! run then keeps using the rotated token — writing the stale one back would spend a
+//! credential the server may already have replaced — and logs one warning per run saying
+//! that the secret is now stale. A GitHub secret cannot be written from a run, so the
+//! detection is a report and never a failure: the turn it detected answered. The cost is
+//! named where it is paid: the *next* run starts from the token in the secret and may fail
+//! to authenticate, and the fix is `agy login` again and a new secret. Whether the CLI
+//! rewrites the file at all is one of the things a real token has to answer (#129).
+//!
+//! # Version
+//!
+//! The envelope and `--conversation` are the CLI's as of 1.1.8, which is the floor here.
+//! `agy --version` is not in the CLI's published flag table, so an answer this provider
+//! cannot read is a warning rather than a refusal — failing every run on a CLI that does
+//! not implement the flag is the worse of the two mistakes — while a version that *is* read
+//! and is older is refused before the first completion.
+//!
+//! # What a stub cannot show
+//!
+//! Everything above about the token file — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the path
+//! under `~`, whether a refresh rewrites it — comes from reports on the CLI's own issue
+//! tracker (#127), not from its documentation, and a real credential is the only thing that
+//! settles it. The tests here drive a stub, so they fix this provider's side of the
+//! contract: the flags, the files, the envelope and the record. The pull request that
+//! delivered this file names the check a person runs with a real token.
+
+use anyhow::{bail, Context, Result};
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+
+use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
+use crate::domain::session::{Message, ProviderSession, Session};
+use crate::domain::tool::ToolDef;
+use crate::infra::credentials::Credentials;
+
+/// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner this
+/// provider tags its `provider_session` record with.
+pub const NAME: &str = "antigravity";
+
+/// Where the CLI is installed unless an operator says otherwise.
+pub const DEFAULT_BINARY: &str = "/usr/local/bin/agy";
+
+/// What moves it. Deliberately not `*_BASE_URL`: nothing here is a URL.
+pub const BINARY_VAR: &str = "ATOMA_ANTIGRAVITY_BIN";
+
+/// The one credential this provider advertises: the contents of the token file an
+/// interactive `agy` login writes. The name says which file it belongs to, because that is
+/// how a person finds the value they put in the secret.
+pub const TOKEN_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_FILE";
+
+/// The reasoning effort to pass, when a run wants one pinned. Unset by default: the CLI
+/// picks the level its model defaults to, and this is the provider's only per-run knob
+/// that the request does not carry.
+pub const EFFORT_VAR: &str = "ATOMA_ANTIGRAVITY_EFFORT";
+
+/// The oldest CLI this provider works against: the one whose `--output-format json`
+/// envelope carries `conversation_id` and `--conversation` resumes a session.
+pub const MIN_VERSION: (u64, u64, u64) = (1, 1, 8);
+
+/// Everything that authenticates `agy` *other than* the token file. All four are removed
+/// from the child's environment: an API key or ADC credentials exported in the run's shell
+/// would otherwise be spent instead of the subscription this provider advertises.
+///
+/// `GEMINI_API_KEY` needs `modelProvider: "gemini"` in the CLI's settings to take effect
+/// and `AGY_ADC_AUTH=true` switches to ADC outright, so each is a deliberate choice
+/// somebody made in the environment — and a choice this provider did not make.
+const OTHER_CREDENTIALS: [&str; 4] = [
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "AGY_ADC_AUTH",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+/// Forces the CLI to keep its OAuth token in the file this provider wrote rather than in
+/// the platform keyring, which a headless run does not have.
+const FORCE_FILE_STORAGE_VAR: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
+
+/// The variable that moves the CLI's `~`.
+const HOME_VAR: &str = "HOME";
+
+/// The directory this provider keeps under the run's session directory: the CLI's `HOME`,
+/// holding its settings, its global MCP config and the conversations `--conversation`
+/// resumes.
+const SESSION_DIR_NAME: &str = "antigravity";
+
+/// Where the CLI looks for each of the three files this provider writes, relative to the
+/// `HOME` it is given.
+const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
+const SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
+const MCP_CONFIG_FILE: &str = ".gemini/config/mcp_config.json";
+
+/// The keys of the record this provider keeps in [`Session::provider_session`]: the CLI's
+/// own name for the conversation, and how much of `messages` it already holds.
+const CONVERSATION_KEY: &str = "conversation_id";
+const COVERS_KEY: &str = "covers";
+
+/// The effort levels the CLI takes. Anything else would be passed on and refused by the
+/// CLI at the first turn, which is a run that fails after it has been paid for.
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// The binary to run, given what the environment holds for [`BINARY_VAR`].
+///
+/// Blank counts as unset: a variable exported empty is a workflow that meant to set a
+/// secret and did not, and running `/usr/local/bin/agy` with an error about the credential
+/// is a better answer than "No such file or directory".
+pub fn binary_from(raw: Option<&str>) -> String {
+    match raw.map(str::trim) {
+        Some(value) if !value.is_empty() => value.to_string(),
+        _ => DEFAULT_BINARY.to_string(),
+    }
+}
+
+/// The credential to hand the CLI, and the variable it came from.
+///
+/// One name, so there is nothing to resolve: the token file's contents are the credential,
+/// and no API key is a fallback for it. A blank value counts as unset — a variable
+/// exported empty is a workflow that meant to set a secret and did not. The lookup is
+/// supplied rather than reached for so the rule is testable without writing into this
+/// process's environment.
+fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {
+    if let Some(value) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) {
+        return Ok((TOKEN_VAR, value));
+    }
+    bail!(
+        "the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \
+         contents of ~/.gemini/antigravity-cli/antigravity-oauth-token, written by an \
+         interactive `agy login`; GEMINI_API_KEY and ADC are not fallbacks for it."
+    )
+}
+
+/// The credential for this run, resolved against what the caller holds.
+pub fn auth(credentials: &Credentials) -> Result<(&'static str, String)> {
+    credential_from(|name| credentials.get(name))
+}
+
+/// The effort to pin, given what the environment holds for [`EFFORT_VAR`].
+///
+/// Blank is `None` — the CLI's own default for the model — and an unknown level is refused
+/// here rather than at the first completion, where the CLI would answer with an `ERROR`
+/// envelope after the run had started.
+pub fn effort_from(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    if !EFFORTS.contains(&value) {
+        bail!(
+            "{EFFORT_VAR} is '{value}', and the antigravity CLI takes one of: {}. Unset it \
+             to let the model use its own level.",
+            EFFORTS.join(", ")
+        );
+    }
+    Ok(Some(value.to_string()))
+}
+
+/// An `LlmPort` that answers by running `agy -p` once per call.
+pub struct AntigravityClient {
+    binary: String,
+    /// The variable the credential was read from, and its value: the token file's
+    /// contents.
+    credential: (&'static str, String),
+    /// The reasoning effort to pass, when the run pinned one.
+    effort: Option<String>,
+    /// How long one `agy -p` may take, from `ATOMA_LLM_TIMEOUT`.
+    ///
+    /// A subprocess is not a request, so without this the child outlives the run's own
+    /// ceilings — `max_runtime` and the stop file are only read between iterations — and a
+    /// stalled CLI hangs a run that both of them say should already have stopped.
+    ceiling: Duration,
+    /// The run's tool servers, once the runner has handed them over, and the
+    /// `mcp_config.json` body generated from them. `None` means a run with no tool servers
+    /// at all.
+    servers: OnceLock<HandedServers>,
+    /// Whether the tools that could not be carried have been named in a warning already.
+    /// One line per run, not one per turn.
+    warned_uncarried: AtomicBool,
+    /// Where this run's CLI state is kept, once the runner has said. `None` means the run
+    /// keeps no session file: then its `HOME` is this completion's, and nothing — no
+    /// record, no resumed conversation — survives past the turn.
+    session: OnceLock<PathBuf>,
+    /// The token file as this run last knew it, and whether a rotation was reported.
+    token: Mutex<TokenState>,
+    /// The conversation this run continues: the record taken out of the session before
+    /// the first turn, or the one this run's last completion kept.
+    record: Mutex<Option<Record>>,
+    /// Whether the CLI's version has been asked for in this run.
+    version_checked: AtomicBool,
+}
+
+/// Whether a call is a turn of the session this run continues.
+///
+/// A turn is appended to the conversation: `--conversation` continues it, and the
+/// utterance it answers is a message in it. A call outside the session — compaction's
+/// summary is the only one — is a fresh inference over a prefix of the conversation whose
+/// answer replaces that prefix; resuming the record for it would hand the CLI a prompt
+/// older than the one being summarized, and recording its answer would make the summary of
+/// part of the conversation into the conversation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Turn {
+    Session,
+    Outside,
+}
+
+/// A conversation this provider keeps for a session, and how much of the session it covers.
+#[derive(Debug, Clone)]
+struct Record {
+    /// The CLI's own name for the conversation.
+    conversation_id: String,
+    /// How many of the session's non-system messages the conversation already holds.
+    ///
+    /// Counted rather than held as an index because a run replaces the system message with
+    /// its own prompt: a position would move with that, a count of what the CLI has seen
+    /// does not.
+    covers: usize,
+}
+
+impl Record {
+    /// What [`Session::provider_session`] holds for this record.
+    fn state(&self) -> Value {
+        serde_json::json!({
+            CONVERSATION_KEY: self.conversation_id,
+            COVERS_KEY: self.covers,
+        })
+    }
+
+    /// The record a session carries, or the error a session cannot be resumed with.
+    ///
+    /// Nothing here repairs or guesses: a record naming no conversation, and one that does
+    /// not say what it covers, are both a session that says it continues elsewhere and
+    /// cannot. Starting a new conversation over one would be the cover-up this error
+    /// exists to prevent.
+    fn from_state(state: &Value) -> Result<Self> {
+        let conversation_id = state
+            .get(CONVERSATION_KEY)
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .ok_or_else(|| unreadable_record("it names no conversation"))?;
+        let covers = state
+            .get(COVERS_KEY)
+            .and_then(Value::as_u64)
+            .filter(|covers| *covers > 0)
+            .ok_or_else(|| {
+                unreadable_record("it does not say how much of the conversation it holds")
+            })? as usize;
+        Ok(Record {
+            conversation_id: conversation_id.to_string(),
+            covers,
+        })
+    }
+}
+
+/// The error a session's unreadable record is: what is wrong, and the two ways forward.
+fn unreadable_record(what: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "antigravity: this session carries a conversation record that cannot be read: {what}. \
+         The conversation is the CLI's own and cannot be rebuilt from the session's messages, \
+         so there is nothing to resume from. Restore the session file from a copy that has it, \
+         or run without --in-session to start a new session."
+    )
+}
+
+/// The token file as this run knows it.
+struct TokenState {
+    /// What the file holds: the credential as given, or what the CLI rewrote it to.
+    contents: String,
+    /// Whether a rotation has been reported already. One line per run: a warning repeated
+    /// on every completion of a run is one people learn to skip.
+    reported: bool,
+}
+
+/// What the CLI is told about the run's tool servers.
+struct HandedServers {
+    /// The `{"mcpServers": …}` body, or `None` when the run declared no servers — a
+    /// different arrangement from one whose servers all failed to load, and worth keeping
+    /// distinguishable.
+    config: Option<Value>,
+    /// The same servers, kept for the one thing that cannot be read back out of the body:
+    /// the permission rules, and telling atoma's tool names from the CLI's.
+    servers: Vec<ToolDef>,
+}
+
+impl AntigravityClient {
+    pub fn new(
+        binary: String,
+        credential: (&'static str, String),
+        effort: Option<String>,
+        ceiling: Duration,
+    ) -> Self {
+        AntigravityClient {
+            binary,
+            token: Mutex::new(TokenState {
+                contents: credential.1.clone(),
+                reported: false,
+            }),
+            credential,
+            effort,
+            ceiling,
+            servers: OnceLock::new(),
+            warned_uncarried: AtomicBool::new(false),
+            session: OnceLock::new(),
+            record: Mutex::new(None),
+            version_checked: AtomicBool::new(false),
+        }
+    }
+
+    /// Generate what the CLI is told about the run's servers, once.
+    ///
+    /// Failure here is a server the CLI cannot be told about, which is a configuration
+    /// defect: the caller gets it before the run spends a turn, rather than as a run whose
+    /// tools silently did nothing.
+    fn remember_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
+        if self.servers.get().is_some() {
+            return Ok(());
+        }
+        let config = match servers.is_empty() {
+            true => None,
+            false => Some(mcp_config(servers)?),
+        };
+        if config.is_some() {
+            tracing::info!(
+                "antigravity: {} tool server(s) will be written into the run's mcp_config.json",
+                servers.len()
+            );
+        }
+        if servers.iter().any(|server| {
+            !server.hooks.tool_allowlist.is_empty()
+                || !server.hooks.tool_denylist.is_empty()
+                || !server.hooks.before_tool.is_empty()
+                || !server.hooks.after_tool.is_empty()
+        }) {
+            tracing::warn!(
+                "antigravity: the tools file declares tool hooks, and they are not carried to \
+                 the agy CLI: it has its own hook mechanism and this provider does not write \
+                 one. The lists and scripts do not apply to this run."
+            );
+        }
+        // The guard above is the only other writer, so this cannot lose; a loser would
+        // simply drop the body it generated.
+        let _ = self.servers.set(HandedServers {
+            config,
+            servers: servers.to_vec(),
+        });
+        Ok(())
+    }
+
+    /// Name the offered tools the CLI has no name for, once.
+    ///
+    /// Not a refusal: the runner always offers `load_skill`, so refusing would refuse every
+    /// run of this provider. Silence was the other option and is worse — an agent told by
+    /// its own instructions to call a tool the CLI does not have spends a turn finding out.
+    fn warn_about_uncarried(&self, definitions: &[Value]) {
+        let servers: &[ToolDef] = self
+            .servers
+            .get()
+            .map(|handed| handed.servers.as_slice())
+            .unwrap_or_default();
+        let uncarried: Vec<&str> = definitions
+            .iter()
+            .filter_map(definition_name)
+            .filter(|name| mcp_tool_name(name, servers).is_none())
+            .collect();
+        if uncarried.is_empty() || self.warned_uncarried.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        tracing::warn!(
+            tools = %uncarried.join(", "),
+            "antigravity reaches the model only through MCP servers, so these tools have no \
+             name on its side: atoma's own in-process tools have no server behind them and \
+             are unavailable to this provider, and a server with `unprefixed` is reached as \
+             mcp__<server>__<tool> instead of its bare name"
+        );
+    }
+
+    /// The `settings.json` body: the run's permission posture.
+    ///
+    /// `agentMode` is pinned to the CLI's default mode (the empty string) so its own
+    /// `run_command` and `write_to_file` cannot act without an approval headless cannot
+    /// give, and each declared server is granted with an `mcp(<server>/*)` rule, which is
+    /// the action-and-target form the CLI's permission engine documents. Written even when
+    /// the run has no servers: the built-in tools exist either way.
+    fn settings(&self) -> Value {
+        let servers: &[ToolDef] = self
+            .servers
+            .get()
+            .map(|handed| handed.servers.as_slice())
+            .unwrap_or_default();
+        let mut allow: Vec<String> = servers
+            .iter()
+            .map(|server| format!("mcp({}/*)", server.name))
+            .collect();
+        allow.sort();
+        serde_json::json!({
+            "agentMode": "",
+            "permissions": { "allow": allow },
+        })
+    }
+
+    /// The `HOME` this completion gives the CLI.
+    ///
+    /// The run's own when the runner handed a session directory over, and otherwise a
+    /// private directory created for this completion and removed with it.
+    fn home(&self) -> Result<Home> {
+        if let Some(path) = self.session.get() {
+            private_dir(path)?;
+            return Ok(Home {
+                path: path.clone(),
+                transient: false,
+            });
+        }
+        Ok(Home {
+            path: transient_dir("home")?,
+            transient: true,
+        })
+    }
+
+    /// Write this run's token where the CLI reads it, and answer with the file's guard.
+    ///
+    /// A file left behind by an earlier completion of this run is compared first: if the
+    /// CLI rewrote it, that rewrite is adopted rather than overwritten with the token the
+    /// server may already have replaced. See the module's section on rotation.
+    fn write_token(&self, home: &Path) -> Result<WrittenFile> {
+        let path = home.join(TOKEN_FILE);
+        let mut state = self.token.lock().unwrap();
+        if let Ok(left) = std::fs::read_to_string(&path) {
+            if left != state.contents {
+                state.contents.clone_from(&left);
+                report_rotation(&path, &mut state);
+            }
+        }
+        write_private(&path, &state.contents)?;
+        Ok(WrittenFile { path })
+    }
+
+    /// Compare the token file with what this run wrote, after the CLI has exited.
+    ///
+    /// A difference is a rotation: the CLI refreshed and rewrote the file. The rotated
+    /// token becomes this run's, and the one in the secret is reported stale. Never a
+    /// failure — the completion this detected answered.
+    fn note_rotation(&self, home: &Path) {
+        let path = home.join(TOKEN_FILE);
+        let Ok(left) = std::fs::read_to_string(&path) else {
+            return;
+        };
+        let mut state = self.token.lock().unwrap();
+        if left != state.contents {
+            state.contents = left;
+            report_rotation(&path, &mut state);
+        }
+    }
+
+    /// Write the run's permission rules into this completion's `HOME`.
+    fn write_settings(&self, home: &Path) -> Result<WrittenFile> {
+        let path = home.join(SETTINGS_FILE);
+        write_private(&path, &self.settings().to_string())?;
+        Ok(WrittenFile { path })
+    }
+
+    /// Write the run's MCP servers into this completion's `HOME`, when it has any.
+    fn write_mcp_config(&self, home: &Path) -> Result<Option<WrittenFile>> {
+        let Some(config) = self.servers.get().and_then(|handed| handed.config.as_ref()) else {
+            return Ok(None);
+        };
+        let path = home.join(MCP_CONFIG_FILE);
+        write_private(&path, &config.to_string())?;
+        Ok(Some(WrittenFile { path }))
+    }
+
+    /// Ask the CLI for its version, once per run.
+    ///
+    /// `--version` is not in the CLI's published flag table, so the two answers are treated
+    /// differently: a version that is read and too old is refused before the first
+    /// completion, and one this cannot read is a warning — failing every run on a CLI that
+    /// does not implement the flag is the worse mistake. A binary that does not start at
+    /// all is an error either way, and it names the variable that moves it.
+    async fn check_version(&self) -> Result<()> {
+        if self.version_checked.swap(true, Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut command = tokio::process::Command::new(&self.binary);
+        command
+            .arg("--version")
+            .stdin(Stdio::null())
+            .kill_on_drop(true);
+        let output = match tokio::time::timeout(self.ceiling, command.output()).await {
+            Err(_) => bail!(
+                "`{} --version` did not answer within {}s, the ceiling one completion has \
+                 (ATOMA_LLM_TIMEOUT).",
+                self.binary,
+                self.ceiling.as_secs()
+            ),
+            Ok(Err(error)) => {
+                return Err(error).with_context(|| {
+                    format!(
+                        "failed to start the agy CLI at {}; set {BINARY_VAR} to its path",
+                        self.binary
+                    )
+                })
+            }
+            Ok(Ok(output)) => output,
+        };
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        match version_of(&said) {
+            Some(version) if version < MIN_VERSION => bail!(
+                "the antigravity provider needs agy {} or newer — the `--output-format json` \
+                 envelope and `--conversation` this provider reads — and {} reports {}. \
+                 Upgrade it, or point {BINARY_VAR} at a newer build.",
+                version_text(MIN_VERSION),
+                self.binary,
+                version_text(version)
+            ),
+            Some(version) => {
+                tracing::info!(
+                    version = %version_text(version),
+                    "antigravity: the agy CLI answers with the envelope this provider reads"
+                );
+                Ok(())
+            }
+            None => {
+                let floor = version_text(MIN_VERSION);
+                tracing::warn!(
+                    said = %one_line(&said),
+                    "antigravity: `agy --version` did not report a version this provider reads, \
+                     so the run assumes {floor} or newer. That flag is not in the CLI's \
+                     published flag table, and an unrecognised answer is not a refusal."
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Ask once: spawn, write the prompt, read the envelope, wait.
+    async fn ask(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        turn: Turn,
+    ) -> Result<LlmResponse> {
+        if !extra_body.is_empty() {
+            bail!(
+                "the antigravity provider does not accept extra_body ({}): it runs a \
+                 subprocess, so there is no request body to merge into.",
+                extra_body.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        if let Some(definitions) = tools {
+            self.warn_about_uncarried(definitions);
+        }
+        self.check_version().await?;
+
+        // Written for this completion, not for the run: see the module's section on the
+        // files. Bound here so each lives exactly as long as the child that reads it, and
+        // declared before the child runs so a `?` on the spawn still removes them.
+        let home = self.home()?;
+        // Bound, not used: each of these is a file whose guard removes it when this call
+        // ends, and a binding that is dropped early would leave the CLI's files behind.
+        let _token = self.write_token(&home.path)?;
+        let _config = self.write_mcp_config(&home.path)?;
+        let _settings = self.write_settings(&home.path)?;
+
+        // The history the CLI already has, and the messages it does not: a conversation
+        // this run continues is resumed by id, and only the messages after the record's
+        // `covers` are sent. A turn that is not of this session neither resumes nor
+        // records. See [`Turn`].
+        let resume: Option<(String, usize)> = match turn {
+            Turn::Outside => None,
+            Turn::Session => match self.record.lock().unwrap().clone() {
+                Some(record) if record.covers > non_system_count(messages) => {
+                    // The conversation is shorter than the record describes: compaction
+                    // replaced its prefix with a summary partway through this run, so the
+                    // CLI's conversation is not what these messages continue. The turn
+                    // starts a new conversation from the messages as they are.
+                    tracing::warn!(
+                        covers = record.covers,
+                        messages = non_system_count(messages),
+                        "antigravity: the conversation is shorter than this session's record -- \
+                         a compaction replaced its prefix -- so the CLI is not resumed for this \
+                         turn. It starts a new conversation from the messages as they are."
+                    );
+                    None
+                }
+                Some(record) => Some((record.conversation_id, record.covers)),
+                None => None,
+            },
+        };
+
+        let workspace =
+            std::env::current_dir().context("antigravity: could not read the working directory")?;
+        let prompt = render_prompt(
+            system_prompt(messages),
+            &messages[prompt_start(messages, resume.as_ref().map_or(0, |(_, covers)| *covers))..],
+        );
+
+        let mut command = tokio::process::Command::new(&self.binary);
+        command
+            // Print mode. The prompt arrives on stdin rather than as this flag's value: a
+            // conversation is resent whole on a first turn and one argv entry is capped at
+            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format
+            // text` is the CLI's documented way to read prompts from stdin.
+            .arg("-p")
+            .args(["--input-format", "text"])
+            .args(["--output-format", "json"])
+            .args(["--model", model])
+            // The run's tools are the ones its tools file declares, so the CLI's own slash
+            // commands and skills are not expanded out of the prompt: it is atoma's text,
+            // and a prompt that begins with `/` is a message rather than a command.
+            .arg("--disable-slash-commands")
+            // Every turn, including a resumed one: headless print mode does not attach the
+            // inherited working directory as a workspace on its own, and the workspace is
+            // what the CLI reads `.agents/mcp_config.json` from and edits within.
+            .arg("--add-dir")
+            .arg(&workspace)
+            .current_dir(&workspace)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            // Two things end this call before the child does -- the ceiling below and a
+            // caller dropping the future -- and neither may leave a process running with
+            // nobody reading its pipes.
+            .kill_on_drop(true);
+        if let Some((conversation, _)) = resume.as_ref() {
+            command.arg("--conversation").arg(conversation);
+        }
+        if let Some(effort) = self.effort.as_ref() {
+            command.arg("--effort").arg(effort);
+        }
+        child_environment(&mut command, &home.path, self.credential.0);
+
+        let finished = self.run(command, &prompt).await;
+        // Before the guards above drop the file: a rotation is what the CLI left in it.
+        self.note_rotation(&home.path);
+        let (status, stdout, stderr) = finished?;
+        let stderr = stderr.trim();
+
+        let envelope: Envelope = serde_json::from_str(stdout.trim()).with_context(|| {
+            with_stderr(
+                format!(
+                    "agy -p did not print the JSON envelope --output-format json asks for. It \
+                     printed: {}",
+                    clip(&one_line(&stdout))
+                ),
+                stderr,
+            )
+        })?;
+        if envelope.status != "SUCCESS" {
+            bail!(
+                "agy -p ended with {}: {}",
+                envelope.status,
+                envelope.detail()
+            );
+        }
+        if !status.success() {
+            bail!(
+                "{}",
+                with_stderr(
+                    format!("agy -p exited with {status} after reporting SUCCESS"),
+                    stderr,
+                )
+            );
+        }
+        if envelope
+            .response
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
+            // Headless, a tool call outside the permission rules is soft-denied: the run
+            // continues, prints a notice on stderr and exits 0. An empty answer with a
+            // `SUCCESS` status is what that looks like from here, so it is an error rather
+            // than an answer nobody wrote.
+            bail!(
+                "{}",
+                with_stderr(
+                    "agy -p reported SUCCESS and produced no answer. Headless, a tool call it \
+                     could not get approval for is soft-denied and the run continues, so this \
+                     is what a refusal looks like from here; the notice naming the tool is on \
+                     stderr"
+                        .to_string(),
+                    stderr,
+                )
+            );
+        }
+        if !stderr.is_empty() {
+            // Diagnostics, progress and permission notices go to stderr by the CLI's own
+            // design, and the answer is complete, so this is not a failure. It is the only
+            // place a soft-denied *part* of a run is visible, which is why it is logged.
+            tracing::warn!(
+                %stderr,
+                "antigravity: the agy CLI wrote to stderr while answering; diagnostics and \
+                 soft-denied tool notices are printed there"
+            );
+        }
+
+        Ok(self.answered(
+            envelope,
+            messages,
+            turn,
+            resume.map(|(id, _)| id).as_deref(),
+        ))
+    }
+
+    /// Run the child to completion, or kill it at the ceiling.
+    ///
+    /// The prompt is written from a task rather than before the read begins: a conversation
+    /// larger than the pipe buffer would deadlock against a child that has not started
+    /// draining its stdin. The close is what tells the CLI the prompt is complete.
+    async fn run(
+        &self,
+        mut command: tokio::process::Command,
+        prompt: &str,
+    ) -> Result<(std::process::ExitStatus, String, String)> {
+        let mut child = command.spawn().with_context(|| {
+            format!(
+                "failed to start the agy CLI at {}; set {BINARY_VAR} to its path",
+                self.binary
+            )
+        })?;
+
+        let prompt = prompt.to_string();
+        let mut stdin = child.stdin.take().expect("stdin is piped");
+        tokio::spawn(async move {
+            // A child that died before reading makes this fail with a broken pipe, and the
+            // exit status and its stderr are what report that. Only the close matters here.
+            let _ = stdin.write_all(prompt.as_bytes()).await;
+            drop(stdin);
+        });
+
+        // Drained beside stdout, because a child that fills either pipe blocks.
+        let stderr = child.stderr.take().expect("stderr is piped");
+        let stderr = tokio::spawn(async move {
+            let mut out = String::new();
+            let _ = BufReader::new(stderr).read_to_string(&mut out).await;
+            out
+        });
+
+        let stdout = child.stdout.take().expect("stdout is piped");
+        let ceiling = self.ceiling;
+        let finished = tokio::time::timeout(ceiling, async move {
+            let mut out = String::new();
+            BufReader::new(stdout)
+                .read_to_string(&mut out)
+                .await
+                .context("failed to read agy -p's output")?;
+            let status = child.wait().await.context("agy -p did not exit")?;
+            Ok::<_, anyhow::Error>((status, out))
+        })
+        .await;
+
+        // A timed-out child is dropped with the future, and `kill_on_drop` is what makes
+        // that a kill rather than a process left running with nobody reading it.
+        let Ok(finished) = finished else {
+            bail!(
+                "agy -p did not finish within {}s, the ceiling one completion has \
+                 (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
+                 legitimately takes longer per turn.",
+                ceiling.as_secs()
+            );
+        };
+        let (status, stdout) = finished?;
+        Ok((status, stdout, stderr.await.unwrap_or_default()))
+    }
+
+    /// The response for an envelope that answered, with the session's record kept up to
+    /// date.
+    ///
+    /// `messages` is what this turn sent the CLI, so the conversation covers all of it and
+    /// the answer about to be appended.
+    fn answered(
+        &self,
+        envelope: Envelope,
+        messages: &[Message],
+        turn: Turn,
+        resumed: Option<&str>,
+    ) -> LlmResponse {
+        let conversation = envelope.conversation_id.clone().filter(|id| !id.is_empty());
+        let response = envelope.into_response();
+        if turn == Turn::Outside || self.session.get().is_none() {
+            // Not this session's turn, or a run with no session file: nothing here is
+            // carried forward.
+            return response;
+        }
+        let Some(conversation) = conversation else {
+            tracing::warn!(
+                "antigravity: the CLI answered without a conversation id; this session will \
+                 not resume"
+            );
+            return response;
+        };
+        if let Some(resumed) = resumed {
+            if resumed != conversation {
+                tracing::warn!(
+                    resumed,
+                    answered = %conversation,
+                    "antigravity: the CLI answered in a different conversation than the one \
+                     this session named, so the record now names the one it used"
+                );
+            }
+        }
+        *self.record.lock().unwrap() = Some(Record {
+            conversation_id: conversation,
+            covers: non_system_count(messages) + 1,
+        });
+        response
+    }
+}
+
+/// The `HOME` one completion gives the CLI.
+///
+/// Dropping it removes the directory when the completion created it: a run with no session
+/// directory has nowhere its state could travel from, so nothing of it — the credential
+/// above all — outlives the turn.
+struct Home {
+    path: PathBuf,
+    transient: bool,
+}
+
+impl Drop for Home {
+    fn drop(&mut self) {
+        if !self.transient {
+            return;
+        }
+        // Best effort, as everywhere a cleanup meets an ending: a removal that fails is a
+        // line, not a failure.
+        if let Err(error) = std::fs::remove_dir_all(&self.path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    %error,
+                    "antigravity: could not remove this completion's CLI state directory; it \
+                     stays readable to this user until it is deleted"
+                );
+            }
+        }
+    }
+}
+
+/// One file this completion writes into the CLI's `HOME`, removed when this is dropped.
+///
+/// Per completion rather than per run, for the reason the module's doc comment gives: a
+/// run's ordinary endings include `std::process::exit`, which runs no destructors, so a
+/// file kept for the run is a file that outlives it — holding what the tools file routes to
+/// each server, or the credential itself.
+struct WrittenFile {
+    path: PathBuf,
+}
+
+impl Drop for WrittenFile {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!(
+                    path = %self.path.display(),
+                    %error,
+                    "antigravity: could not remove a file this completion wrote into the run's \
+                     agy state; it stays readable to this user until it is deleted"
+                );
+            }
+        }
+    }
+}
+
+#[async_trait]
+impl LlmPort for AntigravityClient {
+    async fn chat_completion(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+    ) -> Result<LlmResponse> {
+        self.ask(model, messages, tools, extra_body, Turn::Session)
+            .await
+    }
+
+    /// A request that is not a turn of this session: the CLI runs without `--conversation`,
+    /// gets the whole message list on stdin, and leaves the record alone. See [`Turn`].
+    async fn chat_completion_outside_session(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        // `--output-format json` produces one envelope at the end, so there is no delta to
+        // hand over mid-completion; the default streaming path makes the same call and
+        // hands the whole answer over at once.
+        let _ = on_delta;
+        self.ask(model, messages, tools, extra_body, Turn::Outside)
+            .await
+    }
+
+    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
+        self.remember_tool_servers(servers)
+    }
+
+    fn use_session_dir(&self, dir: &Path) -> Result<()> {
+        let root = absolute(dir)?.join(SESSION_DIR_NAME);
+        private_dir(&root)?;
+        let home = root.join("home");
+        private_dir(&home)?;
+        tracing::info!(
+            "antigravity: this run's CLI state is kept under {}",
+            home.display()
+        );
+        // The guard above is the only other writer, so this cannot lose; a loser would
+        // simply drop the second directory it was handed.
+        let _ = self.session.set(home);
+        Ok(())
+    }
+
+    /// Take this session's conversation record out.
+    ///
+    /// Three things arrive here that are not a record: nothing at all (a new session, or one
+    /// another provider wrote), another provider's record (left untouched — the tag is the
+    /// whole rule), and this provider's own record, which names the conversation
+    /// `--conversation` resumes. A record of this provider's with nowhere for the CLI's
+    /// state to live is an error: the caller asked to continue a session and handed this run
+    /// no session directory to continue it from.
+    fn resume_session(&self, session: &mut Session) -> Result<()> {
+        if self.session.get().is_none() && session.provider_state(NAME).is_some() {
+            bail!(
+                "antigravity: this session continues in a conversation of its own, and this run \
+                 has no session directory for the CLI's state. Pass --in-session or \
+                 --out-session naming the session this continues."
+            );
+        }
+        match session.provider_session.take() {
+            Some(record) if record.provider != NAME => {
+                session.provider_session = Some(record);
+            }
+            Some(record) => {
+                let record = Record::from_state(&record.state)?;
+                let held = non_system_count(&session.messages);
+                if record.covers > held {
+                    tracing::warn!(
+                        covers = record.covers,
+                        messages = held,
+                        "antigravity: the session's conversation covers more of the conversation \
+                         than the session now holds -- a compaction or an edit removed messages \
+                         it was kept after -- so it is not continued. The CLI starts a new \
+                         conversation from the messages as they are."
+                    );
+                    return Ok(());
+                }
+                tracing::info!(
+                    conversation = %record.conversation_id,
+                    covers = record.covers,
+                    "antigravity: the session's conversation is resumed with --conversation"
+                );
+                *self.record.lock().unwrap() = Some(record);
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn keep_session_state(&self, session: &mut Session) {
+        let Some(record) = self.record.lock().unwrap().clone() else {
+            // Nothing this run kept and nothing it was handed: whatever record the session
+            // carries is another provider's, written by a run that is not this one.
+            return;
+        };
+        let held = non_system_count(&session.messages);
+        if record.covers > held {
+            tracing::warn!(
+                covers = record.covers,
+                messages = held,
+                "antigravity: the conversation kept for this session covers more messages than \
+                 the session now holds, so it is not written back: the next run starts a new \
+                 conversation from the messages as they are."
+            );
+            if session.provider_state(NAME).is_some() {
+                session.provider_session = None;
+            }
+            return;
+        }
+        session.provider_session = Some(ProviderSession {
+            provider: NAME.to_string(),
+            state: record.state(),
+        });
+    }
+}
+
+/// The `mcp_config.json` body for these servers: the CLI's shape, not atoma's.
+///
+/// It takes one transport per server and names it: `command` for a server it starts over
+/// stdio (with `args` and `env`), `serverUrl` for one already running (with `headers`). A
+/// server atoma *starts* and then speaks HTTP to has no expression there and is refused
+/// rather than written as one of the two, because a server that silently loses its
+/// transport is a run whose tools do not work for a reason nothing said.
+///
+/// Keys are the server's names, which is what the CLI's permission rules address as
+/// `mcp(<server>/*)` and what the model sees a tool of that server under. `timeoutSeconds`
+/// takes atoma's per-call `request_timeout_secs` as it is; the CLI's clock bounds the
+/// server's connection and each call with the one number, where atoma's bounds each call —
+/// close enough that a server which needs an hour on this side gets it there too, and it is
+/// the only per-server limit the CLI has.
+pub fn mcp_config(servers: &[ToolDef]) -> Result<Value> {
+    let mut entries = serde_json::Map::new();
+    for server in servers {
+        let mut entry = match server.url.as_deref() {
+            Some(url) => {
+                if !server.command.trim().is_empty() {
+                    bail!(
+                        "tool server '{}' is started by atoma and then spoken to over HTTP \
+                         ({url}), and the agy CLI has one transport per server: `command` for \
+                         one it starts over stdio, `serverUrl` for one already running. Point \
+                         the server at a url that is already running, or drop the url to let \
+                         the CLI start it.",
+                        server.name,
+                    );
+                }
+                serde_json::json!({
+                    "serverUrl": url,
+                    "headers": server.headers,
+                })
+            }
+            None => serde_json::json!({
+                "command": server.command,
+                "args": server.args,
+                "env": server.env,
+            }),
+        };
+        if let Some(secs) = server.request_timeout_secs {
+            entry["timeoutSeconds"] = Value::from(secs);
+        }
+        entries.insert(server.name.clone(), entry);
+    }
+    Ok(serde_json::json!({ "mcpServers": entries }))
+}
+
+/// What the CLI calls a tool atoma offered as `name`, when the run's servers are `servers`.
+///
+/// The CLI announces an MCP tool with the server it came from in front of it
+/// (`mcp__server__tool`), and atoma's own label for the same tool is already
+/// `server__tool`, so the correspondence is the `mcp__` in front — provided the server
+/// entry is keyed by the name atoma gave it, which [`mcp_config`] does.
+///
+/// `None` for a name no server in the run accounts for. Two kinds arrive that way: atoma's
+/// in-process tools (`load_skill`), which have no server to be reached through and cannot
+/// be given to the CLI at all; and the tools of a server that sets `unprefixed`, whose
+/// atoma names carry no server, so which name the CLI offers them under is not derivable
+/// from a definition alone.
+pub fn mcp_tool_name(name: &str, servers: &[ToolDef]) -> Option<String> {
+    let (server, _) = name.split_once("__")?;
+    servers.iter().find(|def| def.name == server)?;
+    Some(format!("mcp__{name}"))
+}
+
+/// A tool definition's name, as atoma offered it to the model.
+fn definition_name(definition: &Value) -> Option<&str> {
+    definition.pointer("/function/name").and_then(Value::as_str)
+}
+
+/// The environment the child is given: the run's `HOME`, the file-storage switch, and
+/// nothing that could authenticate it instead of the token file.
+///
+/// The removals come after the values for the same reason `claude-code` clears both of its
+/// names: an inherited variable would otherwise sit beside the chosen one and the CLI, not
+/// this adapter, would decide which wins. The credential itself is not passed as an
+/// environment variable at all — it is the file written under `HOME` — so its name is
+/// removed too, and a run that exported it cannot have it read from there.
+fn child_environment(command: &mut tokio::process::Command, home: &Path, credential: &str) {
+    command.env(HOME_VAR, home);
+    command.env(FORCE_FILE_STORAGE_VAR, "1");
+    command.env_remove(credential);
+    for name in OTHER_CREDENTIALS {
+        command.env_remove(name);
+    }
+}
+
+/// The last system message: this run's prompt, which the CLI has no flag for.
+///
+/// The last rather than the first, for the reason the Anthropic adapter takes the last: a
+/// session that carried two is a history somebody appended to, and the one the run
+/// assembled is the last.
+fn system_prompt(messages: &[Message]) -> Option<&str> {
+    messages
+        .iter()
+        .filter(|message| message.role == "system")
+        .filter_map(|message| message.content.as_ref())
+        .filter_map(Value::as_str)
+        .next_back()
+}
+
+/// The conversation as one prompt, for a CLI that takes one string.
+///
+/// A subprocess has no message array, so the transcript is written out with each message's
+/// role in front of it. The system message goes at the head, on every turn: `agy` has no
+/// `--system-prompt` and takes no separate slot for it, and a resumed conversation whose
+/// prompt was sent once would keep a stale one in its context while this run rebuilt it.
+fn render_prompt(system: Option<&str>, messages: &[Message]) -> String {
+    let mut out = String::new();
+    if let Some(system) = system {
+        out.push_str("[system]\n");
+        out.push_str(system);
+    }
+    for message in messages.iter().filter(|m| m.role != "system") {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        match message.role.as_str() {
+            "tool" => out.push_str(&format!(
+                "[tool result {}]\n",
+                message.tool_call_id.as_deref().unwrap_or("unknown")
+            )),
+            role => out.push_str(&format!("[{role}]\n")),
+        }
+        out.push_str(&text_of(message));
+        for call in message.tool_calls.iter().flatten() {
+            out.push_str(&format!(
+                "\n[tool call {}] {}({})",
+                call.id, call.function.name, call.function.arguments
+            ));
+        }
+    }
+    out
+}
+
+/// A message's text, from a plain string or from a content-block array.
+///
+/// A block of a kind this cannot carry — a picture — becomes a marker rather than
+/// vanishing: the CLI takes text, and a silent hole in the conversation is what the model
+/// then reasons around.
+fn text_of(message: &Message) -> String {
+    match message.content.as_ref() {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .map(|block| match block.get("type").and_then(Value::as_str) {
+                Some("text") => block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                Some(other) => format!("[{other}]"),
+                None => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Some(other) => other.to_string(),
+        None => String::new(),
+    }
+}
+
+/// How many messages of `messages` a provider's own history can be measured in.
+///
+/// The system message is this run's, not the provider's: it travels at the head of every
+/// prompt and is not part of the conversation kept beside it. So everything a conversation
+/// covers is counted in the rest.
+fn non_system_count(messages: &[Message]) -> usize {
+    messages.iter().filter(|m| m.role != "system").count()
+}
+
+/// Where in `messages` the part a conversation does not cover starts.
+///
+/// The system messages before it are skipped for the same reason: they are sent on every
+/// turn, never accumulated.
+fn prompt_start(messages: &[Message], covers: usize) -> usize {
+    let mut seen = 0;
+    for (index, message) in messages.iter().enumerate() {
+        if message.role == "system" {
+            continue;
+        }
+        if seen == covers {
+            return index;
+        }
+        seen += 1;
+    }
+    messages.len()
+}
+
+/// A failure, with the child's stderr after it when it said anything.
+///
+/// The CLI reports a bad flag to stderr before the run starts, and a run that failed inside
+/// itself in the envelope. Both are worth the line that carries them, and an empty stderr
+/// is not worth a trailing colon.
+fn with_stderr(message: String, stderr: &str) -> String {
+    if stderr.is_empty() {
+        message
+    } else {
+        format!("{message}: {}", clip(&one_line(stderr)))
+    }
+}
+
+/// `text` as one line, for an error or a log field that would otherwise carry a page.
+fn one_line(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return "nothing".to_string();
+    }
+    trimmed.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` cut to something a log line or an error can carry, with the cut named.
+///
+/// A CLI that printed a whole conversation instead of an envelope would otherwise put all
+/// of it in one error, where the part that says what went wrong is not the part at the end.
+fn clip(text: &str) -> String {
+    const KEPT: usize = 500;
+    if text.chars().count() <= KEPT {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(KEPT).collect();
+    format!("{kept}… ({} characters cut)", text.chars().count() - KEPT)
+}
+
+/// The first `major.minor.patch` in `text`.
+///
+/// The CLI's own output is the only thing read here, and its shape is not a promise: a
+/// version is looked for wherever it is, and an answer with none is not one this provider
+/// reads.
+fn version_of(text: &str) -> Option<(u64, u64, u64)> {
+    let numbers = |word: &str| -> Option<(u64, u64, u64)> {
+        let word = word
+            .strip_prefix('v')
+            .or_else(|| word.strip_prefix('V'))
+            .unwrap_or(word);
+        let parts: Vec<&str> = word.split('.').collect();
+        if parts.len() != 3 || parts.iter().any(|part| part.is_empty()) {
+            return None;
+        }
+        Some((
+            parts[0].parse().ok()?,
+            parts[1].parse().ok()?,
+            parts[2].parse().ok()?,
+        ))
+    };
+    text.split_whitespace().find_map(numbers)
+}
+
+fn version_text(version: (u64, u64, u64)) -> String {
+    format!("{}.{}.{}", version.0, version.1, version.2)
+}
+
+/// Report a rotation once per run.
+fn report_rotation(path: &Path, state: &mut TokenState) {
+    if state.reported {
+        return;
+    }
+    state.reported = true;
+    tracing::warn!(
+        path = %path.display(),
+        "antigravity: the agy CLI rewrote its OAuth token file during this run. That is a \
+         rotation: the token in ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale, and a run cannot \
+         write a GitHub secret. This run keeps using the rotated token, and the next run \
+         starts from the one in the secret -- which may fail to authenticate. Run `agy login` \
+         again and replace the secret with the new file's contents."
+    );
+}
+
+/// `dir` as an absolute path.
+///
+/// `HOME` names a place a subprocess is sent to, and a relative path would be relative to
+/// wherever that process was started.
+fn absolute(dir: &Path) -> Result<PathBuf> {
+    if dir.is_absolute() {
+        return Ok(dir.to_path_buf());
+    }
+    let cwd =
+        std::env::current_dir().context("antigravity: could not read the working directory")?;
+    Ok(cwd.join(dir))
+}
+
+/// Create `path` and everything above it, readable only by this user.
+///
+/// The token and the servers' `env` live under it, so the mode is what keeps them out of
+/// another account's reach for the life of the run. On a platform with no mode the
+/// directory is created with the platform's default, which is the best that can be said
+/// there.
+fn private_dir(path: &Path) -> Result<()> {
+    std::fs::create_dir_all(path)
+        .with_context(|| format!("antigravity: could not create {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("antigravity: could not restrict {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// Write a file only this user can read, replacing what was there.
+///
+/// The token file is written on every completion and the CLI may have rewritten it between
+/// two of them, so this truncates rather than creating exclusively — with the mode set on
+/// what it leaves behind, not only on what it creates.
+fn write_private(path: &Path, body: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        private_dir(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).with_context(|| {
+        format!(
+            "antigravity: could not write the file the CLI reads at {}",
+            path.display()
+        )
+    })?;
+    file.write_all(body.as_bytes())
+        .with_context(|| format!("antigravity: could not write {}", path.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .with_context(|| format!("antigravity: could not restrict {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// A path in the temp directory nothing else holds, for `kind`.
+///
+/// The pid alone is not enough — a pid is reused, and `/tmp` outlives the processes that
+/// wrote there — so the nanosecond clock is in the name as well.
+fn transient_dir(kind: &str) -> Result<PathBuf> {
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or_default();
+    // The clock alone is not enough: a container's clock is coarse enough for two
+    // completions to read the same nanosecond, and this creates rather than reuses.
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!(
+        "atoma-antigravity-{kind}-{}-{nanos}-{sequence}",
+        std::process::id()
+    ));
+    std::fs::create_dir(&path).with_context(|| {
+        format!(
+            "antigravity: could not create this completion's state at {}",
+            path.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .with_context(|| format!("antigravity: could not restrict {}", path.display()))?;
+    }
+    Ok(path)
+}
+
+/// The CLI's `--output-format json` envelope.
+///
+/// One object, printed once the run ends. `status` is where a run that failed says so, and
+/// `error` carries the reason; the fields this provider has no use for — the duration, the
+/// turn count, the structured output — are left out rather than kept unused.
+#[derive(Deserialize)]
+struct Envelope {
+    status: String,
+    #[serde(default)]
+    response: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
+    /// The CLI's own name for the conversation it answered in, which is what
+    /// `--conversation` resumes.
+    #[serde(default)]
+    conversation_id: Option<String>,
+    #[serde(default)]
+    usage: Option<UsageMessage>,
+}
+
+/// The token counts the envelope reports.
+///
+/// The CLI's numbers are not Anthropic's, and the difference matters for the one thing
+/// `LlmUsage` keeps apart: `input_tokens` already *includes* the cached ones — the
+/// documented example is 10,415 input against 8,113 read from cache, with
+/// `total_tokens = input + output` — so the cache figure is reported as it is and not added
+/// to the prompt. `think` is inside `output_tokens` by the same arithmetic. Nothing here
+/// says how much was written into the cache, so `written_prompt_tokens` stays `None`
+/// rather than becoming a zero this provider did not measure.
+#[derive(Deserialize, Default)]
+struct UsageMessage {
+    #[serde(default)]
+    input_tokens: Option<u64>,
+    #[serde(default)]
+    output_tokens: Option<u64>,
+    #[serde(default)]
+    cache_read_tokens: Option<u64>,
+    #[serde(default)]
+    total_tokens: Option<u64>,
+}
+
+impl Envelope {
+    /// What the CLI said went wrong, for the error this becomes.
+    fn detail(&self) -> String {
+        match self.error.as_deref() {
+            Some(text) if !text.trim().is_empty() => text.trim().to_string(),
+            _ => match self.response.as_deref() {
+                Some(text) if !text.trim().is_empty() => text.trim().to_string(),
+                _ => "no detail".to_string(),
+            },
+        }
+    }
+
+    fn into_response(self) -> LlmResponse {
+        LlmResponse {
+            choices: vec![LlmChoice {
+                message: Message::assistant(
+                    Some(self.response.as_deref().unwrap_or_default()),
+                    None,
+                ),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: self.usage.map(UsageMessage::into_usage),
+            // The CLI names a conversation rather than a request, and a conversation id in
+            // this field would point a support conversation at the wrong thing.
+            request_id: None,
+        }
+    }
+}
+
+impl UsageMessage {
+    fn into_usage(self) -> LlmUsage {
+        let prompt = self.input_tokens.unwrap_or(0);
+        let completion = self.output_tokens.unwrap_or(0);
+        LlmUsage {
+            prompt_tokens: prompt,
+            completion_tokens: completion,
+            total_tokens: self.total_tokens.unwrap_or(prompt + completion),
+            cached_prompt_tokens: self.cache_read_tokens,
+            written_prompt_tokens: None,
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    const ARGS: &str = "args";
+    const STDIN: &str = "stdin";
+    /// Where a stub records the `HOME` and the file-storage switch it was run with.
+    const HOME_RECORDED: &str = "home";
+    const FORCE: &str = "force";
+    /// What the token file held when the CLI started, and the two config files it read.
+    const TOKEN_BEFORE: &str = "token-before";
+    const MCP_CONFIG_RECORDED: &str = "mcp-config";
+    const SETTINGS_RECORDED: &str = "settings";
+
+    /// What the stub answers `--version` with. Newer than [`MIN_VERSION`] and in the shape
+    /// a CLI reports.
+    const VERSION: &str = "agy 1.5.14";
+
+    /// A conversation id of the shape the CLI reports.
+    const SESSION: &str = "055a398f-db14-4c5f-abbb-1bf03f8120a7";
+
+    /// A tools file with both arrangements, and one server whose `env` routes a
+    /// credential.
+    const TOOLS_FILE: &str = r#"
+stub:
+  command: npx
+  args: ["-y", "@modelcontextprotocol/server-stub", "."]
+  request_timeout_secs: 3600
+  env:
+    GH_TOKEN: ${GH_TOKEN}
+
+warehouse:
+  url: https://mcp.internal.example.com/mcp
+  headers:
+    Authorization: "Bearer ${WAREHOUSE_TOKEN}"
+"#;
+
+    /// The servers a run would resolve from a tools file, loaded the way the runner loads
+    /// them rather than constructed here.
+    ///
+    /// The loader is what expands an `env` template from the credentials, so a fixture
+    /// written by hand would be testing the fixture.
+    fn servers(dir: &Path, yaml: &str) -> Vec<ToolDef> {
+        let path = dir.join("tools.yaml");
+        std::fs::write(&path, yaml).unwrap();
+        let credentials = dir.join("credentials.json");
+        std::fs::write(
+            &credentials,
+            r#"{"GH_TOKEN": "gh-secret", "WAREHOUSE_TOKEN": "wh-secret"}"#,
+        )
+        .unwrap();
+        let credentials = Credentials::from_file(&credentials).unwrap();
+        let mut servers: Vec<ToolDef> =
+            crate::infra::persistence::tool_def::load(&path, &credentials)
+                .expect("the fixture is a valid tools file")
+                .into_values()
+                .collect();
+        servers.sort_by(|a, b| a.name.cmp(&b.name));
+        servers
+    }
+
+    /// A stand-in for the CLI: it records the argv, the stdin and the files it was given,
+    /// then says what the test told it to say.
+    ///
+    /// A script rather than a mock of the process machinery, because what is being checked
+    /// is the contract with another program: the flags on its command line, the bytes on
+    /// its stdin, the files it is given, and what its stdout means.
+    fn stub(dir: &Path, body: &str) -> AntigravityClient {
+        stub_with_ceiling(dir, body, Duration::from_secs(30))
+    }
+
+    /// The same, with the ceiling a stalled-child test needs to be short.
+    fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> AntigravityClient {
+        stub_with_version(dir, VERSION, body, ceiling)
+    }
+
+    /// The same, with the answer `--version` is given. A CLI that does not report a version
+    /// at all is `stub_with_version(dir, "", body, ceiling)`.
+    fn stub_with_version(
+        dir: &Path,
+        version: &str,
+        body: &str,
+        ceiling: Duration,
+    ) -> AntigravityClient {
+        let path = dir.join("agy");
+        crate::infra::test_scripts::write(
+            &path,
+            &format!(
+                "#!/bin/sh\n\
+                 if [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version}'; exit 0; fi\n\
+                 printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
+                 cat > '{dir}/{STDIN}'\n\
+                 printf '%s' \"$HOME\" > '{dir}/{HOME_RECORDED}'\n\
+                 printf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" > '{dir}/{FORCE}'\n\
+                 cp \"$HOME/{token}\" '{dir}/{TOKEN_BEFORE}' 2>/dev/null\n\
+                 cp \"$HOME/{mcp}\" '{dir}/{MCP_CONFIG_RECORDED}' 2>/dev/null\n\
+                 cp \"$HOME/{settings}\" '{dir}/{SETTINGS_RECORDED}' 2>/dev/null\n\
+                 {body}\n",
+                version = version,
+                dir = dir.display(),
+                token = TOKEN_FILE,
+                mcp = MCP_CONFIG_FILE,
+                settings = SETTINGS_FILE,
+            ),
+        );
+        AntigravityClient::new(
+            path.to_string_lossy().into_owned(),
+            (TOKEN_VAR, "oauth-test".to_string()),
+            None,
+            ceiling,
+        )
+    }
+
+    fn recorded(dir: &Path, name: &str) -> String {
+        std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+    }
+
+    fn args_of(dir: &Path) -> Vec<String> {
+        recorded(dir, ARGS).lines().map(str::to_string).collect()
+    }
+
+    /// The argv, as the pairs a flag and its value are read as.
+    fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter()
+            .position(|arg| arg == flag)
+            .and_then(|at| args.get(at + 1))
+            .map(String::as_str)
+    }
+
+    /// A stub body that says exactly these lines, the way the CLI's stdout would.
+    ///
+    /// A quoted heredoc rather than one quoted argument per `printf`: the lines are JSON
+    /// full of quotes, and the shell must see none of them as its own.
+    fn says(lines: &[&str]) -> String {
+        format!("cat <<'END'\n{}\nEND\n", lines.join("\n"))
+    }
+
+    /// The envelope a CLI that answered prints, with the counts its documentation shows.
+    fn answered_with(response: &str) -> String {
+        serde_json::json!({
+            "conversation_id": SESSION,
+            "status": "SUCCESS",
+            "response": response,
+            "usage": {
+                "input_tokens": 10415,
+                "output_tokens": 657,
+                "thinking_tokens": 616,
+                "cache_read_tokens": 8113,
+                "total_tokens": 11072,
+            },
+        })
+        .to_string()
+    }
+
+    fn result_for(conversation: &str) -> String {
+        serde_json::json!({
+            "conversation_id": conversation,
+            "status": "SUCCESS",
+            "response": "Hello",
+        })
+        .to_string()
+    }
+
+    /// The session a run has after one completion: what it was given, plus the answer the
+    /// runner appends.
+    fn session_after(messages: &[Message], response: LlmResponse) -> Session {
+        let mut session = Session {
+            messages: messages.to_vec(),
+            ..Default::default()
+        };
+        session.messages.push(response.choices[0].message.clone());
+        session
+    }
+
+    fn record_of(session: &Session) -> &Value {
+        session
+            .provider_state(NAME)
+            .expect("the session carries this provider's record")
+    }
+
+    /// The prompt and the model reach the process's arguments, and the prompt does not:
+    /// it is a conversation, and one argv entry is capped at 128 KiB.
+    #[tokio::test]
+    async fn the_model_and_the_flags_reach_the_process_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+
+        let messages = vec![
+            Message::system("you are a test agent"),
+            Message::user("hello"),
+        ];
+        client
+            .chat_completion("gemini-4-neon-high", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args = args_of(dir.path());
+        assert!(
+            args.windows(2).any(|w| w == ["--output-format", "json"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["--model", "gemini-4-neon-high"]),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2).any(|w| w == ["--input-format", "text"]),
+            "the prompt is read from stdin: {args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "--disable-slash-commands"),
+            "the prompt is text, not a CLI command: {args:?}"
+        );
+        assert!(
+            !args
+                .iter()
+                .any(|arg| arg == "--dangerously-skip-permissions"),
+            "permission skipping is what the allow rules replace: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "--conversation"),
+            "a new session resumes nothing: {args:?}"
+        );
+        let add_dir = flag_value(&args, "--add-dir").expect("the workspace is named");
+        assert_eq!(add_dir, std::env::current_dir().unwrap().to_string_lossy());
+    }
+
+    /// The conversation reaches the child on stdin, with the system prompt at the head —
+    /// the CLI has no separate slot for it — and with each message's role named.
+    #[tokio::test]
+    async fn the_conversation_arrives_on_stdin_with_the_system_prompt_at_the_head() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+
+        let messages = vec![
+            Message::system("the system prompt"),
+            Message::user("first question"),
+            Message::assistant(Some("first answer"), None),
+            Message::user("second question"),
+        ];
+        client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let stdin = recorded(dir.path(), STDIN);
+        assert!(
+            stdin.starts_with("[system]\nthe system prompt"),
+            "{stdin:?}"
+        );
+        assert!(stdin.contains("[user]\nfirst question"), "{stdin:?}");
+        assert!(stdin.contains("[assistant]\nfirst answer"), "{stdin:?}");
+        assert!(stdin.contains("[user]\nsecond question"), "{stdin:?}");
+        assert_eq!(
+            stdin.matches("[system]").count(),
+            1,
+            "the system prompt is sent once: {stdin:?}"
+        );
+    }
+
+    /// The envelope becomes the answer, and the CLI's own counts become ours — with the
+    /// cache figure *not* added to the prompt a second time, because this CLI reports it
+    /// inside `input_tokens` (`10415 + 657 = 11072` in its documented example).
+    #[tokio::test]
+    async fn the_envelope_becomes_a_response_with_usage_and_a_finish_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hello there")]));
+
+        let response = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert_eq!(
+            response.choices[0].message.content.as_ref().unwrap(),
+            "Hello there"
+        );
+        assert_eq!(response.choices[0].finish_reason, Some(FinishReason::Stop));
+        let usage = response.usage.expect("the envelope carries usage");
+        assert_eq!(usage.prompt_tokens, 10415);
+        assert_eq!(usage.completion_tokens, 657);
+        assert_eq!(usage.total_tokens, 11072);
+        assert_eq!(usage.cached_prompt_tokens, Some(8113));
+        assert_eq!(
+            usage.written_prompt_tokens, None,
+            "the CLI reports no cache-write figure, which is not zero"
+        );
+    }
+
+    /// A count the envelope did not carry is not recorded as zero: a cache figure this
+    /// provider did not measure must not read as `the cache did nothing`.
+    #[tokio::test]
+    async fn an_absent_usage_figure_is_not_recorded_as_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let envelope = serde_json::json!({
+            "conversation_id": SESSION,
+            "status": "SUCCESS",
+            "response": "Hello",
+            "usage": { "input_tokens": 10, "output_tokens": 4 },
+        })
+        .to_string();
+        let client = stub(dir.path(), &says(&[&envelope]));
+
+        let response = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let usage = response.usage.expect("the envelope carries usage");
+        assert_eq!(usage.cached_prompt_tokens, None);
+        assert_eq!(usage.total_tokens, 14, "the total it can derive is derived");
+    }
+
+    /// A `status` that is not `SUCCESS` is a failed run, and the envelope's own reason is
+    /// what the error carries.
+    #[tokio::test]
+    async fn an_error_status_is_reported_with_the_cli_reason() {
+        let dir = tempfile::tempdir().unwrap();
+        let envelope = serde_json::json!({
+            "conversation_id": "",
+            "status": "ERROR",
+            "response": "",
+            "error": "invalid model selection (--model does-not-exist-model)",
+        })
+        .to_string();
+        let client = stub(dir.path(), &says(&[&envelope]));
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("an ERROR envelope is not an answer");
+        let error = error.to_string();
+        assert!(error.contains("ERROR"), "{error}");
+        assert!(error.contains("invalid model selection"), "{error}");
+    }
+
+    /// A `SUCCESS` with no answer is the shape of a headless soft-deny: the CLI could not
+    /// get approval for a tool, continued anyway, and exited 0. Reading that as an empty
+    /// answer would hand the run a turn nobody wrote.
+    #[tokio::test]
+    async fn a_success_without_an_answer_is_an_error_about_a_soft_denied_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = format!(
+            "printf '%s\\n' 'notice: the tool write_to_file was soft-denied' >&2\n{}",
+            says(&[&answered_with("   ")])
+        );
+        let client = stub(dir.path(), &body);
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("no answer is not an answer");
+        let error = error.to_string();
+        assert!(error.contains("no answer"), "{error}");
+        assert!(
+            error.contains("soft-denied"),
+            "the notice is carried: {error}"
+        );
+    }
+
+    /// Output that is not the envelope is reported with what arrived, rather than parsed
+    /// leniently into something that looks like an answer.
+    #[tokio::test]
+    async fn output_that_is_not_an_envelope_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&["not json at all"]));
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("the output is not an envelope");
+        assert!(error.to_string().contains("envelope"), "{error}");
+        assert!(error.to_string().contains("not json at all"), "{error}");
+    }
+
+    /// Silence on stdout is a failure even with exit 0, and the child's stderr is what
+    /// says why.
+    #[tokio::test]
+    async fn an_empty_stdout_is_an_error_carrying_the_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), "printf '%s\\n' 'authentication required' >&2\n");
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("nothing was answered");
+        assert!(
+            error.to_string().contains("authentication required"),
+            "{error}"
+        );
+    }
+
+    /// The child is killed at the completion ceiling, because a process is not a request
+    /// and nothing else bounds it.
+    #[tokio::test]
+    async fn a_stalled_process_is_killed_at_the_completion_ceiling() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub_with_ceiling(dir.path(), "sleep 5\n", Duration::from_millis(100));
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("a stalled CLI is a failed completion");
+        assert!(error.to_string().contains("ATOMA_LLM_TIMEOUT"), "{error}");
+    }
+
+    /// A binary that is not there names the variable that moves it, before anything is
+    /// spent.
+    #[tokio::test]
+    async fn a_missing_binary_names_the_variable_that_moves_it() {
+        let client = AntigravityClient::new(
+            "/nonexistent/agy".to_string(),
+            (TOKEN_VAR, "oauth-test".to_string()),
+            None,
+            Duration::from_secs(5),
+        );
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("there is no CLI to run");
+        assert!(error.to_string().contains(BINARY_VAR), "{error}");
+    }
+
+    /// A version that is read and too old is refused before the run spends a turn. The
+    /// envelope this provider parses and `--conversation` are what the floor buys.
+    #[tokio::test]
+    async fn a_version_older_than_the_supported_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub_with_version(
+            dir.path(),
+            "agy 1.0.9",
+            &says(&[&answered_with("Hi")]),
+            Duration::from_secs(30),
+        );
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("the CLI is older than the envelope this reads");
+        let error = error.to_string();
+        assert!(error.contains("1.1.8"), "{error}");
+        assert!(error.contains("1.0.9"), "{error}");
+        assert!(
+            args_of(dir.path()).is_empty(),
+            "the completion never ran: {:?}",
+            args_of(dir.path())
+        );
+    }
+
+    /// `--version` is not in the CLI's published flag table, so an answer this cannot read
+    /// is a warning and the run goes ahead. Failing every run on a CLI that does not
+    /// implement the flag is the worse of the two mistakes.
+    #[tokio::test]
+    async fn a_binary_that_reports_no_version_is_run_anyway() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub_with_version(
+            dir.path(),
+            "unknown",
+            &says(&[&answered_with("Hi")]),
+            Duration::from_secs(30),
+        );
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("an unrecognised version is not a refusal");
+    }
+
+    #[tokio::test]
+    async fn extra_body_is_refused_rather_than_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+
+        let mut extra = HashMap::new();
+        extra.insert("temperature".to_string(), Value::from(0.2));
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &extra)
+            .await
+            .expect_err("extra_body has nowhere to go");
+        assert!(error.to_string().contains("extra_body"), "{error}");
+    }
+
+    /// The servers become the CLI's own config, in the shape it documents: `command` for a
+    /// server it starts, `serverUrl` for one already running, and the timeout in seconds.
+    #[test]
+    fn the_config_mirrors_the_tools_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = mcp_config(&servers(dir.path(), TOOLS_FILE)).expect("both are expressible");
+        let entries = config["mcpServers"].as_object().expect("a server map");
+
+        let stub = &entries["stub"];
+        assert_eq!(stub["command"], "npx");
+        assert_eq!(stub["args"][0], "-y");
+        assert_eq!(stub["env"]["GH_TOKEN"], "gh-secret");
+        assert_eq!(
+            stub["timeoutSeconds"], 3600,
+            "atoma's per-call ceiling, in the CLI's own unit"
+        );
+        assert!(stub.get("serverUrl").is_none());
+
+        let warehouse = &entries["warehouse"];
+        assert_eq!(
+            warehouse["serverUrl"],
+            "https://mcp.internal.example.com/mcp"
+        );
+        assert_eq!(warehouse["headers"]["Authorization"], "Bearer wh-secret");
+        assert!(warehouse.get("command").is_none());
+    }
+
+    /// A server atoma starts and then speaks HTTP to has no expression in the CLI's one
+    /// transport per entry, so it is refused rather than written as one of the two.
+    #[test]
+    fn a_server_started_and_spoken_to_over_http_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = servers(dir.path(), TOOLS_FILE)
+            .into_iter()
+            .find(|server| server.name == "warehouse")
+            .expect("the remote server");
+        server.command = "npx".to_string();
+
+        let error = mcp_config(&[server]).expect_err("one transport per entry");
+        assert!(error.to_string().contains("warehouse"), "{error}");
+    }
+
+    /// The property the run depends on: what a server's tools are called on the CLI's side
+    /// follows the name the config keys the entry by.
+    #[test]
+    fn a_tool_the_cli_offers_is_named_by_the_server_the_config_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = servers(dir.path(), TOOLS_FILE);
+        assert_eq!(
+            mcp_tool_name("stub__echo", &servers),
+            Some("mcp__stub__echo".to_string())
+        );
+        assert_eq!(mcp_tool_name("load_skill", &servers), None);
+    }
+
+    /// The run's servers and its permission rules reach the CLI as files under the home it
+    /// is given, and the rules address each server by the name the config uses.
+    #[tokio::test]
+    async fn the_servers_and_the_allow_rules_are_written_into_the_cli_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client
+            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
+            .expect("the servers are representable");
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let config: Value =
+            serde_json::from_str(&recorded(dir.path(), MCP_CONFIG_RECORDED)).expect("json");
+        assert_eq!(config["mcpServers"]["stub"]["command"], "npx");
+
+        let settings: Value =
+            serde_json::from_str(&recorded(dir.path(), SETTINGS_RECORDED)).expect("json");
+        assert_eq!(
+            settings["permissions"]["allow"],
+            serde_json::json!(["mcp(stub/*)", "mcp(warehouse/*)"]),
+            "each declared server, and nothing else"
+        );
+        assert_eq!(
+            settings["agentMode"], "",
+            "the CLI's default mode, so its own tools cannot act without an approval \
+             headless cannot give"
+        );
+    }
+
+    /// A run with no tool servers has no MCP tools to gate, and still pins the permission
+    /// posture: the CLI's built-in tools exist either way.
+    #[tokio::test]
+    async fn a_run_without_servers_writes_no_config_and_still_pins_the_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client.use_tool_servers(&[]).expect("nothing to write");
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            !dir.path().join(MCP_CONFIG_RECORDED).exists(),
+            "there is no server to write"
+        );
+        let settings: Value =
+            serde_json::from_str(&recorded(dir.path(), SETTINGS_RECORDED)).expect("json");
+        assert_eq!(settings["permissions"]["allow"], serde_json::json!([]));
+    }
+
+    /// The CLI's state lives under the run's session directory, the token is where it
+    /// looks, the file storage is forced, and none of the three files outlives the
+    /// completion — they hold the credential and what the tools file routes to a server.
+    #[tokio::test]
+    async fn the_config_and_the_token_live_under_the_session_and_not_past_the_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client
+            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
+            .expect("the servers are representable");
+        client
+            .use_session_dir(&session_dir)
+            .expect("the session directory is writable");
+
+        let messages = vec![Message::user("the first question")];
+        client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let home = PathBuf::from(recorded(dir.path(), HOME_RECORDED));
+        assert_eq!(home, session_dir.join(SESSION_DIR_NAME).join("home"));
+        assert_eq!(recorded(dir.path(), FORCE), "1");
+        assert_eq!(recorded(dir.path(), TOKEN_BEFORE), "oauth-test");
+        for file in [TOKEN_FILE, SETTINGS_FILE, MCP_CONFIG_FILE] {
+            assert!(
+                !home.join(file).exists(),
+                "{file} is removed when the completion ends"
+            );
+        }
+    }
+
+    /// A run with no session file has nowhere its state could travel from, so its home is
+    /// this completion's and is removed with it — including the credential.
+    #[tokio::test]
+    async fn a_run_with_no_session_directory_keeps_no_state_past_the_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let home = PathBuf::from(recorded(dir.path(), HOME_RECORDED));
+        assert!(
+            !home.exists(),
+            "the credential's directory is gone: {home:?}"
+        );
+    }
+
+    /// Every other way this CLI could authenticate is removed from the child, so a key
+    /// exported in the run's shell cannot spend another account. The values are seeded on
+    /// the command first, which is how the removal is observable without writing into this
+    /// process's environment.
+    #[tokio::test]
+    async fn the_api_keys_and_adc_are_removed_from_the_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.arg("-c").arg(
+            "for name in GEMINI_API_KEY GOOGLE_API_KEY AGY_ADC_AUTH \
+             GOOGLE_APPLICATION_CREDENTIALS ANTIGRAVITY_OAUTH_TOKEN_FILE; do \
+             eval \"printf '%s;' \\\"\\${$name-unset}\\\"\"; done; \
+             printf '%s;%s' \"$HOME\" \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\"",
+        );
+        for name in OTHER_CREDENTIALS {
+            command.env(name, "leaked");
+        }
+        command.env(TOKEN_VAR, "leaked");
+
+        child_environment(&mut command, dir.path(), TOKEN_VAR);
+        let output = command.output().await.expect("the shell runs");
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        assert!(
+            !stdout.contains("leaked"),
+            "no inherited credential reaches the child: {stdout}"
+        );
+        assert_eq!(
+            stdout.matches("unset").count(),
+            OTHER_CREDENTIALS.len() + 1,
+            "{stdout}"
+        );
+        assert!(
+            stdout.contains(&dir.path().to_string_lossy().to_string()),
+            "{stdout}"
+        );
+        assert!(stdout.ends_with(";1"), "{stdout}");
+    }
+
+    /// One credential, and it is the token file's contents: no API key is a fallback for
+    /// it, and a blank value is a workflow that meant to set a secret and did not.
+    #[test]
+    fn the_credential_is_the_token_file_and_nothing_else() {
+        let both = |name: &str| match name {
+            "GEMINI_API_KEY" => Some("api-key".to_string()),
+            TOKEN_VAR => Some("token".to_string()),
+            _ => None,
+        };
+        assert_eq!(
+            credential_from(both).unwrap(),
+            (TOKEN_VAR, "token".to_string())
+        );
+
+        let only_api_key = |name: &str| (name == "GEMINI_API_KEY").then(|| "api-key".to_string());
+        let error = credential_from(only_api_key).unwrap_err().to_string();
+        assert!(error.contains(TOKEN_VAR), "{error}");
+        assert!(
+            error.contains("not fallbacks"),
+            "the key is named as the thing this is not: {error}"
+        );
+
+        let blank = |name: &str| (name == TOKEN_VAR).then(String::new);
+        let error = credential_from(blank).unwrap_err().to_string();
+        assert!(error.contains(TOKEN_VAR), "{error}");
+
+        assert_eq!(auth(&Credentials::from_environment()).is_err(), true);
+    }
+
+    /// The effort is optional, and a level the CLI does not take is refused here rather
+    /// than passed on to fail after the run has started.
+    #[test]
+    fn the_effort_is_optional_and_refuses_what_the_cli_does_not_take() {
+        assert_eq!(effort_from(None).unwrap(), None);
+        assert_eq!(effort_from(Some("  ")).unwrap(), None);
+        assert_eq!(
+            effort_from(Some(" high ")).unwrap(),
+            Some("high".to_string())
+        );
+
+        let error = effort_from(Some("very-high")).unwrap_err().to_string();
+        assert!(error.contains("very-high"), "{error}");
+        assert!(
+            error.contains("xhigh"),
+            "the accepted levels are named: {error}"
+        );
+    }
+
+    #[test]
+    fn the_binary_defaults_and_follows_one_variable() {
+        assert_eq!(binary_from(None), DEFAULT_BINARY);
+        assert_eq!(binary_from(Some("  ")), DEFAULT_BINARY);
+        assert_eq!(binary_from(Some("/opt/agy")), "/opt/agy");
+        assert_eq!(binary_from(Some(" /opt/agy ")), "/opt/agy");
+    }
+
+    /// The token the CLI rewrote is the one this run keeps using, and it is never written
+    /// back over the rotated one: the server may already have replaced it, so putting the
+    /// stale token back would spend the wrong credential.
+    #[tokio::test]
+    async fn a_rotated_token_is_adopted_rather_than_undone() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let body = format!(
+            "printf '%s' 'rotated-token' > \"$HOME/{token}\"\n{said}",
+            token = TOKEN_FILE,
+            said = says(&[&answered_with("Hi")]),
+        );
+        let client = stub(dir.path(), &body);
+        client.use_session_dir(&session_dir).unwrap();
+
+        let messages = vec![Message::user("hi")];
+        client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            recorded(dir.path(), TOKEN_BEFORE),
+            "oauth-test",
+            "the credential is what the CLI starts from"
+        );
+
+        client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            recorded(dir.path(), TOKEN_BEFORE),
+            "rotated-token",
+            "the rotation is adopted, not overwritten with the stale token"
+        );
+    }
+
+    /// A completion keeps the conversation in the session, as one session-level record: the
+    /// id `--conversation` resumes and how much of the conversation it holds.
+    #[tokio::test]
+    async fn a_completion_keeps_the_conversation_in_the_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let client = stub(dir.path(), &says(&[&answered_with("Hello")]));
+        client.use_session_dir(&session_dir).unwrap();
+
+        let messages = vec![
+            Message::system("the system prompt"),
+            Message::user("the first question"),
+        ];
+        let response = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let mut session = session_after(&messages, response);
+        client.keep_session_state(&mut session);
+
+        let record = record_of(&session);
+        assert_eq!(record[CONVERSATION_KEY], SESSION);
+        assert_eq!(
+            record[COVERS_KEY], 2,
+            "the question and the answer: {record}"
+        );
+    }
+
+    /// The acceptance shape: a session saved after one run is resumed by the next, by
+    /// conversation id, and only the messages the conversation does not already hold are
+    /// sent.
+    #[tokio::test]
+    async fn a_saved_session_resumes_the_conversation_and_sends_only_the_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+
+        let first = stub(dir.path(), &says(&[&answered_with("the first answer")]));
+        first.use_session_dir(&session_dir).unwrap();
+        let messages = vec![
+            Message::system("the system prompt"),
+            Message::user("the first question"),
+        ];
+        let response = first
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let mut session = session_after(&messages, response);
+        first.keep_session_state(&mut session);
+
+        // The next run: the same session directory, a provider built afresh, and the
+        // session as it was saved.
+        session.messages.push(Message::user("the second question"));
+        let second = stub(dir.path(), &says(&[&answered_with("the second answer")]));
+        second.use_session_dir(&session_dir).unwrap();
+        second
+            .resume_session(&mut session)
+            .expect("the record is this provider's");
+
+        second
+            .chat_completion("m", &session.messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let args = args_of(dir.path());
+        assert_eq!(
+            flag_value(&args, "--conversation"),
+            Some(SESSION),
+            "the conversation is resumed by id: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "--add-dir" && arg.is_empty()),
+            "{args:?}"
+        );
+        let stdin = recorded(dir.path(), STDIN);
+        assert!(stdin.contains("the second question"), "{stdin:?}");
+        assert!(
+            !stdin.contains("the first question"),
+            "what the conversation already holds is not sent again: {stdin:?}"
+        );
+        assert!(
+            stdin.starts_with("[system]\n"),
+            "the system prompt is this run's and is sent every turn: {stdin:?}"
+        );
+    }
+
+    /// A session another provider appended to sends the tail, without resuming anything it
+    /// did not write.
+    #[tokio::test]
+    async fn another_providers_record_is_not_read_or_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let record = ProviderSession {
+            provider: "claude-code".to_string(),
+            state: serde_json::json!({ "session_id": "abc", "covers": 3, "transcript": "x" }),
+        };
+        let mut session = Session {
+            messages: vec![Message::user("hi")],
+            provider_session: Some(record),
+            ..Default::default()
+        };
+        client
+            .resume_session(&mut session)
+            .expect("another provider's record is not this provider's to judge");
+
+        client
+            .chat_completion("m", &session.messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            !args_of(dir.path())
+                .iter()
+                .any(|arg| arg == "--conversation"),
+            "nothing of another provider's is resumed"
+        );
+        let kept = session.provider_session.as_ref().expect("left in place");
+        assert_eq!(kept.provider, "claude-code");
+        assert_eq!(kept.state["session_id"], "abc");
+    }
+
+    /// A turn on a conversation shorter than the record describes is not resumed: the CLI
+    ///'s conversation is not what these messages continue, so a new one starts from them.
+    #[tokio::test]
+    async fn a_turn_on_a_shorter_conversation_starts_a_new_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let mut session = Session {
+            messages: vec![Message::user("hi")],
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 5 }),
+            }),
+            ..Default::default()
+        };
+        client
+            .resume_session(&mut session)
+            .expect("the record is readable, if not usable");
+
+        client
+            .chat_completion("m", &session.messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            !args_of(dir.path())
+                .iter()
+                .any(|arg| arg == "--conversation"),
+            "a conversation that no longer matches is not resumed"
+        );
+    }
+
+    /// Compaction's inference is not a turn of the session: it neither resumes the
+    /// conversation nor replaces the record with a summary's own.
+    #[tokio::test]
+    async fn an_inference_outside_the_session_leaves_the_record_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let messages = vec![Message::system("the system prompt"), Message::user("hi")];
+        let response = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let mut session = session_after(&messages, response);
+
+        let mut on_delta = |_: &str| Ok(());
+        client
+            .chat_completion_outside_session("m", &messages, None, &HashMap::new(), &mut on_delta)
+            .await
+            .expect("the stub answered");
+        assert!(
+            !args_of(dir.path())
+                .iter()
+                .any(|arg| arg == "--conversation"),
+            "an inference outside the session does not resume it"
+        );
+
+        client.keep_session_state(&mut session);
+        let record = record_of(&session);
+        assert_eq!(record[CONVERSATION_KEY], SESSION);
+        assert_eq!(
+            record[COVERS_KEY], 2,
+            "the summary's answer did not become the conversation: {record}"
+        );
+    }
+
+    /// A record that says it continues and cannot is an error, not a fresh conversation
+    /// over the same history.
+    #[tokio::test]
+    async fn a_record_with_nothing_to_resume_from_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let mut session = Session {
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({}),
+            }),
+            ..Default::default()
+        };
+        let error = client
+            .resume_session(&mut session)
+            .expect_err("there is nothing to resume from");
+        assert!(error.to_string().contains("cannot be read"), "{error}");
+    }
+
+    /// A record with no session directory has nowhere the CLI's state could live, so the
+    /// run refuses rather than passing an id for a conversation it cannot have.
+    #[tokio::test]
+    async fn a_record_with_no_session_directory_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+
+        let mut session = Session {
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 1 }),
+            }),
+            ..Default::default()
+        };
+        let error = client
+            .resume_session(&mut session)
+            .expect_err("the CLI's state has nowhere to live");
+        assert!(error.to_string().contains("--in-session"), "{error}");
+    }
+
+    /// An answer in a different conversation than the one resumed is recorded as the one
+    /// the CLI used: the session must not keep naming a conversation nobody continued.
+    #[tokio::test]
+    async fn a_conversation_the_cli_did_not_continue_is_replaced_by_the_one_it_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = "9ec58bfd-4d67-4f5e-83a5-9d907e9c6b1f";
+        let client = stub(dir.path(), &says(&[&result_for(other)]));
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let messages = vec![Message::user("hi")];
+        let mut session = Session {
+            messages: messages.clone(),
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 1 }),
+            }),
+            ..Default::default()
+        };
+        client.resume_session(&mut session).unwrap();
+
+        let response = client
+            .chat_completion("m", &session.messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        session.messages.push(response.choices[0].message.clone());
+        client.keep_session_state(&mut session);
+
+        assert_eq!(record_of(&session)[CONVERSATION_KEY], other);
+    }
+
+    /// Two version strings, so the floor is a comparison rather than a shape.
+    #[test]
+    fn a_version_is_read_out_of_whatever_the_cli_prints() {
+        assert_eq!(version_of("agy 1.5.14"), Some((1, 5, 14)));
+        assert_eq!(version_of("1.1.8\n"), Some((1, 1, 8)));
+        assert_eq!(
+            version_of("antigravity-cli v0.9.0 (build 3)"),
+            Some((0, 9, 0))
+        );
+        assert_eq!(version_of(""), None);
+        assert_eq!(version_of("no numbers here"), None);
+        assert_eq!(version_of("1.2"), None);
+    }
+}

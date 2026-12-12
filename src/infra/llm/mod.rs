@@ -1,4 +1,5 @@
 pub mod anthropic;
+pub mod antigravity;
 pub mod claude_code;
 pub mod copilot;
 pub mod openai;
@@ -14,6 +15,7 @@ use crate::domain::ports::LlmPort;
 use crate::infra::credentials::Credentials;
 
 pub use anthropic::AnthropicClient;
+pub use antigravity::AntigravityClient;
 pub use claude_code::ClaudeCodeClient;
 pub use copilot::CopilotClient;
 pub use openai::OpenAIClient;
@@ -109,11 +111,11 @@ pub trait Provider: Sync + std::fmt::Debug {
 
     /// Whether requests reach this provider over HTTP.
     ///
-    /// Every provider here does but `claude-code`, which runs a subprocess: for it
-    /// `default_base_url` is the binary and `base_url_var` the variable that moves it.
-    /// That is the same question the two answer everywhere else — where does this go,
-    /// and what moves it — but the answers are not both URLs, so the checks that hold
-    /// HTTP providers to an `https://` default and a `*_BASE_URL` ask this first
+    /// Every provider here does but `claude-code` and `antigravity`, which run a
+    /// subprocess: for them `default_base_url` is the binary and `base_url_var` the
+    /// variable that moves it. That is the same question the others answer — where does
+    /// this go, and what moves it — but the answers are not both URLs, so the checks that
+    /// hold HTTP providers to an `https://` default and a `*_BASE_URL` ask this first
     /// rather than interpreting the value.
     fn over_http(&self) -> bool {
         true
@@ -121,9 +123,9 @@ pub trait Provider: Sync + std::fmt::Debug {
 
     /// Whether a definition may hand this provider `extra_body` and `extra_headers`.
     ///
-    /// Every provider here reads both. `claude-code` reads neither — its request is an
-    /// argv and a pipe — so a definition that set one would be silently ignored, and
-    /// `validate` refuses it. On the trait rather than as a provider name in the
+    /// Every provider here reads both. `claude-code` and `antigravity` read neither —
+    /// their request is an argv and a pipe — so a definition that set one would be
+    /// silently ignored, and `validate` refuses it. On the trait rather than as a provider name in the
     /// validator, which is where the reserved keys and headers already live and for the
     /// same reason: a rule about one provider belongs to that provider.
     fn accepts_extra(&self) -> bool {
@@ -379,6 +381,84 @@ impl Provider for ClaudeCode {
         Ok(Box::new(ClaudeCodeClient::new(
             self.base_url(),
             claude_code::auth(credentials)?,
+            completion_ceiling(),
+        )))
+    }
+}
+
+/// Google Antigravity's CLI, run as a subprocess rather than reached over HTTP.
+///
+/// Its own type for the same reason as [`ClaudeCode`]: there is no endpoint, no request
+/// body and no header set. The adapter that runs the process is
+/// [`antigravity::AntigravityClient`].
+///
+/// It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
+/// interactive `agy` login writes — and that is the one credential auto-detection can
+/// answer with here. `GEMINI_API_KEY` and ADC are another account's, and this provider
+/// removes them from the child's environment rather than spending them.
+#[derive(Debug)]
+struct Antigravity;
+
+#[async_trait]
+impl Provider for Antigravity {
+    fn name(&self) -> &'static str {
+        antigravity::NAME
+    }
+
+    /// The subscription's token file, and the only credential this provider reads.
+    fn credential(&self) -> &'static str {
+        antigravity::TOKEN_VAR
+    }
+
+    /// The binary, because a subprocess is where this provider's requests go.
+    fn default_base_url(&self) -> &'static str {
+        antigravity::DEFAULT_BINARY
+    }
+
+    fn base_url_var(&self) -> &'static str {
+        antigravity::BINARY_VAR
+    }
+
+    fn dialect(&self) -> &'static str {
+        "antigravity-json"
+    }
+
+    fn over_http(&self) -> bool {
+        false
+    }
+
+    /// Neither, which `validate` refuses a definition for naming.
+    fn accepts_extra(&self) -> bool {
+        false
+    }
+
+    /// A blank `ATOMA_ANTIGRAVITY_BIN` is no override, which `base_url`'s default does not
+    /// say on its own.
+    fn base_url(&self) -> String {
+        antigravity::binary_from(std::env::var(antigravity::BINARY_VAR).ok().as_deref())
+    }
+
+    async fn connect(
+        &self,
+        _http: reqwest::Client,
+        credentials: &Credentials,
+        agent_headers: &HashMap<String, String>,
+    ) -> Result<Box<dyn LlmPort + Send + Sync>> {
+        // Refused here as well as in `validate`, for the reason given on `ClaudeCode`:
+        // reaching this with a header means a definition that skipped validation, and a
+        // header that reaches no request is the silently-dropped setting this provider's
+        // refusals exist to prevent.
+        if !agent_headers.is_empty() {
+            anyhow::bail!(
+                "the antigravity provider does not accept extra_headers ({}): it runs a \
+                 subprocess, so there is no request to put a header on.",
+                agent_headers.keys().cloned().collect::<Vec<_>>().join(", ")
+            );
+        }
+        Ok(Box::new(AntigravityClient::new(
+            self.base_url(),
+            antigravity::auth(credentials)?,
+            antigravity::effort_from(std::env::var(antigravity::EFFORT_VAR).ok().as_deref())?,
             completion_ceiling(),
         )))
     }
@@ -649,6 +729,7 @@ static PROVIDERS: &[&dyn Provider] = &[
     },
     &Anthropic,
     &ClaudeCode,
+    &Antigravity,
     &GitHubCopilot,
 ];
 
@@ -1019,9 +1100,9 @@ mod tests {
     /// other, so what every provider must answer the same way is checked here.
     ///
     /// Two answers are not the same question for a provider that is not reached over
-    /// HTTP: `claude-code` runs a binary, so what its requests go through is a path and
-    /// what moves it is not a `*_BASE_URL`. Each kind is held to its own shape rather
-    /// than both to one, and neither branch is skipped.
+    /// HTTP: `claude-code` and `antigravity` run a binary, so what they hand the child is
+    /// a path and what moves it is not a `*_BASE_URL`. Each kind is held to its own shape
+    /// rather than both to one, and neither branch is skipped.
     #[test]
     fn every_provider_answers_the_same_questions() {
         for provider in PROVIDERS {
@@ -1064,8 +1145,8 @@ mod tests {
     /// clients' defaults drifted apart, an OpenRouter key went to OpenAI and came back
     /// `401 invalid_api_key` — which reads like a bad secret and was a bad default.
     ///
-    /// Among the providers reached over HTTP: `claude-code` is the one that is not,
-    /// and it advertises an OAuth token rather than an endpoint's API key.
+    /// Among the providers reached over HTTP: `claude-code` and `antigravity` are the ones
+    /// that are not, and each advertises an OAuth token rather than an endpoint's API key.
     #[test]
     fn providers_sharing_a_credential_agree_on_where_it_is_sent() {
         for a in PROVIDERS.iter().filter(|p| p.over_http()) {
@@ -1259,6 +1340,63 @@ mod tests {
             error,
             credential_missing("CLAUDE_CODE_OAUTH_TOKEN", "claude-code")
         );
+    }
+
+    /// `antigravity` is `claude-code`'s shape with its own credential: the token file's
+    /// name selects it, no API key is a second name for the same provider, and it is a
+    /// subprocess rather than an endpoint.
+    #[test]
+    fn antigravity_is_a_provider_the_token_file_selects() {
+        assert!(describe_providers().contains("antigravity"));
+        assert!(check_provider_name("antigravity").is_ok());
+
+        let detected =
+            detect(PROVIDERS, |name| name == "ANTIGRAVITY_OAUTH_TOKEN_FILE").expect("one provider");
+        assert_eq!(detected.name(), "antigravity");
+
+        // Holding the API key as well does not make it ambiguous: this provider does not
+        // read that name, so only one provider is selected.
+        let detected = detect(PROVIDERS, |name| {
+            matches!(name, "ANTIGRAVITY_OAUTH_TOKEN_FILE" | "GEMINI_API_KEY")
+        })
+        .expect("one provider");
+        assert_eq!(detected.name(), "antigravity");
+
+        let provider = by_name(PROVIDERS, "antigravity").expect("antigravity");
+        assert_eq!(
+            provider.credential_names(),
+            vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE"]
+        );
+        assert!(!provider.over_http());
+        assert!(!provider.accepts_extra());
+        assert_eq!(provider.base_url_var(), "ATOMA_ANTIGRAVITY_BIN");
+        assert!(provider_credential_names().contains(&"ANTIGRAVITY_OAUTH_TOKEN_FILE"));
+    }
+
+    /// The connect-time half of the `extra_headers` refusal: a definition that skipped
+    /// validation still gets told, rather than having the header dropped.
+    #[tokio::test]
+    async fn antigravity_refuses_extra_headers_at_connect() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("credentials.json");
+        std::fs::write(&path, r#"{"ANTIGRAVITY_OAUTH_TOKEN_FILE": "token"}"#).unwrap();
+        let credentials = Credentials::from_file(&path).unwrap();
+
+        let mut headers = HashMap::new();
+        headers.insert("X-Test".to_string(), "something".to_string());
+        let refused = Antigravity
+            .connect(reqwest::Client::new(), &credentials, &headers)
+            .await;
+        let Err(error) = refused else {
+            panic!("a subprocess has no request to put a header on")
+        };
+        assert!(error.to_string().contains("extra_headers"), "{error}");
+
+        // And with no header it connects, taking the token the definition's provider reads.
+        Antigravity
+            .connect(reqwest::Client::new(), &credentials, &HashMap::new())
+            .await
+            .expect("the token is present");
     }
 
     /// The union that keeps provider keys out of tool servers is built from this, so

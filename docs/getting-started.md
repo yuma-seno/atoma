@@ -11,6 +11,7 @@ This guide gets you from zero to a successful `atoma run` using only the current
   - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)
   - `ANTHROPIC_API_KEY` → `anthropic`
   - `CLAUDE_CODE_OAUTH_TOKEN` → `claude-code`
+  - `ANTIGRAVITY_OAUTH_TOKEN_FILE` → `antigravity`
   - `ATOMA_COPILOT_TOKEN` → `github-copilot`
 
 Setting two of them is an error rather than a precedence. Name the provider with
