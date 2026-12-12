@@ -605,6 +605,10 @@
           }
         }
       ],
+      "atoma_metadata": {
+        "agent": "engineer",
+        "github_comment_id": 7655392676
+      },
       "provider_items": [
         {
           "content": [
@@ -619,11 +623,7 @@
           "type": "reasoning"
         }
       ],
-      "finish_reason": "stop",
-      "atoma_metadata": {
-        "github_comment_id": 7655192793,
-        "agent": "engineer"
-      }
+      "finish_reason": "stop"
     },
     {
       "role": "tool",
@@ -1074,16 +1074,227 @@
       "role": "tool",
       "content": "{\"number\":140,\"url\":\"https://github.com/yuma-seno/atoma/pull/140\",\"base\":\"\",\"validation_dispatched\":true}",
       "tool_call_id": "chatcmpl-tool-868546a99314d918"
+    },
+    {
+      "role": "user",
+      "content": "PR #140: antigravity: 認証確認用の headless CI を削除\n**Linked Issue:** #139\n\n/reviewer\n\nPart of #139\n## 変更\n\n実トークンでの認証確認は終わり、結果は #129 に記録済みなので、確認専用の CI を削除しました。\n\n- `.github/atomaton/scripts/antigravity-oauth-verification.sh` を削除。\n- `.github/atomaton/config.yaml`: `deploy.on_demand` 配下の `antigravity-oauth-verification` と、その説明コメント（2つのシークレット名の説明を含む）を削除。on-demand のジョブが無くなったので、`on_demand` キー自体も削除（`deploy` は `on_merge` と `on_tag` のみ）。コメントだけ残して空のキーを置くと、存在しないジョブを説明する文が残るため。\n- `docs/configuration.md`: `antigravity-oauth-verification` が回転を測るという文を削除。回転検出と警告の説明はそのまま。その直後の検証段落は、検証ジョブを現在形で説明していた部分を、実ログインで確認済みの事実（`-p` の形・認証情報のファイル名・リフレッシュで1ファイルが書き換わる・応答に頼んだ語が入っていた）を述べる形に整理。codex の「`antigravity-oauth-verification` の形を借りる」という文は「実クレデンシャルでの確認がまだ」という形に置き換え、確認事項そのものは残置。\n- `src/infra/llm/antigravity.rs`: モジュールコメントの deployment への言及2箇所を、実ログインで測定済み（#129）という記述に変更。\n\nプロバイダ本体のトークン回転検出・警告、`ANTIGRAVITY_OAUTH_TOKEN_FILE` / `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` の説明、codex の確認事項は変更していません。\n\n## 検証\n\n- `grep -rn \"antigravity-oauth-verification\"` がリポジトリ全体で0件（`verification job` / `oauth-verification` も0件）。\n- `cargo fmt --check`: exit 0。\n- `cargo clippy -- -D warnings`: exit 0。\n- `cargo test --locked`: 全テスト成功（exit 0）。\n- `config.yaml` を YAML としてパースし、`deploy` のキーが `['on_merge', 'on_tag']` になることを確認。\n\n`.github/**` は governed path なので、マージは人の判断待ちです。\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/48994829249)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T16:04:39Z",
+        "event_type": "pr_opened",
+        "id": "pr-140",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "マージを妨げる欠陥は見つかりませんでした。4ファイルの削除はスコープどおりで、必須チェックも head で緑です。`.github/**` が governed path なので、人の操作として残るのはマージだけです。\n\n確認したこと:\n\n- `antigravity-oauth-verification` / `oauth-verification` / `verification job` はリポジトリ全体で0件。削除したスクリプトを参照する workflow・skill・agent 定義も残っていません。\n- `on_demand` キーごと消す判断は安全です。`.github/atomaton-runtime/scripts/plan-deploy.ts:154-156` はキーが無い/`null` の腕を「ジョブ0件・問題なし」として扱い、`config-declaration.json` でも `deploy.on_demand` は任意キーです(`alternatives` は `your_workflow` と併用したときだけ警告し、`your_workflow` はコメントアウトのまま)。`on_merge`/`on_tag` が残るので `deploy` は空になりません。\n- 保持対象は損なわれていません: 回転検出・警告のロジックは無変更(`src/infra/llm/antigravity.rs` の差分はコメント2箇所のみ)、`docs/configuration.md:344-348` の回転の説明、`ANTIGRAVITY_OAUTH_TOKEN_FILE` / `_SESSION_FILE` の説明、codex の確認事項(`docs/configuration.md:441-446`)はすべて残っています。\n- docs の書き換えは #129 の記録の範囲を超えていません。\n\n<details><summary>#129 の記録との突き合わせ</summary>\n\n#129 スレッドに残っている実行ログ(machinery の「Your comment, as you wrote it」に折り込まれたもの)は、`first completion: exit=0 status=SUCCESS conversation_id=d9513e60-…`、`second completion: 60s after the first: no rotation`、`atoma provider: exit=0 conversation_id=c8e4fd2a-… rotation=yes`、回転警告の `path=…/.gemini/antigravity-cli/antigravity-oauth-token-unified`。つまり「`agy` がプロンプトを `-p` の値で受ける」「記載のファイル名から資格情報を読む」「refresh で1ファイルが書き換わる」は記録に裏付けられており、「応答に頼んだ語が入っていた」は `::error::` が1件も出ていないことが根拠です。\n\n</details>\n\nブロッキングではない補足: `src/infra/llm/antigravity.rs:132-133` の「Whether the CLI rewrites the file at all, and how often …」は今回触っていない既存文で、1回の観測が答えるのは「at all」までで「how often」は未回答のままです。削除対象ではないので指摘にとどめます。\n\n私自身が測れていないこと: この run にはシェルがないため `cargo test` / `cargo clippy` は実行していません。Rust 側の差分はコメントのみで、必須チェック `atomaton-check` は head で success でした。`check_merge_readiness(140)` が返した blocker は `governance-change` のみ(「レビューして報告し、マージは人に残す」)です。\n\n@yuma-seno マージをお願いします。\n\n\n---\n_Tokens: 630702 total (616492 prompt + 14210 completion, 575237 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/48995548991) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T16:09:36Z",
+        "event_type": "pr_comment",
+        "id": 7655269333,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml\nindex 7e66e71..9bf28bc 100644\n--- a/.github/atomaton/config.yaml\n+++ b/.github/atomaton/config.yaml\n@@ -138,35 +138,6 @@ deploy:\n   #     secrets: [PROD_TOKEN]\n   #     commands: [\"./deploy.sh production\"]\n \n-  # Never ships by itself. Run one of these by name from the Actions tab, or with\n-  # `gh workflow run atomaton-deploy.yml -f target=rollback`.\n-  on_demand:\n-    # The one thing a stub cannot check: that a real OAuth login survives the move into a\n-    # headless runner, and whether `agy` rotates the token when it refreshes (#129). It\n-    # installs the CLI into a directory the job owns, writes the credential under every name\n-    # a login uses, runs two headless completions a minute apart with SHA256 digests of those\n-    # files taken on both sides of each, and then runs one completion through atoma's own\n-    # `antigravity` provider. The script is\n-    # `.github/atomaton/scripts/antigravity-oauth-verification.sh`, and its header says what\n-    # the output means.\n-    #\n-    # Two repository secrets, set before this is run by hand from the Actions tab:\n-    #\n-    #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote\n-    #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one\n-    #\n-    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry is\n-    # selectable only once it is there. Merging this into `atomaton/issue-127` is not enough:\n-    # what carries it to the default branch is that branch's own delivery to `main`. After\n-    # that, Actions -> Atomaton Deploy -> Run workflow -> target:\n-    # antigravity-oauth-verification, and put the status, the conversation ids and the digest\n-    # diffs on #129.\n-    - name: antigravity-oauth-verification\n-      runs_on: ubuntu-latest\n-      secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]\n-      commands:\n-        - bash .github/atomaton/scripts/antigravity-oauth-verification.sh\n-\n   # your_workflow: cd.yml\n \n \ndiff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh\ndeleted file mode 100755\nindex 9cf2a3f..0000000\n--- a/.github/atomaton/scripts/antigravity-oauth-verification.sh\n+++ /dev/null\n@@ -1,244 +0,0 @@\n-#!/usr/bin/env bash\n-#\n-# The headless proof that an OAuth login survives the move into CI (#129).\n-#\n-#   Actions -> Atomaton Deploy -> Run workflow -> target: antigravity-oauth-verification\n-#\n-# Two repository secrets are expected:\n-#\n-#   ANTIGRAVITY_OAUTH_TOKEN_FILE           the contents of the file `agy login` wrote\n-#   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE   the `-unified-session` half, when there is one\n-#\n-# Three questions are answered, in the order the evidence needs them:\n-#\n-#   1. Does an `agy` installed fresh in a directory this job owns accept the token it was\n-#      given, headlessly, and report `status: SUCCESS` with a `conversation_id`?\n-#   2. Which of the three token file names does it read, and does it rewrite that file --\n-#      that is, does the token rotate? Both are read off SHA256 digests taken before and\n-#      after each completion, so the answer is a diff rather than a claim.\n-#   3. Does atoma's own `antigravity` provider work with the same credential, and does the\n-#      session it keeps carry the conversation id? That is the half the provider's code owns.\n-#\n-# A rotation is reported and not repaired: a run cannot write a GitHub secret, so the next\n-# run starts from the token in the secret. Whether that token is still good is what the\n-# second completion below is for.\n-#\n-# This runs on the default branch, started by a person, with a real login behind it. It\n-# prints what it found; a failure here is an answer about the CLI or the token, not a flake\n-# to retry past.\n-#\n-# It is selectable only once its `deploy.on_demand` entry is on the default branch, because\n-# the plan job checks out that branch to read `deploy`. A merge into a sub-issue's branch\n-# does not publish it; the branch that has to reach the default branch is the parent's.\n-set -euo pipefail\n-\n-# The access token's own lifetime is the only thing that decides whether a refresh happens,\n-# so this wait is not a threshold to tune: a run that sees no rotation is reporting that the\n-# credential was still fresh.\n-wait_seconds=60\n-\n-# The envelope this provider parses and `--conversation` are the CLI's as of this version.\n-agy_floor=1.1.8\n-\n-work=\"$(mktemp -d)\"\n-home=\"$work/home\"\n-tokens=\"$home/.gemini/antigravity-cli\"\n-mkdir -p \"$home\" \"$tokens\" \"$work/bin\"\n-# The credential is in this directory, so nothing here outlives the job either way.\n-trap 'rm -rf \"$work\"' EXIT\n-\n-names=(\n-  antigravity-oauth-token\n-  antigravity-oauth-token-unified\n-  antigravity-oauth-token-unified-session\n-)\n-\n-# One digest per token file, in the order above. An absent file is said to be absent rather\n-# than hashed into something that looks like a rotation.\n-digests() {\n-  local name\n-  for name in \"${names[@]}\"; do\n-    if [ -f \"$tokens/$name\" ]; then\n-      printf '%s  %s\\n' \"$(sha256sum \"$tokens/$name\" | cut -d' ' -f1)\" \"$name\"\n-    else\n-      printf '%s  %s\\n' \"absent\" \"$name\"\n-    fi\n-  done\n-}\n-\n-echo '::group::Install agy into a directory this job owns'\n-# The vendor ships one installer and it serves the latest build for the platform, so there is\n-# no version to pin: the version this got is printed, and one below the floor is refused.\n-HOME=\"$home\" bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir \"$1\"' _ \"$work/bin\"\n-agy=\"$work/bin/agy\"\n-version=\"$(\"$agy\" --version 2>&1 | grep -oE '[0-9]+\\.[0-9]+\\.[0-9]+' | head -1 || true)\"\n-echo \"agy $version at $agy\"\n-if [ -z \"$version\" ] || [ \"$(printf '%s\\n%s\\n' \"$agy_floor\" \"$version\" | sort -V | head -1)\" != \"$agy_floor\" ]; then\n-  echo \"::error::agy $agy_floor or newer is required and this is '${version:-no version}', so nothing below measures the provider this repository supports.\"\n-  exit 1\n-fi\n-echo '::endgroup::'\n-\n-echo '::group::Place the token files where the provider places them'\n-token=\"${ANTIGRAVITY_OAUTH_TOKEN_FILE:?ANTIGRAVITY_OAUTH_TOKEN_FILE is not set: add the contents of the login file as a repository secret}\"\n-# Every name, for the reason the provider writes every name: the secret carries contents and\n-# not the name of the file they came out of, so a run cannot tell which shape of login it was\n-# given. The session half is empty when its secret is unset -- GitHub cannot store an empty\n-# secret, and the file was empty on the machine this shape was measured on.\n-printf '%s' \"$token\" > \"$tokens/antigravity-oauth-token\"\n-printf '%s' \"$token\" > \"$tokens/antigravity-oauth-token-unified\"\n-printf '%s' \"${ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE:-}\" > \"$tokens/antigravity-oauth-token-unified-session\"\n-for name in \"${names[@]}\"; do\n-  printf '  %s: %s bytes\\n' \"$name\" \"$(wc -c < \"$tokens/$name\")\"\n-done\n-echo '::endgroup::'\n-\n-echo '::group::Pick a model the CLI takes'\n-# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug\n-# it does not know rather than falling back, so the slug is taken from the CLI itself.\n-#\n-# `models` needs the credential as much as a completion does: it reads the login out of the\n-# same `~`, so it gets the same `HOME` and the same forced file storage. Without them the\n-# first run of this job said \"Please sign in to view available models\" and named no slug\n-# (#129) -- the token was in place and nothing had looked at it yet.\n-#\n-# A slug is lower-case, which is what keeps a header such as `Available models:` from being\n-# taken for one. `models` exits 0 with no slug when it cannot list them, so both streams are\n-# printed: which one names the cause is then visible rather than guessed.\n-env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\n-  HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\n-  \"$agy\" models > \"$work/models.txt\" 2> \"$work/models.log\" || true\n-model=\"$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' \"$work/models.txt\")\"\n-printf '%s\\n' '--- agy models (stdout)'\n-sed 's/^/  /' \"$work/models.txt\" || true\n-printf '%s\\n' '--- agy models (stderr)'\n-sed 's/^/  /' \"$work/models.log\" || true\n-if [ -z \"$model\" ]; then\n-  echo \"::error::agy models named no model slug. If the output above says it cannot see a login, the credential is the problem; if it lists models in a shape this pattern does not read, the slug is the first column of a lower-case line. Either way nothing below ran.\"\n-  exit 1\n-fi\n-echo \"model: $model\"\n-echo '::endgroup::'\n-\n-# One headless completion, hashed on both sides.\n-#\n-# Sets last_rc, last_status, last_conversation and last_rotated for the caller.\n-completion() {\n-  local label=$1\n-  last_rc=0\n-  digests > \"$work/before\"\n-  printf '%s\\n' \"--- ${label}: token files before\"\n-  sed 's/^/  /' \"$work/before\"\n-\n-  # The shape the provider runs: the prompt as the value of `-p`, one JSON envelope on\n-  # stdout. `-p` takes that value -- the CLI exits 2 when the next argument is another flag\n-  # -- and there is no text-mode prompt on stdin: `--input-format stream-json` is the only\n-  # input mode that reads stdin, and it needs `--output-format stream-json`, which this job\n-  # does not parse. The other ways to authenticate are removed, exactly as the provider\n-  # removes them -- a key exported in this job's shell would otherwise be spent instead of\n-  # the subscription.\n-  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\n-    HOME=\"$home\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\n-    \"$agy\" -p 'Reply with the single word OK.' --output-format json \\\n-    --model \"$model\" --disable-slash-commands --add-dir \"$PWD\" \\\n-    > \"$work/envelope.json\" 2> \"$work/agy.log\" || last_rc=$?\n-\n-  digests > \"$work/after\"\n-  printf '%s\\n' \"--- ${label}: token files after\"\n-  sed 's/^/  /' \"$work/after\"\n-\n-  last_status=\"$(jq -r '.status // \"no envelope\"' \"$work/envelope.json\" 2>/dev/null || printf 'no envelope')\"\n-  last_conversation=\"$(jq -r '.conversation_id // \"\"' \"$work/envelope.json\" 2>/dev/null || true)\"\n-  printf 'exit=%s status=%s conversation_id=%s\\n' \"$last_rc\" \"$last_status\" \"${last_conversation:-none}\"\n-  last_answer=\"$(jq -r '.response // empty' \"$work/envelope.json\" 2>/dev/null | head -3 || true)\"\n-  printf '%s\\n' \"${last_answer:-none}\" | sed 's/^/  answer: /'\n-  jq -r '.error // empty' \"$work/envelope.json\" 2>/dev/null | sed 's/^/  error: /' || true\n-  sed 's/^/  agy stderr: /' \"$work/agy.log\" || true\n-\n-  # The prompt asked for one specific word, so the answer has to contain it: a `SUCCESS`\n-  # status and a conversation id say a turn ran, not that the prompt arrived. Without this,\n-  # a call shape that sends something else entirely still looks like a passing verification.\n-  if [ \"$last_status\" = \"SUCCESS\" ] && [ \"${last_answer#*OK}\" = \"$last_answer\" ]; then\n-    echo \"::error::${label}: SUCCESS, but the answer does not contain OK. The prompt asked for that word, so the prompt this job sent is not the prompt the CLI ran -- the completions below are not evidence of anything until the call shape is right.\"\n-    exit 1\n-  fi\n-\n-  if cmp -s \"$work/before\" \"$work/after\"; then\n-    last_rotated=no\n-    printf '%s\\n' \"${label}: no rotation -- every token file is byte-identical\"\n-  else\n-    last_rotated=yes\n-    printf '%s\\n' \"${label}: ROTATION -- the CLI rewrote a token file:\"\n-    diff -u \"$work/before\" \"$work/after\" | sed 's/^/  /' || true\n-    printf '%s\\n' \"${label}: the token in ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale, and a later run starts from that one.\"\n-  fi\n-}\n-\n-completion \"first completion\"\n-first_rc=$last_rc\n-first_status=$last_status\n-first_conversation=$last_conversation\n-first_rotated=$last_rotated\n-\n-if [ \"$first_status\" != \"SUCCESS\" ] || [ -z \"$first_conversation\" ]; then\n-  echo \"::error::the headless completion did not report SUCCESS with a conversation_id (exit=$first_rc status=$first_status). That is the finding: this login does not work headlessly here, and the output above is its evidence.\"\n-  exit 1\n-fi\n-\n-echo '::group::Second completion, a minute later, for the rotation interval'\n-sleep \"$wait_seconds\"\n-completion \"second completion, ${wait_seconds}s after the first\"\n-second_rotated=$last_rotated\n-if [ \"$last_status\" != \"SUCCESS\" ]; then\n-  echo \"::error::the second completion came back $last_status (exit=$last_rc): the token the first run left behind, or the one in the secret, is no longer accepted. The digests above say which file changed.\"\n-  exit 1\n-fi\n-echo '::endgroup::'\n-\n-echo '::group::One completion through atoma antigravity provider'\n-cargo build --release --locked\n-cat > \"$work/agent.md\" <<EOF\n----\n-name: oauth-verification\n-description: One headless completion through the antigravity provider, to prove the token transplant (#129).\n-model: $model\n----\n-EOF\n-\n-atoma_rc=0\n-printf '%s\\n' 'Reply with the single word OK.' | \\\n-  ATOMA_PROVIDER=antigravity ATOMA_ANTIGRAVITY_BIN=\"$agy\" ATOMA_LLM_TIMEOUT=300 \\\n-  ./target/release/atoma run \\\n-    --agent-def \"$work/agent.md\" \\\n-    --in-session \"$work/session.json\" --out-session \"$work/session.json\" \\\n-    --max-iterations 1 --output json \\\n-    > \"$work/atoma.json\" 2> \"$work/atoma.log\" || atoma_rc=$?\n-\n-atoma_conversation=\"$(jq -r '.provider_session.state.conversation_id // \"\"' \"$work/session.json\" 2>/dev/null || true)\"\n-printf 'exit=%s conversation_id=%s\\n' \"$atoma_rc\" \"${atoma_conversation:-none}\"\n-sed 's/^/  atoma: /' \"$work/atoma.log\" || true\n-if grep -q 'rewrote its OAuth token file' \"$work/atoma.log\"; then\n-  atoma_rotated=yes\n-  echo 'atoma saw a rotation in this completion: the provider compared the file it wrote and the CLI left a different token there.'\n-else\n-  atoma_rotated=no\n-  echo 'atoma saw no rotation in this completion.'\n-fi\n-\n-if [ \"$atoma_rc\" -ne 0 ] || [ -z \"$atoma_conversation\" ]; then\n-  echo \"::error::atoma's antigravity provider did not answer with a conversation id (exit=$atoma_rc). The agy probe above is unaffected; this half is the provider's own path.\"\n-  exit 1\n-fi\n-echo '::endgroup::'\n-\n-echo '::group::What to paste into #129'\n-cat <<EOF\n-agy version:        $version\n-model:              $model\n-first completion:   exit=$first_rc status=$first_status conversation_id=$first_conversation\n-second completion:  ${wait_seconds}s later, status=$last_status\n-rotation:           first=$first_rotated second=$second_rotated (the per-completion digest diffs above say which token file changed)\n-atoma provider:     exit=$atoma_rc conversation_id=$atoma_conversation rotation=$atoma_rotated\n-EOF\n-echo 'Identical digests mean the token was still fresh; a changed line names the file the CLI actually rewrites, which is the answer to \"does the token rotate, and which shape of login does this CLI read\".'\n-echo '::endgroup::'\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex df2221f..e0ff7ab 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -346,20 +346,16 @@ detected — every file the run wrote is compared with what it holds — and nev\n failure: the run keeps using the rotated token and logs one warning that the secret is now\n stale. A GitHub secret cannot be written from a run, so the next run starts from the token\n in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.\n-Which file a refresh rewrites, and how often, is what the `antigravity-oauth-verification`\n-deployment in `.github/atomaton/config.yaml` measures: it runs two headless completions a\n-minute apart with SHA256 digests of the token files on both sides of each, then one\n-completion through this provider.\n \n CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept\n outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a\n-credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts\n-the prompt as `-p`'s value — the shape its own documentation shows, and the one it names in\n-the error it gives anything else, since there is no text-mode prompt on stdin and\n-`--input-format stream-json` is the only input mode that reads it — that it reads the\n-credential out of the file names above, and that a refresh really does rewrite one of them.\n-The verification job also checks the answer for the word it asked for, because a `SUCCESS`\n-status and a conversation id say a turn ran, not that the prompt arrived.\n+credential. For `antigravity`, a run with a real login settled the token questions: `agy`\n+accepts the prompt as `-p`'s value — the shape its own documentation shows, and the one it\n+names in the error it gives anything else, since there is no text-mode prompt on stdin and\n+`--input-format stream-json` is the only input mode that reads it — it reads the credential\n+out of the file names above, a refresh rewrites one of them, and the answer carried the word\n+it was asked for. The word matters because a `SUCCESS` status and a conversation id say a\n+turn ran, not that the prompt arrived.\n \n `codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per\n completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non-interactive\n@@ -443,12 +439,11 @@ thread id, or nothing saying what it covers — is an error rather than a new th\n same conversation.\n \n CI checks this against a stub CLI. What a stub cannot say is whether the real CLI takes\n-what this provider gives it, and none of that is measured yet: the checks owe the shape\n-`antigravity-oauth-verification` has — that `codex exec --json` accepts the flags passed\n-here and prints the event stream parsed here (`thread.started`, an `agent_message` item,\n-`turn.completed` with its token counts), that it reads `CODEX_API_KEY`, and that\n-`codex exec resume <thread_id>` continues a thread and takes its prompt on stdin as the\n-first turn does.\n+what this provider gives it, and none of that is measured yet: what is owed is a check with\n+a real credential — that `codex exec --json` accepts the flags passed here and prints the\n+event stream parsed here (`thread.started`, an `agent_message` item, `turn.completed` with\n+its token counts), that it reads `CODEX_API_KEY`, and that `codex exec resume <thread_id>`\n+continues a thread and takes its prompt on stdin as the first turn does.\n \n Routers that attribute requests to an application receive Atoma's own name and\n repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:\ndiff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs\nindex 2d71363..41cac30 100644\n--- a/src/infra/llm/antigravity.rs\n+++ b/src/infra/llm/antigravity.rs\n@@ -28,9 +28,8 @@\n //! says nothing. So every name is written from the one credential. The bytes are the same\n //! in all of them, so a version finds the credential under its own name whichever shape\n //! produced it, and a name it does not use is a file it does not open. That last clause is\n-//! reasoning about the CLI rather than something its documentation promises, which is why\n-//! the `antigravity-oauth-verification` deployment in `.github/atomaton/config.yaml`\n-//! measures it against a real login.\n+//! reasoning about the CLI rather than something its documentation promises, which is why it\n+//! was measured against a real login (#129).\n //!\n //! The second half of the pair is a variable of its own,\n //! `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be empty: GitHub cannot store an\n@@ -146,10 +145,10 @@\n //! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names\n //! under `~`, whether a refresh rewrites them and how often — comes from what a login did on\n //! a real machine and from reports on the CLI's own issue tracker (#127, #129), not from its\n-//! documentation, and a real credential is the only thing that settles it. The tests here\n-//! drive a stub, so they fix this provider's side of the contract: the flags, the files, the\n-//! envelope and the record. `antigravity-oauth-verification` in\n-//! `.github/atomaton/config.yaml` is the check a person runs with a real token.\n+//! documentation. The tests here drive a stub, so they fix this provider's side of the\n+//! contract: the flags, the files, the envelope and the record. A run with a real token has\n+//! shown the rest once (#129): the CLI found the credential under those names, a completion\n+//! answered, and a refresh rewrote one of the files.\n \n use anyhow::{bail, Context, Result};\n use async_trait::async_trait;\n```",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-12T16:15:13Z",
+        "event_type": "pr_diff",
+        "id": "pr-140-diff",
+        "layer": "github-context",
+        "sha": "f5a03554",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-12T16:15:14Z",
+        "event_type": "issue_comment",
+        "id": 7655359995,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-90afabb8b294110f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -3 && git status --short && echo '--- grep ---' && grep -rn \\\"antigravity-oauth-verification\\\\|oauth-verification\\\\|verification job\\\" --exclude-dir=.git --exclude-dir=target . ; echo \\\"grep-exit=$?\\\" ; echo '--- file ---' ; ls .github/atomaton/scripts/ ; test -e .github/atomaton/scripts/antigravity-oauth-verification.sh && echo SCRIPT_PRESENT || echo SCRIPT_ABSENT\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-9015cf0e81ce640a",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 -c \\\"\\nimport yaml\\nd=yaml.safe_load(open('.github/atomaton/config.yaml'))\\nprint('deploy keys:', list(d['deploy'].keys()))\\n\\\" && sed -n '340,360p' docs/configuration.md && echo '--- codex ---' && sed -n '435,450p' docs/configuration.md\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The PR #140 merged. Now I need to verify against the issue's acceptance criteria on the branch it merged into (main, since #139 is a root issue? #139 has no parent per get_issue: children: [], pull_requests: [] — and PR base was \"\"? The create_pr result said base: \"\" oddly, but the PR was merged into main presumably).\n\nI should check what merged and confirm acceptance criteria:\n1. grep -r antigravity-oauth-verification returns nothing.\n2. script file does not exist.\n3. cargo test passes.\n4. docs rotation description and codex check items intact.\n\nLet me verify on the current checked-out tree at main after merge. First git log / fetch? The worktree — after merge, my checkout may still be on the branch. Let me check git status/log and whether the merge tip includes my commit. Since I'm re-invoked on the issue after merge, the run probably starts with a checkout of the base branch (main) post-merge. Let me check.\n\nThen run grep, check file absence, run cargo test (or at least confirm; cargo test was run before merge and diffs are docs/comments — but the acceptance says cargo test passes; I can run it again quickly since target is cached).\n\nThen request_close_issue with a summary.\n\nLet me verify.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_05409ab3-6c20-40d2-870d-da4a67239d9d",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"7819e5d Merge pull request #140 from yuma-seno/atomaton/issue-139\\n--- grep ---\\ngrep-exit=1\\n--- file ---\\nrelease.sh\\nSCRIPT_ABSENT\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":186}",
+      "tool_call_id": "chatcmpl-tool-90afabb8b294110f"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"deploy keys: ['on_merge', 'on_tag']\\nthe CLI answers it. An answer that arrives in a different conversation than the one\\nresumed is logged and the record updated to the one the CLI used, so the session does not\\nkeep pointing at a conversation nobody continued.\\n\\nThe CLI refreshes its OAuth token and rewrites the token file when it does. That is\\ndetected — every file the run wrote is compared with what it holds — and never treated as a\\nfailure: the run keeps using the rotated token and logs one warning that the secret is now\\nstale. A GitHub secret cannot be written from a run, so the next run starts from the token\\nin the secret and may fail to authenticate; the fix is `agy login` again and a new secret.\\n\\nCI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept\\noutside `~/.claude` when it is given `--resume <path>` is checked after merge, with a\\ncredential. For `antigravity`, a run with a real login settled the token questions: `agy`\\naccepts the prompt as `-p`'s value — the shape its own documentation shows, and the one it\\nnames in the error it gives anything else, since there is no text-mode prompt on stdin and\\n`--input-format stream-json` is the only input mode that reads it — it reads the credential\\nout of the file names above, a refresh rewrites one of them, and the answer carried the word\\nit was asked for. The word matters because a `SUCCESS` status and a conversation id say a\\nturn ran, not that the prompt arrived.\\n\\n`codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per\\n--- codex ---\\nabove: a session compacted or edited down to fewer messages than the record covers starts a\\nnew thread from the messages as they are, with a warning, and a record carrying another\\nprovider's name is neither read nor touched. A `codex` record that cannot be read — no\\nthread id, or nothing saying what it covers — is an error rather than a new thread over the\\nsame conversation.\\n\\nCI checks this against a stub CLI. What a stub cannot say is whether the real CLI takes\\nwhat this provider gives it, and none of that is measured yet: what is owed is a check with\\na real credential — that `codex exec --json` accepts the flags passed here and prints the\\nevent stream parsed here (`thread.started`, an `agent_message` item, `turn.completed` with\\nits token counts), that it reads `CODEX_API_KEY`, and that `codex exec resume <thread_id>`\\ncontinues a thread and takes its prompt on stdin as the first turn does.\\n\\nRouters that attribute requests to an application receive Atoma's own name and\\nrepository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:\\nthe question they answer is which application is asking, and that is this one\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":165}",
+      "tool_call_id": "chatcmpl-tool-9015cf0e81ce640a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9a2985043dadec93",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git diff --stat d128f3f..HEAD && cargo test --locked 2>&1 | grep -E \\\"^(test result|error|warning: unused)\\\" | head -20\", \"timeout_seconds\": 1200}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Merged commit 7819e5d is the merge of PR #140 into main. Verified:\n- grep: 0 matches\n- script absent\n- config deploy keys: on_merge, on_tag\n- docs rotation paragraph intact, codex confirmation items intact\n\nNow run cargo test --locked (acceptance criterion) on merged head to confirm. Target cached, so fast. Also maybe the required check on the merge commit is green; get_check_runs for 7819e5d could confirm but the merge already happened through CI. Running cargo test here is direct evidence.\n\nAlso confirm the antigravity rotation detection code untouched — git show --stat of the PR commit? The diff already showed comments only. But now verifying what merged: `git show --stat 7819e5d` shows merge; better `git diff d128f3f..HEAD --stat` maybe includes only PR #140. Let me run cargo test and a diff stat of the merge.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_7571f412-0493-4550-bbc8-5c017b566f4e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":128,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"\",\"stderr\":\"fatal: ambiguous argument 'd128f3f..HEAD': unknown revision or path not in the working tree.\\nUse '--' to separate paths from revisions, like this:\\n'git <command> [<revision>...] -- [<file>...]'\\n\",\"output_truncated\":false,\"execution_time_ms\":122}",
+      "tool_call_id": "chatcmpl-tool-9a2985043dadec93"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8bc6d15b80e78ef9",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo test --locked 2>&1 | grep -E \\\"^(test result|error)\\\" | head -20 ; echo \\\"pipeline-exit=${PIPESTATUS[0]}\\\"\", \"timeout_seconds\": 1200}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-b1f3fd36ca52a9c8",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git show --stat --format='%H %s' HEAD | head -20 && grep -n \\\"rewrote its OAuth token file\\\\|rotation\\\" src/infra/llm/antigravity.rs | head -10\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The checkout is shallow (previous base commit d128f3f not present). Let me run cargo test separately and inspect the merge's changed files via git show --stat HEAD (merge commit with two parents, may need -m). Since the PR diff was already reviewed, the key verification is cargo test.\n\nRun cargo test.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_98653200-8009-4c14-a0e4-04d32509f086",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test result: ok. 529 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s\\ntest result: ok. 529 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\npipeline-exit=0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":47851}",
+      "tool_call_id": "chatcmpl-tool-8bc6d15b80e78ef9"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"7819e5d33ad4111e07f70b448a4679f298824227 Merge pull request #140 from yuma-seno/atomaton/issue-139\\n\\n .dockerignore                                      |     6 +\\n .github/atomaton-release.json                      |   153 +\\n .github/atomaton-runtime/config-declaration.json   |   192 +\\n .../scripts/aggregate-sub-issues.ts                |  3409 +++\\n .github/atomaton-runtime/scripts/ask-again.ts      |   347 +\\n .github/atomaton-runtime/scripts/check-ending.ts   |   470 +\\n .../atomaton-runtime/scripts/check-live-tools.ts   |   392 +\\n .../scripts/check-sub-issue-closure.ts             |   177 +\\n .github/atomaton-runtime/scripts/claim-turn.ts     |  1050 +\\n .github/atomaton-runtime/scripts/decide-reask.ts   |  2821 +++\\n .../atomaton-runtime/scripts/decide-turn-ending.ts |  2610 ++\\n .github/atomaton-runtime/scripts/dispatch-agent.ts |  4106 +++\\n .github/atomaton-runtime/scripts/dispatch-cd.ts    |  1321 +\\n .github/atomaton-runtime/scripts/dispatch-ci.ts    |  1311 +\\n .../scripts/dispatch-deploy-entry.ts               |  1383 ++\\n .../scripts/dispatch-if-siblings-done.ts           |  3407 +++\\n .../atomaton-runtime/scripts/dispatch-new-tags.ts  |  1441 ++\\n .../scripts/dispatch-post-merge.ts                 |  2678 ++\\n125://! this run's, so a rotation is visible: before each completion they are written from the\\n127://! rotation. This run then keeps using the rotated token — writing the stale one back would\\n379:    /// The token file as this run last knew it, and whether a rotation was reported.\\n467:    /// Whether a rotation has been reported already. One line per run: a warning repeated\\n642:    /// server may already have replaced. See the module's section on rotation.\\n655:        // second rotation — see `changed`.\\n659:                report_rotation(&path, &mut state.reported);\\n672:    /// A difference in either half is a rotation: the CLI refreshed and rewrote the file.\\n675:    fn note_rotation(&self, home: &Path) {\\n688:                report_rotation(&path, &mut state.reported);\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":196}",
+      "tool_call_id": "chatcmpl-tool-b1f3fd36ca52a9c8"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-98191dd429e5c77e",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\": \"認証確認用の CI は `main` から消えました（PR #140、マージコミット 7819e5d）。削除は4ファイル・297行削除/18行追加で、プロバイダ本体の回転検出と資格情報の説明は手つかずです。\\n\\n受け入れ基準は、マージ後の `main` のツリーで次のとおり確認しました。\\n\\n| 基準 | 結果 |\\n| --- | --- |\\n| `grep -r antigravity-oauth-verification` が何も返さない | 0件（`oauth-verification` / `verification job` も0件） |\\n| 検証スクリプトが存在しない | `.github/atomaton/scripts/` は `release.sh` のみ |\\n| 通常テストが通る | `cargo test --locked` が exit 0（529 + 1 + 6 + 3 + 37 + 1 テストすべて成功） |\\n| 回転検出の説明が損なわれていない | `docs/configuration.md:344-348` の検出・警告・次回 run のコストの記述はそのまま。`antigravity.rs` の `note_rotation` / `report_rotation` も無変更 |\\n| codex の確認事項が損なわれていない | `-p` 相当の確認項目（`codex exec --json` のフラグとイベント列、`CODEX_API_KEY`、`resume` の stdin）は残り、「`antigravity-oauth-verification` の形を借りる」という比較だけを「実クレデンシャルでの確認がまだ」に置き換え |\\n\\n`deploy` の on-demand ジョブが無くなったため `on_demand` キーごと削除し、`deploy` は `on_merge` と `on_tag` だけになっています（キー不在は plan-deploy が「ジョブ0件・問題なし」として扱うことをレビューでも確認済み）。docs の検証段落は、現在形で検証ジョブを説明していた部分を、実ログインで確認済みの事実を述べる形に直しました。\\n\\nこの issue の作業は完了です。残る作業はありません。\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "cargo test: all pass (exit 0). Rotation detection logic still present (note_rotation, report_rotation).\n\nWait: `git show --stat HEAD` on a merge shows the diff against... it listed a lot of files (the whole runtime) — that's because the merge base comparison? Actually --stat on merge shows combined diff which is empty; but it listed files, meaning it compared with first parent? The listed files are runtime additions — odd. Possibly this branch history differs; irrelevant. Actually it looks like `git show --stat` for the merge commit against its first parent includes all those runtime files, implying the branch was created without those files and the merge brought them? Hmm, that seems weird. Perhaps the checkout is a synthetic/partial history. Not important — the merge is on main and the PR diff I reviewed was exactly 4 files.\n\nHmm, but wait — could the merge commit have brought unintended changes to main? The list of runtime files added suggests the merge diff against first parent includes many files. Let me check what the first parent is. But this could be an artifact of a shallow, partial clone where the parent tree is from an older snapshot. Actually if `git show --stat` lists `+` 192 lines for config-declaration.json etc. as changes, they'd be additions relative to first parent. That would mean merging my branch into main re-added the runtime files, which contradicts the merge being a fast-forward-ish? Hmm.\n\nLet me inspect: `git log --oneline -5` showed only the merge commit? Earlier `git log --oneline -3` showed only 7819e5d (one line). So the clone is depth 1 — HEAD is the merge commit with parents possibly not fetched; `git show --stat HEAD` with missing parents would show the full tree as added (since it can't diff against a missing parent). That explains it: diff against empty tree. So ignore.\n\nSo acceptance verification is solid: the merged tree at main satisfies the criteria. Now: request_close_issue. The summary should be the comment. Since the deliverable is code, per role contract: \"A pull request you opened has merged and what merged satisfies the issue → request_close_issue\".\n\nWrite a concise summary in Japanese (thread language). The issue is Japanese; write Japanese. Include what's now true, criteria check, and what remains for the person (the PR merged; #129 may still be open — should I mention? #129 is open with waiting-for-person label; separately, excluding the CI doesn't close #129. Not our issue).\n\nSummary: state that main now has no verification CI; acceptance criteria met with evidence; note the docs point that was tidied; mention nothing left. Maybe mention that `.github/atomaton-release.json`? No.\n\nKeep it short. Use request_close_issue.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_bf6c4cfe-efef-4fb7-afd5-500916b6fbe0",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Issue #139 is concluded: your conclusion is on the issue. Nothing else is yours to do here.",
+      "tool_call_id": "chatcmpl-tool-98191dd429e5c77e"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 3,
-      "snapshot_hash": "f76f7fb348a0f426bb7bce4e1e659afff45121d8450d6c125e6989005f30b562",
-      "version": 1,
+      "event_count": 7,
+      "session_number": "139",
+      "snapshot_hash": "6d5b6734c92f8247395dd23f2183122a94b858ed97294a5db4ce1525578625ba",
       "type": "issue",
-      "session_number": "139"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -1112,6 +1323,24 @@
         }
       },
       "started": "2026-12-12T16:01:17Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T16:17:21Z",
+      "ended_because": "completed",
+      "iterations": 4,
+      "loop_recoveries": 0,
+      "messages": 87,
+      "seconds": 64,
+      "server_calls": {
+        "atomaton_env": {
+          "request_close_issue": 1
+        },
+        "shell": {
+          "bash": 5
+        }
+      },
+      "started": "2026-12-12T16:16:17Z"
     }
   ]
 }
