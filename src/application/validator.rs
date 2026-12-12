@@ -587,65 +587,67 @@ mod tests {
         assert!(result.is_ok(), "{:?}", result.err());
     }
 
-    /// `claude-code` is a subprocess: there is no request body to merge `extra_body`
-    /// into and no header set to put `extra_headers` on, so either would be silently
-    /// ignored. Refused, and refused as the provider's answer rather than the field's:
-    /// the same definitions under a provider that reads them pass, which is what
+    /// `claude-code` and `antigravity` are subprocesses: there is no request body to merge
+    /// `extra_body` into and no header set to put `extra_headers` on, so either would be
+    /// silently ignored. Refused, and refused as the provider's answer rather than the
+    /// field's: the same definitions under a provider that reads them pass, which is what
     /// isolates the rule from the two reserved-key checks above.
     #[test]
-    fn a_claude_code_definition_cannot_set_extra_body_or_headers() {
-        for (field, body) in [
-            ("extra_body", "extra_body:\n  temperature: 0.2\n"),
-            ("extra_headers", "extra_headers:\n  X-Test: something\n"),
-        ] {
-            let dir = tempfile::tempdir().unwrap();
-            let refused = write_agent(
-                dir.path(),
-                "solo",
-                &format!("provider: claude-code\n{body}"),
-            );
-            assert!(
-                validate(
-                    refused,
+    fn a_subprocess_definition_cannot_set_extra_body_or_headers() {
+        for provider in ["claude-code", "antigravity"] {
+            for (field, body) in [
+                ("extra_body", "extra_body:\n  temperature: 0.2\n"),
+                ("extra_headers", "extra_headers:\n  X-Test: something\n"),
+            ] {
+                let dir = tempfile::tempdir().unwrap();
+                let refused =
+                    write_agent(dir.path(), "solo", &format!("provider: {provider}\n{body}"));
+                assert!(
+                    validate(
+                        refused,
+                        None,
+                        None,
+                        false,
+                        &FileAgentDefAdapter,
+                        &FileToolDefAdapter::default()
+                    )
+                    .is_err(),
+                    "{field} should be refused for {provider}"
+                );
+
+                let dir = tempfile::tempdir().unwrap();
+                let accepted =
+                    write_agent(dir.path(), "solo", &format!("provider: openai\n{body}"));
+                let result = validate(
+                    accepted,
                     None,
                     None,
                     false,
                     &FileAgentDefAdapter,
-                    &FileToolDefAdapter::default()
-                )
-                .is_err(),
-                "{field} should be refused for claude-code"
-            );
+                    &FileToolDefAdapter::default(),
+                );
+                assert!(result.is_ok(), "{provider} {field}: {:?}", result.err());
+            }
+        }
+    }
 
+    /// And a subprocess definition with nothing to drop is a definition that passes: the
+    /// guard is about the two settings, not about the provider.
+    #[test]
+    fn a_subprocess_definition_that_sets_neither_passes() {
+        for provider in ["claude-code", "antigravity"] {
             let dir = tempfile::tempdir().unwrap();
-            let accepted = write_agent(dir.path(), "solo", &format!("provider: openai\n{body}"));
+            let path = write_agent(dir.path(), "solo", &format!("provider: {provider}\n"));
             let result = validate(
-                accepted,
+                path,
                 None,
                 None,
                 false,
                 &FileAgentDefAdapter,
                 &FileToolDefAdapter::default(),
             );
-            assert!(result.is_ok(), "{field}: {:?}", result.err());
+            assert!(result.is_ok(), "{provider}: {:?}", result.err());
         }
-    }
-
-    /// And a `claude-code` definition with nothing to drop is a definition that passes:
-    /// the guard is about the two settings, not about the provider.
-    #[test]
-    fn a_claude_code_definition_that_sets_neither_passes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = write_agent(dir.path(), "solo", "provider: claude-code\n");
-        let result = validate(
-            path,
-            None,
-            None,
-            false,
-            &FileAgentDefAdapter,
-            &FileToolDefAdapter::default(),
-        );
-        assert!(result.is_ok(), "{:?}", result.err());
     }
 
     #[test]

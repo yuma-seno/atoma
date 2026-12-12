@@ -91,6 +91,7 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
 | `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
+| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
 
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
@@ -192,6 +193,69 @@ call, so the model can see, and try, a tool that will be refused. And a hook tha
 starts none, so the field arrives empty where atoma's own path would have named the agent
 running.
 
+`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process
+per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of
+the OAuth token file an interactive `agy login` leaves at
+`~/.gemini/antigravity-cli/antigravity-oauth-token`, because that is what a repository
+secret can hold and what a person copies out of the file. It never reads
+`GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API
+account and the second a Google Cloud project, and neither is the subscription a run
+selects this provider to spend. For the same reason both are *removed* from the CLI's
+environment — a key exported in the run's shell cannot silently become the account that
+pays. Set `ATOMA_ANTIGRAVITY_BIN` if the binary is not at `/usr/local/bin/agy`, and
+`ATOMA_ANTIGRAVITY_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`) to pin a reasoning
+effort. A definition that selects this provider may set neither `extra_body` nor
+`extra_headers`, for the reason given for `claude-code`.
+
+**The CLI runs under its own `~`.** `HOME` is pointed at
+`<session directory>/antigravity/home`, so everything `agy` reads or writes through `~` is
+this run's: the token, its `settings.json`, its global `mcp_config.json`, and the
+conversations a resumed turn continues. Every run has a home; one with no session file
+gets a private directory for the completion, because there is nowhere its state could
+travel from. The settings, the MCP config and the token are written before each completion
+and removed after it, so no credential outlives the turn. That is also the answer to which
+configuration sources are excluded: the home holds only what this provider wrote, so there
+is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
+cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no
+signed-in profile there, a developer's machine may, and whether
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps agy off the keyring in that case is a check
+against a real token. The exception is the workspace's
+own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for its
+workspace: no flag turns it off, and a repository that carries one adds servers to the run.
+
+**Tools and permissions.** The CLI runs its own agent loop, so what atoma supplies is
+where the servers are. The servers it resolved from the tools file are written into
+`~/.gemini/config/mcp_config.json` — `command`/`args`/`env` for a server the CLI starts,
+`serverUrl`/`headers` for one already running — and `settings.json` grants exactly those
+servers with `mcp(<server>/*)` permission rules. `--dangerously-skip-permissions` is not
+used, and neither is the CLI's `auto` mode left alone: `settings.json` pins
+`"agentMode": ""`, the mode where an action that needs approval asks, so the CLI's own
+`run_command` and `write_to_file` cannot act on the checkout. Its `toolPermission` key is
+left at the `request-review` default for the same reason — the home is empty, so the
+default is in force, and the other values either approve everything or grant sandboxed
+commands nobody declared. Headless, an action that cannot get approval is *soft-denied*:
+the run continues, prints a notice to stderr and exits 0, so a `SUCCESS` answer with no
+text is treated as an error here rather than as an empty answer, and a good answer that
+came with stderr output is logged.
+
+Three things follow from who does the work, as they do for `claude-code`:
+
+1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so
+   the run names the tools it could not carry in one warning and continues.
+2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
+   `agy` has its own hook mechanism and this provider does not write one: the tools file's
+   lists and scripts do not apply to a run of this provider.
+3. **A server with `unprefixed` is reached as `mcp__<server>__<tool>`**, because the CLI
+   names every MCP tool after the server it came from.
+
+A server atoma starts and then speaks HTTP to is refused, as for `claude-code`: the CLI's
+config takes one transport per entry. `request_timeout_secs` becomes the entry's
+`timeoutSeconds` as it is — this CLI's clock bounds the server's connection and each call
+with one number, where atoma's bounds each call. `max_output_chars` and
+`guess_severity_from_output` have no counterpart, for the reasons given for `claude-code`;
+`before_compaction` does not run because the CLI compacts its own context, as it does
+there.
+
 **Session continuation.** The CLI keeps the conversation it answered — including the tool
 calls it made — as newline-delimited JSON under its config directory. That file is the CLI's
 format and stays that way: atoma reads none of it, and `session.json`'s `messages` carries the
@@ -259,9 +323,28 @@ starting over. This provider's own next turn replaces the record with a newer on
 more of the conversation, and compaction's summary, which is an inference over part of the
 conversation rather than a turn of it, neither resumes the record nor replaces it.
 
+`antigravity` keeps a record of the same shape and nothing more: the CLI's own
+`conversation_id` and the `covers` count, with the transcript left where the CLI keeps it
+rather than copied into the session, because its format has no published guarantee. A
+resumed turn passes `--conversation <id>` and sends the messages the record does not
+cover, so the tail rule above is the same. The conversation itself is a file under the
+run's `HOME`, which is inside the session directory: a `session.json` moved somewhere
+without that directory names a conversation the CLI does not have, which is reported as
+the CLI answers it. An answer that arrives in a different conversation than the one
+resumed is logged and the record updated to the one the CLI used, so the session does not
+keep pointing at a conversation nobody continued.
+
+The CLI refreshes its OAuth token and rewrites the token file when it does. That is
+detected — the file is compared with what the run wrote — and never treated as a failure:
+the run keeps using the rotated token and logs one warning that the secret is now stale.
+A GitHub secret cannot be written from a run, so the next run starts from the token in the
+secret and may fail to authenticate; the fix is `agy login` again and a new secret.
+
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
 outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
-credential.
+credential. For `antigravity`, two things are checked the same way: that `agy` accepts a
+bare `-p` with its prompt on stdin — what this provider does instead of putting a
+conversation in one argument — and that a refresh really does rewrite the token file.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
