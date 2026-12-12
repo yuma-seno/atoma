@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #127: Antigravity プロバイダを追加する\n\nGemini の Antigravity を、Claude Code 対応と同じ形でプロバイダとして追加してください。プロバイダ名は antigravity です。公式 TypeScript SDK は無いため、CLI（agy）を駆動する形を想定しています。CLI 1.1.8 以降は --output-format json があり、結果と conversation_id が取れます。詳細は transcript JSONL を翻訳し、session.json 一本化の方針どおり Antigravity 固有項目に入れてください。transcript 形式に公式保証は無いため、agy のバージョン固定を前提にしてください。\n\n最初の関門として、ヘッドレス CI で認証が成立するか検証してください。Google アカウントの OAuth 枠（Pro/Ultra）を使う想定で、CI のシークレットに置ける形があるか、トークンのリフレッシュで回転した資格情報が揮発環境と一緒に消えないかを確認してください。成立しない場合に API キーへ黙って切り替えないでください（Claude Code で ANTHROPIC_API_KEY を読まないと決めたのと同じ線引きです）。シークレット名は決める前に確認を入れてください。\n\nあわせて、atoma のツールを agy へどう渡すか（MCP 設定）、--add-dir を付けないと cwd を無視する点、権限スキップの指定、モデル選択の可否を検証してください。",
+      "content": "Issue #127: Antigravity プロバイダを追加する\n**Labels:** atomaton/waiting-for-person\n\nGemini の Antigravity を、Claude Code 対応と同じ形でプロバイダとして追加してください。プロバイダ名は antigravity です。公式 TypeScript SDK は無いため、CLI（agy）を駆動する形を想定しています。CLI 1.1.8 以降は --output-format json があり、結果と conversation_id が取れます。詳細は transcript JSONL を翻訳し、session.json 一本化の方針どおり Antigravity 固有項目に入れてください。transcript 形式に公式保証は無いため、agy のバージョン固定を前提にしてください。\n\n最初の関門として、ヘッドレス CI で認証が成立するか検証してください。Google アカウントの OAuth 枠（Pro/Ultra）を使う想定で、CI のシークレットに置ける形があるか、トークンのリフレッシュで回転した資格情報が揮発環境と一緒に消えないかを確認してください。成立しない場合に API キーへ黙って切り替えないでください（Claude Code で ANTHROPIC_API_KEY を読まないと決めたのと同じ線引きです）。シークレット名は決める前に確認を入れてください。\n\nあわせて、atoma のツールを agy へどう渡すか（MCP 設定）、--add-dir を付けないと cwd を無視する点、権限スキップの指定、モデル選択の可否を検証してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-12T10:24:06Z",
@@ -680,22 +680,96 @@
     {
       "role": "assistant",
       "content": "調査がまとまりました。ヘッドレス CI 認証の成立性と、CLI 駆動に必要な各要素の検証結果を報告します。実運用の判断材料として、決めてほしい点も最後に置きます。\n\n## 結論:Pro/Ultra の個人 OAuth 枠は CI では成立しません\n\n公式ドキュメントと antigravity-cli の issue #223 の確認結果です。\n\n<details><summary>認証まわりの調査内容(出典つき)</summary>\n\n- ヘッドレスモード公式ドキュメント(antigravity.google/docs/cli/headless):「ヘッドレスモードはキャッシュ済み credential を使う。非対話環境で未認証のまま実行すると `authentication required` で終了する」。\n- antigravity-cli issue #223(2026年5月〜10月):OAuth トークンの書き出し・移植(keyring 再構築、`~/.gemini/antigravity-cli/` 全体コピー)を複数人が試したが、**トークンはサーバ側でデバイス/セッションに紐づいており、新規環境では再生不可**と報告されている。GitHub Actions のシークレットに「個人 OAuth のトークン」を置いて使い回す形はこの時点で不成立。\n- 同 issue でコラボレータが解決として挙げたのが **v1.1.10〜1.1.12 の service-account/ADC サインイン** と **v1.1.13 の GEMINI_API_KEY 認証**。どちらも実装済み。\n- 公式認証ドキュメント(antigravity.google/docs/install):ADC は `AGY_ADC_AUTH=true` と `GOOGLE_APPLICATION_CREDENTIALS`(サービスアカウントの JSON キー)で成立し、キーファイルは CI シークレットに置ける。ただしこれは **Google Cloud プロジェクトの課金(PAYG / Gemini Enterprise)で、Pro/Ultra の個人枠ではない**。GEMINI_API_KEY は `settings.json` に `modelProvider: \"gemini\"` の設定が必須で、環境変数だけでは無効。課金は Gemini Developer API 側。\n\n</details>\n\nつまり、issue の前提「Pro/Ultra 枠を使う想定」は CI で満たせません。選択肢は ADC(Cloud プロジェクト課金)か GEMINI_API_KEY(AI Studio 課金)のどちらかで、どちらも Claude Code で `ANTHROPIC_API_KEY` を読まないと決めたのと同じ「枠の線引き」問題になります。黙って API キーへ切り替えるのは避け、この判断を持ち越します。ADC のキーはリフレッシュで揮発しない(JSON キーが実体で、アクセストークンはそれから都度取得)ため、シークレットに置ける形としては成立します。\n\n## その他の検証結果\n\n- **MCP 設定**:Claude Code のような `--mcp-config` フラグは無く、`~/.gemini/config/mcp_config.json`(グローバル)か `<workspace>/.agents/mcp_config.json`(ワークスペース単位)へのファイル配置で渡す形です。プロバイダは session ディレクトリに `.agents/mcp_config.json` を書き、`--add-dir` でその親を workspace として渡す構成が素直です。`--strict-mcp-config` 相当の「他源の設定を排除」手段は確認できていません。\n- **cwd**:ヘッドレス `-p` モードでは継承した cwd だけでは workspace が張り付かないケースがあり、`--add-dir <repoRoot>` を毎回渡すのが定石です(個人検証記事の再現報告あり)。`--continue`/`--conversation` の再開時にも必要。\n- **権限スキップ**:`--dangerously-skip-permissions` は存在しますが、ヘッドレスでは許可ルール外のツール呼び出しが**黙って拒否され、stdout が空で exit 0 のまま終わる**報告が複数あります。これは atoma 側から見ると成功扱いの危険な失敗なので、プロバイダは `--output-format stream-json` で `step_update` の拒否イベントを拾うか、`--settings` で `toolPermission` と allow ルールを渡す設計にするべきです。\n- **モデル選択**:`--model <slug>` と `--effort` はヘッドレスで使えます。未知の slug は exit 1 でエラー envelope を返すため、固定モデルのパイプラインは音を立てて失敗します。`agy models` で slug 一覧が取れます。\n- **出力と再開**:`--output-format json` で `conversation_id`/`status`/`response`/`usage` の envelope、`stream-json` で `init`/`step_update`/`result` の NDJSON。再開は `--conversation <id>`。transcript の JSONL 形式は公式保証がなく、issue の前提どおり agy のバージョン固定が妥当です。\n\n## 決めてほしいこと\n\n1. **認証経路**：ADC(`GOOGLE_APPLICATION_CREDENTIALS` + Cloud プロジェクト課金)にするか、`GEMINI_API_KEY`(AI Studio 課金)にするか。ADC なら Claude Code と同じ「環境変数一つ」の構造に近く、GEMINI_API_KEY は `settings.json` の `modelProvider` 書き込みもプロバイダが担う必要があります。Pro/Ultra 個人枠は CI で使えないため、この二択から外れる選択肢は現状ありません。\n2. **シークレット名**:`ANTIGRAVITY_GOOGLE_APPLICATION_CREDENTIALS`(ADC)または `ANTIGRAVITY_GEMINI_API_KEY`(API キー)を仮案にしています。確定はどちらの経路を選ぶかにかかっているので、経路と合わせてご確認ください。\n\n判断をいただければ、その経路で claude-code と同形の `antigravity` プロバイダ実装を分解・着手します。\n\n@yuma-seno 認証経路(ADC か GEMINI_API_KEY か)とシークレット名の確認をお願いします。ADC を仮に選ぶなら、シークレット名は `ANTIGRAVITY_GOOGLE_APPLICATION_CREDENTIALS` を提案します。",
-      "reasoning_content": "I now have the investigation results. Key findings:\n\n1. Headless auth: before agy v1.1.10-1.1.13, NO non-interactive auth. Now (v1.1.10+): service-account/ADC sign-in (`AGY_ADC_AUTH=true` + ADC credentials from `GOOGLE_APPLICATION_CREDENTIALS`), v1.1.13+: GEMINI_API_KEY auth (requires `modelProvider: \"gemini\"` in settings.json). OAuth token capture/transplant is NOT replayable (device/session-bound server-side per issue #223 comments). Token refresh: ADC tokens refresh from the credential file (JSON key), which CAN live in a CI secret. But ADC path uses Google Cloud project quota (PAYG/Enterprise), not Pro/Ultra personal plan quota. Personal OAuth (Pro/Ultra) cannot be headless-authenticated: token transplant fails (server-side device binding), so Pro/Ultra OAuth in CI is not established.\n\n2. The Claude-Code-style \"don't silently fall back to API key\" line: the Pro/Ultra OAuth gate fails in CI; ADC is a different quota (Cloud project). GEMINI_API_KEY is explicitly a different billing — needs explicit decision, secret name confirmation.\n\n3. Tools/MCP: agy uses `~/.gemini/config/mcp_config.json` global or `<workspace>/.agents/mcp_config.json` — no `--mcp-config` flag like Claude Code. So the provider would write a workspace `.agents/mcp_config.json` in the session dir / repo root. No `--strict-mcp-config` equivalent; must manage global config separately.\n\n4. cwd: agy ignores cwd in headless; must pass `--add-dir <repoRoot>` on every invocation, including --continue/--conversation.\n\n5. Permission skip: `--dangerously-skip-permissions` exists; scoped alternative: `--settings '{\"toolPermission\":\"always-proceed\"}'` or allow rules `permissions.allow`, `--mode accept-edits`/`auto`. Notably agy auto-denies unlisted tools in -p mode (exit 0 with empty output!) — dangerous: silent soft-deny.\n\n6. Model selection: `--model <slug>` supported, unknown model exits 1 loudly. `--effort` too.\n\n7. --output-format json exists (docs), with conversation_id, status; stream-json with init/step_update/result; resume via --conversation <id>. Transcript: agy keeps its own transcript/SQLite; docs don't guarantee a JSONL format — consistent with issue's assumption of version pinning.\n\nDecision needed from yuma-seno: secret name choice + which auth path (ADC vs GEMINI_API_KEY) since OAuth Pro/Ultra is not CI-viable. Per the issue: \"シークレット名は決める前に確認を入れてください\" — so this is explicitly a point to ask before deciding.\n\nNow: this is an investigation/verification issue — the deliverable is the findings + the question. The issue says verification is the first gate, plus verifying tool passing etc. I've done the doc verification. What I could NOT establish: actually running agy in CI (no Google account/secret available here). So the verification is documentary, not live.\n\nShould I decompose into sub-issues now? The auth gate blocks the design; the issue says decide secret name after confirmation. Best outcome: answer with findings + ask @yuma-seno the decision (secret name and auth path). That's the \"ask when you cannot work it out\" exit — this is a genuine product decision (auth path + secret name), explicitly flagged in the issue as needing confirmation.\n\nWrite the report in Japanese, ending with @yuma-seno mention.",
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7649957588,
-        "agent": "atomaton"
+        "agent": "atomaton",
+        "github_comment_id": 7650063727
+      },
+      "reasoning_content": "I now have the investigation results. Key findings:\n\n1. Headless auth: before agy v1.1.10-1.1.13, NO non-interactive auth. Now (v1.1.10+): service-account/ADC sign-in (`AGY_ADC_AUTH=true` + ADC credentials from `GOOGLE_APPLICATION_CREDENTIALS`), v1.1.13+: GEMINI_API_KEY auth (requires `modelProvider: \"gemini\"` in settings.json). OAuth token capture/transplant is NOT replayable (device/session-bound server-side per issue #223 comments). Token refresh: ADC tokens refresh from the credential file (JSON key), which CAN live in a CI secret. But ADC path uses Google Cloud project quota (PAYG/Enterprise), not Pro/Ultra personal plan quota. Personal OAuth (Pro/Ultra) cannot be headless-authenticated: token transplant fails (server-side device binding), so Pro/Ultra OAuth in CI is not established.\n\n2. The Claude-Code-style \"don't silently fall back to API key\" line: the Pro/Ultra OAuth gate fails in CI; ADC is a different quota (Cloud project). GEMINI_API_KEY is explicitly a different billing — needs explicit decision, secret name confirmation.\n\n3. Tools/MCP: agy uses `~/.gemini/config/mcp_config.json` global or `<workspace>/.agents/mcp_config.json` — no `--mcp-config` flag like Claude Code. So the provider would write a workspace `.agents/mcp_config.json` in the session dir / repo root. No `--strict-mcp-config` equivalent; must manage global config separately.\n\n4. cwd: agy ignores cwd in headless; must pass `--add-dir <repoRoot>` on every invocation, including --continue/--conversation.\n\n5. Permission skip: `--dangerously-skip-permissions` exists; scoped alternative: `--settings '{\"toolPermission\":\"always-proceed\"}'` or allow rules `permissions.allow`, `--mode accept-edits`/`auto`. Notably agy auto-denies unlisted tools in -p mode (exit 0 with empty output!) — dangerous: silent soft-deny.\n\n6. Model selection: `--model <slug>` supported, unknown model exits 1 loudly. `--effort` too.\n\n7. --output-format json exists (docs), with conversation_id, status; stream-json with init/step_update/result; resume via --conversation <id>. Transcript: agy keeps its own transcript/SQLite; docs don't guarantee a JSONL format — consistent with issue's assumption of version pinning.\n\nDecision needed from yuma-seno: secret name choice + which auth path (ADC vs GEMINI_API_KEY) since OAuth Pro/Ultra is not CI-viable. Per the issue: \"シークレット名は決める前に確認を入れてください\" — so this is explicitly a point to ask before deciding.\n\nNow: this is an investigation/verification issue — the deliverable is the findings + the question. The issue says verification is the first gate, plus verifying tool passing etc. I've done the doc verification. What I could NOT establish: actually running agy in CI (no Google account/secret available here). So the verification is documentary, not live.\n\nShould I decompose into sub-issues now? The auth gate blocks the design; the issue says decide secret name after confirmation. Best outcome: answer with findings + ask @yuma-seno the decision (secret name and auth path). That's the \"ask when you cannot work it out\" exit — this is a genuine product decision (auth path + secret name), explicitly flagged in the issue as needing confirmation.\n\nWrite the report in Japanese, ending with @yuma-seno mention.",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\n\n個人 OAuth 枠で何とかしたいです。ログインで得たトークンファイル（~/.gemini/antigravity-cli/antigravity-oauth-token、リフレッシュトークンを含む）をシークレットに入れ、CI で所定の場所へ置いてヘッドレス実行する形が実例として動いているようです。AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 でファイル保存を強制する指定もあります。この形で検証して、成立するならそれで進めてください。トークンがリフレッシュで回転して書き戻しが必要になるかも確認してください。ADC や GEMINI_API_KEY への切り替えはしません。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-12T10:34:44Z",
+        "event_type": "issue_comment",
+        "id": 7650030365,
+        "layer": "github-context",
+        "source": "github"
       }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_06ac72b849294e139be019f4",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"## 背景\\n#127 で決定した認証方針:個人 Google アカウント OAuth 枠(Pro/Ultra)を使う。ADC / GEMINI_API_KEY への切り替えはしない(claude-code で ANTHROPIC_API_KEY を読まないのと同じ線引き)。\\n\\n認証は、`agy login` で得たトークンファイル(`~/.gemini/antigravity-cli/antigravity-oauth-token`、リフレッシュトークンを含む)をリポジトリシークレットに保存し、CI で所定の場所に配置してヘッドレス実行する形。`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` でファイル保存を強制できる。外部報告ではこの移植形が動作例あり(issue #223 ではサーバ側バインドで再生不可とする報告もあり、**実トークンでの検証が必須**)。\\n\\n## スコープ(claude-code プロバイダと同形)\\n実装ファイル: `src/infra/llm/antigravity.rs`(`NAME = \\\"antigravity\\\"`)。参照実装は `src/infra/llm/claude_code.rs`。\\n\\n1. **サブプロセス包装**: 1回の `chat_completion` = 1回の `agy -p` プロセス。応答は `--output-format json`(envelope: `conversation_id`/`status`/`response`/`usage`)で受け、`status != SUCCESS` はエラーとして処理。連続会話は `--input-format stream-json` を検討してよいが、最小形は `-p` + `--conversation <id>` 再開でよい。\\n2. **認証(credential)**: トークンファイルを credential として受け取り、run の session ディレクトリ内の agy state(`~/.gemini/antigravity-cli/` 相当、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`)へ書き込む。実装は claude-code の `OAUTH_VAR` パターン(`ANTHROPIC_API_KEY` を読まないのと同じく、`GEMINI_API_KEY` / `GOOGLE_API_KEY` は環境から削除し、黙って API キーへフォールバックしない — 環境にこれらがあっても認証に使わないこと)。\\n3. **トークン回転の確認と書き戻し**: agy がリフレッシュでトークンファイルを回転・再書き込みするかを検証できる設計にすること。run 終了時にトークンファイルのハッシュ/mtime を比較し、回転していたら検出してログ/エラーに載せる。回転時に GitHub シークレットへ書き戻しは不可能なので、検出時の挙動(失敗にするか、警告して継続か)をコードと doc コメントに明記する。\\n4. **MCP ツール渡し**: `--mcp-config` フラグは無いので、session ディレクトリ配下に `.agents/mcp_config.json` を書き、`--add-dir` でその親を workspace として渡す。ToolDef は MCP サーバ定義に変換(claude_code.rs の変換処理を踏襲)。\\n5. **cwd/workspace**: ヘッドレス `-p` モードは cwd だけでは workspace が張り付かないため、**毎回 `--add-dir <repo絶対パス>` を渡す**(`--conversation` 再開時も含む)。`--strict-mcp-config` 相当の「他源の設定排除」手段は未確認 — グローバル `~/.gemini/config/mcp_config.json` をプロバイダ側で空/退避する等の対処を実装内で決め、doc コメントに根拠を書くこと。\\n6. **権限**: `--dangerously-skip-permissions` は使わない。`--settings` で `toolPermission` と `permissions.allow` ルールを渡す(claude-code の `--permission-mode bypassPermissions` 相当は許可ルールで実現)。ヘッドレスでは許可ルール外のツールが**黙って拒否され stdout が空で exit 0** になり得るため、`stream-json` イベントか envelope から拒否を検出してエラー扱いにする。\\n7. **モデル選択**: `--model <slug>` と `--effort` をオプションで渡せるようにする。未知 slug は exit 1 で失敗するので固定される。\\n8. **transcript/session.json**: transcript 形式は公式保証がないため、envelope の `conversation_id` を `provider_session` の antigravity 固有項目(`{\\\"provider\\\": \\\"antigravity\\\", \\\"state\\\": {...}}`)に格納し、`--conversation <id>` で再開。agy はバージョン固定(1.1.8+、`--output-format json` 対応以降)を前提とし、バージョン検出とエラー処理を入れる。\\n9. **バージョン固定**: `environment.setup_commands` 以外の config.yaml 変更はしない。agy の固定バージョンインストールは config.yaml の `environment.setup_commands` 追加として別途人に依頼する(PR 本文に依頼内容を書くこと — 本 PR の checks では agy は使えない前提)。\\n\\n## 検証\\n- 単体テスト: envelope パース、mcp_config.json 生成、トークン配置、回転検出、`--add-dir` と `--settings` のフラグ組み立て。stub の agy スクリプトでサブプロセス経路を検証。\\n- **実認証はこの PR では検証できない**(実トークンが必要)。PR 本文に、マージ後に人が実行すべき検証手順(シークレット `ANTIGRAVITY_OAUTH_TOKEN_FILE` を仮名として配置 → ヘッドレス `agy -p` 1回実行 → リフレッシュ回転でトークンファイルが書き変わるかの観察)を書くこと。\\n- claude-code の既存テスト群と同レベルで `cargo test` が通ること。\\n\\n## Close 条件\\n- この issue のブランチ上で、上記検証の単体テストが `cargo test` で通る PR がマージされていること。実トークンでの検証手順が PR 本文に書かれていること(実行自体はマージ後の人の作業)。\\n\",\"title\":\"antigravity プロバイダのコア実装（agy サブプロセス包装・OAuth トークンファイル認証・トークン回転検出）\"}"
+          }
+        }
+      ],
+      "reasoning_content": "The user wants to proceed with personal OAuth token file transplant, verify it works (token rotation / write-back). But we cannot verify in this environment: agy isn't installed, no Google account, no secret, no browser. Verification requires real credentials — per the \"secrets-in-a-check\" principle, a check needing a real secret happens after merge, not here. So the right move: decompose work. Issue #127 is the front-desk issue; I should create sub-issues: (1) token-transplant verification harness + provider implementation gated on verification, (2) maybe verification is a leaf needing a person's token.\n\nBut wait — can verification actually be done by an engineer run in CI? The engineer can't access secrets either... Actually repo secrets exist for workflow runs. The engineer could add a workflow step? Changing CI is config.yaml territory. Verification of OAuth token transplant requires a real token secret that yuma must create. So the flow: engineer implements provider + a manual verification path (workflow_dispatch job or documented command), person supplies token secret, verification runs.\n\nLet me check environment: is agy installed? Quick check via bash could tell whether verification could happen locally — but even locally we have no token. So verification fundamentally needs the person's token.\n\nPlan: create two sub-issues:\n1. antigravity プロバイダ本体実装 (engineer-ready? It depends on verification outcome for auth... but the auth mechanism is decided: token file transplant). Could be one leaf: implement provider with token-file auth, token rotation write-back handling.\n2. 検証 (token transplant + rotation) — requires the person's secret; can't be done without credential. This is a decision/person-gated item... Actually verification could be part of the engineer's PR validation instructions \"a person should run X after merge\".\n\nSimpler: one engineer-ready leaf: implement antigravity provider (subprocess wrapping, --add-dir, mcp_config.json write, permission allowlist via --settings, stream-json parsing, token file provisioning from secret into session dir, rotation detection/write-back). Close condition: tests + a manual verification recipe for the person with real token, since real auth can't be verified without a credential.\n\nShould verification be separate? The rotation question (does agy rewrite the token file?) is observable in implementation design: provider should copy token file into session dir, and after run detect mtime/content change and report/write back — a design decision, engineer's.\n\nI think one engineer leaf is enough. Launch_sub_agent with engineer. Check existing sub-issues first (children [] so none). Create sub-issue then launch.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":128,\"url\":\"https://github.com/yuma-seno/atoma/issues/128\",\"parent\":127}",
+      "tool_call_id": "call_06ac72b849294e139be019f4"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_73f1ad46ef6a4d4f9ec8637d",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"## 背景\\n#128(antigravity プロバイダ本体)では実トークンが使えず、ヘッドレス CI での OAuth トークン移植が成立するかは確認できない。本 issue はその検証だけを担う。ただし**実トークンが必要で、このリポジトリの run 環境にはない** — 人が GitHub シークレットを設定した後でなければ始められない。\\n\\n## スコープ\\n1. 人が `agy login` をローカルで実行し、`~/.gemini/antigravity-cli/antigravity-oauth-token` を取得してシークレットに設定する(仮名 `ANTIGRAVITY_OAUTH_TOKEN_FILE`、#128 と合わせて確定)。`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を想定。\\n2. CI(run 環境)でトークンファイルを所定の場所に配置し、ヘッドレス `agy -p \\\"...\\\" --output-format json` を1回実行して `status: SUCCESS` と `conversation_id` が取れることを確認する。\\n3. **トークン回転の確認**: 実行前後でトークンファイルの内容(ハッシュ)を比較し、agy がリフレッシュでファイルを書き換えるかを観察する。書き換わる場合、その周期と、回転したトークンをシークレットへ書き戻せないことが運用上どう響くか(次回 run が古いリフレッシュトークンで失敗するか、サーバ側で旧トークンが失効するか)を記録する。\\n4. 結果を #127 のスレッドに報告する。**移植が不成立の場合**(issue #223 の報告どおりサーバ側デバイスバインドで拒否される場合)、API キーへの切り替えではなく、個人 OAuth 枠での代替(例: self-hosted runner で永続 home を持たせる等)の選択肢を調べて報告すること。ADC / GEMINI_API_KEY への黙って切り替えは禁止。\\n\\n## 依存\\n- 人がシークレットを設定していること(これが未済なら、本 issue は「シークレット設定待ち」として待つ)。\\n- agy 1.1.8+ が使える環境であること。\\n\\n## Close 条件\\n- 実トークンでのヘッドレス実行が1回成功し、回転の観察結果(書き換わる/書き換わらない、書き換わる場合の周期)が #127 スレッドに記録されていること。不成立の場合は、不成立の証拠(エラー出力)と代替案の報告が記録されていること。\\n\",\"title\":\"OAuth トークン移植のヘッドレス CI 実証検証（トークン回転の観察を含む）\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":129,\"url\":\"https://github.com/yuma-seno/atoma/issues/129\",\"parent\":127}",
+      "tool_call_id": "call_73f1ad46ef6a4d4f9ec8637d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_565dabfa06604e56b4b1cce1",
+          "type": "function",
+          "function": {
+            "name": "launch_sub_agent",
+            "arguments": "{\"tasks\":[{\"agent\": \"atomaton\", \"issue\": 128}]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"dispatched\":[\"#128→atomaton\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
+      "tool_call_id": "call_565dabfa06604e56b4b1cce1"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 2,
-      "snapshot_hash": "5cc48ab17f159f731b12f2a70b80ccb5c6bf59f46d0b552c5c45ade61216bd84",
-      "version": 1,
+      "event_count": 3,
+      "session_number": "127",
+      "snapshot_hash": "f91a90ccb25386562a3b084dec165e7137459f9bd3a13bd04de2708cd4170f43",
       "type": "issue",
-      "session_number": "127"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -729,6 +803,24 @@
         }
       },
       "started": "2026-12-12T10:25:02Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-12T10:37:14Z",
+      "ended_because": "completed",
+      "iterations": 3,
+      "loop_recoveries": 0,
+      "messages": 79,
+      "seconds": 80,
+      "server_calls": {
+        "atomaton": {
+          "launch_sub_agent": 1
+        },
+        "github": {
+          "create_sub_issue": 2
+        }
+      },
+      "started": "2026-12-12T10:35:54Z"
     }
   ]
 }
