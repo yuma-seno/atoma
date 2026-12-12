@@ -1,0 +1,76 @@
+##
+ [Non-interactive mode | ChatGPT Learn](//duckduckgo.com/l/?uddg=https%3A%2F%2Flearn.chatgpt.com%2Fdocs%2Fnon%2Dinteractive%2Dmode&rut=3a3c862005cd3d55a2e4c745aef38dfd878f4704112857109607a3d2f17b42d5)
+
+ [learn.chatgpt.com/docs/non-interactive-mode](//duckduckgo.com/l/?uddg=https%3A%2F%2Flearn.chatgpt.com%2Fdocs%2Fnon%2Dinteractive%2Dmode&rut=3a3c862005cd3d55a2e4c745aef38dfd878f4704112857109607a3d2f17b42d5)
+
+ [Non-interactive mode lets you run Codex from scripts (for example, continuous integration (CI) jobs) without opening the interactive TUI. You invoke it with codex exec. For flag-level details, see codex exec. When to use codex exec Use codex exec when you want Codex to: Run as part of a pipeline (CI, pre-merge checks, scheduled jobs).](//duckduckgo.com/l/?uddg=https%3A%2F%2Flearn.chatgpt.com%2Fdocs%2Fnon%2Dinteractive%2Dmode&rut=3a3c862005cd3d55a2e4c745aef38dfd878f4704112857109607a3d2f17b42d5)
+
+##
+ [codex-docs-skill/skills/codex-docs/references/non-interactive-mode.md ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fmehmetbaykar%2Fcodex%2Ddocs%2Dskill%2Fblob%2Fmain%2Fskills%2Fcodex%2Ddocs%2Freferences%2Fnon%2Dinteractive%2Dmode.md&rut=b385bdd50b15b2c3ae07ac9150a4f48d29aa969470a1d222ee41db439809414a)
+
+ [github.com/mehmetbaykar/codex-docs-skill/blob/main/skills/codex-docs/references/non-interactive-mode.md](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fmehmetbaykar%2Fcodex%2Ddocs%2Dskill%2Fblob%2Fmain%2Fskills%2Fcodex%2Ddocs%2Freferences%2Fnon%2Dinteractive%2Dmode.md&rut=b385bdd50b15b2c3ae07ac9150a4f48d29aa969470a1d222ee41db439809414a)
+
+ [For the complete documentation index, see llms.txt. Markdown versions of documentation pages are available by appending .md to the page URL. Non-interactive mode lets you run Codex from scripts (for example, continuous integration (CI) jobs) without opening the interactive TUI. You invoke it with codex exec. For flag-level details, see codex exec.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fmehmetbaykar%2Fcodex%2Ddocs%2Dskill%2Fblob%2Fmain%2Fskills%2Fcodex%2Ddocs%2Freferences%2Fnon%2D
+interactive%2Dmode.md&rut=b385bdd50b15b2c3ae07ac9150a4f48d29aa969470a1d222ee41db439809414a)
+
+##
+ [Automation & Non-interactive Mode | Arantic Documentation](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.arantic.com%2Fcodex%2Fautomation&rut=4e54b9b8d174215bcb6059362213ec89847bd39d1d0487f4f1a00d7b641b79fb)
+
+ [docs.arantic.com/codex/automation](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.arantic.com%2Fcodex%2Fautomation&rut=4e54b9b8d174215bcb6059362213ec89847bd39d1d0487f4f1a00d7b641b79fb)
+
+ [Automation & Non-interactive Mode Everything Codex does interactively can also run from a script, a CI job, an application, or a schedule. codex exec is the non-interactive entry point; the Codex SDK wraps it for TypeScript and Python; the GitHub Action runs it inside a workflow with safer key handling; scheduled tasks run it on a timer from the ChatGPT desktop app or web. This page covers ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.arantic.com%2Fcodex%2Fautomation&rut=4e54b9b8d174215bcb6
+059362213ec89847bd39d1d0487f4f1a00d7b641b79fb)
+
+##
+ [codex/docs/exec.md at main · openai/codex · GitHub](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fopenai%2Fcodex%2Fblob%2Fmain%2Fdocs%2Fexec.md&rut=3ff699a86104ba82777c2294cdae244b5da1d7b78e63bb67c8692d2ff03a3e76)
+
+ [github.com/openai/codex/blob/main/docs/exec.md](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fopenai%2Fcodex%2Fblob%2Fmain%2Fdocs%2Fexec.md&rut=3ff699a86104ba82777c2294cdae244b5da1d7b78e63bb67c8692d2ff03a3e76)
+
+ [Lightweight coding agent that runs in your terminal - codex/docs/exec.md at main · openai/codex](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fopenai%2Fcodex%2Fblob%2Fmain%2Fdocs%2Fexec.md&rut=3ff699a86104ba82777c2294cdae244b5da1d7b78e63bb67c8692d2ff03a3e76)
+
+##
+ [learn.chatgpt.com](//duckduckgo.com/l/?uddg=https%3A%2F%2Flearn.chatgpt.com%2Fdocs%2Fnon%2Dinteractive%2Dmode.md&rut=b3d18a0029b09c4f5c69f4f67b52d6d763d274b115d347a67d76536a1e15ba59)
+
+ [learn.chatgpt.com/docs/non-interactive-mode.md](//duckduckgo.com/l/?uddg=https%3A%2F%2Flearn.chatgpt.com%2Fdocs%2Fnon%2Dinteractive%2Dmode.md&rut=b3d18a0029b09c4f5c69f4f67b52d6d763d274b115d347a67d76536a1e15ba59)
+
+ [# Non-interactive mode > For the complete documentation index, see [llms.txt](https://learn.chatgpt.com/llms.txt). Markdown versions of documentation pages are ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Flearn.chatgpt.com%2Fdocs%2Fnon%2Dinteractive%2Dmode.md&rut=b3d18a0029b09c4f5c69f4f67b52d6d763d274b115d347a67d76536a1e15ba59)
+
+##
+ [Non-interactive mode · Codex Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.onlinetool.cc%2Fcodex%2Fdocs%2Fexec.html&rut=80ce1b6481f72f1a22ec1f9f7cd1005694f62a71efd4ba19bd683af89ba278d0)
+
+ [docs.onlinetool.cc/codex/docs/exec.html](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.onlinetool.cc%2Fcodex%2Fdocs%2Fexec.html&rut=80ce1b6481f72f1a22ec1f9f7cd1005694f62a71efd4ba19bd683af89ba278d0)
+
+ [Non-interactive mode Use Codex in non-interactive mode to automate common workflows. codex exec "count the total number of lines of code in this project" In non-interactive mode, Codex does not ask for command or edit approvals. By default it runs in read-only mode, so it cannot edit files or run commands that require network access. Use codex exec --full-auto to allow file edits. Use codex ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.onlinetool.cc%2Fcodex%2Fdocs%2Fexec.html&rut=80ce1b6481
+f72f1a22ec1f9f7cd1005694f62a71efd4ba19bd683af89ba278d0)
+
+##
+ [Codex CLI for CI/CD: codex exec, Non-Interactive Mode and Pipeline ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodex.danielvaughan.com%2F2026%2F03%2F26%2Fcodex%2Dcli%2Dcicd%2Dnon%2Dinteractive%2F&rut=9c8f8591b309e5025548fcc8842fd8bd57fddd482591393d80d83d8446d6ddfc)
+
+ [codex.danielvaughan.com/2026/03/26/codex-cli-cicd-non-interactive/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodex.danielvaughan.com%2F2026%2F03%2F26%2Fcodex%2Dcli%2Dcicd%2Dnon%2Dinteractive%2F&rut=9c8f8591b309e5025548fcc8842fd8bd57fddd482591393d80d83d8446d6ddfc)
+
+ [codex exec is Codex's non-interactive execution mode — no TUI, no prompts, just autonomous task completion. It's the entry point for every CI/CD integration.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodex.danielvaughan.com%2F2026%2F03%2F26%2Fcodex%2Dcli%2Dcicd%2Dnon%2Dinteractive%2F&rut=9c8f8591b309e5025548fcc8842fd8bd57fddd482591393d80d83d8446d6ddfc)
+
+##
+ [codex exec | Codex Handbook](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodexhandbook.com%2Fen%2Fguide%2Fdeveloper%2Dplatform%2Fnon%2Dinteractive%2Fcodex%2Dexec%2F&rut=fb9bd846e2d8501eef5cd9ebb13815197dae0009572440d05fac9f109601066f)
+
+ [codexhandbook.com/en/guide/developer-platform/non-interactive/codex-exec/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodexhandbook.com%2Fen%2Fguide%2Fdeveloper%2Dplatform%2Fnon%2Dinteractive%2Fcodex%2Dexec%2F&rut=fb9bd846e2d8501eef5cd9ebb13815197dae0009572440d05fac9f109601066f)
+
+ [If interactive codex is chat-while-you-work, codex exec is closer to handing off a one-shot job and getting a result when it finishes. It is the core of non-interactive mode: no back-and-forth chat, no mid-run clarification—the process ends with a result or failure. This chapter targets developer platform integrators and readers wiring Codex into scripts or CI for the first time.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodexhandbook.com%2Fen%2Fguide%2Fdeveloper%2Dplatform%2Fnon%2Dinteractive%2
+Fcodex%2Dexec%2F&rut=fb9bd846e2d8501eef5cd9ebb13815197dae0009572440d05fac9f109601066f)
+
+##
+ [Non-interactive mode | Codex Handbook](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodexhandbook.com%2Fen%2Fguide%2Fcli%2Fnon%2Dinteractive%2Dmode%2F&rut=8b6a68de03219ce700eb971acc315a0d3e5a7548be2f375b26c81afb1f0ef254)
+
+ [codexhandbook.com/en/guide/cli/non-interactive-mode/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodexhandbook.com%2Fen%2Fguide%2Fcli%2Fnon%2Dinteractive%2Dmode%2F&rut=8b6a68de03219ce700eb971acc315a0d3e5a7548be2f375b26c81afb1f0ef254)
+
+ [A non-interactive run normally: receives a complete task description from arguments or stdin; runs in a specified working directory; reports process success or failure through an exit code; emits logs or structured output for downstream consumers. The current entry point is codex exec. After an upgrade, rerun codex exec --help to verify every flag used by scripts.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fcodexhandbook.com%2Fen%2Fguide%2Fcli%2Fnon%2Dinteractive%2Dmode%2F&rut=8b6a68de03219ce700eb
+971acc315a0d3e5a7548be2f375b26c81afb1f0ef254)
+
+##
+ [PDF Codex Non-Interactive Mode](//duckduckgo.com/l/?uddg=https%3A%2F%2Fluminitydigital.com%2Fwp%2Dcontent%2Fuploads%2F2026%2F11%2Fopenai%2Dcodex%2Dnon%2Dinteractive%2Dmode%2Dprimer.pdf&rut=4226cbe621408cc59b40b5c469bb5879f008bcb5faa7f92bc5138a79e38d57c0)
+
+ [luminitydigital.com/wp-content/uploads/2026/11/openai-codex-non-interactive-mode-primer.pdf](//duckduckgo.com/l/?uddg=https%3A%2F%2Fluminitydigital.com%2Fwp%2Dcontent%2Fuploads%2F2026%2F11%2Fopenai%2Dcodex%2Dnon%2Dinteractive%2Dmode%2Dprimer.pdf&rut=4226cbe621408cc59b40b5c469bb5879f008bcb5faa7f92bc5138a79e38d57c0)
+
+ [Codex Exec Turns an Agent Run Into an Execution Contract The command is scriptable only when its inputs, session state, authority, outputs, and identities are explicit.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fluminitydigital.com%2Fwp%2Dcontent%2Fuploads%2F2026%2F11%2Fopenai%2Dcodex%2Dnon%2Dinteractive%2Dmode%2Dprimer.pdf&rut=4226cbe621408cc59b40b5c469bb5879f008bcb5faa7f92bc5138a79e38d57c0)
+
+ [Feedback](//duckduckgo.com/feedback.html)
