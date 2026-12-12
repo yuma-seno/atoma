@@ -18117,6 +18117,20 @@ function log(message) {
 }
 hardenCredentialHolder(log);
 var USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36";
+var SVG_PREAMBLE = /^\s*(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>]*>)/i;
+var ROOT_SEARCH_CHARS = 2048;
+function rootIsSvg(body) {
+  let rest = body.slice(0, ROOT_SEARCH_CHARS);
+  for (;; ) {
+    const next = rest.replace(SVG_PREAMBLE, "");
+    if (next === rest)
+      return /^\s*<svg[\s>:]/i.test(rest);
+    rest = next;
+  }
+}
+function isSvg(declared, body) {
+  return declared.includes("svg") || rootIsSvg(body);
+}
 async function fetchUrl(a) {
   const started = Date.now();
   log(`fetch ${a.method} ${a.url}${a.raw ? " (raw)" : ""}`);
@@ -18139,35 +18153,42 @@ async function fetchUrl(a) {
     throw new Error(`HTTP ${response.status} ${response.statusText} from ${a.url}; nothing was read.`);
   }
   const declared = (response.headers.get("content-type") ?? "").toLowerCase();
+  function asText(body) {
+    const isHtml = !isSvg(declared, body) && (declared.includes("html") || /^\s*<(!doctype|html)\b/i.test(body));
+    const text = a.raw || !isHtml ? body : htmlToMarkdown(body);
+    const over = text.length > MAX_TEXT_CHARS;
+    log(`fetch: ${response.status}, ${body.length}B in -> ${text.length} chars out` + `${over ? " (over budget)" : ""}, ${Date.now() - started}ms`);
+    if (!over)
+      return { text };
+    const saved = saveFetchBody({ url: a.url, method: a.method, body: a.body }, text, MAX_TEXT_CHARS);
+    log(`fetch: saved ${saved.saved} of ${saved.chars} chars to ${saved.saved_to}, ${saved.lines} lines` + `${saved.dropped > 0 ? `, dropped ${saved.dropped} past the file ceiling` : ""}`);
+    return { text: text.slice(0, saved.shown) + fetchBodyNote(saved) };
+  }
   if (declared.startsWith("image/")) {
     const bytes = new Uint8Array(await response.arrayBuffer());
     const mimeType = sniffMimeType(bytes);
-    if (!mimeType)
+    if (mimeType) {
+      const data = Buffer.from(bytes).toString("base64");
+      if (data.length > MAX_IMAGE_BYTES)
+        throw new Error(`The image at ${a.url} is too large to include.`);
+      log(`fetch: image ${mimeType}, ${bytes.length}B, ${Date.now() - started}ms`);
+      return {
+        text: `Image from ${a.url} (${mimeType}).`,
+        images: [{ type: "image", data, mimeType }]
+      };
+    }
+    const body = new TextDecoder().decode(bytes);
+    if (!isSvg(declared, body)) {
       throw new Error(`The response from ${a.url} is not an image format that can be shown.`);
-    const data = Buffer.from(bytes).toString("base64");
-    if (data.length > MAX_IMAGE_BYTES)
-      throw new Error(`The image at ${a.url} is too large to include.`);
-    log(`fetch: image ${mimeType}, ${bytes.length}B, ${Date.now() - started}ms`);
-    return {
-      text: `Image from ${a.url} (${mimeType}).`,
-      images: [{ type: "image", data, mimeType }]
-    };
+    }
+    return asText(body);
   }
-  const body = await response.text();
-  const isHtml = declared.includes("html") || /^\s*<(!doctype|html)\b/i.test(body);
-  const text = a.raw || !isHtml ? body : htmlToMarkdown(body);
-  const over = text.length > MAX_TEXT_CHARS;
-  log(`fetch: ${response.status}, ${body.length}B in -> ${text.length} chars out` + `${over ? " (over budget)" : ""}, ${Date.now() - started}ms`);
-  if (!over)
-    return { text };
-  const saved = saveFetchBody({ url: a.url, method: a.method, body: a.body }, text, MAX_TEXT_CHARS);
-  log(`fetch: saved ${saved.saved} of ${saved.chars} chars to ${saved.saved_to}, ${saved.lines} lines` + `${saved.dropped > 0 ? `, dropped ${saved.dropped} past the file ceiling` : ""}`);
-  return { text: text.slice(0, saved.shown) + fetchBodyNote(saved) };
+  return asText(await response.text());
 }
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "fetch",
-    description: "Fetch a URL and return its content. HTML is converted to Markdown so the result is readable prose rather than markup; pass raw: true to get the body unchanged. A URL that resolves to an image is returned as an image for models that can read one. Supports POST with a form-encoded body for endpoints that require it. A response longer than the tool budget is saved under the workspace: the result carries its beginning, the file's path, and how much of the response the file holds. A response past the size one workspace file may hold keeps only its front, and the result says how many characters that cost rather than leaving them to be looked for. Read the rest from that path with the read tool, from the line the result names or from near the end of the file \u2014 so a listing whose tail matters costs one read, never another fetch. An unreachable host, or a status outside 2xx, is an error rather than a result. A successful call is not an answer: a login wall, a consent page, a bot check and a service's front page each arrive as a 200 with an ordinary content-type. Read what came back and check that it is what the URL promised \u2014 a result list with no links in it, a documentation page with no documentation, an image announcement whose bytes are not an image are all a fetch that failed without saying so. Report such a response as the answer you did not get, never as the answer.",
+    description: "Fetch a URL and return its content. HTML is converted to Markdown so the result is readable prose rather than markup; pass raw: true to get the body unchanged. A URL that resolves to an image is returned as an image for models that can read one; an SVG is returned as text, since its body is text. Supports POST with a form-encoded body for endpoints that require it. A response longer than the tool budget is saved under the workspace: the result carries its beginning, the file's path, and how much of the response the file holds. A response past the size one workspace file may hold keeps only its front, and the result says how many characters that cost rather than leaving them to be looked for. Read the rest from that path with the read tool, from the line the result names or from near the end of the file \u2014 so a listing whose tail matters costs one read, never another fetch. An unreachable host, or a status outside 2xx, is an error rather than a result. A successful call is not an answer: a login wall, a consent page, a bot check and a service's front page each arrive as a 200 with an ordinary content-type. Read what came back and check that it is what the URL promised \u2014 a result list with no links in it, a documentation page with no documentation, an image announcement whose bytes are not an image are all a fetch that failed without saying so. Report such a response as the answer you did not get, never as the answer.",
     schema: FETCH_SCHEMA,
     handler: fetchUrl
   })

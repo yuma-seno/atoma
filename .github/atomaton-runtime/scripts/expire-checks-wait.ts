@@ -892,6 +892,9 @@ function shapedThread(comments, readers) {
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
+function wasLaunched(comments, readers) {
+  return comments.some((entry) => readers.isDispatchMarker(entry.body));
+}
 
 // src/adapters/github/thread.ts
 function claimOf(body) {
@@ -974,6 +977,14 @@ function listComments(repo, number) {
       flat.push(...page);
   }
   return flat;
+}
+function readComments(repo, number, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  const comments = listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
+  return shapedThread(comments, readers);
+}
+function wasLaunchedOn(repo, number) {
+  return wasLaunched(readComments(repo, number).comments, readers);
 }
 
 // src/adapters/github/removed-comment.ts
@@ -2863,6 +2874,14 @@ function findSubIssueReport(repo, parent, child) {
   return;
 }
 
+// src/adapters/github/sibling-check.ts
+function mergedPullRequestOf(repo, child) {
+  const links = issueLinks(repo, child);
+  if (links.unavailable !== undefined)
+    return false;
+  return links.pullRequests.some((pr) => pr.state === "done");
+}
+
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
 function sessionDir(type, number) {
@@ -2947,7 +2966,9 @@ function siblingsOn(repo, parent) {
     children: links.children.map((child) => ({
       number: child.number,
       state: child.state,
-      reported: findSubIssueReport(repo, parent, child.number) !== undefined
+      launched: wasLaunchedOn(repo, child.number),
+      reported: findSubIssueReport(repo, parent, child.number) !== undefined,
+      merged: mergedPullRequestOf(repo, child.number)
     })),
     pullRequests: links.pullRequests.map((pr) => ({ number: pr.number, state: pr.state }))
   };
@@ -2993,8 +3014,8 @@ function nextStepLines(why, claim) {
     ];
   return why === "no-conclusion" ? [
     "The head commit's required checks are what to look at, and `/<agent>` is how to have",
-    "them written again: a new validation runs CI and records its result. Nothing here",
-    "reads a run's late conclusion on its own."
+    "them written again: a new validation runs CI and records its result. A conclusion that",
+    "lands after this notice is not one this hand-back can act on."
   ] : [
     "The head commit's required checks are what to look at; `/<agent>` asks for the next",
     "run once you have decided what it should be."
@@ -3042,9 +3063,25 @@ function checksWaitWrite(state) {
   });
   if (!verdict.stands)
     return { write: "none", why: verdict.why };
+  const answered = waitAnswered(state);
+  if (answered !== undefined)
+    return { write: "none", why: answered };
   const claim = claimAftermath(state.standing, anchor);
   const head = (state.head ?? "").trim();
   return head && standingComments(state.standing).some((comment) => EXPIRY_HEAD_TAG.readProse(comment.body) === head) ? { write: "return-record", claim } : { write: "notice", claim };
+}
+function waitAnswered(state) {
+  const run = state.ciRun;
+  if (state.why === "no-conclusion" && run !== undefined && run.read && runFinished(run.status) && run.conclusion !== "") {
+    return `the CI run this wait was on has concluded \`${run.conclusion}\`, which is the answer the wait was for \u2014 ` + "a notice here would hand the node to a person over a conclusion that exists";
+  }
+  const node = state.standing.readable ? state.standing.runLiveness?.node : undefined;
+  if (node === undefined)
+    return;
+  if (!node.read) {
+    return `the run infrastructure could not be read, so whether a run is going or queued for this node could not be judged: ${node.why}`;
+  }
+  return node.live ? "a run for this node has not finished, so nothing here is a person's turn to take" : undefined;
 }
 function claimAftermath(standing, anchor) {
   const open = standing.readable ? standing.openClaim : undefined;
@@ -3098,17 +3135,20 @@ function main() {
   } catch (e) {
     console.error(`::warning::could not read #${num}'s head: ${e.message}`);
   }
-  const standing = threadStandingOn({ repo, number, checks: why === "no-conclusion" });
+  const standing = threadStandingOn({ repo, number, checks: why === "no-conclusion", runLiveness: true });
+  const namedRun = Number((values["ci-run"] ?? "").trim());
+  const ciRun = Number.isInteger(namedRun) && namedRun > 0 ? { id: String(namedRun), ...readRunState(repo, namedRun) } : undefined;
   const takenDown = takeDownDuringPark(standingComments(standing));
   const askValue = (values.ask ?? "").trim();
   const decision = checksWaitWrite({
     standing,
     ask: askValue ? Number(askValue) : undefined,
     head,
-    why
+    why,
+    ciRun
   });
   if (decision.write === "none") {
-    console.error(`the expiry on #${num} stands down: ${decision.why}`);
+    console.error(`::warning::the expiry on #${num} stands down: ${decision.why}`);
     if (standing.nodeClosed) {
       applyTurnLabels(projectTurnLabels(standing, "giving-back").phase, repo, number, { handoffCheck: false });
       console.error(`#${num} is closed; the labels came off and the expiry wrote no notice`);
@@ -3129,8 +3169,6 @@ function main() {
   } catch (error) {
     console.error(`::warning::could not resolve who to notify: ${error.message}`);
   }
-  const namedRun = Number((values["ci-run"] ?? "").trim());
-  const ciRun = Number.isInteger(namedRun) && namedRun > 0 ? { id: String(namedRun), ...readRunState(repo, namedRun) } : undefined;
   const posted = commentOnDetailed(repo, num, checksWaitExpiredNotice({ notify, why, number, repo, head, takenDown, ciRun, claim: decision.claim }));
   if (!posted.ok)
     console.error(`::warning::could not post the expiry notice: ${posted.stderr || posted.stdout}`);

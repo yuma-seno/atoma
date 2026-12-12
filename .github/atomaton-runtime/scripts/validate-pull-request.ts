@@ -516,6 +516,9 @@ function threadHold(events, openClaim) {
     return { kind: "chain" };
   return { kind: "with-person" };
 }
+function wasLaunched(comments, readers) {
+  return comments.some((entry) => readers.isDispatchMarker(entry.body));
+}
 
 // src/domain/work/handback.ts
 var NEWER_CLAIM = "a newer claim holds the turn";
@@ -2162,6 +2165,9 @@ function newestWaiting(entries) {
   }
   return;
 }
+function wasLaunchedOn(repo, number) {
+  return wasLaunched(readComments(repo, number).comments, readers);
+}
 function readAskState(repo, number, probeId) {
   const comments = listComments(repo, number);
   const probe = probeId === undefined ? undefined : String(probeId);
@@ -2971,6 +2977,14 @@ function findSubIssueReport(repo, parent, child) {
   return;
 }
 
+// src/adapters/github/sibling-check.ts
+function mergedPullRequestOf(repo, child) {
+  const links = issueLinks(repo, child);
+  if (links.unavailable !== undefined)
+    return false;
+  return links.pullRequests.some((pr) => pr.state === "done");
+}
+
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
 function sessionDir(type, number) {
@@ -3092,7 +3106,9 @@ function siblingsOn(repo, parent) {
     children: links.children.map((child) => ({
       number: child.number,
       state: child.state,
-      reported: findSubIssueReport(repo, parent, child.number) !== undefined
+      launched: wasLaunchedOn(repo, child.number),
+      reported: findSubIssueReport(repo, parent, child.number) !== undefined,
+      merged: mergedPullRequestOf(repo, child.number)
     })),
     pullRequests: links.pullRequests.map((pr) => ({ number: pr.number, state: pr.state }))
   };
@@ -3199,6 +3215,7 @@ function reportFailure(repo, number, headSha, runUrl, summary, details = [], run
 `), "failure");
 }
 var LISTED_MARKERS = 20;
+var LATE_CONCLUSION_READS = 2;
 function scannedHeadIsStillTheHead(repo, number, headSha) {
   const read = readPullRequest(repo, Number(number), ["headRefOid"]);
   if (!read.known) {
@@ -3328,6 +3345,7 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     }
   }
   const deadline = Date.now() + timeoutSeconds * 1000;
+  let lateConclusionReads = 0;
   while (Date.now() < deadline) {
     Bun.sleepSync(1e4);
     const run = alreadyRunning ? listRuns().find((candidate) => candidate.id === existing.id) : pickDispatchedRun(listRuns(), headSha, since);
@@ -3340,6 +3358,11 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     if (run.status !== "completed")
       continue;
     const concluded = run.conclusion ?? "";
+    if (concluded === "" && lateConclusionReads < LATE_CONCLUSION_READS) {
+      lateConclusionReads += 1;
+      log5(`CI run ${run.id} is completed with no conclusion yet; reading it again (${lateConclusionReads}/${LATE_CONCLUSION_READS})`);
+      continue;
+    }
     log5(`CI run ${run.id} concluded ${concluded}`);
     return found(run, concluded);
   }

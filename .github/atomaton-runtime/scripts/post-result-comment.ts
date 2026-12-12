@@ -916,6 +916,9 @@ function shapedThread(comments, readers) {
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
 }
+function wasLaunched(comments, readers) {
+  return comments.some((entry) => readers.isDispatchMarker(entry.body));
+}
 
 // src/adapters/github/thread.ts
 function claimOf(body) {
@@ -1033,6 +1036,9 @@ function parkReading(shaped) {
 function parkedOn(repo, number) {
   const reading = parkReading(readComments(repo, number));
   return reading.parked && !reading.awaitingChecks;
+}
+function wasLaunchedOn(repo, number) {
+  return wasLaunched(readComments(repo, number).comments, readers);
 }
 
 // src/adapters/github/parked-parent.ts
@@ -1560,6 +1566,162 @@ function shouldMentionOnCompletion(signals) {
   return true;
 }
 
+// src/domain/work/thread-standing.ts
+function childStillWorking(child) {
+  return child.launched && !child.reported && !child.merged;
+}
+function readThreadStanding(reads) {
+  const thread = reads.thread();
+  const nodeClosed = readOrFalse(reads.nodeClosed);
+  const checks = readOrUndefined(reads.checks);
+  if (thread === undefined)
+    return { readable: false, nodeClosed, checks };
+  const facts = foldThread(thread, reads);
+  const runLiveness = readOrUnreadable(reads.runLiveness, unreadableLiveness, facts);
+  const sessions = readOrUnreadable(reads.sessions, unreadableSessions, facts);
+  const mergeSignals = readOrUnreadable(reads.mergeSignals, unreadableMergeSignals, facts);
+  const siblings = readOrUnreadable(reads.siblings, unreadableSiblings, facts);
+  return {
+    readable: true,
+    ...facts,
+    nodeClosed,
+    checks,
+    runLiveness,
+    sessions,
+    mergeSignals,
+    siblings
+  };
+}
+function foldThread(thread, reads) {
+  const readers = reads.readers;
+  const shaped = shapedThread(thread, readers);
+  const newest = newestTurnEvent(shaped.comments, readers);
+  const hold = newestHold(shaped.comments, readers);
+  const stop = standingStop(shaped.comments, reads);
+  const word = newestWord(shaped.comments);
+  return {
+    comments: shaped.comments,
+    readers,
+    holder: shaped.holder,
+    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
+    ...newest !== undefined ? { newestTurnEvent: newest } : {},
+    ...hold !== undefined ? { machineryHold: hold } : {},
+    ...stop !== undefined ? { standingStop: stop } : {},
+    ...word !== undefined ? { newestWord: word } : {}
+  };
+}
+function newestWord(comments) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    return { id: entry.id, body: entry.body, isHuman: entry.isHuman };
+  }
+  return;
+}
+function newestTurnEvent(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    const event = eventOf(entry, readers);
+    if (event !== undefined)
+      return { id: entry.id, event };
+  }
+  return;
+}
+function newestHold(comments, readers) {
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.isMachineryHold(entry.body))
+      return entry.id;
+  }
+  return;
+}
+function standingStop(comments, reads) {
+  const stop = reads.stopRequested;
+  if (stop === undefined)
+    return;
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (eventOf(entry, reads.readers) !== undefined)
+      return;
+    if (reads.readers.claim(entry.body) !== undefined)
+      return;
+    if (stop(entry.body))
+      return { id: entry.id };
+  }
+  return;
+}
+function readOrFalse(read) {
+  if (read === undefined)
+    return false;
+  try {
+    return read();
+  } catch {
+    return false;
+  }
+}
+function readOrUndefined(read) {
+  if (read === undefined)
+    return;
+  try {
+    return read();
+  } catch {
+    return;
+  }
+}
+function readOrUnreadable(read, unreadable, facts) {
+  if (read === undefined)
+    return;
+  try {
+    return read(facts);
+  } catch (error) {
+    return unreadable(whyOf(error));
+  }
+}
+function whyOf(error) {
+  const why = error instanceof Error ? error.message : String(error);
+  return why === "" ? "the read threw nothing it could say" : why;
+}
+function unreadableLiveness(why) {
+  return { source: "run-infrastructure", claim: { read: false, why }, node: { read: false, why } };
+}
+function unreadableSessions(why) {
+  return { source: "session-store", read: false, why };
+}
+function unreadableMergeSignals(why) {
+  return { source: "merge-signals", read: false, why };
+}
+function unreadableSiblings(why) {
+  return { source: "issue-tree", read: false, why };
+}
+function ownHold(standing, ask, run) {
+  if (!standing.readable)
+    return;
+  const hold = standing.machineryHold;
+  if (hold === undefined)
+    return;
+  const { comments, readers } = standing;
+  const from = comments.findIndex((entry) => entry.id === ask);
+  const to = comments.findIndex((entry) => entry.id === hold);
+  if (from < 0 || to <= from)
+    return;
+  for (const entry of comments.slice(from + 1, to)) {
+    if (entry.quoted)
+      continue;
+    const claim = readers.claim(entry.body);
+    if (claim !== undefined) {
+      if (claim.run !== run)
+        return;
+      continue;
+    }
+    if (eventOf(entry, readers) !== undefined && !readers.isMachineryHold(entry.body))
+      return;
+  }
+  return hold;
+}
+
 // src/domain/work/turn.ts
 function endingOf(signals) {
   const next = signals.directive === undefined ? undefined : { agent: signals.directive };
@@ -1587,7 +1749,7 @@ function endingOf(signals) {
   return { ended: "finished", ...continues };
 }
 function workOpenUnder(signals) {
-  return signals.openUnderUnread === true || (signals.openUnder ?? 0) > 0;
+  return signals.openUnderUnread === true || (signals.launchedOpenUnder ?? 0) > 0;
 }
 
 // src/domain/work/turn-standing.ts
@@ -1654,8 +1816,9 @@ function openUnderOf2(standing) {
     return {};
   if (!siblings.read)
     return { openUnderUnread: true };
-  const open = [...siblings.children, ...siblings.pullRequests].filter((linked) => linked.state === "open").length;
-  return { openUnder: open };
+  const pullRequests = siblings.pullRequests.filter((linked) => linked.state === "open").length;
+  const working = siblings.children.filter((child) => child.state === "open" && childStillWorking(child)).length;
+  return { launchedOpenUnder: pullRequests + working };
 }
 
 // src/entrypoints/machinery/lib/post-result/footer.ts
@@ -3198,163 +3361,18 @@ function findSubIssueReport(repo, parent, child) {
   return;
 }
 
+// src/adapters/github/sibling-check.ts
+function mergedPullRequestOf(repo, child) {
+  const links = issueLinks(repo, child);
+  if (links.unavailable !== undefined)
+    return false;
+  return links.pullRequests.some((pr) => pr.state === "done");
+}
+
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
 function sessionDir(type, number) {
   return `${SESSIONS_TREE}${type}-${number}`;
-}
-
-// src/domain/work/thread-standing.ts
-function readThreadStanding(reads) {
-  const thread = reads.thread();
-  const nodeClosed = readOrFalse(reads.nodeClosed);
-  const checks = readOrUndefined(reads.checks);
-  if (thread === undefined)
-    return { readable: false, nodeClosed, checks };
-  const facts = foldThread(thread, reads);
-  const runLiveness = readOrUnreadable(reads.runLiveness, unreadableLiveness, facts);
-  const sessions = readOrUnreadable(reads.sessions, unreadableSessions, facts);
-  const mergeSignals = readOrUnreadable(reads.mergeSignals, unreadableMergeSignals, facts);
-  const siblings = readOrUnreadable(reads.siblings, unreadableSiblings, facts);
-  return {
-    readable: true,
-    ...facts,
-    nodeClosed,
-    checks,
-    runLiveness,
-    sessions,
-    mergeSignals,
-    siblings
-  };
-}
-function foldThread(thread, reads) {
-  const readers = reads.readers;
-  const shaped = shapedThread(thread, readers);
-  const newest = newestTurnEvent(shaped.comments, readers);
-  const hold = newestHold(shaped.comments, readers);
-  const stop = standingStop(shaped.comments, reads);
-  const word = newestWord(shaped.comments);
-  return {
-    comments: shaped.comments,
-    readers,
-    holder: shaped.holder,
-    ...shaped.openClaim !== undefined ? { openClaim: shaped.openClaim } : {},
-    ...newest !== undefined ? { newestTurnEvent: newest } : {},
-    ...hold !== undefined ? { machineryHold: hold } : {},
-    ...stop !== undefined ? { standingStop: stop } : {},
-    ...word !== undefined ? { newestWord: word } : {}
-  };
-}
-function newestWord(comments) {
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const entry = comments[index];
-    if (entry.quoted)
-      continue;
-    return { id: entry.id, body: entry.body, isHuman: entry.isHuman };
-  }
-  return;
-}
-function newestTurnEvent(comments, readers) {
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const entry = comments[index];
-    const event = eventOf(entry, readers);
-    if (event !== undefined)
-      return { id: entry.id, event };
-  }
-  return;
-}
-function newestHold(comments, readers) {
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const entry = comments[index];
-    if (entry.quoted)
-      continue;
-    if (readers.isMachineryHold(entry.body))
-      return entry.id;
-  }
-  return;
-}
-function standingStop(comments, reads) {
-  const stop = reads.stopRequested;
-  if (stop === undefined)
-    return;
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const entry = comments[index];
-    if (eventOf(entry, reads.readers) !== undefined)
-      return;
-    if (reads.readers.claim(entry.body) !== undefined)
-      return;
-    if (stop(entry.body))
-      return { id: entry.id };
-  }
-  return;
-}
-function readOrFalse(read) {
-  if (read === undefined)
-    return false;
-  try {
-    return read();
-  } catch {
-    return false;
-  }
-}
-function readOrUndefined(read) {
-  if (read === undefined)
-    return;
-  try {
-    return read();
-  } catch {
-    return;
-  }
-}
-function readOrUnreadable(read, unreadable, facts) {
-  if (read === undefined)
-    return;
-  try {
-    return read(facts);
-  } catch (error) {
-    return unreadable(whyOf(error));
-  }
-}
-function whyOf(error) {
-  const why = error instanceof Error ? error.message : String(error);
-  return why === "" ? "the read threw nothing it could say" : why;
-}
-function unreadableLiveness(why) {
-  return { source: "run-infrastructure", claim: { read: false, why }, node: { read: false, why } };
-}
-function unreadableSessions(why) {
-  return { source: "session-store", read: false, why };
-}
-function unreadableMergeSignals(why) {
-  return { source: "merge-signals", read: false, why };
-}
-function unreadableSiblings(why) {
-  return { source: "issue-tree", read: false, why };
-}
-function ownHold(standing, ask, run) {
-  if (!standing.readable)
-    return;
-  const hold = standing.machineryHold;
-  if (hold === undefined)
-    return;
-  const { comments, readers } = standing;
-  const from = comments.findIndex((entry) => entry.id === ask);
-  const to = comments.findIndex((entry) => entry.id === hold);
-  if (from < 0 || to <= from)
-    return;
-  for (const entry of comments.slice(from + 1, to)) {
-    if (entry.quoted)
-      continue;
-    const claim = readers.claim(entry.body);
-    if (claim !== undefined) {
-      if (claim.run !== run)
-        return;
-      continue;
-    }
-    if (eventOf(entry, readers) !== undefined && !readers.isMachineryHold(entry.body))
-      return;
-  }
-  return hold;
 }
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
@@ -3480,7 +3498,9 @@ function siblingsOn(repo, parent) {
     children: links.children.map((child) => ({
       number: child.number,
       state: child.state,
-      reported: findSubIssueReport(repo, parent, child.number) !== undefined
+      launched: wasLaunchedOn(repo, child.number),
+      reported: findSubIssueReport(repo, parent, child.number) !== undefined,
+      merged: mergedPullRequestOf(repo, child.number)
     })),
     pullRequests: links.pullRequests.map((pr) => ({ number: pr.number, state: pr.state }))
   };
@@ -3625,8 +3645,7 @@ async function main() {
       anchor: { newest: hold ?? askId, ask: askId, ...runId > 0 ? { run: runId } : {} }
     });
     if (!verdict.stands) {
-      console.error(`the result comment on #${values.number} stands down: ${verdict.why}`);
-      console.error("the run's ending was not posted: something newer owns the turn, and its flow will speak for it");
+      console.error(`::warning::the result comment on #${values.number} stands down: ${verdict.why}; ` + "the run's ending was not posted, and the flow that owns the turn will speak for it");
       colourForStepFailure(stepFailed, isTrue(values["atoma-failed"]), "The machinery failed, not the agent; the run stays red even with the ending stood down.");
       return;
     }

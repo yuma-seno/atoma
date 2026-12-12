@@ -8907,6 +8907,9 @@ function dispatchUnconfirmedNotice(unconfirmed) {
 }
 
 // src/domain/work/thread-standing.ts
+function childStillWorking(child) {
+  return child.launched && !child.reported && !child.merged;
+}
 function readThreadStanding(reads) {
   const thread = reads.thread();
   const nodeClosed = readOrFalse(reads.nodeClosed);
@@ -9936,13 +9939,11 @@ function countOpenSiblings(opts) {
   if (open.length === 0)
     return 0;
   const reported = reportedChildren(opts.repo, opts.parent);
-  return open.filter((child) => {
-    if (!wasLaunchedOn(opts.repo, child.number))
-      return false;
-    if (reported.has(child.number))
-      return false;
-    return !mergedPullRequestOf(opts.repo, child.number);
-  }).length;
+  return open.filter((child) => childStillWorking({
+    launched: wasLaunchedOn(opts.repo, child.number),
+    reported: reported.has(child.number),
+    merged: mergedPullRequestOf(opts.repo, child.number)
+  })).length;
 }
 function mergedPullRequestOf(repo, child) {
   const links = issueLinks(repo, child);
