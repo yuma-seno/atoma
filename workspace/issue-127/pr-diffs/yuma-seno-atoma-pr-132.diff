@@ -1,0 +1,1132 @@
+diff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml
+index d3536e7..9f18d9d 100644
+--- a/.github/atomaton/config.yaml
++++ b/.github/atomaton/config.yaml
+@@ -140,10 +140,29 @@ deploy:
+ 
+   # Never ships by itself. Run one of these by name from the Actions tab, or with
+   # `gh workflow run atomaton-deploy.yml -f target=rollback`.
+-  on_demand: []
+-  # on_demand:
+-  #   - name: rollback
+-  #     commands: ["./rollback.sh"]
++  on_demand:
++    # The one thing a stub cannot check: that a real OAuth login survives the move into a
++    # headless runner, and whether `agy` rotates the token when it refreshes (#129). It
++    # installs the CLI into a directory the job owns, writes the credential under every name
++    # a login uses, runs two headless completions a minute apart with SHA256 digests of those
++    # files taken on both sides of each, and then runs one completion through atoma's own
++    # `antigravity` provider. The script is
++    # `.github/atomaton/scripts/antigravity-oauth-verification.sh`, and its header says what
++    # the output means.
++    #
++    # Two repository secrets, set before this is run by hand from the Actions tab:
++    #
++    #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote
++    #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one
++    #
++    # The commands here are read from the DEFAULT BRANCH, so this job does not run on the
++    # pull request that adds it: start it from the Actions tab once this has merged, and put
++    # the status, the conversation ids and the digest diffs on #129.
++    - name: antigravity-oauth-verification
++      runs_on: ubuntu-latest
++      secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]
++      commands:
++        - bash .github/atomaton/scripts/antigravity-oauth-verification.sh
+ 
+   # your_workflow: cd.yml
+ 
+diff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh
+new file mode 100755
+index 0000000..462fa72
+--- /dev/null
++++ b/.github/atomaton/scripts/antigravity-oauth-verification.sh
+@@ -0,0 +1,214 @@
++#!/usr/bin/env bash
++#
++# The headless proof that an OAuth login survives the move into CI (#129).
++#
++#   Actions -> Atomaton Deploy -> Run workflow -> target: antigravity-oauth-verification
++#
++# Two repository secrets are expected:
++#
++#   ANTIGRAVITY_OAUTH_TOKEN_FILE           the contents of the file `agy login` wrote
++#   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE   the `-unified-session` half, when there is one
++#
++# Three questions are answered, in the order the evidence needs them:
++#
++#   1. Does an `agy` installed fresh in a directory this job owns accept the token it was
++#      given, headlessly, and report `status: SUCCESS` with a `conversation_id`?
++#   2. Which of the three token file names does it read, and does it rewrite that file --
++#      that is, does the token rotate? Both are read off SHA256 digests taken before and
++#      after each completion, so the answer is a diff rather than a claim.
++#   3. Does atoma's own `antigravity` provider work with the same credential, and does the
++#      session it keeps carry the conversation id? That is the half the provider's code owns.
++#
++# A rotation is reported and not repaired: a run cannot write a GitHub secret, so the next
++# run starts from the token in the secret. Whether that token is still good is what the
++# second completion below is for.
++#
++# This runs on the default branch, started by a person, with a real login behind it. It
++# prints what it found; a failure here is an answer about the CLI or the token, not a flake
++# to retry past.
++set -euo pipefail
++
++# The access token's own lifetime is the only thing that decides whether a refresh happens,
++# so this wait is not a threshold to tune: a run that sees no rotation is reporting that the
++# credential was still fresh.
++wait_seconds=60
++
++# The envelope this provider parses and `--conversation` are the CLI's as of this version.
++agy_floor=1.1.8
++
++work="$(mktemp -d)"
++home="$work/home"
++tokens="$home/.gemini/antigravity-cli"
++mkdir -p "$home" "$tokens" "$work/bin"
++# The credential is in this directory, so nothing here outlives the job either way.
++trap 'rm -rf "$work"' EXIT
++
++names=(
++  antigravity-oauth-token
++  antigravity-oauth-token-unified
++  antigravity-oauth-token-unified-session
++)
++
++# One digest per token file, in the order above. An absent file is said to be absent rather
++# than hashed into something that looks like a rotation.
++digests() {
++  local name
++  for name in "${names[@]}"; do
++    if [ -f "$tokens/$name" ]; then
++      printf '%s  %s\n' "$(sha256sum "$tokens/$name" | cut -d' ' -f1)" "$name"
++    else
++      printf '%s  %s\n' "absent" "$name"
++    fi
++  done
++}
++
++echo '::group::Install agy into a directory this job owns'
++# The vendor ships one installer and it serves the latest build for the platform, so there is
++# no version to pin: the version this got is printed, and one below the floor is refused.
++HOME="$home" bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir "$1"' _ "$work/bin"
++agy="$work/bin/agy"
++version="$("$agy" --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
++echo "agy $version at $agy"
++if [ -z "$version" ] || [ "$(printf '%s\n%s\n' "$agy_floor" "$version" | sort -V | head -1)" != "$agy_floor" ]; then
++  echo "::error::agy $agy_floor or newer is required and this is '${version:-no version}', so nothing below measures the provider this repository supports."
++  exit 1
++fi
++echo '::endgroup::'
++
++echo '::group::Place the token files where the provider places them'
++token="${ANTIGRAVITY_OAUTH_TOKEN_FILE:?ANTIGRAVITY_OAUTH_TOKEN_FILE is not set: add the contents of the login file as a repository secret}"
++# Every name, for the reason the provider writes every name: the secret carries contents and
++# not the name of the file they came out of, so a run cannot tell which shape of login it was
++# given. The session half is empty when its secret is unset -- GitHub cannot store an empty
++# secret, and the file was empty on the machine this shape was measured on.
++printf '%s' "$token" > "$tokens/antigravity-oauth-token"
++printf '%s' "$token" > "$tokens/antigravity-oauth-token-unified"
++printf '%s' "${ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE:-}" > "$tokens/antigravity-oauth-token-unified-session"
++for name in "${names[@]}"; do
++  printf '  %s: %s bytes\n' "$name" "$(wc -c < "$tokens/$name")"
++done
++echo '::endgroup::'
++
++echo '::group::Pick a model the CLI takes'
++# atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug
++# it does not know rather than falling back, so the slug is taken from the CLI itself.
++# A slug is lower-case, which is what keeps a header such as `Available models:` from being
++# taken for one.
++model="$("$agy" models 2>"$work/models.log" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)"
++sed 's/^/  agy models: /' "$work/models.log" || true
++if [ -z "$model" ]; then
++  echo "::error::agy models named no model slug, so there is nothing to run a completion with."
++  exit 1
++fi
++echo "model: $model"
++echo '::endgroup::'
++
++# One headless completion, hashed on both sides.
++#
++# Sets last_rc, last_status, last_conversation and last_rotated for the caller.
++completion() {
++  local label=$1
++  last_rc=0
++  digests > "$work/before"
++  printf '%s\n' "--- ${label}: token files before"
++  sed 's/^/  /' "$work/before"
++
++  # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other
++  # ways to authenticate are removed, exactly as the provider removes them -- a key exported
++  # in this job's shell would otherwise be spent instead of the subscription.
++  env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
++    HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
++    "$agy" -p --input-format text --output-format json \
++    --model "$model" --disable-slash-commands --add-dir "$PWD" \
++    > "$work/envelope.json" 2> "$work/agy.log" <<< 'Reply with the single word OK.' || last_rc=$?
++
++  digests > "$work/after"
++  printf '%s\n' "--- ${label}: token files after"
++  sed 's/^/  /' "$work/after"
++
++  last_status="$(jq -r '.status // "no envelope"' "$work/envelope.json" 2>/dev/null || printf 'no envelope')"
++  last_conversation="$(jq -r '.conversation_id // ""' "$work/envelope.json" 2>/dev/null || true)"
++  printf 'exit=%s status=%s conversation_id=%s\n' "$last_rc" "$last_status" "${last_conversation:-none}"
++  jq -r '.response // empty' "$work/envelope.json" 2>/dev/null | head -3 | sed 's/^/  answer: /' || true
++  jq -r '.error // empty' "$work/envelope.json" 2>/dev/null | sed 's/^/  error: /' || true
++  sed 's/^/  agy stderr: /' "$work/agy.log" || true
++
++  if cmp -s "$work/before" "$work/after"; then
++    last_rotated=no
++    printf '%s\n' "${label}: no rotation -- every token file is byte-identical"
++  else
++    last_rotated=yes
++    printf '%s\n' "${label}: ROTATION -- the CLI rewrote a token file:"
++    diff -u "$work/before" "$work/after" | sed 's/^/  /' || true
++    printf '%s\n' "${label}: the token in ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale, and a later run starts from that one."
++  fi
++}
++
++completion "first completion"
++first_rc=$last_rc
++first_status=$last_status
++first_conversation=$last_conversation
++first_rotated=$last_rotated
++
++if [ "$first_status" != "SUCCESS" ] || [ -z "$first_conversation" ]; then
++  echo "::error::the headless completion did not report SUCCESS with a conversation_id (exit=$first_rc status=$first_status). That is the finding: this login does not work headlessly here, and the output above is its evidence."
++  exit 1
++fi
++
++echo '::group::Second completion, a minute later, for the rotation interval'
++sleep "$wait_seconds"
++completion "second completion, ${wait_seconds}s after the first"
++second_rotated=$last_rotated
++if [ "$last_status" != "SUCCESS" ]; then
++  echo "::error::the second completion came back $last_status (exit=$last_rc): the token the first run left behind, or the one in the secret, is no longer accepted. The digests above say which file changed."
++  exit 1
++fi
++echo '::endgroup::'
++
++echo '::group::One completion through atoma antigravity provider'
++cargo build --release --locked
++cat > "$work/agent.md" <<EOF
++---
++name: oauth-verification
++description: One headless completion through the antigravity provider, to prove the token transplant (#129).
++model: $model
++---
++EOF
++
++atoma_rc=0
++printf '%s\n' 'Reply with the single word OK.' | \
++  ATOMA_PROVIDER=antigravity ATOMA_ANTIGRAVITY_BIN="$agy" ATOMA_LLM_TIMEOUT=300 \
++  ./target/release/atoma run \
++    --agent-def "$work/agent.md" \
++    --in-session "$work/session.json" --out-session "$work/session.json" \
++    --max-iterations 1 --output json \
++    > "$work/atoma.json" 2> "$work/atoma.log" || atoma_rc=$?
++
++atoma_conversation="$(jq -r '.provider_session.state.conversation_id // ""' "$work/session.json" 2>/dev/null || true)"
++printf 'exit=%s conversation_id=%s\n' "$atoma_rc" "${atoma_conversation:-none}"
++sed 's/^/  atoma: /' "$work/atoma.log" || true
++if grep -q 'rewrote its OAuth token file' "$work/atoma.log"; then
++  atoma_rotated=yes
++  echo 'atoma saw a rotation in this completion: the provider compared the file it wrote and the CLI left a different token there.'
++else
++  atoma_rotated=no
++  echo 'atoma saw no rotation in this completion.'
++fi
++
++if [ "$atoma_rc" -ne 0 ] || [ -z "$atoma_conversation" ]; then
++  echo "::error::atoma's antigravity provider did not answer with a conversation id (exit=$atoma_rc). The agy probe above is unaffected; this half is the provider's own path."
++  exit 1
++fi
++echo '::endgroup::'
++
++echo '::group::What to paste into #129'
++cat <<EOF
++agy version:        $version
++model:              $model
++first completion:   exit=$first_rc status=$first_status conversation_id=$first_conversation
++second completion:  ${wait_seconds}s later, status=$last_status
++rotation:           first=$first_rotated second=$second_rotated (the per-completion digest diffs above say which token file changed)
++atoma provider:     exit=$atoma_rc conversation_id=$atoma_conversation rotation=$atoma_rotated
++EOF
++echo 'Identical digests mean the token was still fresh; a changed line names the file the CLI actually rewrites, which is the answer to "does the token rotate, and which shape of login does this CLI read".'
++echo '::endgroup::'
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 69e5888..946e64c 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -195,10 +195,16 @@ running.
+ 
+ `antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process
+ per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of
+-the OAuth token file an interactive `agy login` leaves at
+-`~/.gemini/antigravity-cli/antigravity-oauth-token`, because that is what a repository
+-secret can hold and what a person copies out of the file. It never reads
+-`GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API
++the OAuth token file an interactive `agy login` writes under
++`~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a
++person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,
++or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —
++and the secret carries contents rather than the name of the file they came out of, so the
++run writes the credential under every one of those names: each version of the CLI then finds
++it under the name its own login used. The second half of the pair is a second variable,
++`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be absent or empty — GitHub cannot store
++an empty secret, and that file was empty on the machine the shape was measured on. It never
++reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API
+ account and the second a Google Cloud project, and neither is the subscription a run
+ selects this provider to spend. For the same reason both are *removed* from the CLI's
+ environment — a key exported in the run's shell cannot silently become the account that
+@@ -209,11 +215,11 @@ effort. A definition that selects this provider may set neither `extra_body` nor
+ 
+ **The CLI runs under its own `~`.** `HOME` is pointed at
+ `<session directory>/antigravity/home`, so everything `agy` reads or writes through `~` is
+-this run's: the token, its `settings.json`, its global `mcp_config.json`, and the
++this run's: the token files, its `settings.json`, its global `mcp_config.json`, and the
+ conversations a resumed turn continues. Every run has a home; one with no session file
+ gets a private directory for the completion, because there is nowhere its state could
+-travel from. The settings, the MCP config and the token are written before each completion
+-and removed after it, so no credential outlives the turn. That is also the answer to which
++travel from. The settings, the MCP config and the token files are written before each
++completion and removed after it, so no credential outlives the turn. That is also the answer to which
+ configuration sources are excluded: the home holds only what this provider wrote, so there
+ is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
+ cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no
+@@ -335,16 +341,21 @@ resumed is logged and the record updated to the one the CLI used, so the session
+ keep pointing at a conversation nobody continued.
+ 
+ The CLI refreshes its OAuth token and rewrites the token file when it does. That is
+-detected — the file is compared with what the run wrote — and never treated as a failure:
+-the run keeps using the rotated token and logs one warning that the secret is now stale.
+-A GitHub secret cannot be written from a run, so the next run starts from the token in the
+-secret and may fail to authenticate; the fix is `agy login` again and a new secret.
++detected — every file the run wrote is compared with what it holds — and never treated as a
++failure: the run keeps using the rotated token and logs one warning that the secret is now
++stale. A GitHub secret cannot be written from a run, so the next run starts from the token
++in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.
++Which file a refresh rewrites, and how often, is what the `antigravity-oauth-verification`
++deployment in `.github/atomaton/config.yaml` measures: it runs two headless completions a
++minute apart with SHA256 digests of the token files on both sides of each, then one
++completion through this provider.
+ 
+ CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
+ outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
+-credential. For `antigravity`, two things are checked the same way: that `agy` accepts a
++credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a
+ bare `-p` with its prompt on stdin — what this provider does instead of putting a
+-conversation in one argument — and that a refresh really does rewrite the token file.
++conversation in one argument — that it reads the credential out of the file names above, and
++that a refresh really does rewrite one of them.
+ 
+ Routers that attribute requests to an application receive Atoma's own name and
+ repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index aeecc16..574fb3d 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -7,18 +7,36 @@
+ //! # One credential, and it is the subscription's
+ //!
+ //! It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
+-//! interactive `agy` login leaves at
+-//! `~/.gemini/antigravity-cli/antigravity-oauth-token` — and nothing else. That is the
+-//! line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118): `GEMINI_API_KEY`
+-//! bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a Google Cloud
+-//! project, and neither is the personal Pro/Ultra subscription a run of this provider
+-//! meant to spend. All of them are removed from the child's environment, so a key exported
+-//! in the run's shell cannot turn a subscription run into an API-billed one.
++//! interactive `agy` login leaves under `~/.gemini/antigravity-cli/` — and nothing else.
++//! That is the line `claude-code` draws around `CLAUDE_CODE_OAUTH_TOKEN` (#118):
++//! `GEMINI_API_KEY` bills a Gemini Developer API account and ADC (`AGY_ADC_AUTH`) bills a
++//! Google Cloud project, and neither is the personal Pro/Ultra subscription a run of this
++//! provider meant to spend. All of them are removed from the child's environment, so a key
++//! exported in the run's shell cannot turn a subscription run into an API-billed one.
+ //!
+ //! The credential is the file's *contents*, not its path, because that is what a
+ //! repository secret holds and what a person copies out of the file. Putting it where
+ //! `agy` looks is this provider's job.
+ //!
++//! # Two shapes of login, and the secret names neither
++//!
++//! A login writes either `antigravity-oauth-token`, or the pair
++//! `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` (#129).
++//! Which shape it is belongs to the CLI's version and to the login, and a secret carries
++//! contents rather than the name of the file they came out of, so a run cannot tell which
++//! one it was handed — and guessing wrong writes the token where the CLI does not look and
++//! says nothing. So every name is written from the one credential. The bytes are the same
++//! in all of them, so a version finds the credential under its own name whichever shape
++//! produced it, and a name it does not use is a file it does not open. That last clause is
++//! reasoning about the CLI rather than something its documentation promises, which is why
++//! the `antigravity-oauth-verification` deployment in `.github/atomaton/config.yaml`
++//! measures it against a real login.
++//!
++//! The second half of the pair is a variable of its own,
++//! `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be empty: GitHub cannot store an
++//! empty secret and the file was empty on the machine this shape was measured on, so a run
++//! that supplies none gets the empty file the login itself would have left.
++//!
+ //! # The run gets its own `~`
+ //!
+ //! `HOME` is pointed at a directory under the run's session directory. Everything `agy`
+@@ -104,16 +122,16 @@
+ //!
+ //! # The token rotates, and a run cannot write it back
+ //!
+-//! The CLI refreshes its OAuth token and rewrites the token file when it does. The file is
+-//! this run's, so a rotation is visible: before each completion it is written from the
+-//! credential, after the completion it is read back, and a difference is a rotation. This
+-//! run then keeps using the rotated token — writing the stale one back would spend a
+-//! credential the server may already have replaced — and logs one warning per run saying
+-//! that the secret is now stale. A GitHub secret cannot be written from a run, so the
++//! The CLI refreshes its OAuth token and rewrites the token file when it does. The files are
++//! this run's, so a rotation is visible: before each completion they are written from the
++//! credential, after the completion each is read back, and a difference in any of them is a
++//! rotation. This run then keeps using the rotated token — writing the stale one back would
++//! spend a credential the server may already have replaced — and logs one warning per run
++//! saying that the secret is now stale. A GitHub secret cannot be written from a run, so the
+ //! detection is a report and never a failure: the turn it detected answered. The cost is
+ //! named where it is paid: the *next* run starts from the token in the secret and may fail
+ //! to authenticate, and the fix is `agy login` again and a new secret. Whether the CLI
+-//! rewrites the file at all is one of the things a real token has to answer (#129).
++//! rewrites the file at all, and how often, are things only a real token answers (#129).
+ //!
+ //! # Version
+ //!
+@@ -125,12 +143,13 @@
+ //!
+ //! # What a stub cannot show
+ //!
+-//! Everything above about the token file — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the path
+-//! under `~`, whether a refresh rewrites it — comes from reports on the CLI's own issue
+-//! tracker (#127), not from its documentation, and a real credential is the only thing that
+-//! settles it. The tests here drive a stub, so they fix this provider's side of the
+-//! contract: the flags, the files, the envelope and the record. The pull request that
+-//! delivered this file names the check a person runs with a real token.
++//! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names
++//! under `~`, whether a refresh rewrites them and how often — comes from what a login did on
++//! a real machine and from reports on the CLI's own issue tracker (#127, #129), not from its
++//! documentation, and a real credential is the only thing that settles it. The tests here
++//! drive a stub, so they fix this provider's side of the contract: the flags, the files, the
++//! envelope and the record. `antigravity-oauth-verification` in
++//! `.github/atomaton/config.yaml` is the check a person runs with a real token.
+ 
+ use anyhow::{bail, Context, Result};
+ use async_trait::async_trait;
+@@ -165,6 +184,11 @@ pub const BINARY_VAR: &str = "ATOMA_ANTIGRAVITY_BIN";
+ /// how a person finds the value they put in the secret.
+ pub const TOKEN_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_FILE";
+ 
++/// The other half of the pair a unified login writes: the contents of
++/// `antigravity-oauth-token-unified-session`. Optional, and empty is a real answer — see
++/// [`Credential`].
++pub const SESSION_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE";
++
+ /// The reasoning effort to pass, when a run wants one pinned. Unset by default: the CLI
+ /// picks the level its model defaults to, and this is the provider's only per-run knob
+ /// that the request does not carry.
+@@ -200,12 +224,44 @@ const HOME_VAR: &str = "HOME";
+ /// resumes.
+ const SESSION_DIR_NAME: &str = "antigravity";
+ 
+-/// Where the CLI looks for each of the three files this provider writes, relative to the
+-/// `HOME` it is given.
++/// Where the CLI looks for each of the files this provider writes, relative to the `HOME` it
++/// is given.
++///
++/// The token is one file or a pair, depending on the login that produced the credential; see
++/// [`TOKEN_FILES`].
+ const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
++const UNIFIED_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
++const UNIFIED_SESSION_FILE: &str =
++    ".gemini/antigravity-cli/antigravity-oauth-token-unified-session";
+ const SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
+ const MCP_CONFIG_FILE: &str = ".gemini/config/mcp_config.json";
+ 
++/// Which half of the credential a file is written from.
++#[derive(Clone, Copy, PartialEq)]
++enum Half {
++    /// The token itself, from [`TOKEN_VAR`].
++    Token,
++    /// The session half of a unified pair, from [`SESSION_VAR`].
++    Session,
++}
++
++/// Every file the credential goes into, relative to the CLI's `HOME`, and which half feeds
++/// it.
++///
++/// All of them are written, and the reason is in the module's section on the two shapes: the
++/// secret carries contents rather than the name of the file they came out of, the two shapes
++/// are the same bytes in different names, and a run that guessed would write the token where
++/// the CLI does not look without saying so. Writing every name is what makes either login
++/// work, and it costs one file per completion in a `HOME` this provider already owns.
++///
++/// The order is the tie-break when two names for one half disagree — see [`changed`] — so the
++/// unified name comes first: it is the one the login this was measured on writes.
++const TOKEN_FILES: [(&str, Half); 3] = [
++    (UNIFIED_TOKEN_FILE, Half::Token),
++    (TOKEN_FILE, Half::Token),
++    (UNIFIED_SESSION_FILE, Half::Session),
++];
++
+ /// The keys of the record this provider keeps in [`Session::provider_session`]: the CLI's
+ /// own name for the conversation, and how much of `messages` it already holds.
+ const CONVERSATION_KEY: &str = "conversation_id";
+@@ -227,26 +283,47 @@ pub fn binary_from(raw: Option<&str>) -> String {
+     }
+ }
+ 
++/// The credential to hand the CLI: the token file's contents, and the session half of the
++/// unified pair when the run has one.
++///
++/// Two values because the CLI's login writes two shapes — a single file, or a token and the
++/// session it belongs to (#129) — and a run is handed whichever its secret holds.
++#[derive(Debug, Clone)]
++pub struct Credential {
++    /// What every token file holds: the contents of the file the login wrote.
++    pub token: String,
++    /// What `antigravity-oauth-token-unified-session` holds. Empty when the run supplied no
++    /// session secret, which is the state a person cannot avoid — GitHub cannot store an
++    /// empty secret — and the state the file itself was in on the machine this was measured
++    /// on.
++    pub session: String,
++}
++
+ /// The credential to hand the CLI, and the variable it came from.
+ ///
+-/// One name, so there is nothing to resolve: the token file's contents are the credential,
+-/// and no API key is a fallback for it. A blank value counts as unset — a variable
+-/// exported empty is a workflow that meant to set a secret and did not. The lookup is
++/// One advertised name, so there is nothing to resolve: the token file's contents are the
++/// credential, and no API key is a fallback for it. A blank value counts as unset — a
++/// variable exported empty is a workflow that meant to set a secret and did not. The second
++/// name is optional and does not take part in the decision: it is the session half of one
++/// shape of login, and a run without it gets the empty file the login left. The lookup is
+ /// supplied rather than reached for so the rule is testable without writing into this
+ /// process's environment.
+-fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {
+-    if let Some(value) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) {
+-        return Ok((TOKEN_VAR, value));
+-    }
+-    bail!(
+-        "the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \
+-         contents of ~/.gemini/antigravity-cli/antigravity-oauth-token, written by an \
+-         interactive `agy login`; GEMINI_API_KEY and ADC are not fallbacks for it."
+-    )
++fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Credential> {
++    let Some(token) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) else {
++        bail!(
++            "the antigravity provider needs {TOKEN_VAR}, and it is not set. Set it to the \
++             contents of the token file an interactive `agy login` leaves under \
++             ~/.gemini/antigravity-cli/; GEMINI_API_KEY and ADC are not fallbacks for it."
++        );
++    };
++    Ok(Credential {
++        token,
++        session: lookup(SESSION_VAR).unwrap_or_default(),
++    })
+ }
+ 
+ /// The credential for this run, resolved against what the caller holds.
+-pub fn auth(credentials: &Credentials) -> Result<(&'static str, String)> {
++pub fn auth(credentials: &Credentials) -> Result<Credential> {
+     credential_from(|name| credentials.get(name))
+ }
+ 
+@@ -272,9 +349,6 @@ pub fn effort_from(raw: Option<&str>) -> Result<Option<String>> {
+ /// An `LlmPort` that answers by running `agy -p` once per call.
+ pub struct AntigravityClient {
+     binary: String,
+-    /// The variable the credential was read from, and its value: the token file's
+-    /// contents.
+-    credential: (&'static str, String),
+     /// The reasoning effort to pass, when the run pinned one.
+     effort: Option<String>,
+     /// How long one `agy -p` may take, from `ATOMA_LLM_TIMEOUT`.
+@@ -375,15 +449,36 @@ fn unreadable_record(what: &str) -> anyhow::Error {
+     )
+ }
+ 
+-/// The token file as this run knows it.
++/// The credential as this run knows it: one value per half of it.
+ struct TokenState {
+-    /// What the file holds: the credential as given, or what the CLI rewrote it to.
+-    contents: String,
++    /// What the token files hold: the credential as given, or what the CLI rewrote it to.
++    token: String,
++    /// What the unified session file holds. Empty unless the run supplied one, and the CLI
++    /// may rewrite it too.
++    session: String,
+     /// Whether a rotation has been reported already. One line per run: a warning repeated
+     /// on every completion of a run is one people learn to skip.
+     reported: bool,
+ }
+ 
++impl TokenState {
++    /// What `half` holds now.
++    fn contents(&self, half: Half) -> &String {
++        match half {
++            Half::Token => &self.token,
++            Half::Session => &self.session,
++        }
++    }
++
++    /// The same, to replace with what the CLI left.
++    fn contents_mut(&mut self, half: Half) -> &mut String {
++        match half {
++            Half::Token => &mut self.token,
++            Half::Session => &mut self.session,
++        }
++    }
++}
++
+ /// What the CLI is told about the run's tool servers.
+ struct HandedServers {
+     /// The `{"mcpServers": …}` body, or `None` when the run declared no servers — a
+@@ -398,17 +493,17 @@ struct HandedServers {
+ impl AntigravityClient {
+     pub fn new(
+         binary: String,
+-        credential: (&'static str, String),
++        credential: Credential,
+         effort: Option<String>,
+         ceiling: Duration,
+     ) -> Self {
+         AntigravityClient {
+             binary,
+             token: Mutex::new(TokenState {
+-                contents: credential.1.clone(),
++                token: credential.token,
++                session: credential.session,
+                 reported: false,
+             }),
+-            credential,
+             effort,
+             ceiling,
+             servers: OnceLock::new(),
+@@ -529,38 +624,61 @@ impl AntigravityClient {
+         })
+     }
+ 
+-    /// Write this run's token where the CLI reads it, and answer with the file's guard.
++    /// Write this run's credential where the CLI reads it, and answer with the files' guards.
++    ///
++    /// Every name in [`TOKEN_FILES`] is written, because the secret does not say which shape
++    /// of login produced it — see the module's section on the two shapes.
+     ///
+     /// A file left behind by an earlier completion of this run is compared first: if the
+     /// CLI rewrote it, that rewrite is adopted rather than overwritten with the token the
+     /// server may already have replaced. See the module's section on rotation.
+-    fn write_token(&self, home: &Path) -> Result<WrittenFile> {
+-        let path = home.join(TOKEN_FILE);
++    fn write_token(&self, home: &Path) -> Result<Vec<WrittenFile>> {
+         let mut state = self.token.lock().unwrap();
+-        if let Ok(left) = std::fs::read_to_string(&path) {
+-            if left != state.contents {
+-                state.contents.clone_from(&left);
+-                report_rotation(&path, &mut state);
++        let read: Vec<(PathBuf, Half, Option<String>)> = TOKEN_FILES
++            .iter()
++            .map(|(name, half)| {
++                let path = home.join(name);
++                let left = std::fs::read_to_string(&path).ok();
++                (path, *half, left)
++            })
++            .collect();
++        // Before writing, and for both halves: a rewrite the CLI made is the credential this
++        // run keeps. Every file is read first, so the untouched copy is not then read as a
++        // second rotation — see `changed`.
++        for half in [Half::Token, Half::Session] {
++            if let Some((path, left)) = changed(&read, half, state.contents(half)) {
++                *state.contents_mut(half) = left;
++                report_rotation(&path, &mut state.reported);
+             }
+         }
+-        write_private(&path, &state.contents)?;
+-        Ok(WrittenFile { path })
++        let mut written = Vec::with_capacity(read.len());
++        for (path, half, _) in &read {
++            write_private(path, state.contents(*half))?;
++            written.push(WrittenFile { path: path.clone() });
++        }
++        Ok(written)
+     }
+ 
+-    /// Compare the token file with what this run wrote, after the CLI has exited.
++    /// Compare the files with what this run wrote, after the CLI has exited.
+     ///
+-    /// A difference is a rotation: the CLI refreshed and rewrote the file. The rotated
+-    /// token becomes this run's, and the one in the secret is reported stale. Never a
+-    /// failure — the completion this detected answered.
++    /// A difference in either half is a rotation: the CLI refreshed and rewrote the file.
++    /// The rotated token becomes this run's, and the one in the secret is reported stale.
++    /// Never a failure — the completion this detected answered.
+     fn note_rotation(&self, home: &Path) {
+-        let path = home.join(TOKEN_FILE);
+-        let Ok(left) = std::fs::read_to_string(&path) else {
+-            return;
+-        };
+         let mut state = self.token.lock().unwrap();
+-        if left != state.contents {
+-            state.contents = left;
+-            report_rotation(&path, &mut state);
++        let read: Vec<(PathBuf, Half, Option<String>)> = TOKEN_FILES
++            .iter()
++            .map(|(name, half)| {
++                let path = home.join(name);
++                let left = std::fs::read_to_string(&path).ok();
++                (path, *half, left)
++            })
++            .collect();
++        for half in [Half::Token, Half::Session] {
++            if let Some((path, left)) = changed(&read, half, state.contents(half)) {
++                *state.contents_mut(half) = left;
++                report_rotation(&path, &mut state.reported);
++            }
+         }
+     }
+ 
+@@ -675,7 +793,7 @@ impl AntigravityClient {
+         let home = self.home()?;
+         // Bound, not used: each of these is a file whose guard removes it when this call
+         // ends, and a binding that is dropped early would leave the CLI's files behind.
+-        let _token = self.write_token(&home.path)?;
++        let _tokens = self.write_token(&home.path)?;
+         let _config = self.write_mcp_config(&home.path)?;
+         let _settings = self.write_settings(&home.path)?;
+ 
+@@ -745,7 +863,7 @@ impl AntigravityClient {
+         if let Some(effort) = self.effort.as_ref() {
+             command.arg("--effort").arg(effort);
+         }
+-        child_environment(&mut command, &home.path, self.credential.0);
++        child_environment(&mut command, &home.path);
+ 
+         let finished = self.run(command, &prompt).await;
+         // Before the guards above drop the file: a rotation is what the CLI left in it.
+@@ -1183,10 +1301,12 @@ fn definition_name(definition: &Value) -> Option<&str> {
+ /// this adapter, would decide which wins. The credential itself is not passed as an
+ /// environment variable at all — it is the file written under `HOME` — so its name is
+ /// removed too, and a run that exported it cannot have it read from there.
+-fn child_environment(command: &mut tokio::process::Command, home: &Path, credential: &str) {
++fn child_environment(command: &mut tokio::process::Command, home: &Path) {
+     command.env(HOME_VAR, home);
+     command.env(FORCE_FILE_STORAGE_VAR, "1");
+-    command.env_remove(credential);
++    for name in [TOKEN_VAR, SESSION_VAR] {
++        command.env_remove(name);
++    }
+     for name in OTHER_CREDENTIALS {
+         command.env_remove(name);
+     }
+@@ -1356,12 +1476,37 @@ fn version_text(version: (u64, u64, u64)) -> String {
+     format!("{}.{}.{}", version.0, version.1, version.2)
+ }
+ 
++/// What the CLI left in one of the files this run wrote, when it differs from what the run
++/// expected there.
++///
++/// `None` is a file the CLI did not touch — or did not leave at all. The files are read
++/// before this is asked, so a name the CLI never wrote still holds the run's own value and
++/// does not read as a change just because the other name was adopted first: adopting a
++/// rotation and then adopting the untouched copy back would undo the one thing rotation
++/// handling may not undo.
++///
++/// The first difference wins, which is [`TOKEN_FILES`]' order — the unified name first,
++/// because that is the one the login this was measured on writes. Two names disagreeing
++/// about one half is a CLI rewriting both, which nothing here has seen.
++fn changed(
++    read: &[(PathBuf, Half, Option<String>)],
++    half: Half,
++    current: &str,
++) -> Option<(PathBuf, String)> {
++    read.iter()
++        .filter(|(_, at, _)| *at == half)
++        .find_map(|(path, _, left)| match left {
++            Some(left) if left != current => Some((path.clone(), left.clone())),
++            _ => None,
++        })
++}
++
+ /// Report a rotation once per run.
+-fn report_rotation(path: &Path, state: &mut TokenState) {
+-    if state.reported {
++fn report_rotation(path: &Path, reported: &mut bool) {
++    if *reported {
+         return;
+     }
+-    state.reported = true;
++    *reported = true;
+     tracing::warn!(
+         path = %path.display(),
+         "antigravity: the agy CLI rewrote its OAuth token file during this run. That is a \
+@@ -1564,6 +1709,9 @@ mod tests {
+     const FORCE: &str = "force";
+     /// What the token file held when the CLI started, and the two config files it read.
+     const TOKEN_BEFORE: &str = "token-before";
++    /// The same for the unified pair, so a rotation of either half is observable.
++    const UNIFIED_BEFORE: &str = "unified-before";
++    const SESSION_BEFORE: &str = "session-before";
+     const MCP_CONFIG_RECORDED: &str = "mcp-config";
+     const SETTINGS_RECORDED: &str = "settings";
+ 
+@@ -1631,11 +1779,49 @@ warehouse:
+ 
+     /// The same, with the answer `--version` is given. A CLI that does not report a version
+     /// at all is `stub_with_version(dir, "", body, ceiling)`.
++    ///
++    /// The credential is the single-file shape: a token and no session half. The unified
++    /// shape has its own constructor, [`stub_with_session`].
+     fn stub_with_version(
+         dir: &Path,
+         version: &str,
+         body: &str,
+         ceiling: Duration,
++    ) -> AntigravityClient {
++        scripted(
++            dir,
++            version,
++            body,
++            ceiling,
++            Credential {
++                token: "oauth-test".to_string(),
++                session: String::new(),
++            },
++        )
++    }
++
++    /// A stub whose credential is the unified pair: a token and the session it belongs to.
++    fn stub_with_session(dir: &Path, token: &str, session: &str) -> AntigravityClient {
++        scripted(
++            dir,
++            VERSION,
++            &says(&[&answered_with("Hi")]),
++            Duration::from_secs(30),
++            Credential {
++                token: token.to_string(),
++                session: session.to_string(),
++            },
++        )
++    }
++
++    /// The script itself: it records the argv, the stdin and every file the provider wrote,
++    /// then says what the test told it to say.
++    fn scripted(
++        dir: &Path,
++        version: &str,
++        body: &str,
++        ceiling: Duration,
++        credential: Credential,
+     ) -> AntigravityClient {
+         let path = dir.join("agy");
+         crate::infra::test_scripts::write(
+@@ -1648,19 +1834,23 @@ warehouse:
+                  printf '%s' \"$HOME\" > '{dir}/{HOME_RECORDED}'\n\
+                  printf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\" > '{dir}/{FORCE}'\n\
+                  cp \"$HOME/{token}\" '{dir}/{TOKEN_BEFORE}' 2>/dev/null\n\
++                 cp \"$HOME/{unified}\" '{dir}/{UNIFIED_BEFORE}' 2>/dev/null\n\
++                 cp \"$HOME/{session}\" '{dir}/{SESSION_BEFORE}' 2>/dev/null\n\
+                  cp \"$HOME/{mcp}\" '{dir}/{MCP_CONFIG_RECORDED}' 2>/dev/null\n\
+                  cp \"$HOME/{settings}\" '{dir}/{SETTINGS_RECORDED}' 2>/dev/null\n\
+                  {body}\n",
+                 version = version,
+                 dir = dir.display(),
+                 token = TOKEN_FILE,
++                unified = UNIFIED_TOKEN_FILE,
++                session = UNIFIED_SESSION_FILE,
+                 mcp = MCP_CONFIG_FILE,
+                 settings = SETTINGS_FILE,
+             ),
+         );
+         AntigravityClient::new(
+             path.to_string_lossy().into_owned(),
+-            (TOKEN_VAR, "oauth-test".to_string()),
++            credential,
+             None,
+             ceiling,
+         )
+@@ -1966,7 +2156,10 @@ warehouse:
+     async fn a_missing_binary_names_the_variable_that_moves_it() {
+         let client = AntigravityClient::new(
+             "/nonexistent/agy".to_string(),
+-            (TOKEN_VAR, "oauth-test".to_string()),
++            Credential {
++                token: "oauth-test".to_string(),
++                session: String::new(),
++            },
+             None,
+             Duration::from_secs(5),
+         );
+@@ -2146,9 +2339,10 @@ warehouse:
+         assert_eq!(settings["permissions"]["allow"], serde_json::json!([]));
+     }
+ 
+-    /// The CLI's state lives under the run's session directory, the token is where it
+-    /// looks, the file storage is forced, and none of the three files outlives the
+-    /// completion — they hold the credential and what the tools file routes to a server.
++    /// The CLI's state lives under the run's session directory, the credential is where the
++    /// CLI looks — under both names a login writes — the file storage is forced, and none of
++    /// the files outlives the completion: they hold the credential and what the tools file
++    /// routes to a server.
+     #[tokio::test]
+     async fn the_config_and_the_token_live_under_the_session_and_not_past_the_turn() {
+         let dir = tempfile::tempdir().unwrap();
+@@ -2171,7 +2365,23 @@ warehouse:
+         assert_eq!(home, session_dir.join(SESSION_DIR_NAME).join("home"));
+         assert_eq!(recorded(dir.path(), FORCE), "1");
+         assert_eq!(recorded(dir.path(), TOKEN_BEFORE), "oauth-test");
+-        for file in [TOKEN_FILE, SETTINGS_FILE, MCP_CONFIG_FILE] {
++        assert_eq!(
++            recorded(dir.path(), UNIFIED_BEFORE),
++            "oauth-test",
++            "the same credential under the name a newer login writes"
++        );
++        assert_eq!(
++            recorded(dir.path(), SESSION_BEFORE),
++            "",
++            "a run with no session secret leaves the empty file the login itself leaves"
++        );
++        for file in [
++            TOKEN_FILE,
++            UNIFIED_TOKEN_FILE,
++            UNIFIED_SESSION_FILE,
++            SETTINGS_FILE,
++            MCP_CONFIG_FILE,
++        ] {
+             assert!(
+                 !home.join(file).exists(),
+                 "{file} is removed when the completion ends"
+@@ -2199,25 +2409,29 @@ warehouse:
+     }
+ 
+     /// Every other way this CLI could authenticate is removed from the child, so a key
+-    /// exported in the run's shell cannot spend another account. The values are seeded on
+-    /// the command first, which is how the removal is observable without writing into this
+-    /// process's environment.
++    /// exported in the run's shell cannot spend another account — and so are both halves of
++    /// this provider's own credential, which the CLI reads from the files instead. The values
++    /// are seeded on the command first, which is how the removal is observable without
++    /// writing into this process's environment.
+     #[tokio::test]
+     async fn the_api_keys_and_adc_are_removed_from_the_child() {
+         let dir = tempfile::tempdir().unwrap();
+         let mut command = tokio::process::Command::new("/bin/sh");
+         command.arg("-c").arg(
+             "for name in GEMINI_API_KEY GOOGLE_API_KEY AGY_ADC_AUTH \
+-             GOOGLE_APPLICATION_CREDENTIALS ANTIGRAVITY_OAUTH_TOKEN_FILE; do \
++             GOOGLE_APPLICATION_CREDENTIALS ANTIGRAVITY_OAUTH_TOKEN_FILE \
++             ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE; do \
+              eval \"printf '%s;' \\\"\\${$name-unset}\\\"\"; done; \
+              printf '%s;%s' \"$HOME\" \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\"",
+         );
+         for name in OTHER_CREDENTIALS {
+             command.env(name, "leaked");
+         }
+-        command.env(TOKEN_VAR, "leaked");
++        for name in [TOKEN_VAR, SESSION_VAR] {
++            command.env(name, "leaked");
++        }
+ 
+-        child_environment(&mut command, dir.path(), TOKEN_VAR);
++        child_environment(&mut command, dir.path());
+         let output = command.output().await.expect("the shell runs");
+         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+         assert!(
+@@ -2226,7 +2440,7 @@ warehouse:
+         );
+         assert_eq!(
+             stdout.matches("unset").count(),
+-            OTHER_CREDENTIALS.len() + 1,
++            OTHER_CREDENTIALS.len() + 2,
+             "{stdout}"
+         );
+         assert!(
+@@ -2238,17 +2452,33 @@ warehouse:
+ 
+     /// One credential, and it is the token file's contents: no API key is a fallback for
+     /// it, and a blank value is a workflow that meant to set a secret and did not.
++    ///
++    /// The session half is the one exception to "one name", and it is not a second way in: it
++    /// is empty when the run has none, and it never stands in for the token.
+     #[test]
+     fn the_credential_is_the_token_file_and_nothing_else() {
++        let token_only = |name: &str| (name == TOKEN_VAR).then(|| "token".to_string());
++        let credential = credential_from(token_only).expect("the token is set");
++        assert_eq!(credential.token, "token");
++        assert_eq!(
++            credential.session, "",
++            "a run with no session secret gets the empty session file a login leaves"
++        );
++
+         let both = |name: &str| match name {
+             "GEMINI_API_KEY" => Some("api-key".to_string()),
+             TOKEN_VAR => Some("token".to_string()),
++            SESSION_VAR => Some("session".to_string()),
+             _ => None,
+         };
+-        assert_eq!(
+-            credential_from(both).unwrap(),
+-            (TOKEN_VAR, "token".to_string())
+-        );
++        let credential = credential_from(both).expect("both halves are set");
++        assert_eq!(credential.token, "token");
++        assert_eq!(credential.session, "session");
++
++        // The session alone is not a credential: it is the other half of one.
++        let only_session = |name: &str| (name == SESSION_VAR).then(|| "session".to_string());
++        let error = credential_from(only_session).unwrap_err().to_string();
++        assert!(error.contains(TOKEN_VAR), "{error}");
+ 
+         let only_api_key = |name: &str| (name == "GEMINI_API_KEY").then(|| "api-key".to_string());
+         let error = credential_from(only_api_key).unwrap_err().to_string();
+@@ -2262,7 +2492,7 @@ warehouse:
+         let error = credential_from(blank).unwrap_err().to_string();
+         assert!(error.contains(TOKEN_VAR), "{error}");
+ 
+-        assert_eq!(auth(&Credentials::from_environment()).is_err(), true);
++        assert!(auth(&Credentials::from_environment()).is_err());
+     }
+ 
+     /// The effort is optional, and a level the CLI does not take is refused here rather
+@@ -2327,6 +2557,93 @@ warehouse:
+             "rotated-token",
+             "the rotation is adopted, not overwritten with the stale token"
+         );
++        assert_eq!(
++            recorded(dir.path(), UNIFIED_BEFORE),
++            "rotated-token",
++            "and the same token is what the other name holds, whichever one the CLI uses"
++        );
++    }
++
++    /// The unified login is the other shape, and both of its files reach the CLI: the token
++    /// under a name of its own and under the older one, and the session half as it was given.
++    #[tokio::test]
++    async fn a_unified_login_writes_both_of_its_files() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub_with_session(dir.path(), "unified-token", "unified-session");
++        client
++            .use_session_dir(&dir.path().join("sessions"))
++            .unwrap();
++
++        client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect("the stub answered");
++
++        assert_eq!(recorded(dir.path(), UNIFIED_BEFORE), "unified-token");
++        assert_eq!(recorded(dir.path(), SESSION_BEFORE), "unified-session");
++        assert_eq!(
++            recorded(dir.path(), TOKEN_BEFORE),
++            "unified-token",
++            "the same credential under the name an older login writes"
++        );
++    }
++
++    /// A rotation in the unified half is a rotation: the CLI refreshes the token it reads,
++    /// which is the one written under the name its version uses.
++    #[tokio::test]
++    async fn a_rotation_in_the_unified_file_is_adopted_too() {
++        let dir = tempfile::tempdir().unwrap();
++        let body = format!(
++            "printf '%s' 'rotated-token' > \"$HOME/{unified}\"\n\
++             printf '%s' 'rotated-session' > \"$HOME/{session}\"\n{said}",
++            unified = UNIFIED_TOKEN_FILE,
++            session = UNIFIED_SESSION_FILE,
++            said = says(&[&answered_with("Hi")]),
++        );
++        let client = scripted(
++            dir.path(),
++            VERSION,
++            &body,
++            Duration::from_secs(30),
++            Credential {
++                token: "unified-token".to_string(),
++                session: "unified-session".to_string(),
++            },
++        );
++        client
++            .use_session_dir(&dir.path().join("sessions"))
++            .unwrap();
++
++        let messages = vec![Message::user("hi")];
++        client
++            .chat_completion("m", &messages, None, &HashMap::new())
++            .await
++            .expect("the stub answered");
++        assert_eq!(
++            recorded(dir.path(), UNIFIED_BEFORE),
++            "unified-token",
++            "the credential is what the CLI starts from"
++        );
++
++        client
++            .chat_completion("m", &messages, None, &HashMap::new())
++            .await
++            .expect("the stub answered");
++        assert_eq!(
++            recorded(dir.path(), UNIFIED_BEFORE),
++            "rotated-token",
++            "the rotated token is adopted in the file that carries it"
++        );
++        assert_eq!(
++            recorded(dir.path(), SESSION_BEFORE),
++            "rotated-session",
++            "and the session half is followed the same way"
++        );
++        assert_eq!(
++            recorded(dir.path(), TOKEN_BEFORE),
++            "rotated-token",
++            "the other name is written from the adopted credential"
++        );
+     }
+ 
+     /// A completion keeps the conversation in the session, as one session-level record: the
+diff --git a/src/infra/llm/mod.rs b/src/infra/llm/mod.rs
+index e4b8475..c3a5899 100644
+--- a/src/infra/llm/mod.rs
++++ b/src/infra/llm/mod.rs
+@@ -395,7 +395,9 @@ impl Provider for ClaudeCode {
+ /// It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
+ /// interactive `agy` login writes — and that is the one credential auto-detection can
+ /// answer with here. `GEMINI_API_KEY` and ADC are another account's, and this provider
+-/// removes them from the child's environment rather than spending them.
++/// removes them from the child's environment rather than spending them. The session half of
++/// a unified login is `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`: optional, empty when the run
++/// has none, and kept out of tool servers like the token.
+ #[derive(Debug)]
+ struct Antigravity;
+ 
+@@ -410,6 +412,15 @@ impl Provider for Antigravity {
+         antigravity::TOKEN_VAR
+     }
+ 
++    /// Both halves of the login, so neither reaches a tool server's environment.
++    ///
++    /// The session file is not a credential auto-detection keys on — it is optional and may
++    /// be empty — but it holds the same login's secrets, and a name left out of this list is
++    /// a name a `shell` server can read out of its own environment.
++    fn credential_names(&self) -> Vec<&'static str> {
++        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]
++    }
++
+     /// The binary, because a subprocess is where this provider's requests go.
+     fn default_base_url(&self) -> &'static str {
+         antigravity::DEFAULT_BINARY
+@@ -1365,7 +1376,12 @@ mod tests {
+         let provider = by_name(PROVIDERS, "antigravity").expect("antigravity");
+         assert_eq!(
+             provider.credential_names(),
+-            vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE"]
++            vec![
++                "ANTIGRAVITY_OAUTH_TOKEN_FILE",
++                "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE"
++            ],
++            "the advertised name, and the optional session half of the same login kept out of \
++             every tool server"
+         );
+         assert!(!provider.over_http());
+         assert!(!provider.accepts_extra());
