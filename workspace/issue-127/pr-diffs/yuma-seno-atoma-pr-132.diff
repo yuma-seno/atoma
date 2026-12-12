@@ -1,8 +1,8 @@
 diff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml
-index d3536e7..9f18d9d 100644
+index d3536e7..7e66e71 100644
 --- a/.github/atomaton/config.yaml
 +++ b/.github/atomaton/config.yaml
-@@ -140,10 +140,29 @@ deploy:
+@@ -140,10 +140,32 @@ deploy:
  
    # Never ships by itself. Run one of these by name from the Actions tab, or with
    # `gh workflow run atomaton-deploy.yml -f target=rollback`.
@@ -25,9 +25,12 @@ index d3536e7..9f18d9d 100644
 +    #   ANTIGRAVITY_OAUTH_TOKEN_FILE          contents of the file `agy login` wrote
 +    #   ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE  the `-unified-session` half, when there is one
 +    #
-+    # The commands here are read from the DEFAULT BRANCH, so this job does not run on the
-+    # pull request that adds it: start it from the Actions tab once this has merged, and put
-+    # the status, the conversation ids and the digest diffs on #129.
++    # The plan job checks out the DEFAULT BRANCH to read `deploy`, so this entry is
++    # selectable only once it is there. Merging this into `atomaton/issue-127` is not enough:
++    # what carries it to the default branch is that branch's own delivery to `main`. After
++    # that, Actions -> Atomaton Deploy -> Run workflow -> target:
++    # antigravity-oauth-verification, and put the status, the conversation ids and the digest
++    # diffs on #129.
 +    - name: antigravity-oauth-verification
 +      runs_on: ubuntu-latest
 +      secrets: [ANTIGRAVITY_OAUTH_TOKEN_FILE, ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE]
@@ -38,10 +41,10 @@ index d3536e7..9f18d9d 100644
  
 diff --git a/.github/atomaton/scripts/antigravity-oauth-verification.sh b/.github/atomaton/scripts/antigravity-oauth-verification.sh
 new file mode 100755
-index 0000000..462fa72
+index 0000000..8630903
 --- /dev/null
 +++ b/.github/atomaton/scripts/antigravity-oauth-verification.sh
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,218 @@
 +#!/usr/bin/env bash
 +#
 +# The headless proof that an OAuth login survives the move into CI (#129).
@@ -70,6 +73,10 @@ index 0000000..462fa72
 +# This runs on the default branch, started by a person, with a real login behind it. It
 +# prints what it found; a failure here is an answer about the CLI or the token, not a flake
 +# to retry past.
++#
++# It is selectable only once its `deploy.on_demand` entry is on the default branch, because
++# the plan job checks out that branch to read `deploy`. A merge into a sub-issue's branch
++# does not publish it; the branch that has to reach the default branch is the parent's.
 +set -euo pipefail
 +
 +# The access token's own lifetime is the only thing that decides whether a refresh happens,
@@ -1086,10 +1093,36 @@ index aeecc16..574fb3d 100644
  
      /// A completion keeps the conversation in the session, as one session-level record: the
 diff --git a/src/infra/llm/mod.rs b/src/infra/llm/mod.rs
-index e4b8475..c3a5899 100644
+index e4b8475..73b5837 100644
 --- a/src/infra/llm/mod.rs
 +++ b/src/infra/llm/mod.rs
-@@ -395,7 +395,9 @@ impl Provider for ClaudeCode {
+@@ -147,10 +147,25 @@ pub trait Provider: Sync + std::fmt::Debug {
+     /// environment. Copilot reads three names and advertises one, so a list built from
+     /// `credential` alone would leave the other two inheritable — the failure just fixed
+     /// for the router keys, one level down.
++    ///
++    /// Being read is not the same as being enough, which is what
++    /// [`authenticating_credentials`](Self::authenticating_credentials) answers.
+     fn credential_names(&self) -> Vec<&'static str> {
+         vec![self.credential()]
+     }
+ 
++    /// The names any one of which means a run of this provider can authenticate.
++    ///
++    /// `credential_names` answers "what must not leak", and that is not the same list: a
++    /// name a provider reads may be a second half of one login rather than a way in, and
++    /// calling that one a credential turns `check_credentials` inside out — it would pass a
++    /// run whose only name is the half that authenticates nothing. The default is every name
++    /// the provider reads, which is right wherever the names are alternatives to each other
++    /// rather than parts of one thing.
++    fn authenticating_credentials(&self) -> Vec<&'static str> {
++        self.credential_names()
++    }
++
+     /// The endpoint in effect: the default, or what the environment replaced it with.
+     fn base_url(&self) -> String {
+         std::env::var(self.base_url_var()).unwrap_or_else(|_| self.default_base_url().to_string())
+@@ -395,7 +410,9 @@ impl Provider for ClaudeCode {
  /// It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
  /// interactive `agy` login writes — and that is the one credential auto-detection can
  /// answer with here. `GEMINI_API_KEY` and ADC are another account's, and this provider
@@ -1100,7 +1133,7 @@ index e4b8475..c3a5899 100644
  #[derive(Debug)]
  struct Antigravity;
  
-@@ -410,6 +412,15 @@ impl Provider for Antigravity {
+@@ -410,6 +427,23 @@ impl Provider for Antigravity {
          antigravity::TOKEN_VAR
      }
  
@@ -1113,10 +1146,32 @@ index e4b8475..c3a5899 100644
 +        vec![antigravity::TOKEN_VAR, antigravity::SESSION_VAR]
 +    }
 +
++    /// The token alone: a session file with no token is a login with its other half missing,
++    /// and a run holding only that one fails at the first completion rather than authenticating
++    /// with it. `credential_from` refuses exactly this, and `check_credentials` has to agree
++    /// with it.
++    fn authenticating_credentials(&self) -> Vec<&'static str> {
++        vec![antigravity::TOKEN_VAR]
++    }
++
      /// The binary, because a subprocess is where this provider's requests go.
      fn default_base_url(&self) -> &'static str {
          antigravity::DEFAULT_BINARY
-@@ -1365,7 +1376,12 @@ mod tests {
+@@ -878,8 +912,12 @@ fn credentials_checked<'a>(
+     //
+     // Found in review of the delivery template's pull request #793, by reading what
+     // `api_key` accepts rather than what this function assumed it accepted.
++    //
++    // `authenticating_credentials` rather than `credential_names`, because the other
++    // direction of the same mistake is passing a run that cannot work: antigravity reads
++    // the session half of its login, which cannot authenticate on its own.
+     if provider
+-        .credential_names()
++        .authenticating_credentials()
+         .iter()
+         .any(|name| present.iter().any(|set| set.as_str() == *name))
+     {
+@@ -1365,7 +1403,12 @@ mod tests {
          let provider = by_name(PROVIDERS, "antigravity").expect("antigravity");
          assert_eq!(
              provider.credential_names(),
@@ -1130,3 +1185,46 @@ index e4b8475..c3a5899 100644
          );
          assert!(!provider.over_http());
          assert!(!provider.accepts_extra());
+@@ -1373,6 +1416,42 @@ mod tests {
+         assert!(provider_credential_names().contains(&"ANTIGRAVITY_OAUTH_TOKEN_FILE"));
+     }
+ 
++    /// The session half is stripped like the token and authenticates like nothing: a run
++    /// holding only it is a login with a file missing, which `credential_from` refuses at
++    /// connect and `check_credentials` refuses before the runner starts. The two lists answer
++    /// different questions — what must not leak, and what makes a run possible — and neither
++    /// one implies the other.
++    #[test]
++    fn the_antigravity_session_half_is_not_a_credential_on_its_own() {
++        let provider = by_name(PROVIDERS, "antigravity").expect("antigravity");
++        assert_eq!(
++            provider.authenticating_credentials(),
++            vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE"],
++            "the session file is half of a login, not a way in"
++        );
++        assert!(
++            provider
++                .credential_names()
++                .contains(&"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE"),
++            "and it is still stripped from every tool server"
++        );
++
++        let session_only = vec!["ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE".to_string()];
++        let error = check_credentials(Some("antigravity"), &session_only)
++            .expect_err("the session half alone authenticates nothing");
++        assert!(
++            error.to_string().contains("ANTIGRAVITY_OAUTH_TOKEN_FILE"),
++            "the name to set is the token's, not the one that was present: {error}"
++        );
++
++        let token = vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE".to_string()];
++        let message = check_credentials(Some("antigravity"), &token).expect("the token is one");
++        assert!(
++            message.contains("ANTIGRAVITY_OAUTH_TOKEN_FILE"),
++            "{message}"
++        );
++    }
++
+     /// The connect-time half of the `extra_headers` refusal: a definition that skipped
+     /// validation still gets told, rather than having the header dropped.
+     #[tokio::test]
