@@ -411,18 +411,31 @@ bounds one call. `max_output_chars` and `guess_severity_from_output` have no cou
 the reasons given for `claude-code`.
 
 **Session continuation.** The CLI names the thread it opened in the first event of the
-stream, and `codex exec resume <thread_id>` continues it. That id is the whole handle, so
-nothing of the CLI's own files travels: the session carries one record,
+stream, and `codex exec resume <thread_id>` continues it — out of `$CODEX_HOME`, which for a
+run is a temporary directory. So the thread's own files travel with the session, as
+`claude-code`'s transcript does: the record carries the id, how much of the conversation it
+covers, and the files `sessions/` holds for that id, byte for byte,
 
 ```json
 "provider_session": {
   "provider": "codex",
-  "state": { "thread_id": "0199a213-…", "covers": 42 }
+  "state": {
+    "thread_id": "0199a213-…",
+    "covers": 42,
+    "thread_files": [
+      { "path": "sessions/2026/01/01/rollout-0199a213-….jsonl", "contents": "{…}\n" }
+    ]
+  }
 }
 ```
 
-and a resumed turn passes the id and sends only the messages after the ones `covers`
-counts. The tail rule, the compaction rule and the one-provider-only rule are the same as
+and `resume_session` writes them back under the new run's home before the first turn, so a
+`session.json` restored on another machine still resumes. Only `sessions/` is read — the
+CLI's `auth.json` sits beside it at the top of the home, and a credential must not travel
+into a session file. A resumed turn passes the id and sends only the messages after the ones
+`covers` counts. A run whose CLI leaves no file this provider recognises records nothing and
+warns, so the next run starts a new thread from the messages rather than resuming one that
+cannot be found. The tail rule, the compaction rule and the one-provider-only rule are the same as
 above: a session compacted or edited down to fewer messages than the record covers starts a
 new thread from the messages as they are, with a warning, and a record carrying another
 provider's name is neither read nor touched. A `codex` record that cannot be read — no

@@ -57,12 +57,23 @@
 //! # The thread travels inside `session.json`
 //!
 //! The CLI's first event names the thread it opened (`thread.started`,
-//! `{"thread_id": …}`), and `codex exec resume <thread_id>` continues it. That id and how
-//! much of the conversation it covers are what [`Session::provider_session`] carries —
-//! `{"provider": "codex", "state": {"thread_id": …, "covers": …}}` — so a save and a
-//! restore that carries `session.json` alone carries the conversation the CLI needs to
-//! continue. Nothing of the CLI's own files travels: the id is the whole handle, which is
-//! why this provider keeps no transcript and no copy of one.
+//! `{"thread_id": …}`), and `codex exec resume <thread_id>` continues it. That id, how much
+//! of the conversation it covers, and the files the CLI filed it under are what
+//! [`Session::provider_session`] carries — `{"provider": "codex", "state": {"thread_id": …,
+//! "covers": …, "thread_files": [{"path": …, "contents": …}]}}`.
+//!
+//! The files are the half that makes the id mean anything. `resume` looks the thread up
+//! under `$CODEX_HOME`, which is a directory of the run's own — a temporary one, removed
+//! when the run ends — while what a save and a restore carries is `session.json` alone. An
+//! id on its own would therefore resume nothing: the next run would hand `resume <id>` to a
+//! CLI whose home has never heard of it. So the thread's files travel in the record, byte
+//! for byte, and are written back under the home before the first turn — the arrangement
+//! `claude-code` has for its transcript (#107). Only `sessions/` is read, because
+//! `$CODEX_HOME`'s top level holds `auth.json` and a session file carrying a credential into
+//! the data branch would be the worst thing this provider could do.
+//!
+//! A run whose CLI left no file it can find records nothing and warns: a session that claims
+//! to continue and cannot is worse than one that starts over from the messages it holds.
 //!
 //! `covers` is what keeps a resumed session facing forwards. The record describes a prefix
 //! of `messages`, so a session another provider appended to after it is continued by
@@ -130,10 +141,20 @@ const HOME_DIR_NAME: &str = "home";
 /// The file the CLI reads its configuration from, under `CODEX_HOME`.
 const CONFIG_FILE: &str = "config.toml";
 
+/// The directory the CLI files its threads under, inside `CODEX_HOME`.
+///
+/// The conversation of a thread is a file here, and `codex exec resume <id>` looks for it.
+/// A run's `CODEX_HOME` is a temporary directory, so the file has to travel with the session
+/// for a resumed run to find it; see [`Record`].
+const SESSIONS_DIR: &str = "sessions";
+
 /// The keys of the record this provider keeps in [`Session::provider_session`]: the CLI's
 /// own name for the thread, and how much of `messages` it already holds.
 const THREAD_KEY: &str = "thread_id";
 const COVERS_KEY: &str = "covers";
+const FILES_KEY: &str = "thread_files";
+const PATH_KEY: &str = "path";
+const CONTENTS_KEY: &str = "contents";
 
 /// The binary to run, given what the environment holds for [`BINARY_VAR`].
 ///
@@ -212,7 +233,16 @@ enum Turn {
     Outside,
 }
 
-/// A thread this provider keeps for a session, and how much of the session it covers.
+/// A thread this provider keeps for a session: its name, how much of the session it holds,
+/// and the files the CLI filed it under.
+///
+/// The files are the record's other half, and the reason it is a record at all. `resume`
+/// looks the thread up in `$CODEX_HOME`, which is a directory of the run's own — a
+/// temporary one, gone when the run ends — while what a save and a restore carries is
+/// `session.json` alone. An id with no files would therefore resume nothing: the second run
+/// would pass `resume <id>` to a CLI whose home has never heard of it. So the files travel
+/// here, byte for byte, and are written back under the home before the first turn — the
+/// same arrangement `claude-code` has for its transcript (#107).
 #[derive(Debug, Clone)]
 struct Record {
     /// The CLI's own name for the thread.
@@ -223,22 +253,40 @@ struct Record {
     /// its own prompt: a position would move with that, a count of what the CLI has seen
     /// does not.
     covers: usize,
+    /// The thread's files, each relative to `CODEX_HOME`, as the CLI left them.
+    files: Vec<ThreadFile>,
+}
+
+/// One of a thread's files: where the CLI filed it, and its bytes.
+#[derive(Debug, Clone)]
+struct ThreadFile {
+    /// Relative to `CODEX_HOME`. Relative rather than absolute so a session restored
+    /// somewhere else lands under the home that run has.
+    path: String,
+    contents: String,
 }
 
 impl Record {
     /// What [`Session::provider_session`] holds for this record.
     fn state(&self) -> Value {
+        let files: Vec<Value> = self
+            .files
+            .iter()
+            .map(|file| serde_json::json!({ PATH_KEY: file.path, CONTENTS_KEY: file.contents }))
+            .collect();
         serde_json::json!({
             THREAD_KEY: self.thread_id,
             COVERS_KEY: self.covers,
+            FILES_KEY: files,
         })
     }
 
     /// The record a session carries, or the error a session cannot be resumed with.
     ///
-    /// Nothing here repairs or guesses: a record that names no thread, and one that does not
-    /// say what it covers, are both a session that says it continues elsewhere and cannot.
-    /// Starting a new thread over one would be the cover-up this error exists to prevent.
+    /// Nothing here repairs or guesses: a record that names no thread, one that does not say
+    /// what it covers, and one carrying none of the thread's files are all a session that
+    /// says it continues elsewhere and cannot. Starting a new thread over one would be the
+    /// cover-up this error exists to prevent.
     fn from_state(state: &Value) -> Result<Self> {
         let thread_id = state
             .get(THREAD_KEY)
@@ -252,9 +300,30 @@ impl Record {
             .ok_or_else(|| {
                 unreadable_record("it does not say how much of the conversation it holds")
             })? as usize;
+        let files: Vec<ThreadFile> = state
+            .get(FILES_KEY)
+            .and_then(Value::as_array)
+            .map(|entries| {
+                entries
+                    .iter()
+                    .filter_map(|entry| {
+                        Some(ThreadFile {
+                            path: entry.get(PATH_KEY).and_then(Value::as_str)?.to_string(),
+                            contents: entry.get(CONTENTS_KEY).and_then(Value::as_str)?.to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() {
+            return Err(unreadable_record(
+                "it carries none of the thread's files, so the CLI has nothing to resume",
+            ));
+        }
         Ok(Record {
             thread_id: thread_id.to_string(),
             covers,
+            files,
         })
     }
 }
@@ -271,15 +340,98 @@ fn unreadable_record(what: &str) -> anyhow::Error {
 
 /// A thread id, as something that may be handed back to the CLI on its command line.
 ///
-/// The id is an argv entry and comes from another program: a value starting with `-` would
-/// be read as a flag, and one carrying a path separator names something this knows nothing
-/// about. A uuid is letters, digits and dashes, and anything else is not a name this keeps.
+/// The id is an argv entry and comes out of a session file, which is another program's
+/// output: a value starting with `-` would be read as a flag — `--last` resumes somebody
+/// else's conversation — and one carrying anything but letters, digits and dashes names
+/// nothing this knows about. A uuid is those three, and a leading dash is not a uuid.
 fn thread_name_of(thread_id: &str) -> Option<&str> {
     (!thread_id.is_empty()
+        && !thread_id.starts_with('-')
         && thread_id
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-'))
     .then_some(thread_id)
+}
+
+/// The files the CLI filed a thread under, relative to `CODEX_HOME`.
+///
+/// Found by name rather than by a path this would have to know: the layout under
+/// `sessions/` is the CLI's, and it is free to date the directories. A file whose name
+/// carries the thread id is that thread's, whatever directory it is in.
+///
+/// Only `sessions/` is searched, and that is deliberate: `$CODEX_HOME`'s top level holds
+/// `auth.json`, and a session file that carried a credential into the data branch would be
+/// the worst thing this provider could do.
+fn thread_files(home: &Path, thread_id: &str) -> Vec<ThreadFile> {
+    let root = home.join(SESSIONS_DIR);
+    let mut found = Vec::new();
+    collect_thread_files(&root, &root, thread_id, &mut found);
+    // Sorted so the record is the same for the same thread whatever order the directory
+    // walk happened to return.
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+fn collect_thread_files(root: &Path, dir: &Path, thread_id: &str, found: &mut Vec<ThreadFile>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_thread_files(root, &path, thread_id, found);
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.contains(thread_id) {
+            continue;
+        }
+        let Ok(contents) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        found.push(ThreadFile {
+            path: Path::new(SESSIONS_DIR)
+                .join(relative)
+                .to_string_lossy()
+                .to_string(),
+            contents,
+        });
+    }
+}
+
+/// Write a recorded thread back under this run's `CODEX_HOME`, before the CLI looks for it.
+fn write_thread_files(home: &Path, files: &[ThreadFile]) -> Result<()> {
+    for file in files {
+        let relative = inside_home(&file.path)?;
+        write_private(&home.join(relative), &file.contents)?;
+    }
+    Ok(())
+}
+
+/// A recorded path, as one that stays inside the home it is written under.
+///
+/// The path comes out of a session file, which is another program's output, and it is used
+/// to write: an absolute path or one climbing out with `..` would let a session file name
+/// somewhere else on disk. Nothing legitimate is either.
+fn inside_home(path: &str) -> Result<PathBuf> {
+    let relative = Path::new(path);
+    // `all` on no components is true, and a path with none is the home itself rather than a
+    // file under it, which is why the length is asked for separately.
+    let confined = !relative.is_absolute()
+        && relative.components().next().is_some()
+        && relative
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)));
+    if !confined {
+        bail!(
+            "codex: this session files its thread under {path:?}, which is not a path inside \
+             the CLI's own directory; nothing is written there"
+        );
+    }
+    Ok(relative.to_path_buf())
 }
 
 /// What the CLI is told about the run's servers, and where the names came from.
@@ -572,6 +724,17 @@ impl CodexClient {
                 with_stderr(format!("codex exec failed: {failure}"), stderr)
             );
         }
+        // An `error` event is not `turn.failed`: the CLI reports a recoverable problem there
+        // — a server that did not start, a stream it reconnected — and the turn can still
+        // end well. Logged rather than refused, and repeated below when the turn produced no
+        // answer, where it is the explanation.
+        if let Some(complaint) = stream.complaint.as_deref() {
+            tracing::warn!(
+                %complaint,
+                "codex: the CLI reported an error during this turn and continued; the answer \
+                 below is that turn's"
+            );
+        }
         if !status.success() {
             bail!(
                 "{}",
@@ -582,14 +745,19 @@ impl CodexClient {
             // Headless, a tool call it could not get approval for is denied and the run
             // continues, exiting 0 with no agent message. That is what a refusal looks like
             // from here, so it is an error rather than an answer nobody wrote.
+            let complaint = match stream.complaint.as_deref() {
+                Some(complaint) => format!(", and reported: {complaint}"),
+                None => String::new(),
+            };
             bail!(
                 "{}",
                 with_stderr(
-                    "codex exec exited successfully without an agent message. A tool call it \
-                     could not get approval for is denied rather than asked about, and the run \
-                     continues, so this is what a refusal looks like from here; the notice \
-                     naming the tool is on stderr"
-                        .to_string(),
+                    format!(
+                        "codex exec exited successfully without an agent message{complaint}. A \
+                         tool call it could not get approval for is denied rather than asked \
+                         about, and the run continues, so this is what a refusal looks like \
+                         from here; the notice naming the tool is on stderr"
+                    ),
                     stderr,
                 )
             );
@@ -651,9 +819,26 @@ impl CodexClient {
                 );
             }
         }
+        // The thread's files are the half that makes the id resumable, so a run whose CLI
+        // left none records nothing and says so: an id alone would be a session that claims
+        // to continue and cannot.
+        let home = self.home.get().expect("checked above");
+        let files = thread_files(home, &thread);
+        if files.is_empty() {
+            tracing::warn!(
+                thread = %thread,
+                "codex: the CLI left no file for this thread under the run's CODEX_HOME, so \
+                 nothing about it is kept: a later run starts a new thread from the \
+                 session's messages rather than resuming one the CLI cannot find. Is the \
+                 CLI's session directory not under `{}`?",
+                Path::new(HOME_VAR).display()
+            );
+            return response;
+        }
         *self.record.lock().unwrap() = Some(Record {
             thread_id: thread,
             covers: non_system_count(messages) + 1,
+            files,
         });
         response
     }
@@ -885,8 +1070,14 @@ struct Stream {
     /// answers twice ends on its final answer.
     answer: Option<String>,
     usage: Option<UsageMessage>,
-    /// What the CLI said went wrong, if it did.
+    /// What the CLI said ended the turn, from `turn.failed`.
     failure: Option<String>,
+    /// What the CLI said went wrong without ending the turn, from `error`.
+    ///
+    /// Kept apart from `failure` because it means something else: a recoverable complaint
+    /// beside an answer is not a failed turn, and treating it as one would drop answers the
+    /// CLI produced.
+    complaint: Option<String>,
 }
 
 impl Stream {
@@ -922,15 +1113,23 @@ impl Stream {
                     self.usage = serde_json::from_value(usage.clone()).ok();
                 }
             }
-            // `turn.failed` carries `{"error": {"message": …}}`; a bare `error` event carries
-            // `{"message": …}`. Either ends the run as a failure.
-            "turn.failed" | "error" => {
+            // `turn.failed` carries `{"error": {"message": …}}` and ends the turn. A bare
+            // `error` event carries `{"message": …}` and does not: the CLI uses it for a
+            // problem the turn continues past.
+            "turn.failed" => {
                 let detail = event
                     .pointer("/error/message")
                     .or_else(|| event.get("message"))
                     .and_then(Value::as_str)
                     .unwrap_or("no detail");
                 self.failure = Some(detail.to_string());
+            }
+            "error" => {
+                let detail = event
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("no detail");
+                self.complaint = Some(detail.to_string());
             }
             _ => {}
         }
@@ -1064,6 +1263,11 @@ impl LlmPort for CodexClient {
                     );
                     return Ok(());
                 }
+                // The CLI looks the thread up under this run's `CODEX_HOME`, which is a
+                // directory this run made and the previous one's is not: the files travel in
+                // the record and are put back here, before the first turn asks for them.
+                let home = self.home.get().expect("checked above");
+                write_thread_files(home, &record.files)?;
                 tracing::info!(
                     thread = %record.thread_id,
                     covers = record.covers,
@@ -1488,8 +1692,21 @@ warehouse:
         ]
     }
 
+    /// A stub body for a run that answered: it files the thread the way the CLI does, then
+    /// prints its events.
     fn answered(text: &str) -> String {
-        says(&answered_with(text))
+        files_a_thread() + &says(&answered_with(text))
+    }
+
+    /// What the CLI leaves for a thread: a file under `sessions/`, named after it, which is
+    /// what `resume` looks for. A project this provider has to carry across runs, because
+    /// the home it lives in does not survive one.
+    fn files_a_thread() -> String {
+        format!(
+            "mkdir -p \"$CODEX_HOME/{SESSIONS_DIR}/2026/01/01\"\n\
+             printf 'the conversation\\n' > \
+             \"$CODEX_HOME/{SESSIONS_DIR}/2026/01/01/rollout-{THREAD}.jsonl\"\n"
+        )
     }
 
     fn thread_started() -> String {
@@ -1919,6 +2136,16 @@ warehouse:
         client.keep_session_state(&mut session);
         let record = record_of(&session);
         assert_eq!(record.get(THREAD_KEY).and_then(Value::as_str), Some(THREAD));
+        let files = record
+            .get(FILES_KEY)
+            .and_then(Value::as_array)
+            .expect("the thread's files travel with it");
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(
+            files[0].get(PATH_KEY).and_then(Value::as_str),
+            Some(format!("{SESSIONS_DIR}/2026/01/01/rollout-{THREAD}.jsonl").as_str()),
+            "relative to the home, so the next run writes it under its own"
+        );
         assert_eq!(
             record.get(COVERS_KEY).and_then(Value::as_u64),
             Some(2),
@@ -1965,6 +2192,17 @@ warehouse:
         assert!(
             args.windows(2).any(|w| w == ["resume", THREAD]),
             "the thread is named on the CLI's own subcommand: {args:?}"
+        );
+        // And the CLI can find it: the file the record carries is written back under this
+        // run's own home, which is a different directory from the one that recorded it.
+        let home = recorded(dir2.path(), HOME_RECORDED);
+        assert_eq!(
+            std::fs::read_to_string(
+                Path::new(&home).join(format!("{SESSIONS_DIR}/2026/01/01/rollout-{THREAD}.jsonl"))
+            )
+            .expect("the thread's file is where the CLI looks for it"),
+            "the conversation\n",
+            "byte for byte what the first run's CLI wrote"
         );
         let stdin = recorded(dir2.path(), STDIN);
         assert!(
@@ -2059,6 +2297,143 @@ warehouse:
         assert!(
             !home.is_empty() && !Path::new(&home).exists(),
             "the home a run with no session made is removed with the completion: {home:?}"
+        );
+    }
+
+    /// A thread id is an argv entry read out of a session file, so a value that would be a
+    /// flag is not one this keeps: `--last` would resume somebody else's conversation, and
+    /// `read-only` is the sandbox this provider leans on being passed rather than injected.
+    #[tokio::test]
+    async fn a_thread_id_that_is_a_flag_is_not_kept() {
+        assert!(thread_name_of(THREAD).is_some());
+        for flag in ["--last", "-s", "--sandbox", "-"] {
+            assert_eq!(
+                thread_name_of(flag),
+                None,
+                "{flag:?} is a flag, not a thread"
+            );
+            let record = serde_json::json!({
+                THREAD_KEY: flag,
+                COVERS_KEY: 1,
+                FILES_KEY: [{PATH_KEY: format!("{SESSIONS_DIR}/x"), CONTENTS_KEY: "{}"}],
+            });
+            assert!(
+                Record::from_state(&record).is_err(),
+                "{flag:?} would be handed to `resume` as a flag"
+            );
+        }
+
+        // And the session that carries one is refused before any turn, rather than resumed
+        // with it.
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &answered("Hi"));
+        client.use_session_dir(dir.path()).unwrap();
+        let mut session = Session {
+            messages: vec![Message::user("hello")],
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({THREAD_KEY: "--last", COVERS_KEY: 1}),
+            }),
+            ..Default::default()
+        };
+        let error = client
+            .resume_session(&mut session)
+            .expect_err("a flag is not a thread");
+        assert!(error.to_string().contains("thread"), "{error}");
+    }
+
+    /// The files are the half that makes the id resumable, so a session carrying an id
+    /// without them cannot be continued and is told so rather than handed to a CLI whose
+    /// home has never heard of it.
+    #[test]
+    fn a_record_carrying_none_of_the_threads_files_is_an_error() {
+        for files in [serde_json::json!(null), serde_json::json!([])] {
+            let record = serde_json::json!({
+                THREAD_KEY: THREAD,
+                COVERS_KEY: 2,
+                FILES_KEY: files,
+            });
+            let error = Record::from_state(&record).expect_err("nothing to resume from");
+            assert!(
+                error.to_string().contains("none of the thread's files"),
+                "{error}"
+            );
+        }
+    }
+
+    /// A file the CLI left nowhere this recognises records nothing: an id alone would be a
+    /// session that claims to continue and cannot, so the next run starts a new thread from
+    /// the messages as they are instead.
+    #[tokio::test]
+    async fn a_thread_the_cli_left_no_file_for_keeps_no_record() {
+        let dir = tempfile::tempdir().unwrap();
+        // The events, and nothing filed: a layout this provider does not recognise looks
+        // exactly like this from here.
+        let client = stub(dir.path(), &says(&answered_with("Hi")));
+        client.use_session_dir(dir.path()).unwrap();
+
+        let messages = vec![Message::user("hello")];
+        let response = client
+            .chat_completion("gpt-5-codex", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let mut session = session_after(&messages, response);
+        client.keep_session_state(&mut session);
+
+        assert!(
+            session.provider_session.is_none(),
+            "an id with no files would resume nothing: {:?}",
+            session.provider_session
+        );
+    }
+
+    /// A recorded path is written to, and it comes out of a session file: one naming an
+    /// absolute path or climbing out with `..` would put a file somewhere outside this run.
+    #[test]
+    fn a_recorded_path_that_leaves_the_home_is_not_written() {
+        for path in ["/etc/passwd", "../outside.jsonl", "sessions/../../x", ""] {
+            assert!(
+                inside_home(path).is_err(),
+                "{path:?} is not a path inside the home"
+            );
+        }
+        assert_eq!(
+            inside_home(&format!("{SESSIONS_DIR}/2026/01/01/a.jsonl"))
+                .expect("a path the CLI writes")
+                .to_string_lossy(),
+            format!("{SESSIONS_DIR}/2026/01/01/a.jsonl")
+        );
+    }
+
+    /// An `error` event is not `turn.failed`: the CLI reports a recoverable problem there
+    /// and the turn still ends with an answer, which must not be thrown away.
+    #[tokio::test]
+    async fn an_error_event_beside_an_answer_is_not_a_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = vec![
+            thread_started(),
+            serde_json::json!({"type": "error", "message": "a server failed to start"}).to_string(),
+        ];
+        events.extend(answered_with("Hi anyway"));
+        let client = stub(dir.path(), &says(&events));
+
+        let response = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the turn ended with an answer");
+
+        assert_eq!(
+            response.choices[0]
+                .message
+                .content
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("Hi anyway")
         );
     }
 }
