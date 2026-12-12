@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-case "${1:-}" in
-  --version) printf 'agy 1.5.14\n'; exit 0 ;;
-  models) printf 'Please sign in to view available models\n'; exit 0 ;;
-esac
-cat > /dev/null
-printf '{"conversation_id":"","status":"ERROR","error":"should not run"}\n'
-exit 1

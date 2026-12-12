@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-case "${1:-}" in
-  --version) printf 'agy 1.5.14\n'; exit 0 ;;
-  models) printf 'gemini-4-hydrogen-medium Gemini 4 Hydrogen (Medium)\ngemini-4-hydrogen-low Gemini 4 Hydrogen (Low)\n'; exit 0 ;;
-esac
-cat > /dev/null
-printf 'rotated-token' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified"
-printf '{"conversation_id":"055a398f-db14-4c5f-abbb-1bf03f8120a7","status":"SUCCESS","response":"yes"}\n'

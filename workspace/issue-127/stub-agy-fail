@@ -1,9 +1,0 @@
-#!/bin/sh
-set -eu
-case "${1:-}" in
-  --version) printf 'agy 1.5.14\n'; exit 0 ;;
-  models) printf 'Available models:\ngemini-4-hydrogen-medium Gemini 4 Hydrogen (Medium)\n'; exit 0 ;;
-esac
-cat > /dev/null
-printf '{"conversation_id":"","status":"ERROR","response":"","error":"invalid model selection"}\n'
-exit 1
