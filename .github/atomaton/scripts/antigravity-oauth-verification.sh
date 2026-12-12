@@ -96,12 +96,25 @@ echo '::endgroup::'
 echo '::group::Pick a model the CLI takes'
 # atoma always passes `--model` from the agent definition, and headless `agy` refuses a slug
 # it does not know rather than falling back, so the slug is taken from the CLI itself.
+#
+# `models` needs the credential as much as a completion does: it reads the login out of the
+# same `~`, so it gets the same `HOME` and the same forced file storage. Without them the
+# first run of this job said "Please sign in to view available models" and named no slug
+# (#129) -- the token was in place and nothing had looked at it yet.
+#
 # A slug is lower-case, which is what keeps a header such as `Available models:` from being
-# taken for one.
-model="$("$agy" models 2>"$work/models.log" | awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' || true)"
-sed 's/^/  agy models: /' "$work/models.log" || true
+# taken for one. `models` exits 0 with no slug when it cannot list them, so both streams are
+# printed: which one names the cause is then visible rather than guessed.
+env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
+  HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+  "$agy" models > "$work/models.txt" 2> "$work/models.log" || true
+model="$(awk 'NF >= 2 && $1 ~ /^[a-z0-9][a-z0-9.-]*$/ { print $1; exit }' "$work/models.txt")"
+printf '%s\n' '--- agy models (stdout)'
+sed 's/^/  /' "$work/models.txt" || true
+printf '%s\n' '--- agy models (stderr)'
+sed 's/^/  /' "$work/models.log" || true
 if [ -z "$model" ]; then
-  echo "::error::agy models named no model slug, so there is nothing to run a completion with."
+  echo "::error::agy models named no model slug. If the output above says it cannot see a login, the credential is the problem; if it lists models in a shape this pattern does not read, the slug is the first column of a lower-case line. Either way nothing below ran."
   exit 1
 fi
 echo "model: $model"
@@ -120,9 +133,12 @@ completion() {
   # The shape the provider runs: the prompt on stdin, one JSON envelope on stdout. The other
   # ways to authenticate are removed, exactly as the provider removes them -- a key exported
   # in this job's shell would otherwise be spent instead of the subscription.
+  #
+  # `--print=true` and not `-p`: `-p` takes a value, so `-p --input-format text` gives the
+  # flag to `-p` as the prompt and leaves the real one stray, which is exit 2 on 1.5.30.
   env -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
     HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
-    "$agy" -p --input-format text --output-format json \
+    "$agy" --print=true --input-format text --output-format json \
     --model "$model" --disable-slash-commands --add-dir "$PWD" \
     > "$work/envelope.json" 2> "$work/agy.log" <<< 'Reply with the single word OK.' || last_rc=$?
 

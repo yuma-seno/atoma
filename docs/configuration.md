@@ -193,9 +193,9 @@ call, so the model can see, and try, a tool that will be refused. And a hook tha
 starts none, so the field arrives empty where atoma's own path would have named the agent
 running.
 
-`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process
-per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of
-the OAuth token file an interactive `agy login` writes under
+`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy --print=true`
+process per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the
+*contents* of the OAuth token file an interactive `agy login` writes under
 `~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a
 person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,
 or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —
@@ -352,10 +352,12 @@ completion through this provider.
 
 CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
 outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
-credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts a
-bare `-p` with its prompt on stdin — what this provider does instead of putting a
-conversation in one argument — that it reads the credential out of the file names above, and
-that a refresh really does rewrite one of them.
+credential. For `antigravity`, the same shape of check covers the token: that `agy` accepts
+`--print=true` with its prompt on stdin — what this provider does instead of putting a
+conversation in one argument, and the reason it passes the long form: `-p` takes the next
+argument as its prompt, so `-p --input-format text` hands the flag itself to `-p` and leaves
+the real prompt a stray argument — that it reads the credential out of the file names above,
+and that a refresh really does rewrite one of them.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

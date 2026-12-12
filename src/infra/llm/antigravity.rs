@@ -1,8 +1,8 @@
 //! `antigravity`: Google Antigravity's own CLI (`agy`), run as a subprocess.
 //!
-//! One `chat_completion` is one `agy -p` process. There is no endpoint and no request
-//! body: the conversation goes in on the child's stdin, and the answer comes back as a
-//! single JSON envelope on its stdout (`--output-format json`).
+//! One `chat_completion` is one `agy --print=true` process. There is no endpoint and no
+//! request body: the conversation goes in on the child's stdin, and the answer comes back
+//! as a single JSON envelope on its stdout (`--output-format json`).
 //!
 //! # One credential, and it is the subscription's
 //!
@@ -72,9 +72,9 @@
 //! one already running, `timeoutSeconds` from `request_timeout_secs`.
 //!
 //! It does not use `--dangerously-skip-permissions`, and it does not leave the default
-//! alone either: `agy -p` runs in `auto` mode where that is available, which approves
-//! workspace file edits and safe commands — the CLI's own built-in tools acting on the
-//! checkout with atoma's tool layer out of the way. `settings.json` therefore pins
+//! alone either: `agy --print=true` runs in `auto` mode where that is available, which
+//! approves workspace file edits and safe commands — the CLI's own built-in tools acting
+//! on the checkout with atoma's tool layer out of the way. `settings.json` therefore pins
 //! `"agentMode": ""` (the CLI's default mode, where an action that needs approval asks)
 //! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that
 //! can act are the ones the tools file declared, and the CLI's `run_command` /
@@ -346,12 +346,12 @@ pub fn effort_from(raw: Option<&str>) -> Result<Option<String>> {
     Ok(Some(value.to_string()))
 }
 
-/// An `LlmPort` that answers by running `agy -p` once per call.
+/// An `LlmPort` that answers by running `agy --print=true` once per call.
 pub struct AntigravityClient {
     binary: String,
     /// The reasoning effort to pass, when the run pinned one.
     effort: Option<String>,
-    /// How long one `agy -p` may take, from `ATOMA_LLM_TIMEOUT`.
+    /// How long one `agy --print=true` may take, from `ATOMA_LLM_TIMEOUT`.
     ///
     /// A subprocess is not a request, so without this the child outlives the run's own
     /// ceilings — `max_runtime` and the stop file are only read between iterations — and a
@@ -832,11 +832,15 @@ impl AntigravityClient {
 
         let mut command = tokio::process::Command::new(&self.binary);
         command
-            // Print mode. The prompt arrives on stdin rather than as this flag's value: a
-            // conversation is resent whole on a first turn and one argv entry is capped at
-            // 128 KiB on Linux, so a real agent conversation does not fit. `--input-format
-            // text` is the CLI's documented way to read prompts from stdin.
-            .arg("-p")
+            // Print mode, as `--print=true` rather than its `-p` short form: `-p` takes a
+            // value, so `-p --input-format text` hands the flag to `-p` as the prompt and
+            // leaves the real prompt a stray argument — agy 1.5.30 answers that with
+            // "`-p` took `--input-format` as its prompt" and exit 2 (#129, the headless
+            // verification run). The prompt still arrives on stdin rather than as this flag's
+            // value: a conversation is resent whole on a first turn and one argv entry is
+            // capped at 128 KiB on Linux, so a real agent conversation does not fit, and
+            // `--input-format text` is the CLI's documented way to read prompts from stdin.
+            .arg("--print=true")
             .args(["--input-format", "text"])
             .args(["--output-format", "json"])
             .args(["--model", model])
@@ -874,8 +878,8 @@ impl AntigravityClient {
         let envelope: Envelope = serde_json::from_str(stdout.trim()).with_context(|| {
             with_stderr(
                 format!(
-                    "agy -p did not print the JSON envelope --output-format json asks for. It \
-                     printed: {}",
+                    "agy --print=true did not print the JSON envelope --output-format json asks \
+                     for. It printed: {}",
                     clip(&one_line(&stdout))
                 ),
                 stderr,
@@ -883,7 +887,7 @@ impl AntigravityClient {
         })?;
         if envelope.status != "SUCCESS" {
             bail!(
-                "agy -p ended with {}: {}",
+                "agy --print=true ended with {}: {}",
                 envelope.status,
                 envelope.detail()
             );
@@ -892,7 +896,7 @@ impl AntigravityClient {
             bail!(
                 "{}",
                 with_stderr(
-                    format!("agy -p exited with {status} after reporting SUCCESS"),
+                    format!("agy --print=true exited with {status} after reporting SUCCESS"),
                     stderr,
                 )
             );
@@ -911,8 +915,8 @@ impl AntigravityClient {
             bail!(
                 "{}",
                 with_stderr(
-                    "agy -p reported SUCCESS and produced no answer. Headless, a tool call it \
-                     could not get approval for is soft-denied and the run continues, so this \
+                    "agy --print=true reported SUCCESS and produced no answer. Headless, a tool call \
+                     it could not get approval for is soft-denied and the run continues, so this \
                      is what a refusal looks like from here; the notice naming the tool is on \
                      stderr"
                         .to_string(),
@@ -980,8 +984,11 @@ impl AntigravityClient {
             BufReader::new(stdout)
                 .read_to_string(&mut out)
                 .await
-                .context("failed to read agy -p's output")?;
-            let status = child.wait().await.context("agy -p did not exit")?;
+                .context("failed to read agy --print=true's output")?;
+            let status = child
+                .wait()
+                .await
+                .context("agy --print=true did not exit")?;
             Ok::<_, anyhow::Error>((status, out))
         })
         .await;
@@ -990,7 +997,7 @@ impl AntigravityClient {
         // that a kill rather than a process left running with nobody reading it.
         let Ok(finished) = finished else {
             bail!(
-                "agy -p did not finish within {}s, the ceiling one completion has \
+                "agy --print=true did not finish within {}s, the ceiling one completion has \
                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
                  legitimately takes longer per turn.",
                 ceiling.as_secs()
@@ -1948,6 +1955,15 @@ warehouse:
             args.windows(2)
                 .any(|w| w == ["--model", "gemini-4-neon-high"]),
             "{args:?}"
+        );
+        assert!(
+            args.iter().any(|arg| arg == "--print=true"),
+            "print mode names its own value: `-p` is a flag that takes the next argument as \
+             its prompt, so a bare `-p` would eat the flag after it: {args:?}"
+        );
+        assert!(
+            !args.iter().any(|arg| arg == "-p"),
+            "the short form is what swallowed the flags: {args:?}"
         );
         assert!(
             args.windows(2).any(|w| w == ["--input-format", "text"]),
