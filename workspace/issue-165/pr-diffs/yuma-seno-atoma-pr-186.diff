@@ -191,7 +191,7 @@ index c744c2d..b739363 100644
      let mut hasher = DefaultHasher::new();
      text.hash(&mut hasher);
 diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
-index 7f72511..e7dd781 100644
+index 859e87e..094b892 100644
 --- a/src/infra/llm/antigravity.rs
 +++ b/src/infra/llm/antigravity.rs
 @@ -166,6 +166,39 @@
@@ -234,7 +234,7 @@ index 7f72511..e7dd781 100644
  //! # What a stub cannot show
  //!
  //! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names
-@@ -2041,6 +2074,10 @@ impl Envelope {
+@@ -2086,6 +2119,10 @@ impl Envelope {
  
      fn into_response(self) -> LlmResponse {
          LlmResponse {
@@ -246,19 +246,19 @@ index 7f72511..e7dd781 100644
              choices: vec![LlmChoice {
                  message: Message::assistant(
 diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
-index b109197..deabf97 100644
+index 7d58d69..23acc56 100644
 --- a/src/infra/llm/claude_code.rs
 +++ b/src/infra/llm/claude_code.rs
-@@ -104,6 +104,8 @@ use crate::domain::tool::ToolDef;
- use crate::infra::claude_hooks;
+@@ -105,6 +105,8 @@ use crate::infra::claude_hooks;
  use crate::infra::credentials::Credentials;
+ use crate::infra::llm::shared::{CliAttempts, TurnLost};
  
 +use super::loop_guard::{text_of_content, CliCall, CliLoopGuard, CliOutcome};
 +
  /// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner
  /// this provider tags its `provider_items` entries with.
  pub const NAME: &str = "claude-code";
-@@ -206,6 +208,10 @@ pub struct ClaudeCodeClient {
+@@ -207,6 +209,10 @@ pub struct ClaudeCodeClient {
      /// at the start and written back at the end is this value, and the file under
      /// `claude-code/transcripts/` exists only so `--resume` and the CLI have a path.
      record: Mutex<Option<Record>>,
@@ -269,7 +269,7 @@ index b109197..deabf97 100644
  }
  
  /// Whether a call is a turn of the session this run continues.
-@@ -404,6 +410,7 @@ impl ClaudeCodeClient {
+@@ -405,6 +411,7 @@ impl ClaudeCodeClient {
              warned_uncarried: AtomicBool::new(false),
              session: OnceLock::new(),
              record: Mutex::new(None),
@@ -277,7 +277,7 @@ index b109197..deabf97 100644
          }
      }
  
-@@ -680,6 +687,11 @@ impl ClaudeCodeClient {
+@@ -723,6 +730,11 @@ impl ClaudeCodeClient {
          let finished = tokio::time::timeout(ceiling, async move {
              let mut lines = BufReader::new(stdout).lines();
              let mut result: Option<ResultMessage> = None;
@@ -289,7 +289,7 @@ index b109197..deabf97 100644
              while let Some(line) = lines
                  .next_line()
                  .await
-@@ -700,6 +712,22 @@ impl ClaudeCodeClient {
+@@ -747,6 +759,22 @@ impl ClaudeCodeClient {
                              handler(text)?;
                          }
                      }
@@ -312,26 +312,26 @@ index b109197..deabf97 100644
                      // The last one wins. A task notification can start another turn
                      // after a result, and the run ends on the answer to the final turn.
                      Some("result") => {
-@@ -713,7 +741,7 @@ impl ClaudeCodeClient {
-             }
- 
-             let status = child.wait().await.context("claude -p did not exit")?;
+@@ -767,7 +795,7 @@ impl ClaudeCodeClient {
+                 .await
+                 .context("claude -p did not exit")
+                 .map_err(TurnLost::of)?;
 -            Ok::<_, anyhow::Error>((status, result))
 +            Ok::<_, anyhow::Error>((status, result, calls))
          })
          .await;
  
-@@ -727,7 +755,7 @@ impl ClaudeCodeClient {
+@@ -781,7 +809,7 @@ impl ClaudeCodeClient {
                  ceiling.as_secs()
-             );
+             )));
          };
 -        let (status, result) = finished?;
 +        let (status, result, calls) = finished?;
          let stderr = stderr.await.unwrap_or_default();
          let stderr = stderr.trim();
  
-@@ -749,6 +777,15 @@ impl ClaudeCodeClient {
-                 );
+@@ -805,6 +833,15 @@ impl ClaudeCodeClient {
+                 )));
              }
              let mut response = self.answered(result, messages, turn);
 +            // The loop guard's input (#181): the calls this turn's own agent loop made,
@@ -346,7 +346,7 @@ index b109197..deabf97 100644
              // What the CLI did with the tools it ran: a `session_ends` declaration never
              // came back through `ToolPort`, so the ending is reported here or nowhere.
              // A turn outside the session cannot end it, so its marker is ignored.
-@@ -1173,6 +1210,10 @@ impl LlmPort for ClaudeCodeClient {
+@@ -1231,6 +1268,10 @@ impl LlmPort for ClaudeCodeClient {
          self.remember_tool_servers(servers)
      }
  
@@ -357,7 +357,7 @@ index b109197..deabf97 100644
      fn use_session_dir(&self, dir: &Path) -> Result<()> {
          let store = SessionStore::for_dir(dir)?;
          tracing::info!(
-@@ -1568,6 +1609,93 @@ fn text_delta(event: &Value) -> Option<&str> {
+@@ -1626,6 +1667,93 @@ fn text_delta(event: &Value) -> Option<&str> {
      delta.get("text").and_then(Value::as_str)
  }
  
@@ -451,7 +451,7 @@ index b109197..deabf97 100644
  /// The CLI's final `result` message.
  ///
  /// One shape with two variants on the wire: `success`, which carries the answer as
-@@ -1626,6 +1754,7 @@ impl ResultMessage {
+@@ -1684,6 +1812,7 @@ impl ResultMessage {
  
      fn into_response(self) -> LlmResponse {
          LlmResponse {
@@ -459,15 +459,15 @@ index b109197..deabf97 100644
              session_ended: false,
              choices: vec![LlmChoice {
                  message: Message::assistant(Some(self.result.as_deref().unwrap_or_default()), None),
-@@ -1660,6 +1789,7 @@ impl UsageMessage {
+@@ -1718,6 +1847,7 @@ impl UsageMessage {
  mod tests {
      use super::*;
      use crate::domain::session::PROVIDER_ITEM_OWNER;
 +    use crate::domain::tool_loop::{LoopRule, MAX_IDENTICAL_ANSWERS, MAX_IDENTICAL_TOOL_FAILURES};
+     use crate::infra::llm::shared::MAX_STREAM_RETRIES;
      use std::os::unix::fs::PermissionsExt;
      use std::path::Path;
- 
-@@ -2393,6 +2523,229 @@ done
+@@ -2557,6 +2687,229 @@ done
          );
      }
  
@@ -698,19 +698,19 @@ index b109197..deabf97 100644
      /// what came back.
      ///
 diff --git a/src/infra/llm/codex.rs b/src/infra/llm/codex.rs
-index e96124a..185a682 100644
+index f3b7758..482c46b 100644
 --- a/src/infra/llm/codex.rs
 +++ b/src/infra/llm/codex.rs
-@@ -124,6 +124,8 @@ use crate::domain::tool::ToolDef;
- use crate::infra::codex_hooks;
+@@ -125,6 +125,8 @@ use crate::infra::codex_hooks;
  use crate::infra::credentials::Credentials;
+ use crate::infra::llm::shared::{CliAttempts, TurnLost};
  
 +use super::loop_guard::{CliCall, CliLoopGuard, CliOutcome};
 +
  /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
  pub const NAME: &str = "codex";
  
-@@ -229,6 +231,10 @@ pub struct CodexClient {
+@@ -230,6 +232,10 @@ pub struct CodexClient {
      /// The thread this run continues: the record taken out of the session before the first
      /// turn, or the one this run's last completion kept.
      record: Mutex<Option<Record>>,
@@ -721,7 +721,7 @@ index e96124a..185a682 100644
  }
  
  /// Whether a call is a turn of the session this run continues.
-@@ -467,6 +473,7 @@ impl CodexClient {
+@@ -468,6 +474,7 @@ impl CodexClient {
              warned_uncarried: AtomicBool::new(false),
              home: OnceLock::new(),
              record: Mutex::new(None),
@@ -729,7 +729,7 @@ index e96124a..185a682 100644
          }
      }
  
-@@ -829,13 +836,27 @@ impl CodexClient {
+@@ -875,13 +882,27 @@ impl CodexClient {
              );
          }
  
@@ -759,7 +759,7 @@ index e96124a..185a682 100644
      }
  
      /// The response for a run that answered, with the session's thread kept up to date.
-@@ -1129,8 +1150,10 @@ fn child_environment(
+@@ -1175,8 +1196,10 @@ fn child_environment(
  /// The events this provider has a use for are the ones the CLI's documentation lists:
  /// `thread.started` names the thread, `item.completed` with an `agent_message` item is the
  /// answer, `turn.completed` carries the token counts, and `turn.failed` and `error` say
@@ -772,7 +772,7 @@ index e96124a..185a682 100644
  #[derive(Default)]
  struct Stream {
      /// The CLI's own name for the thread it opened, which is what `resume` continues.
-@@ -1147,6 +1170,9 @@ struct Stream {
+@@ -1193,6 +1216,9 @@ struct Stream {
      /// beside an answer is not a failed turn, and treating it as one would drop answers the
      /// CLI produced.
      complaint: Option<String>,
@@ -782,7 +782,7 @@ index e96124a..185a682 100644
  }
  
  impl Stream {
-@@ -1162,18 +1188,17 @@ impl Stream {
+@@ -1208,18 +1234,17 @@ impl Stream {
                      self.thread_id = Some(thread.to_string());
                  }
              }
@@ -811,7 +811,7 @@ index e96124a..185a682 100644
                      }
                  }
              }
-@@ -1216,6 +1241,7 @@ impl Stream {
+@@ -1262,6 +1287,7 @@ impl Stream {
              false => self.answer.as_deref().unwrap_or_default(),
          };
          LlmResponse {
@@ -819,7 +819,7 @@ index e96124a..185a682 100644
              choices: vec![LlmChoice {
                  message: Message::assistant(Some(answer), None),
                  finish_reason: Some(FinishReason::Stop),
-@@ -1229,6 +1255,75 @@ impl Stream {
+@@ -1275,6 +1301,75 @@ impl Stream {
      }
  }
  
@@ -895,7 +895,7 @@ index e96124a..185a682 100644
  /// The token counts `turn.completed` reports.
  ///
  /// OpenAI's own numbers, and what each means is OpenAI's: `input_tokens` already *includes*
-@@ -1293,6 +1388,10 @@ impl LlmPort for CodexClient {
+@@ -1339,6 +1434,10 @@ impl LlmPort for CodexClient {
              .await
      }
  
@@ -906,15 +906,15 @@ index e96124a..185a682 100644
      fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
          self.remember_tool_servers(servers)
      }
-@@ -1618,6 +1717,7 @@ fn clip(text: &str) -> String {
+@@ -1664,6 +1763,7 @@ fn clip(text: &str) -> String {
  #[cfg(unix)]
  mod tests {
      use super::*;
 +    use crate::domain::tool_loop::{LoopRule, MAX_IDENTICAL_ANSWERS};
+     use crate::infra::llm::shared::MAX_STREAM_RETRIES;
  
      const ARGS: &str = "args";
-     const STDIN: &str = "stdin";
-@@ -1682,11 +1782,23 @@ warehouse:
+@@ -1731,11 +1831,23 @@ warehouse:
  
      /// The same, with the ceiling a stalled-child test needs to be short.
      fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> CodexClient {
@@ -940,7 +940,7 @@ index e96124a..185a682 100644
              &format!(
                  "#!/bin/sh\n\
                   printf '%s\\000' \"$@\" > '{dir}/{ARGS}'\n\
-@@ -1699,11 +1811,6 @@ warehouse:
+@@ -1750,11 +1862,6 @@ warehouse:
                  dir = dir.display(),
              ),
          );
@@ -952,7 +952,7 @@ index e96124a..185a682 100644
      }
  
      fn recorded(dir: &Path, name: &str) -> String {
-@@ -2751,4 +2858,142 @@ warehouse:
+@@ -2881,4 +2988,142 @@ warehouse:
              Some("Hi anyway")
          );
      }
@@ -1496,10 +1496,10 @@ index 761279d..08d5027 100644
          choices: vec![LlmChoice {
              message: Message {
 diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
-index 4bb03d8..21316c9 100644
+index f075513..11c40e6 100644
 --- a/src/infra/llm/shared.rs
 +++ b/src/infra/llm/shared.rs
-@@ -797,6 +797,7 @@ impl StreamAccumulator {
+@@ -911,6 +911,7 @@ impl StreamAccumulator {
              .collect();
  
          LlmResponse {
@@ -1507,7 +1507,7 @@ index 4bb03d8..21316c9 100644
              session_ended: false,
              choices: vec![LlmChoice {
                  message: Message {
-@@ -1276,6 +1277,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
+@@ -1390,6 +1391,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
  /// deserialising one — has it in hand at the same point.
  pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> LlmResponse {
      LlmResponse {
