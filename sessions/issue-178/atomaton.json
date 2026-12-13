@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #178: 調査: セッションの扱いとコンテキストの渡し方の差分(本体ループ vs 外部CLI)\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #165\n\n外部CLIプロバイダ(claude-code / codex / antigravity)で、atoma本体の推論ループとセッション・コンテキストの扱いがそろっていない箇所を洗い出す調査Issue(実装なし、報告が成果)。\n\n## 背景\n#164でsession_ends終了の差は埋めた(claude-code / codex実装済み、antigravityは上流の目印待ち)。今回は終了以外の「そろえ切れていない箇所」。\n\n## 調査範囲\n- 本体ループの真実源: `src/application/runner/execution.rs`、`src/infra/llm/mod.rs`\n- 外部CLI側: `src/infra/llm/claude_code.rs`、`codex.rs`、`antigravity.rs`、`shared.rs`\n- 比較観点: セッション履歴の再現方法(本体はメッセージ配列を毎ターン送る。CLIは自前セッションでresumeか全再送か)、system prompt・元Issue本文・親Issueコンテキストの渡し方、compactionの挙動、reasoning/tool_callペアの保存、ターン間状態(Turn::Session / Turn::Outside等)の意味の一致\n\n## 成果物\n本体とCLIで挙動が違う箇所のリスト。各項目に「本体ではこう、CLIではこう、根拠ファイル:行」を付す。差が意図的(設計上やむなし)か不整合かの判定まで書く。\n\n## クローズ条件\n比較観点すべてを一通り比較した報告が本Issueのコメントとして書かれ、親#165が差分リストを取り込める形になっていること。コード変更は不要。\n\n**Sub-issue of #165 (親 #164 の後継)**",
+      "content": "Issue #178: 調査: セッションの扱いとコンテキストの渡し方の差分(本体ループ vs 外部CLI)\n**Labels:** atomaton/in-progress, atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #165\n\n外部CLIプロバイダ(claude-code / codex / antigravity)で、atoma本体の推論ループとセッション・コンテキストの扱いがそろっていない箇所を洗い出す調査Issue(実装なし、報告が成果)。\n\n## 背景\n#164でsession_ends終了の差は埋めた(claude-code / codex実装済み、antigravityは上流の目印待ち)。今回は終了以外の「そろえ切れていない箇所」。\n\n## 調査範囲\n- 本体ループの真実源: `src/application/runner/execution.rs`、`src/infra/llm/mod.rs`\n- 外部CLI側: `src/infra/llm/claude_code.rs`、`codex.rs`、`antigravity.rs`、`shared.rs`\n- 比較観点: セッション履歴の再現方法(本体はメッセージ配列を毎ターン送る。CLIは自前セッションでresumeか全再送か)、system prompt・元Issue本文・親Issueコンテキストの渡し方、compactionの挙動、reasoning/tool_callペアの保存、ターン間状態(Turn::Session / Turn::Outside等)の意味の一致\n\n## 成果物\n本体とCLIで挙動が違う箇所のリスト。各項目に「本体ではこう、CLIではこう、根拠ファイル:行」を付す。差が意図的(設計上やむなし)か不整合かの判定まで書く。\n\n## クローズ条件\n比較観点すべてを一通り比較した報告が本Issueのコメントとして書かれ、親#165が差分リストを取り込める形になっていること。コード変更は不要。\n\n**Sub-issue of #165 (親 #164 の後継)**",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-13T17:42:34Z",
@@ -104,22 +104,46 @@
     {
       "role": "assistant",
       "content": "調査が完了しました。6つの比較観点すべてをコードで確認し、差分リストを下記の通りまとめました。結論として、不整合・バグと思われる箇所は見つからず、差異はすべて外部CLIサブプロセスであることの設計上の帰結でした。\n\n<details>\n<summary>差分リスト(根拠ファイル:行付き・詳細)</summary>\n\n**1. セッション履歴の再現方法**\n- 本体: 毎ターン `session.messages` 全体を送る(`src/application/runner/execution.rs:758-824`。コメント execution.rs:1041-1042「the whole cost of resending the conversation」)。\n- CLI: フル再送しない。各プロバイダは `Record`(セッションID + `covers` = CLIが既に持つ非systemメッセージ数)を保持し、`Turn::Session` ではネイティブセッションを再開して未送信メッセージの差分だけ送る。\n  - claude_code: `claude --resume <transcript>`(claude_code.rs:616-618)、差分のみstdin(655-660)\n  - codex: `codex exec resume <thread_id>`(codex.rs:685-688)、差分のみstdin(638-644)\n  - antigravity: `agy -p <prompt> --conversation <id>`(antigravity.rs:1082-1085, 1134)。ただし `-p` はargv受けで128 KiB超過時にbail(1086-1094)\n- `covers` が現在メッセージ数を超えた場合(コンパクションでプレフィックス置換)は3者とも resume 断念→新セッション開始で統一(claude_code.rs:562-579 / codex.rs:616-632 / antigravity.rs:1058-1074)。\n- **判定: 意図的**(CLIネイティブセッション機構の利用は外部CLIアダプタの本質)。CLI間の違いはresume先の実体(transcriptファイル / スレッドファイル / SQLite含むconversation保存 base64化、antigravity.rs:477-492)のみ。\n\n**2. system promptの渡し方**\n- 本体: ランナーがsystemメッセージを `session.messages[0]` に挿入(`src/application/runner/mod.rs:551-553`)。\n- claude_code: `--system-prompt` フラグ(claude_code.rs:554-556)。`render_prompt` からsystemを除外して二重送信防止(1487-1499)。\n- codex / antigravity: フラグが存在しないため、毎ターンプロンプト先頭に `[system]\\n...` を付与(codex.rs:1499-1510、antigravity.rs:1649-1675)。codexは再開ターンでも毎回送る(「再開スレッドが古いプロンプトを保持し続けるのを避けるため」と明記、codex.rs:1502-1504)。CLI側会話ストアにsystemが蓄積しないよう `non_system_count` / `prompt_start` でsystem除外。\n- **判定: 意図的**。CLIのフラグ有無による差であり、3者の `system_prompt()` 実装は同一(claude_code.rs:1478 / codex.rs:1490 / antigravity.rs:1654)。\n\n**3. 元Issue本文・親Issueコンテキストの渡し方**\n- **コード上存在しない**。`issue_body` / `parent_issue` 等の検索が `src/` 全域で一致なし。プロンプトは `--prompt-file` またはstdinから読まれ(runner/mod.rs:556-580)そのまま `Message::user` になる。GitHubコンテキストは `session.json` の `atoma_metadata.github_context` にメタデータ保存のみ(`src/domain/session.rs:521`)。\n- **判定: 実装不在**(組み立てるコード自体がないため、渡し方の比較は不能。必要なら呼び出し側workflowの確認が必要)。\n\n**4. コンパクション**\n- 本体: 実装あり。`context_budget::budget_exceeded` が報告プロンプトトークンで判定(execution.rs:820-824)→ `compact_session`(execution.rs:505-646)がbefore_compactionフック → `chat_completion_outside_session` で要約 → `context_budget::assemble` で置換。救済不能なら `ContextBudgetExceeded`(execution.rs:171-190)。\n- CLI: CLI内蔵コンパクション(auto-compact等)のトリガーも無効化もしていない。atoma側コンパクション発生時の `covers` ずれは resume 断念(新セッション)で安全側に倒れる。要約推論は `Turn::Outside` としてresumeも記録もしない(claude_code.rs:1151-1170、`src/domain/ports.rs:150-174`)。\n- **判定: 意図的**(CLIに任せずatomaが主導)。注意点: CLI内蔵コンパクションが勝手に発火した場合の検知はなく、`covers` ずれとしてのみ現れる。\n\n**5. reasoning / tool_callペアの保存**\n- 本体: 保存・再生する。`Message.provider_items` / `reasoning_content` をセッションに保存し次回読み戻す(「読み戻さないとthinkingモードのプロバイダが400を返す」execution.rs:1110-1116、`src/infra/llm/shared.rs:2024-2030`)。\n- CLI: 保存しない。claude_codeはthinking deltaを読み捨て(1547-1569)、codexはreasoning itemを「turn内の作業」として捨てる(1127-1133)。reasoningはCLI自身のセッション内にのみ存在。再送時(コンパクション後のresume断念での新セッション再構築)には `render_prompt` がtext/tool callしか書き出さないためreasoningは失われる(claude_code.rs:1497-1519、codex.rs:1505-1531)。\n- **判定: 意図的**(テキスト列へのレンダリングでprovider_items/reasoningを運べないのはCLI設計の帰結)。コア側のreasoning再送義務とは別物。\n\n**6. Turn状態セマンティクス**\n- `enum Turn { Session, Outside }` は3ファイルにほぼ同一のdocコメント付きで定義(claude_code.rs:220-224、codex.rs:243-247、antigravity.rs:440-444)。execution.rs側にenumはなく、HTTPプロバイダは `chat_completion_outside_session` のデフォルト実装で「Outsideという概念自体なし」(`src/domain/ports.rs:162-174`)。\n- セマンティクスは3者完全一致: `Session` のみresume+記録、`Outside`(コンパクション要約のみ)はresumeなし・記録なし・メッセージ全文送信。\n- CLI間のわずかな差異: claude_codeのみ `Turn::Session + record=None` でlegacyポインタを検出して明示エラー(claude_code.rs:600-614)。動作は同じ「resumeしない」だがエラー報告の粒度が異なる。\n- **判定: 意図的**。不一致なし。\n\n</details>\n\n要約: 差異はすべて意図的。唯一コードとして存在しないのは観点3(Issue本文・親Issueコンテキストの組み立て)で、これは実装不在であり、必要なら呼び出し側workflowの確認が次のアクションになる。\n\n/atomaton\n#178の調査報告が完了。6軸(セッション履歴再現 / system prompt / Issue本文・親コンテキスト / compaction / reasoning・tool_call保存 / Turn状態)すべてを比較済みで、差異はすべて外部CLIサブプロセスであることの設計上の帰結であり、不整合・バグは見つからなかった。親#165への取込ポイント: (1) 差異リストは上記コメントのdetailsブロックに根拠ファイル:行付きで記載済み、(2) 観点3(Issue本文・親Issueコンテキストの組み立て)のみ実装がsrc/に存在しないため比較不能 — 必要なら呼び出し側workflow側の確認を推奨、(3) antigravityの `-p` 引数の128 KiB上限(antigravity.rs:1086-1094)と、CLI内蔵コンパクション発火の非検知は将来の改善候補として記録済み。",
-      "reasoning_content": "Report is done. Delegate's report is the deliverable. Close issue with summary in Japanese, ending with /atomaton.",
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7677173308,
-        "agent": "atomaton"
-      }
+        "agent": "atomaton",
+        "github_comment_id": 7677199937
+      },
+      "reasoning_content": "Report is done. Delegate's report is the deliverable. Close issue with summary in Japanese, ending with /atomaton.",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_809d9394e25e44ae8d1830cd",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\":\"調査完了: 6つの比較観点すべてをコードで確認し、本体ループと外部CLI(claude_code / codex / antigravity)の差分リストを前回コメントに報告済み。\\n\\n**結論: 不整合・バグは見つからず、差異はすべて外部CLIサブプロセスであることの設計上の帰結(意図的)。**\\n\\n軸ごとの要点:\\n1. セッション履歴: 本体は毎ターン全メッセージ再送(execution.rs:758-824)。CLIは `Record`/`covers` で差分のみ送信、resumeは claude `--resume` / codex `exec resume` / agy `--conversation`。covers超過時は3者とも新セッション開始で統一。\\n2. system prompt: claude_codeは `--system-prompt` フラグ、codex/antigravityは毎ターン `[system]` をプロンプト先頭に付与。CLIフラグ有無による差で意図的。\\n3. 元Issue本文・親Issueコンテキスト: 組み立てコード自体がsrc/に存在しない(実装不在)。比較不能。\\n4. compaction: 本体が主導(execution.rs:505-646)、CLI内蔵compactionはトリガーも無効化もしない。ずれはresume断念で安全側に倒れる。\\n5. reasoning/tool_call: 本体は保存・再生(shared.rs:2024-2030)。CLIは保存せず、resume断念時の再構築では失われる(render_promptはtext/tool callのみ)。意図的。\\n6. Turn::Session/Outside: 3者セマンティクス完全一致。claude_codeのみlegacyポインタの明示エラー(claude_code.rs:600-614)。\\n\\n親#165への取込候補: 観点3の組み立て箇所の確認(呼び出し側workflow)、antigravityの `-p` 128KiB上限(antigravity.rs:1086-1094)、CLI内蔵compaction発火の非検知。コード変更はなし。\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Now close the issue with request_close_issue, carrying the report in summary.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Issue #178 is concluded: your conclusion is on the issue. All sub-tasks of the parent issue complete. The parent's agent was re-invoked. Nothing else is yours to do here.",
+      "tool_call_id": "call_809d9394e25e44ae8d1830cd"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
       "event_count": 1,
-      "snapshot_hash": "ef679c1325f08fd7e5eda5041c97569ffe8ba48d3e58b8f016b86697928cac11",
-      "version": 1,
+      "session_number": "178",
+      "snapshot_hash": "3e5f2d3f4b50205cef0cdd298e906770142e2d656d22b195e4ac2386217e0a32",
       "type": "issue",
-      "session_number": "178"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -144,6 +168,21 @@
         }
       },
       "started": "2026-12-13T17:44:10Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T17:49:29Z",
+      "ended_because": "completed",
+      "iterations": 1,
+      "loop_recoveries": 0,
+      "messages": 16,
+      "seconds": 21,
+      "server_calls": {
+        "atomaton": {
+          "request_close_issue": 1
+        }
+      },
+      "started": "2026-12-13T17:49:08Z"
     }
   ]
 }
