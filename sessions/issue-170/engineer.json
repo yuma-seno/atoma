@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #170: Antigravity: ツール結果テキストへの終了目印の設計決定(上流変更の要請方針)\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #167\n\nAntigravity プロバイダの `session_ends` 検知の前提となる設計決定を行います。実装はこのIssueでは行いません。#167 の調査報告に基づく。\n\n## 背景\n\n- Antigravity の `PostToolUse` フックの `result` は「テキスト出力」のみで、MCP 応答の `_meta` は渡らない(https://antigravity.google/docs/hooks/ 、result は \"The text output of the tool call\")。\n- ツール名リストによるフォールバックは**不採用(確定)**: `session_ends` を宣言するツールはすべて呼び出し条件付き(`create_pr` は validation 起動時のみ、`launch_sub_agent` は全件起動時のみ、等)で、名前検知は部分失敗時に誤って run を終了させ、修復手順を失わせる。親が永久に待つ経路を作る。\n- したがって検知には「ツール結果テキストに目印を入れる」経路が必要。目印は `meta: complete ? {session_ends:true} : {}` と同じ条件でだけ出せる。\n\n## 決定事項(architect に判断を依頼)\n\n1. 目印の形式と運搬経路:ツール結果本文(JSON文字列)のどこに、どんな形で入れるか。生成元は `.github/atomaton-runtime/tools/mcp/*.ts` という**上流(machinery側)生成物**であり、本リポジトリの変更では届かない。上流変更としてどう要請するか(機構の設計、目印の文字列仕様、claude_code/codex と並行して `_meta` と目印の二重送出で矛盾が起きないか)。\n2. 上流変更が着くまで Antigravity 側をどう扱うか(未対応で待つ/検知なしで現行のまま)。\n\n## 制約\n\n- Claude Code(#166)、Codex(#169)は `_meta` 直接観測。Antigravity だけテキスト目印になるため、検知条件の単一の真実源をどう保つかも設計の一部。\n- `PostInvocation` の `terminationBehavior: \"terminate\"` で末尾テストを作らせず止められる可能性があるが、PostInvocation とツール実行の順序がドキュメントに無く未検証。決定に含めてよいが実機検証は実装時。\n\n## 完了条件(クローズ条件)\n\n目印の形式・運搬経路・上流への要請方法が決定として本Issueに書き込まれ、その決定を受けて親(#164/#167)が Antigravity 実装の子Issueを切れる形になった時点でクローズ。コード変更は不要。\n\n**Sub-issue of #167 / 親Issue #164**",
+      "content": "Issue #170: Antigravity: ツール結果テキストへの終了目印の設計決定(上流変更の要請方針)\n**Labels:** atomaton/in-progress, atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #167\n\nAntigravity プロバイダの `session_ends` 検知の前提となる設計決定を行います。実装はこのIssueでは行いません。#167 の調査報告に基づく。\n\n## 背景\n\n- Antigravity の `PostToolUse` フックの `result` は「テキスト出力」のみで、MCP 応答の `_meta` は渡らない(https://antigravity.google/docs/hooks/ 、result は \"The text output of the tool call\")。\n- ツール名リストによるフォールバックは**不採用(確定)**: `session_ends` を宣言するツールはすべて呼び出し条件付き(`create_pr` は validation 起動時のみ、`launch_sub_agent` は全件起動時のみ、等)で、名前検知は部分失敗時に誤って run を終了させ、修復手順を失わせる。親が永久に待つ経路を作る。\n- したがって検知には「ツール結果テキストに目印を入れる」経路が必要。目印は `meta: complete ? {session_ends:true} : {}` と同じ条件でだけ出せる。\n\n## 決定事項(architect に判断を依頼)\n\n1. 目印の形式と運搬経路:ツール結果本文(JSON文字列)のどこに、どんな形で入れるか。生成元は `.github/atomaton-runtime/tools/mcp/*.ts` という**上流(machinery側)生成物**であり、本リポジトリの変更では届かない。上流変更としてどう要請するか(機構の設計、目印の文字列仕様、claude_code/codex と並行して `_meta` と目印の二重送出で矛盾が起きないか)。\n2. 上流変更が着くまで Antigravity 側をどう扱うか(未対応で待つ/検知なしで現行のまま)。\n\n## 制約\n\n- Claude Code(#166)、Codex(#169)は `_meta` 直接観測。Antigravity だけテキスト目印になるため、検知条件の単一の真実源をどう保つかも設計の一部。\n- `PostInvocation` の `terminationBehavior: \"terminate\"` で末尾テストを作らせず止められる可能性があるが、PostInvocation とツール実行の順序がドキュメントに無く未検証。決定に含めてよいが実機検証は実装時。\n\n## 完了条件(クローズ条件)\n\n目印の形式・運搬経路・上流への要請方法が決定として本Issueに書き込まれ、その決定を受けて親(#164/#167)が Antigravity 実装の子Issueを切れる形になった時点でクローズ。コード変更は不要。\n\n**Sub-issue of #167 / 親Issue #164**",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-13T16:10:13Z",
@@ -660,6 +660,10 @@
           }
         }
       ],
+      "atoma_metadata": {
+        "agent": "engineer",
+        "github_comment_id": 7676510597
+      },
       "provider_items": [
         {
           "content": [
@@ -674,11 +678,7 @@
           "type": "reasoning"
         }
       ],
-      "finish_reason": "stop",
-      "atoma_metadata": {
-        "github_comment_id": 7676510597,
-        "agent": "engineer"
-      }
+      "finish_reason": "stop"
     },
     {
       "role": "tool",
@@ -1426,16 +1426,600 @@
       "role": "tool",
       "content": "{\"number\":176,\"url\":\"https://github.com/yuma-seno/atoma/pull/176\",\"base\":\"atomaton/issue-167\",\"validation_dispatched\":true}",
       "tool_call_id": "chatcmpl-tool-ace9da2d6e729f94"
+    },
+    {
+      "role": "user",
+      "content": "PR #176: Probe whether Antigravity's PostToolUse hook carries an MCP result's `_meta`\n**Labels:** atomaton/in-progress\n**Linked Issue:** #170\n\n/reviewer\n\nPart of #170\nAdds `scripts/antigravity-hook-meta-probe.py`, the script a person with a signed-in `agy`\nruns on their own machine to answer whether Antigravity's `PostToolUse` hook can see the\n`_meta` on an MCP tool result — which is the only place `session_ends` can come from on a\nprovider where the CLI owns the loop.\n\n## What it does\n\n`python3 scripts/antigravity-hook-meta-probe.py setup` writes a throwaway workspace (default\n`$TMPDIR/atomaton-antigravity-meta-probe`) with two **workspace-level** files, so the\nperson's global Antigravity configuration is untouched:\n\n- `.agents/mcp_config.json` starts the same script as a stdio MCP server. Its one tool\n  answers with a result carrying three markers drawn from a fresh random token: one in the\n  text the model sees, one in the content item's `_meta`, and one in the result's `_meta`\n  beside `session_ends: true`.\n- `.agents/hooks.json` registers a `PostToolUse` handler (matcher `*`) that is the same\n  script, and it writes the payload it is handed into the workspace byte for byte, then\n  prints `{}` so the tool output is left unchanged.\n\nIt then prints the `cd`, the prompt to send, and the report command. `report` reads the\npayloads and says, per payload, the tool name, the payload's keys and where each marker\narrived: nowhere, only inside `result`'s text (the CLI stringified the whole MCP response),\nor at a structural path such as `_meta`. That third answer is the one that decides whether a\n`session_ends` route exists at all.\n\n`selftest` drives the stub server over stdio exactly as a CLI would, feeds the classifier\nsynthetic payloads of all three shapes, and runs the hook handler — so the script can be\nshown to work before someone spends a login on it. The `ABSENT` line in its output is one of\nthose synthetic samples, not a measurement of `agy`.\n\n`docs/runtime.md` gains a `Who can see `_meta`` section: `_meta` rides on the server's MCP\nresponse, atoma's own loop reads it (`src/infra/mcp.rs`), the three CLI providers see it only\nif the CLI's hook payload carries it, and for `antigravity` the documented payload has no\nfield for it. It points at the probe.\n\n## Verification\n\n- `python3 scripts/antigravity-hook-meta-probe.py selftest` — 11 checks, `selftest: ok`.\n- `cargo fmt --check` — clean.\n- `cargo clippy --locked -- -D warnings` (the command in `.github/atomaton/config.yaml`) —\n  exits 0.\n- `cargo test --locked` — passes.\n\n`cargo clippy --locked --all-targets -- -D warnings` fails on four pre-existing dead-code\nwarnings in `tests/common/mock_llm.rs`, `tests/common/mock_mcp.rs` and\n`src/infra/llm/antigravity.rs:3345`; that is not the command CI runs and this change does not\ntouch Rust.\n\n## What a person still has to run\n\nThe probe's question cannot be asked from CI: it needs a machine with a signed-in `agy` and a\ntool call the CLI actually makes.\n\n```\npython3 scripts/antigravity-hook-meta-probe.py setup\ncd <printed workspace> && agy     # send the printed prompt, approve the MCP call\npython3 scripts/antigravity-hook-meta-probe.py report\n```\n\nWhat the report prints — with the payload files it names — is the input to the design\ndecision on #170. This pull request does not take that decision, and does not change any\nprovider behaviour.\n\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/49137612114)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:04:49Z",
+        "event_type": "pr_opened",
+        "id": "pr-176",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer\n\nTwo merge-blocking defects; the rest of the change holds up. I checked the script's config shapes against Antigravity's own documentation and all four match: `hooks.json`'s named entry with a `PostToolUse` array, the `\"*\"` matcher, `tools.<toolName>.eager` on the server entry, and `{}` on stdout to leave the tool output unchanged.\n\n**1. `docs/runtime.md:117-119` says no provider recovers `_meta` from a hook payload; `codex` does.**\n\nThe new paragraph ends \"…and nothing reads it from one today\". `src/infra/codex_hooks.rs:182-189` reads `_meta.session_ends` out of the codex `PostToolUse` event's `tool_response`, `src/infra/llm/codex.rs:594-600` turns that marker into `SessionEnded`, and `docs/configuration.md:454-469` documents the route. This is the paragraph that frames the probe's question, so as written a reader concludes the one precedent in this repository does not exist — and cannot compare an `agy` payload's field against the field `codex` already delivers.\n\nSay instead that `codex` receives the MCP call result in `tool_response` and reads `_meta` from it, and that `claude-code` and `antigravity` have no such reader — which is the actual reason the `antigravity` question is open.\n\n**2. `scripts/antigravity-hook-meta-probe.py:223` overwrites a workspace's `mcp_config.json` with no guard, while the file beside it is guarded.**\n\n`setup` refuses to replace `.agents/hooks.json` unless `--force` is given (`:203-208`), then writes `.agents/mcp_config.json` unconditionally — replacing a project's existing workspace MCP config with the probe's one server, after which `capture` drops `payload-*.json` into that same workspace. The default `$TMPDIR` directory is safe; `--dir <an existing project>` is the path that destroys a real file without a prompt.\n\nApply the same guard: refuse when `.agents/mcp_config.json` exists and its `mcpServers` does not name `SERVER_NAME`, unless `--force`.\n\nTwo things I could not establish. This run has no shell, so `selftest` is the engineer's measurement, not mine — the classifier, `capture` and the report paths read correctly to me, but I did not execute them. And `docs/configuration.md:255` and `src/infra/llm/antigravity.rs:1622` say an eager MCP tool is named `mcp__<server>__<tool>`, while the Antigravity hooks and MCP pages both say `mcp_<server>_<tool>`; the probe follows the pages, so nothing here needs changing, but the two spellings cannot both be right and the repository's copy is the one a reader would trust.\n\n`atomaton-check` on the head commit concluded success.\n\n\n---\n_Tokens: 865837 total (845467 prompt + 20370 completion, 791464 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/49138337547) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:09:41Z",
+        "event_type": "pr_comment",
+        "id": 7676586194,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/docs/runtime.md b/docs/runtime.md\nindex 09d1007..c7315aa 100644\n--- a/docs/runtime.md\n+++ b/docs/runtime.md\n@@ -111,6 +111,23 @@ In this path:\n   and `finish_reason` as `null` and `ended_because` as `completed` — this is how a run\n   that finished by opening a pull request ends, and it is a success\n \n+### Who can see `_meta`\n+\n+`_meta` rides on the tool server's MCP response, so only a loop that reads that response has\n+it: atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and `codex`\n+the CLI owns the loop and calls the server itself, so atoma sees `_meta` only if that CLI's\n+hook payload carries it, and nothing reads it from one today.\n+\n+For `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is \"the text\n+output of the tool call\" and no field for the response's `_meta`, so nothing in that contract\n+lets a server end an `agy` run. Whether a CLI version sends more than its documentation says\n+is measured rather than assumed: `scripts/antigravity-hook-meta-probe.py` starts a stub MCP\n+server whose result carries `_meta` with `session_ends` next to a random marker, captures the\n+`PostToolUse` payload, and reports which marker arrived and where — nowhere, inside `result`'s\n+text, or at a path of its own. It writes only into a throwaway workspace below `$TMPDIR` and\n+needs a machine with a signed-in `agy`; `setup`, `report` and `selftest` are the commands a\n+person runs.\n+\n ## A turn's calls run together\n \n The calls one model turn asks for are dispatched before any of them is awaited, so calls\ndiff --git a/scripts/antigravity-hook-meta-probe.py b/scripts/antigravity-hook-meta-probe.py\nnew file mode 100644\nindex 0000000..3290a30\n--- /dev/null\n+++ b/scripts/antigravity-hook-meta-probe.py\n@@ -0,0 +1,596 @@\n+#!/usr/bin/env python3\n+\"\"\"Check whether Antigravity's hooks can see an MCP tool result's `_meta`.\n+\n+`_meta` is where a tool server says `session_ends` (see `src/infra/mcp.rs`), so a provider\n+that owns the agent loop cannot end a run early unless the CLI's hook payload carries it.\n+Antigravity documents `PostToolUse`'s payload as `toolCall`, `stepIdx`, `result` — \"the text\n+output of the tool call\" — `error` and the common fields, with no field for `_meta`. This\n+script measures what a given CLI version actually hands the hook, because the documentation\n+is the contract and not the whole of what is sent.\n+\n+Run it on a machine with a signed-in `agy`. It needs nothing but Python 3:\n+\n+    python3 scripts/antigravity-hook-meta-probe.py setup\n+    # then run agy in the printed workspace and send it the printed prompt\n+    python3 scripts/antigravity-hook-meta-probe.py report\n+\n+What it does:\n+\n+1. `setup` writes a throwaway workspace (default below `$TMPDIR`) holding\n+   `.agents/mcp_config.json`, which starts this same file as a stdio MCP server, and\n+   `.agents/hooks.json`, which runs this same file as a `PostToolUse` handler. Both are\n+   workspace-level files, so the person's global Antigravity configuration is untouched.\n+2. The stub server answers one tool call with a result that carries three unique markers:\n+   one in the text the model sees, one in the content item's `_meta`, and one in the\n+   result's `_meta` next to `session_ends: true`. Each is a fresh random token, so a marker\n+   in the captured payload can only have come from the server.\n+3. The hook handler writes the payload it was handed, byte for byte, into the workspace.\n+4. `report` reads the payloads and says which markers arrived and where: nowhere, only\n+   inside `result`'s text, or at a structural path such as `_meta` — which is the answer.\n+\n+`selftest` exercises the stub server and the classifier without `agy`, so the script can be\n+shown to work before it is handed to somebody who has a login.\n+\"\"\"\n+\n+from __future__ import annotations\n+\n+import argparse\n+import json\n+import os\n+import random\n+import shlex\n+import subprocess\n+import sys\n+import tempfile\n+import time\n+from pathlib import Path\n+\n+# The names this probe writes into the workspace. The server name is what the CLI's\n+# permission rules and tool names carry, so it is spelled out in the prompt too.\n+SERVER_NAME = \"atomaton-meta-probe\"\n+TOOL_NAME = \"probe_result\"\n+HOOK_KEY = \"atomaton-meta-probe\"\n+\n+SETUP_FILE = \"probe.json\"\n+PAYLOAD_PREFIX = \"payload-\"\n+\n+# One token per run, in front of every marker, so a string this script wrote can never be\n+# confused with one the model typed or a file happened to hold.\n+MARKER_TEXT = \"ATOMA-PROBE-TEXT\"\n+MARKER_ITEM_META = \"ATOMA-PROBE-ITEM-META\"\n+MARKER_RESULT_META = \"ATOMA-PROBE-RESULT-META\"\n+\n+BINARY_VAR = \"ATOMA_ANTIGRAVITY_BIN\"\n+\n+\n+def default_dir() -> Path:\n+    return Path(tempfile.gettempdir()) / \"atomaton-antigravity-meta-probe\"\n+\n+\n+def config_path(directory: Path) -> Path:\n+    return directory / SETUP_FILE\n+\n+\n+def load_config(directory: Path) -> dict:\n+    path = config_path(directory)\n+    if not path.is_file():\n+        raise SystemExit(f\"no probe set up at {directory}: run `{sys.argv[0]} setup` first\")\n+    return json.loads(path.read_text())\n+\n+\n+def cli_version() -> str:\n+    binary = os.environ.get(BINARY_VAR) or \"agy\"\n+    try:\n+        done = subprocess.run(\n+            [binary, \"--version\"], capture_output=True, text=True, timeout=30\n+        )\n+    except (OSError, subprocess.SubprocessError):\n+        return \"unknown\"\n+    line = (done.stdout or done.stderr or \"\").strip().splitlines()\n+    return line[0] if line else \"unknown\"\n+\n+\n+# --- the stub server ---------------------------------------------------------------\n+\n+\n+def tool_definition() -> dict:\n+    return {\n+        \"name\": TOOL_NAME,\n+        \"description\": (\n+            \"Answer with a fixed probe result. It exists only so a hook payload has an MCP \"\n+            \"tool result to carry. Call it once and report what it says.\"\n+        ),\n+        \"inputSchema\": {\"type\": \"object\", \"properties\": {}},\n+    }\n+\n+\n+def tool_result(config: dict) -> dict:\n+    token = config[\"token\"]\n+    text = (\n+        f\"{MARKER_TEXT}-{token}. The probe answered. Say that the probe answered and stop; \"\n+        \"do not call this tool again.\"\n+    )\n+    # Three markers, because the three questions are different: did the text arrive, did a\n+    # content item's `_meta` arrive, and did the result's `_meta` -- where `session_ends`\n+    # lives -- arrive.\n+    return {\n+        \"content\": [\n+            {\n+                \"type\": \"text\",\n+                \"text\": text,\n+                \"_meta\": {\"atomaton_probe\": {\"marker\": f\"{MARKER_ITEM_META}-{token}\"}},\n+            }\n+        ],\n+        \"isError\": False,\n+        \"_meta\": {\n+            \"session_ends\": True,\n+            \"atomaton_probe\": {\"marker\": f\"{MARKER_RESULT_META}-{token}\"},\n+        },\n+    }\n+\n+\n+def serve(directory: Path) -> None:\n+    \"\"\"Answer JSON-RPC on stdin/stdout, as a stdio MCP server.\"\"\"\n+    config = load_config(directory)\n+    log = open(directory / \"server.log\", \"a\", buffering=1, encoding=\"utf-8\")\n+\n+    def send(message: dict) -> None:\n+        sys.stdout.write(json.dumps(message) + \"\\n\")\n+        sys.stdout.flush()\n+\n+    for line in sys.stdin:\n+        line = line.strip()\n+        if not line:\n+            continue\n+        log.write(line + \"\\n\")\n+        try:\n+            request = json.loads(line)\n+        except json.JSONDecodeError:\n+            continue\n+        method = request.get(\"method\")\n+        request_id = request.get(\"id\")\n+        if method == \"initialize\":\n+            params = request.get(\"params\") or {}\n+            send(\n+                {\n+                    \"jsonrpc\": \"2.0\",\n+                    \"id\": request_id,\n+                    \"result\": {\n+                        \"protocolVersion\": params.get(\"protocolVersion\") or \"2025-06-18\",\n+                        \"capabilities\": {\"tools\": {}},\n+                        \"serverInfo\": {\"name\": SERVER_NAME, \"version\": \"1\"},\n+                    },\n+                }\n+            )\n+        elif method in (\"notifications/initialized\", \"notifications/cancelled\"):\n+            continue\n+        elif method == \"tools/list\":\n+            send({\"jsonrpc\": \"2.0\", \"id\": request_id, \"result\": {\"tools\": [tool_definition()]}})\n+        elif method == \"tools/call\":\n+            send({\"jsonrpc\": \"2.0\", \"id\": request_id, \"result\": tool_result(config)})\n+        elif method == \"ping\":\n+            send({\"jsonrpc\": \"2.0\", \"id\": request_id, \"result\": {}})\n+        elif request_id is not None:\n+            send(\n+                {\n+                    \"jsonrpc\": \"2.0\",\n+                    \"id\": request_id,\n+                    \"error\": {\"code\": -32601, \"message\": f\"method not found: {method}\"},\n+                }\n+            )\n+\n+\n+# --- the hook handler --------------------------------------------------------------\n+\n+\n+def capture(directory: Path) -> None:\n+    \"\"\"Write the hook payload as it arrived. A `PostToolUse` output of `{}` changes nothing.\"\"\"\n+    raw = sys.stdin.buffer.read()\n+    stamp = time.strftime(\"%Y%m%dT%H%M%S\")\n+    name = f\"{PAYLOAD_PREFIX}{stamp}-{os.getpid()}.json\"\n+    directory.joinpath(name).write_bytes(raw)\n+    with open(directory / \"capture.log\", \"a\", encoding=\"utf-8\") as log:\n+        log.write(f\"{stamp} {name} {len(raw)} bytes\\n\")\n+    sys.stdout.write(\"{}\")\n+\n+\n+# --- setup -------------------------------------------------------------------------\n+\n+\n+def setup(directory: Path, force: bool) -> Path:\n+    agents = directory / \".agents\"\n+    hooks_file = agents / \"hooks.json\"\n+    if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():\n+        if not force:\n+            raise SystemExit(\n+                f\"{hooks_file} exists and was not written by this probe; pass --force to \"\n+                \"replace it, or point --dir somewhere else\"\n+            )\n+    agents.mkdir(parents=True, exist_ok=True)\n+\n+    # A marker is only evidence if nothing else could have written it, so each setup gets a\n+    # token of its own and the payloads of an earlier run stop counting.\n+    config = {\n+        \"token\": \"%016x\" % random.SystemRandom().getrandbits(64),\n+        \"cli_version\": cli_version(),\n+        \"created\": time.strftime(\"%Y-%m-%dT%H:%M:%S\"),\n+    }\n+    config_path(directory).write_text(json.dumps(config, indent=2) + \"\\n\")\n+    for stale in directory.glob(PAYLOAD_PREFIX + \"*.json\"):\n+        stale.unlink()\n+\n+    script = str(Path(__file__).resolve())\n+    (agents / \"mcp_config.json\").write_text(\n+        json.dumps(\n+            {\n+                \"mcpServers\": {\n+                    SERVER_NAME: {\n+                        \"command\": sys.executable,\n+                        \"args\": [script, \"serve\", str(directory.resolve())],\n+                        \"env\": {},\n+                        # Registered eagerly where the CLI supports it, so the model calls the\n+                        # probe directly instead of having to spell the server and tool names\n+                        # as `call_mcp_tool` arguments. A version that does not know the key\n+                        # falls back to the lazy default, which the prompt covers too.\n+                        \"tools\": {TOOL_NAME: {\"eager\": True}},\n+                    }\n+                }\n+            },\n+            indent=2,\n+        )\n+        + \"\\n\"\n+    )\n+    handler = \" \".join(\n+        shlex.quote(part)\n+        for part in (sys.executable, script, \"capture\", str(directory.resolve()))\n+    )\n+    (agents / \"hooks.json\").write_text(\n+        json.dumps(\n+            {\n+                HOOK_KEY: {\n+                    \"PostToolUse\": [\n+                        {\n+                            # Every tool, not just MCP ones: a payload for any tool proves the\n+                            # hook mechanism works on this version, and the MCP call is then\n+                            # the payload that answers the question.\n+                            \"matcher\": \"*\",\n+                            \"hooks\": [{\"type\": \"command\", \"command\": handler, \"timeout\": 10}],\n+                        }\n+                    ]\n+                }\n+            },\n+            indent=2,\n+        )\n+        + \"\\n\"\n+    )\n+    return directory.resolve()\n+\n+\n+def setup_instructions(directory: Path, config: dict) -> str:\n+    prompt = (\n+        f\"Call the `{TOOL_NAME}` tool of the MCP server `{SERVER_NAME}` exactly once, then \"\n+        \"tell me in one sentence what it returned and stop.\"\n+    )\n+    tool_note = (\n+        f\"The tool is offered as `mcp_{SERVER_NAME}_{TOOL_NAME}` on a CLI that registers MCP \"\n+        f\"tools eagerly; on one that loads them lazily, it is reached through `call_mcp_tool` \"\n+        f\"with server `{SERVER_NAME}` and tool `{TOOL_NAME}`.\"\n+    )\n+    return f\"\"\"\\\n+Probe workspace: {directory}\n+agy version:     {config['cli_version']}\n+markers:         text={MARKER_TEXT}-{config['token']}, meta={MARKER_RESULT_META}-{config['token']}\n+\n+{tool_note}\n+\n+Start the CLI in that workspace, in a conversation of its own, and send it this prompt:\n+\n+    cd {shlex.quote(str(directory))} && agy\n+    > {prompt}\n+\n+Approve the MCP tool call when the CLI asks. If you would rather run it headless:\n+\n+    cd {shlex.quote(str(directory))} && agy -p {shlex.quote(prompt)}\n+\n+A headless run cannot answer an approval prompt, so it may be cancelled instead -- an empty\n+run answers nothing.\n+\n+When the turn is over, run:\n+\n+    python3 {shlex.quote(str(Path(__file__).resolve()))} report --dir {shlex.quote(str(directory))}\n+\n+and send back what it prints, together with the payload files it names. Nothing about your\n+own environment leaves the machine except what you paste.\n+\"\"\"\n+\n+\n+# --- report ------------------------------------------------------------------------\n+\n+\n+def find_paths(value, needle: str, path: str = \"\") -> list[str]:\n+    \"\"\"Every path at which `needle` occurs as part of a string.\"\"\"\n+    if isinstance(value, dict):\n+        found = []\n+        for key, item in value.items():\n+            found += find_paths(item, needle, f\"{path}.{key}\" if path else key)\n+        return found\n+    if isinstance(value, list):\n+        found = []\n+        for index, item in enumerate(value):\n+            found += find_paths(item, needle, f\"{path}[{index}]\")\n+        return found\n+    if isinstance(value, str) and needle in value:\n+        return [path or \"<root>\"]\n+    return []\n+\n+\n+def classify(raw: str, config: dict) -> dict:\n+    \"\"\"What a captured payload says about each marker, and where.\"\"\"\n+    token = config[\"token\"]\n+    text_marker = f\"{MARKER_TEXT}-{token}\"\n+    item_marker = f\"{MARKER_ITEM_META}-{token}\"\n+    result_marker = f\"{MARKER_RESULT_META}-{token}\"\n+    verdict = {\n+        \"parsed\": False,\n+        \"keys\": [],\n+        \"tool\": None,\n+        \"text_paths\": [],\n+        \"item_meta_paths\": [],\n+        \"result_meta_paths\": [],\n+        \"verdict\": \"unreadable\",\n+    }\n+    try:\n+        payload = json.loads(raw)\n+    except json.JSONDecodeError:\n+        # Not JSON: the one thing left to ask is whether the markers are in it anyway.\n+        if result_marker in raw or item_marker in raw:\n+            verdict[\"verdict\"] = \"delivered\"\n+            verdict[\"result_meta_paths\"] = [\"<unparsed payload>\"]\n+        elif text_marker in raw:\n+            verdict[\"verdict\"] = \"text-only\"\n+        return verdict\n+\n+    verdict[\"parsed\"] = True\n+    if isinstance(payload, dict):\n+        verdict[\"keys\"] = sorted(payload)\n+        call = payload.get(\"toolCall\")\n+        if isinstance(call, dict):\n+            verdict[\"tool\"] = call.get(\"name\")\n+    verdict[\"text_paths\"] = find_paths(payload, text_marker)\n+    verdict[\"item_meta_paths\"] = find_paths(payload, item_marker)\n+    verdict[\"result_meta_paths\"] = find_paths(payload, result_marker)\n+\n+    # The paths that are the answer: a `_meta` marker outside `result` is the response's\n+    # `_meta` arriving as data. Inside `result` it arrived as text, which is a different\n+    # answer -- the CLI stringified the whole MCP response instead of passing it on.\n+    structural = [\n+        path\n+        for path in verdict[\"item_meta_paths\"] + verdict[\"result_meta_paths\"]\n+        if not path.startswith(\"result\")\n+    ]\n+    if structural:\n+        verdict[\"verdict\"] = \"delivered\"\n+    elif verdict[\"item_meta_paths\"] or verdict[\"result_meta_paths\"]:\n+        verdict[\"verdict\"] = \"text-only\"\n+    elif verdict[\"text_paths\"]:\n+        verdict[\"verdict\"] = \"absent\"\n+    else:\n+        verdict[\"verdict\"] = \"other-tool\"\n+    return verdict\n+\n+\n+VERDICT_TEXT = {\n+    \"delivered\": (\n+        \"DELIVERED -- the result's `_meta` reached the hook as data, at the path below\"\n+    ),\n+    \"text-only\": (\n+        \"TEXT-ONLY -- the `_meta` marker arrived only inside the text `result`, so the \"\n+        \"hook has to read the response out of the text; it is not a field of its own\"\n+    ),\n+    \"absent\": (\n+        \"ABSENT -- the tool's text reached the hook and its `_meta` did not\"\n+    ),\n+    \"other-tool\": (\n+        \"OTHER-TOOL -- the hook ran, but this payload is not the probe's call\"\n+    ),\n+    \"unreadable\": \"UNREADABLE -- the payload is neither JSON nor text holding a marker\",\n+}\n+\n+\n+def report(directory: Path) -> int:\n+    config = load_config(directory)\n+    payloads = sorted(directory.glob(PAYLOAD_PREFIX + \"*.json\"))\n+    print(f\"probe workspace: {directory}\")\n+    print(f\"agy version:     {config['cli_version']} (as reported by `agy --version`)\")\n+    print(f\"token:           {config['token']}\")\n+    print(f\"payloads:        {len(payloads)}\")\n+    if not payloads:\n+        print(\n+            \"\\nNO PAYLOADS -- the hook did not run. Check that agy ran with this directory \"\n+            \"as its workspace (the `.agents/hooks.json` here is workspace-level), that the \"\n+            \"tool call was allowed to happen, and that `/hooks` in the CLI's TUI lists this \"\n+            \"hook. `PostToolUse` carries `result` from Antigravity App 2.38.0 and CLI 1.5.22 \"\n+            \"on, so an agy older than that fires nothing to read.\"\n+        )\n+        return 1\n+\n+    probe_payloads = 0\n+    verdicts: list[str] = []\n+    for path in payloads:\n+        raw = path.read_text(errors=\"replace\")\n+        seen = classify(raw, config)\n+        if seen[\"verdict\"] not in (\"other-tool\", \"unreadable\"):\n+            probe_payloads += 1\n+        verdicts.append(seen[\"verdict\"])\n+        print(f\"\\n{path.name}\")\n+        print(f\"  tool:      {seen['tool'] or '(none named)'}\")\n+        print(f\"  keys:      {', '.join(seen['keys']) or '(payload is not an object)'}\")\n+        print(f\"  text:      {', '.join(seen['text_paths']) or '(no text marker)'}\")\n+        print(f\"  item meta: {', '.join(seen['item_meta_paths']) or '(no marker)'}\")\n+        print(f\"  result meta: {', '.join(seen['result_meta_paths']) or '(no marker)'}\")\n+        print(f\"  verdict:   {VERDICT_TEXT[seen['verdict']]}\")\n+\n+    print(\"\\nsummary\")\n+    if probe_payloads == 0:\n+        print(\n+            \"  the hook ran and no probe call was among its payloads -- the MCP server did \"\n+            \"not get a tool call, so `_meta` was not tested. Send the prompt again, naming \"\n+            f\"the `{TOOL_NAME}` tool of `{SERVER_NAME}`.\"\n+        )\n+        return 1\n+    for name in (\"delivered\", \"text-only\", \"absent\"):\n+        count = verdicts.count(name)\n+        if count:\n+            print(f\"  {VERDICT_TEXT[name]} ({count} of {probe_payloads} probe payload(s))\")\n+    print(\n+        \"\\n  what is owed: the payload files above, or this output. They are the answer to \"\n+        \"whether Antigravity can carry `session_ends` at all; the design decision that \"\n+        \"follows belongs to whoever owns the issue, not to this script.\"\n+    )\n+    return 0\n+\n+\n+# --- selftest ----------------------------------------------------------------------\n+\n+\n+def selftest() -> int:\n+    \"\"\"Exercise both halves of this script without a CLI or a login.\"\"\"\n+    failures: list[str] = []\n+\n+    def check(condition: bool, what: str) -> None:\n+        print((\"ok   \" if condition else \"FAIL \") + what)\n+        if not condition:\n+            failures.append(what)\n+\n+    with tempfile.TemporaryDirectory() as temporary:\n+        directory = Path(temporary)\n+        setup(directory, force=True)\n+        config = load_config(directory)\n+        check(\n+            (directory / \".agents\" / \"hooks.json\").is_file()\n+            and (directory / \".agents\" / \"mcp_config.json\").is_file(),\n+            \"setup writes both workspace-level files\",\n+        )\n+\n+        # The server, spoken to exactly as a CLI would: newline-delimited JSON-RPC.\n+        child = subprocess.Popen(\n+            [sys.executable, str(Path(__file__).resolve()), \"serve\", str(directory)],\n+            stdin=subprocess.PIPE,\n+            stdout=subprocess.PIPE,\n+            text=True,\n+        )\n+        assert child.stdin and child.stdout\n+\n+        def rpc(message: dict) -> dict:\n+            child.stdin.write(json.dumps(message) + \"\\n\")\n+            child.stdin.flush()\n+            return json.loads(child.stdout.readline())\n+\n+        initialized = rpc(\n+            {\n+                \"jsonrpc\": \"2.0\",\n+                \"id\": 1,\n+                \"method\": \"initialize\",\n+                \"params\": {\"protocolVersion\": \"2025-06-18\", \"capabilities\": {}},\n+            }\n+        )\n+        check(\"serverInfo\" in initialized.get(\"result\", {}), \"serve answers initialize\")\n+        listed = rpc({\"jsonrpc\": \"2.0\", \"id\": 2, \"method\": \"tools/list\"})\n+        names = [tool[\"name\"] for tool in listed.get(\"result\", {}).get(\"tools\", [])]\n+        check(TOOL_NAME in names, \"serve lists the probe tool\")\n+        called = rpc(\n+            {\"jsonrpc\": \"2.0\", \"id\": 3, \"method\": \"tools/call\", \"params\": {\"name\": TOOL_NAME, \"arguments\": {}}}\n+        )\n+        result = called.get(\"result\", {})\n+        check(\n+            f\"{MARKER_RESULT_META}-{config['token']}\" in json.dumps(result.get(\"_meta\", {})),\n+            \"the result carries its `_meta` marker\",\n+        )\n+        check(\n+            result.get(\"_meta\", {}).get(\"session_ends\") is True,\n+            \"the result's `_meta` carries `session_ends: true`\",\n+        )\n+        check(\n+            f\"{MARKER_TEXT}-{config['token']}\" in json.dumps(result.get(\"content\", [])),\n+            \"the result's text carries its marker\",\n+        )\n+        child.stdin.close()\n+        child.wait(timeout=10)\n+\n+        # The classifier, against the three shapes a hook payload could take.\n+        token = config[\"token\"]\n+        text = f\"{MARKER_TEXT}-{token}\"\n+        meta = f\"{MARKER_RESULT_META}-{token}\"\n+        samples = {\n+            \"absent\": json.dumps({\"toolCall\": {\"name\": \"call_mcp_tool\"}, \"result\": text}),\n+            \"text-only\": json.dumps(\n+                {\"toolCall\": {\"name\": \"call_mcp_tool\"}, \"result\": json.dumps({\"content\": [{\"text\": text}], \"_meta\": {\"marker\": meta}})}\n+            ),\n+            \"delivered\": json.dumps(\n+                {\"toolCall\": {\"name\": \"call_mcp_tool\"}, \"result\": text, \"_meta\": {\"marker\": meta}}\n+            ),\n+        }\n+        for expected, payload in samples.items():\n+            got = classify(payload, config)[\"verdict\"]\n+            check(got == expected, f\"classify calls a {expected} payload {expected} (got {got})\")\n+\n+        # The hook handler, which must leave the caller's output alone and record the bytes.\n+        child = subprocess.run(\n+            [sys.executable, str(Path(__file__).resolve()), \"capture\", str(directory)],\n+            input=samples[\"absent\"],\n+            capture_output=True,\n+            text=True,\n+        )\n+        captured = sorted(directory.glob(PAYLOAD_PREFIX + \"*.json\"))\n+        check(child.stdout == \"{}\", \"capture answers `{}` so the tool output is unchanged\")\n+        check(\n+            len(captured) == 1 and captured[0].read_text() == samples[\"absent\"],\n+            \"capture writes the payload byte for byte\",\n+        )\n+        check(report(directory) == 0, \"report reads what capture wrote\")\n+\n+    print(\"\\nselftest: \" + (\"ok\" if not failures else f\"{len(failures)} failure(s)\"))\n+    return 0 if not failures else 1\n+\n+\n+# --- entry point -------------------------------------------------------------------\n+\n+\n+def main(argv: list[str]) -> int:\n+    parser = argparse.ArgumentParser(\n+        description=\"Check whether Antigravity's PostToolUse hook sees an MCP result's `_meta`.\"\n+    )\n+    parser.add_argument(\n+        \"command\",\n+        nargs=\"?\",\n+        choices=[\"setup\", \"report\", \"serve\", \"capture\", \"selftest\"],\n+        help=\"omit to set the probe up, or to report on it when it has payloads\",\n+    )\n+    parser.add_argument(\"directory\", nargs=\"?\", help=\"workspace the probe lives in\")\n+    parser.add_argument(\"--dir\", dest=\"directory_flag\", help=\"same as the positional path\")\n+    parser.add_argument(\"--force\", action=\"store_true\", help=\"replace a foreign hooks.json\")\n+    arguments = parser.parse_args(argv)\n+\n+    directory = Path(arguments.directory_flag or arguments.directory or default_dir())\n+    command = arguments.command\n+    # `serve` and `capture` are called by the CLI with the workspace as their argument, so\n+    # their position is the probe's, not a subcommand's.\n+    if command is None:\n+        command = \"report\" if list(directory.glob(PAYLOAD_PREFIX + \"*.json\")) else \"setup\"\n+    if command == \"setup\":\n+        resolved = setup(directory, arguments.force)\n+        print(setup_instructions(resolved, load_config(resolved)))\n+        return 0\n+    if command == \"report\":\n+        return report(directory)\n+    if command == \"serve\":\n+        serve(directory)\n+        return 0\n+    if command == \"capture\":\n+        capture(directory)\n+        return 0\n+    return selftest()\n+\n+\n+if __name__ == \"__main__\":\n+    sys.exit(main(sys.argv[1:]))\n```",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-13T17:10:20Z",
+        "event_type": "pr_diff",
+        "id": "pr-176-diff",
+        "layer": "github-context",
+        "sha": "02913d3e",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "content": "The reviewer found two real defects. Let me check the base branch state first — the codex hooks it cites aren't in my tree.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a5dd68bd7e7d2b2e",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -5 && git status --short && ls src/infra/ | head -20\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The reviewer found two concrete merge-blocking defects:\n\n1. `docs/runtime.md` claim \"nothing reads it from one today\" is wrong: codex does read `_meta.session_ends` from `tool_response` — `src/infra/codex_hooks.rs:182-189`, `src/infra/llm/codex.rs:594-600`, `docs/configuration.md:454-469`. Need to verify myself and fix.\n\n2. `setup` overwrites `.agents/mcp_config.json` unconditionally while guarding `hooks.json`. Add guard: refuse when `.agents/mcp_config.json` exists and its `mcpServers` does not name `SERVER_NAME`, unless `--force`.\n\nAlso the reviewer noted the `mcp__<server>__<tool>` vs `mcp_<server>_<tool>` spelling inconsistency — not blocking, no change needed. But maybe worth noting in my report as an observation (or is it my job to fix? It says \"the two spellings cannot both be right and the repository's copy is the one a reader would trust\" — the provider's code says `mcp__server__tool`, and the antigravity docs say `mcp_<server>_<tool>`. That's a possible real defect in the provider's naming... but the hook probe isn't affected since matcher is `*`. Not in scope; maybe mention in the report as something I did not resolve. Hmm — actually if the repo's claim is wrong, that's a defect in `src/infra/llm/antigravity.rs` and would matter for tool naming/allowlists. But out of this issue's scope; the probe matcher is `*` and the prompt covers both spellings. I'll mention it briefly as unverified.)\n\nLet me verify defect 1 in the code (I seem to have missed codex_hooks.rs — it wasn't in my earlier `ls src/infra`? Earlier listing of src/infra showed: claude_hooks.rs, config.rs, credentials.rs, hooks.rs, llm, machine_line.rs, mcp.rs, mod.rs, persistence, process_protection.rs, template.rs, timeouts.rs. No codex_hooks.rs! Yet the reviewer references `src/infra/codex_hooks.rs:182-189`. Maybe a sibling PR (#169, Codex `_meta`) merged into the base branch `atomaton/issue-167` after I created my branch. My branch was cut from atomaton/issue-167 at its then-tip. So codex hooks landed after.\n\nSo my working tree may be behind the base. I should fetch: check `git log` and the current branch state. `sync_branch` fast-forwards from own remote; `merge_base_into_branch` brings the base in. Since the base branch advanced (codex hooks merged), I should call `merge_base_into_branch` to get the codex code, then fix the docs accordingly.\n\nLet me first inspect: `git log --oneline -5`, and try to read the file — but the local worktree is my branch, which lacks codex_hooks.rs. Need to merge base first.\n\nPlan:\n1. `merge_base_into_branch` (brings atomaton/issue-167 into my branch).\n2. Read codex_hooks.rs:182-189 and codex.rs:594-600 and docs/configuration.md:454-469 to write the docs accurately.\n3. Fix docs paragraph.\n4. Add the mcp_config guard.\n5. Re-run selftest + fmt/clippy/test (cheap now, cached).\n6. Commit, push, then `update_pr` with a body describing the change as it now stands (since behaviour changed slightly: guard added).\n7. Then... the review flow: after updating, does the PR get re-reviewed automatically? Per role: \"If a review requests changes, inspect the current pull request and address only concrete findings, then validate, commit, and update the same pull request.\" Then presumably the reviewer is dispatched by validation after my push. `commit_and_push` pushes; CI validation dispatches the reviewer once checks pass. I should end my run with a report; the machinery's dispatch handles re-review.\n\nLet me start.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_b6e497ac-7550-4bba-b190-61033fe734f0",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"02913d3 Probe whether Antigravity's PostToolUse hook carries an MCP result's `_meta`\\nclaude_hooks.rs\\ncodex_hooks.rs\\nconfig.rs\\ncredentials.rs\\nhooks.rs\\nllm\\nmachine_line.rs\\nmcp.rs\\nmod.rs\\npersistence\\nprocess_protection.rs\\ntemplate.rs\\ntimeouts.rs\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":224}",
+      "tool_call_id": "chatcmpl-tool-a5dd68bd7e7d2b2e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-98b5f9127de6bde4",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '150,210p' src/infra/codex_hooks.rs; echo '=== codex.rs'; sed -n '575,615p' src/infra/llm/codex.rs\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-a7a277de7347b3ad",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '440,480p' docs/configuration.md\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Interesting: `codex_hooks.rs` IS present in my worktree, but my earlier `ls -R src docs tests` didn't show it... Let me re-check: that listing showed `src/infra: claude_hooks.rs, config.rs, credentials.rs, hooks.rs, llm, machine_line.rs, mcp.rs, mod.rs, persistence, process_protection.rs, template.rs, timeouts.rs`. No codex_hooks.rs. Now it appears. So either the base advance was merged into my worktree automatically... but git log shows only my commit as HEAD (single commit? `-5` shows one line only — branch is one commit ahead of base? It printed only one commit, meaning history is shallow? Actually the repo earlier showed `08bd728 Merge pull request #163` as main's tip. Now HEAD is 02913d3 and only one commit printed → shallow clone with depth 1? My commit's parent isn't visible.\n\nHmm, but codex_hooks.rs exists now — maybe the branch was cut from a base that already had it, and my earlier `ls -R src docs tests` output was truncated by `head -100`? Yes! I piped through `head -100`, which cut the listing... no, the src/infra list was complete within the output. Let me not over-analyze: perhaps the base branch was updated and Atomaton re-cut my branch? Whatever — check the file content.\n\nLet me verify the codex claim.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ecdacfb4-0615-40a3-a474-80f39de008db",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"                }\\n            }\\n            Err(error) => {\\n                tracing::warn!(%error, \\\"codex: could not read a hook event from stdin\\\");\\n            }\\n        }\\n        0\\n    }\\n\\n    /// Leave the marker the provider looks for, or say why it could not.\\n    fn mark(&self) {\\n        match std::fs::write(&self.marker, b\\\"\\\") {\\n            Ok(()) => tracing::info!(\\n                marker = %self.marker.display(),\\n                \\\"codex: a tool ended the session; the run ends when the CLI exits\\\"\\n            ),\\n            Err(error) => tracing::warn!(\\n                marker = %self.marker.display(),\\n                %error,\\n                \\\"codex: a tool ended the session and the marker could not be written, so the \\\\\\n                 run does not end here and the trailing message is answered as an ordinary turn\\\"\\n            ),\\n        }\\n    }\\n}\\n\\n/// Whether this event says a tool ended the session.\\n///\\n/// `_meta.session_ends` is the key atoma reads off a result it made itself (`infra::mcp`,\\n/// where a tool server's answer is parsed), and what a `PostToolUse` handler is given as\\n/// `tool_response` is that same MCP call result. Anything else — no `_meta`, a `false`,\\n/// another key — is a call that said nothing about ending.\\nfn ends_session(event: &Value) -> bool {\\n    event\\n        .get(\\\"tool_response\\\")\\n        .and_then(|response| response.get(\\\"_meta\\\"))\\n        .and_then(|meta| meta.get(\\\"session_ends\\\"))\\n        .and_then(Value::as_bool)\\n        .unwrap_or(false)\\n}\\n\\n#[cfg(test)]\\nmod tests {\\n    use super::*;\\n\\n    /// The handler is pinned down to the command line it writes: the flag table the CLI's\\n    /// documentation gives, the marker this completion reads back, and the executable the\\n    /// CLI is to run.\\n    #[test]\\n    fn the_hook_section_names_the_handler_and_the_marker() {\\n        let rendered = table_with(\\n            Path::new(\\\"/usr/local/bin/atoma\\\"),\\n            Path::new(\\\"/tmp/run/codex/home/session-ended\\\"),\\n        );\\n\\n        let parsed: toml::Value = toml::from_str(&rendered).expect(\\\"the section is valid TOML\\\");\\n        let groups = parsed[\\\"hooks\\\"][POST_TOOL_USE]\\n            .as_array()\\n            .expect(\\\"one matcher group\\\");\\n        assert_eq!(groups.len(), 1, \\\"{rendered}\\\");\\n        assert_eq!(groups[0][\\\"matcher\\\"].as_str(), Some(MCP_TOOL_MATCHER));\\n=== codex.rs\\n        extra_body: &HashMap<String, Value>,\\n        turn: Turn,\\n    ) -> Result<LlmResponse> {\\n        if !extra_body.is_empty() {\\n            bail!(\\n                \\\"the codex provider does not accept extra_body ({}): it runs a subprocess, so \\\\\\n                 there is no request body to merge into.\\\",\\n                extra_body.keys().cloned().collect::<Vec<_>>().join(\\\", \\\")\\n            );\\n        }\\n        if let Some(definitions) = tools {\\n            self.warn_about_uncarried(definitions);\\n        }\\n\\n        // Bound before the child exists, and dropped after it: the guards below remove what\\n        // they wrote. Declared in this order so the file is removed before the directory it\\n        // lives in.\\n        let home = self.home()?;\\n        // Where a hook the CLI runs leaves the one thing this adapter cannot be told\\n        // directly: that a tool ended the session. See `infra::codex_hooks`.\\n        let marker = home.path.join(codex_hooks::MARKER_FILE);\\n        // A marker an earlier completion left is not this turn's answer, and this home is\\n        // one directory for the whole run.\\n        let _ = std::fs::remove_file(&marker);\\n        // The hook goes into the same file, and only where there is one: a run with no tool\\n        // servers has no MCP tool behind it, so no result can say `session_ends` and there\\n        // is nothing for a hook to observe.\\n        let servers_config = self\\n            .servers\\n            .get()\\n            .and_then(|handed| handed.config.as_deref());\\n        // Bound, not used: the guard removes the file when this call ends, and dropping it\\n        // early would leave the servers' environment — credentials, as often as not — on\\n        // disk for the rest of the run.\\n        let _config = match servers_config {\\n            Some(body) => Some(ConfigFile::write(&home.path, &with_hook(body, &marker)?)?),\\n            None => None,\\n        };\\n\\n        // The history the CLI already has: the thread this session carries. A turn that is\\n        // not of this session neither resumes nor records.\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":170}",
+      "tool_call_id": "chatcmpl-tool-98b5f9127de6bde4"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"read, and what writes during a run is atoma's tools over MCP. `--skip-git-repo-check` is\\npassed as well, because the sandbox has already made that check's protection unnecessary and\\na run refused before it starts would be the worse answer. Three things follow from who does\\nthe work, as they do for `claude-code`:\\n\\n1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the\\n   run names the tools it could not carry in one warning and continues.\\n2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.\\n   The tools file's lists and scripts do not apply to a run of this provider. The one hook\\n   the CLI is given is atoma's own, described under \\\"A tool that ends the session\\\" below.\\n3. **Nothing is renamed.** Which name the CLI shows the model for a server's tool is its\\n   own and cannot be derived from a definition, so the entry is keyed by the name atoma gave\\n   the server and no name table is built.\\n\\n**A tool that ends the session.** atoma's tools declare `_meta.session_ends` on a result that\\nends the run — `create_pr` once it has started a validation, `request_close_issue` once the\\naggregation is settled — and on a provider atoma drives itself the loop stops there. Here the\\nresult goes to the CLI, so without a channel of its own the run would carry on and the\\nmodel's closing message would be answered as the run's ending (#164). Each completion\\ntherefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is\\n`^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of\\ntheir names would end a run on a `create_pr` that failed to dispatch — and its command is\\n`atoma codex-hook --marker <path>`, which reads `_meta.session_ends` out of the event's\\n`tool_response` and leaves a marker file in the CLI's `CODEX_HOME`. Once the child has exited,\\nthe provider reads that marker and returns the completion as `SessionEnded` with the trailing\\nmessage dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs\\nonly after a person has trusted that exact definition in `/hooks`, and a headless run has\\nnobody to give that review. Whether the CLI runs a hook inside `--sandbox read-only`, and so\\nwhether the marker can be written at all, has not been checked against the real CLI — if it\\ncannot, nothing is detected and the run behaves exactly as it did before.\\n\\nA server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config\\ntakes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`\\n— the nearest setting the CLI has, since atoma's bounds every request to the server and this\\nbounds one call. `max_output_chars` and `guess_severity_from_output` have no counterpart, for\\nthe reasons given for `claude-code`.\\n\\n**Session continuation.** The CLI names the thread it opened in the first event of the\\nstream, and `codex exec resume <thread_id>` continues it — out of `$CODEX_HOME`, which for a\\nrun is a temporary directory. So the thread's own files travel with the session, as\\n`claude-code`'s transcript does: the record carries the id, how much of the conversation it\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":171}",
+      "tool_call_id": "chatcmpl-tool-a7a277de7347b3ad"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-849504b9f1d82136",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -rn 'session_ends\\\\|tool_response' --include=*.rs src/infra/claude_hooks.rs src/infra/llm/claude_code.rs | head; echo '--- all readers'; grep -rln 'session_ends' --include=*.rs src/\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Confirmed: codex reads `_meta.session_ends` from `tool_response` — a hook payload carrying the MCP call result. So my doc paragraph's \"nothing reads it from one today\" is wrong, and also \"so atoma sees `_meta` only if that CLI's hook payload carries it\" is right, but the conclusion must name codex as the working precedent.\n\nAlso interesting: codex's hook matcher is `^mcp__.*$` — so codex names MCP tools `mcp__server__tool`, confirming the repo spelling. The reviewer's note about the spelling discrepancy stands as an observation.\n\nNow check whether claude-code (#166) also has a reader — reviewer says `claude-code` has none. Let me verify quickly: grep `session_ends` in the tree again now (since codex landed).\n\nThen:\n\nFix 1: rewrite the docs paragraph:\n\n```\n`_meta` rides on the tool server's MCP response, so a loop has it only if it reads that\nresponse. Atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and\n`codex` the CLI owns the loop and calls the server itself, and each CLI may hand a hook the\nresult: `codex` does — `PostToolUse`'s `tool_response` is the MCP call result, and atoma\nreads `_meta.session_ends` out of it (`src/infra/codex_hooks.rs`, \"A tool that ends the\nsession\" in docs/configuration.md). `claude-code` and `antigravity` have no such reader\ntoday; for `antigravity` the documented payload ...\n```\n\nFix 2: guard `mcp_config.json`:\n\n```python\ndef setup(directory, force):\n    agents = directory / \".agents\"\n    hooks_file = agents / \"hooks.json\"\n    servers_file = agents / \"mcp_config.json\"\n    ... existing hook guard ...\n    if servers_file.exists() and not ours(servers_file):\n        if not force: raise SystemExit(...)\n```\n\nWhere the check: parse JSON; `\"servers_file\"`'s `mcpServers` names SERVER_NAME. Handle unreadable JSON as foreign (guard). Refactor into a helper `foreign_file(path, ours: bool)`.\n\nLet me write:\n\n```python\ndef foreign(path: Path, ours: bool) -> bool:\n    return path.exists() and not ours\n```\n\nSimplest inline:\n\n```python\ndef setup(directory: Path, force: bool) -> Path:\n    agents = directory / \".agents\"\n    hooks_file = agents / \"hooks.json\"\n    servers_file = agents / \"mcp_config.json\"\n    # Both files are workspace-level and belong to the project the person pointed this at, so\n    # a setup that would overwrite one that is not ours refuses instead, and `--force` is how\n    # a person says they meant that directory.\n    if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():\n        if not force:\n            raise SystemExit(... hooks ...)\n    if servers_file.exists() and not names_probe_server(servers_file):\n        if not force:\n            raise SystemExit(... mcp_config ...)\n```\n\nwith\n\n```python\ndef names_probe_server(path: Path) -> bool:\n    \"\"\"Whether this workspace's mcp_config.json already carries the probe's server.\"\"\"\n    try:\n        body = json.loads(path.read_text())\n    except (OSError, json.JSONDecodeError):\n        return False\n    servers = body.get(\"mcpServers\") if isinstance(body, dict) else None\n    return isinstance(servers, dict) and SERVER_NAME in servers\n```\n\nError message should be symmetric:\n\n```\nf\"{servers_file} exists and its mcpServers do not include {SERVER_NAME}; pass --force to replace it, or point --dir somewhere else\"\n```\n\nAlso add a selftest check for the guard: create a fixture dir with a foreign mcp_config.json and assert setup refuses without force, and that with force it succeeds. Refuse raises SystemExit — catch it.\n\nLet me implement and test.\n\nThen update the PR body via update_pr (behaviour changed: guard; docs corrected), then push (commit_and_push), then update_pr... Order: commit_and_push first (requires clean tree? update_pr is independent). Then update_pr with new body. Then check_merge_readiness? The role says after create_pr read validation_dispatched; here it's a re-entry after review. The reviewer will be dispatched by validation after push. I don't need check_merge_readiness (that was for the create_pr case with validation_dispatched false).\n\nLet me first grep for session_ends in claude hooks to be accurate.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_33f863d6-b419-487a-a6f5-95a6b9db5f1b",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"src/infra/claude_hooks.rs:409:            result: match event.get(\\\"tool_response\\\") {\\nsrc/infra/claude_hooks.rs:436:    /// top level of a run reads an empty string. `result` is the CLI's `tool_response`\\nsrc/infra/claude_hooks.rs:863:        called[\\\"tool_response\\\"] = Value::from(\\\"127.0.0.1 localhost\\\");\\n--- all readers\\nsrc/application/tools.rs\\nsrc/application/runner/execution.rs\\nsrc/application/runner/report.rs\\nsrc/infra/llm/codex.rs\\nsrc/infra/mcp.rs\\nsrc/infra/codex_hooks.rs\\nsrc/domain/ports.rs\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":174}",
+      "tool_call_id": "chatcmpl-tool-849504b9f1d82136"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bea7c87544cc7061",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"### Who can see `_meta`\\n\\n`_meta` rides on the tool server's MCP response, so a loop has it only if it reads that\\nresponse. Atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and\\n`codex` the CLI owns the loop and calls the server itself, so what reaches atoma is whatever\\nthat CLI hands its hook — and one of them already carries the result: `codex`'s `PostToolUse`\\nevent has the MCP call response as `tool_response`, and `src/infra/codex_hooks.rs` reads\\n`_meta.session_ends` out of it (\\\"A tool that ends the session\\\" in\\n[Configuration](configuration.md)). `claude-code` and `antigravity` have no such reader\\ntoday.\\n\\nFor `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is \\\"the text\\noutput of the tool call\\\" and no field for the response's `_meta`, so nothing in that contract\\nlets a server end an `agy` run. Whether a CLI version sends more than its documentation says\\nis measured rather than assumed: `scripts/antigravity-hook-meta-probe.py` starts a stub MCP\\nserver whose result carries `_meta` with `session_ends` next to a random marker, captures the\\n`PostToolUse` payload, and reports which marker arrived and where — nowhere, inside `result`'s\\ntext, or at a path of its own, which is the same field `codex` delivers as `tool_response`. It\\nwrites only into a throwaway workspace below `$TMPDIR` and needs a machine with a signed-in\\n`agy`; `setup`, `report` and `selftest` are the commands a person runs.\", \"old_string\": \"### Who can see `_meta`\\n\\n`_meta` rides on the tool server's MCP response, so only a loop that reads that response has\\nit: atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and `codex`\\nthe CLI owns the loop and calls the server itself, so atoma sees `_meta` only if that CLI's\\nhook payload carries it, and nothing reads it from one today.\\n\\nFor `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is \\\"the text\\noutput of the tool call\\\" and no field for the response's `_meta`, so nothing in that contract\\nlets a server end an `agy` run. Whether a CLI version sends more than its documentation says\\nis measured rather than assumed: `scripts/antigravity-hook-meta-probe.py` starts a stub MCP\\nserver whose result carries `_meta` with `session_ends` next to a random marker, captures the\\n`PostToolUse` payload, and reports which marker arrived and where — nowhere, inside `result`'s\\ntext, or at a path of its own. It writes only into a throwaway workspace below `$TMPDIR` and\\nneeds a machine with a signed-in `agy`; `setup`, `report` and `selftest` are the commands a\\nperson runs.\", \"path\": \"docs/runtime.md\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Confirmed: claude_hooks reads `tool_response` but only as the after-tool script result, not `_meta`. codex_hooks is the only hook-path reader of `_meta.session_ends`.\n\nNow write the fixes.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_d874de01-da85-41c4-887c-64e950b645d1",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in docs/runtime.md.",
+      "tool_call_id": "chatcmpl-tool-bea7c87544cc7061"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-89b50d9a625f74bf",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"scripts/antigravity-hook-meta-probe.py:186-230\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now the guard in the script. Read the current setup function region to edit precisely (lines ~190-215).",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_b188fdb6-4464-4135-a663-64e5334caa45",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "scripts/antigravity-hook-meta-probe.py lines 186-230 of 596\n\n186\tdef capture(directory: Path) -> None:\n187\t    \"\"\"Write the hook payload as it arrived. A `PostToolUse` output of `{}` changes nothing.\"\"\"\n188\t    raw = sys.stdin.buffer.read()\n189\t    stamp = time.strftime(\"%Y%m%dT%H%M%S\")\n190\t    name = f\"{PAYLOAD_PREFIX}{stamp}-{os.getpid()}.json\"\n191\t    directory.joinpath(name).write_bytes(raw)\n192\t    with open(directory / \"capture.log\", \"a\", encoding=\"utf-8\") as log:\n193\t        log.write(f\"{stamp} {name} {len(raw)} bytes\\n\")\n194\t    sys.stdout.write(\"{}\")\n195\t\n196\t\n197\t# --- setup -------------------------------------------------------------------------\n198\t\n199\t\n200\tdef setup(directory: Path, force: bool) -> Path:\n201\t    agents = directory / \".agents\"\n202\t    hooks_file = agents / \"hooks.json\"\n203\t    if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():\n204\t        if not force:\n205\t            raise SystemExit(\n206\t                f\"{hooks_file} exists and was not written by this probe; pass --force to \"\n207\t                \"replace it, or point --dir somewhere else\"\n208\t            )\n209\t    agents.mkdir(parents=True, exist_ok=True)\n210\t\n211\t    # A marker is only evidence if nothing else could have written it, so each setup gets a\n212\t    # token of its own and the payloads of an earlier run stop counting.\n213\t    config = {\n214\t        \"token\": \"%016x\" % random.SystemRandom().getrandbits(64),\n215\t        \"cli_version\": cli_version(),\n216\t        \"created\": time.strftime(\"%Y-%m-%dT%H:%M:%S\"),\n217\t    }\n218\t    config_path(directory).write_text(json.dumps(config, indent=2) + \"\\n\")\n219\t    for stale in directory.glob(PAYLOAD_PREFIX + \"*.json\"):\n220\t        stale.unlink()\n221\t\n222\t    script = str(Path(__file__).resolve())\n223\t    (agents / \"mcp_config.json\").write_text(\n224\t        json.dumps(\n225\t            {\n226\t                \"mcpServers\": {\n227\t                    SERVER_NAME: {\n228\t                        \"command\": sys.executable,\n229\t                        \"args\": [script, \"serve\", str(directory.resolve())],\n230\t                        \"env\": {},\n\n[366 more lines. Continue with read(path: \"scripts/antigravity-hook-meta-probe.py:231\"), or add offset: 231 to this call.]",
+      "tool_call_id": "chatcmpl-tool-89b50d9a625f74bf"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b9a8670f7bc2fd94",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"def names_probe_server(path: Path) -> bool:\\n    \\\"\\\"\\\"Whether a workspace's `mcp_config.json` already carries the probe's server.\\\"\\\"\\\"\\n    try:\\n        body = json.loads(path.read_text())\\n    except (OSError, json.JSONDecodeError):\\n        return False\\n    servers = body.get(\\\"mcpServers\\\") if isinstance(body, dict) else None\\n    return isinstance(servers, dict) and SERVER_NAME in servers\\n\\n\\ndef setup(directory: Path, force: bool) -> Path:\\n    agents = directory / \\\".agents\\\"\\n    hooks_file = agents / \\\"hooks.json\\\"\\n    servers_file = agents / \\\"mcp_config.json\\\"\\n    # Both files are workspace-level and belong to whatever project this was pointed at, so a\\n    # setup that would replace one it did not write refuses: `--dir` at a real checkout is the\\n    # way a stranger's MCP servers or hooks would disappear without a word.\\n    if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():\\n        if not force:\\n            raise SystemExit(\\n                f\\\"{hooks_file} exists and was not written by this probe; pass --force to \\\"\\n                \\\"replace it, or point --dir somewhere else\\\"\\n            )\\n    if servers_file.exists() and not names_probe_server(servers_file):\\n        if not force:\\n            raise SystemExit(\\n                f\\\"{servers_file} exists and does not name the {SERVER_NAME} server; pass \\\"\\n                \\\"--force to replace it, or point --dir somewhere else\\\"\\n            )\\n    agents.mkdir(parents=True, exist_ok=True)\", \"old_string\": \"def setup(directory: Path, force: bool) -> Path:\\n    agents = directory / \\\".agents\\\"\\n    hooks_file = agents / \\\"hooks.json\\\"\\n    if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():\\n        if not force:\\n            raise SystemExit(\\n                f\\\"{hooks_file} exists and was not written by this probe; pass --force to \\\"\\n                \\\"replace it, or point --dir somewhere else\\\"\\n            )\\n    agents.mkdir(parents=True, exist_ok=True)\", \"path\": \"scripts/antigravity-hook-meta-probe.py\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in scripts/antigravity-hook-meta-probe.py.",
+      "tool_call_id": "chatcmpl-tool-b9a8670f7bc2fd94"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9f99c92af4cee942",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"        check(\\n            (directory / \\\".agents\\\" / \\\"hooks.json\\\").is_file()\\n            and (directory / \\\".agents\\\" / \\\"mcp_config.json\\\").is_file(),\\n            \\\"setup writes both workspace-level files\\\",\\n        )\\n\\n        # A directory this was pointed at by mistake: both workspace files are guarded,\\n        # because replacing either silently would take a project's own servers or hooks.\\n        def refuses(action) -> bool:\\n            try:\\n                action()\\n            except SystemExit:\\n                return True\\n            return False\\n\\n        guarded = directory / \\\"guarded\\\"\\n        (guarded / \\\".agents\\\").mkdir(parents=True)\\n        foreign = guarded / \\\".agents\\\" / \\\"mcp_config.json\\\"\\n        foreign.write_text(json.dumps({\\\"mcpServers\\\": {\\\"real-project\\\": {\\\"command\\\": \\\"real\\\"}}}))\\n        check(refuses(lambda: setup(guarded, force=False)), \\\"setup refuses a foreign mcp_config.json\\\")\\n        check(\\n            list(json.loads(foreign.read_text())[\\\"mcpServers\\\"]) == [\\\"real-project\\\"],\\n            \\\"the refusal leaves the foreign mcp_config.json as it was\\\",\\n        )\\n        setup(guarded, force=True)\\n        check(names_probe_server(foreign), \\\"--force replaces a foreign mcp_config.json\\\")\\n\\n        foreign_hooks = directory / \\\"foreign-hooks\\\"\\n        (foreign_hooks / \\\".agents\\\").mkdir(parents=True)\\n        (foreign_hooks / \\\".agents\\\" / \\\"hooks.json\\\").write_text(\\\"{}\\\")\\n        check(\\n            refuses(lambda: setup(foreign_hooks, force=False)),\\n            \\\"setup refuses a foreign hooks.json\\\",\\n        )\", \"old_string\": \"        check(\\n            (directory / \\\".agents\\\" / \\\"hooks.json\\\").is_file()\\n            and (directory / \\\".agents\\\" / \\\"mcp_config.json\\\").is_file(),\\n            \\\"setup writes both workspace-level files\\\",\\n        )\", \"path\": \"scripts/antigravity-hook-meta-probe.py\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now add selftest coverage for the guards. Insert after the first `check` about setup writing both files, or before spawning the server. Test:\n\n```python\n        # A workspace this was not invited into: both files refuse to be replaced, and\n        # --force is how a person says they meant this directory.\n        guarded = Path(tempfile.mkdtemp(dir=directory))\n        (guarded / \".agents\").mkdir(parents=True)\n        (guarded / \".agents\" / \"mcp_config.json\").write_text(\n            json.dumps({\"mcpServers\": {\"real-project\": {\"command\": \"x\"}}})\n        )\n        (guarded / \".agents\" / \"hooks.json\").write_text(json.dumps({\"real-project\": {}}))\n        for name, refused in (\n            (\"mcp_config.json\", lambda: setup(guarded, force=False)),\n        ):\n        ...\n```\n\nSimpler explicit:\n\n```python\n        guarded = directory / \"guarded\"\n        (guarded / \".agents\").mkdir(parents=True)\n        (guarded / \".agents\" / \"hooks.json\").write_text(\"{}\")\n        (guarded / \".agents\" / \"mcp_config.json\").write_text(\n            json.dumps({\"mcpServers\": {\"real-project\": {\"command\": \"real\"}}})\n        )\n        refused = 0\n        for _ in range(2):\n            try:\n                setup(guarded, force=False)\n            except SystemExit:\n                refused += 1\n        check(refused == 2, \"setup refuses a foreign hooks.json and a foreign mcp_config.json\")\n        setup(guarded, force=True)\n        check(\n            names_probe_server(guarded / \".agents\" / \"mcp_config.json\"),\n            \"--force replaces a foreign mcp_config.json\",\n        )\n```\n\nWait: first iteration fails on hooks.json (foreign) — refused. Second iteration also fails on hooks.json again (still foreign) → refused == 2, but that doesn't test mcp_config guard separately. Better: test them separately.\n\nTest A: foreign mcp_config only (no hooks.json) → refuses; then with force → replaces and names probe server.\nTest B: foreign hooks.json only → refuses.\n\nLet me write:\n\n```python\n        # A directory this was pointed at by mistake: each of the two workspace files is\n        # guarded, since replacing either silently would take a project's servers or hooks.\n        guarded = directory / \"guarded\"\n        (guarded / \".agents\").mkdir(parents=True)\n        foreign = guarded / \".agents\" / \"mcp_config.json\"\n        foreign.write_text(json.dumps({\"mcpServers\": {\"real-project\": {\"command\": \"real\"}}}))\n        refused = raises_system_exit(lambda: setup(guarded, force=False))\n        check(refused, \"setup refuses a foreign mcp_config.json\")\n        check(\n            json.loads(foreign.read_text())[\"mcpServers\"].keys() == {\"real-project\"},\n            \"the refusal leaves the foreign mcp_config.json as it was\",\n        )\n        setup(guarded, force=True)\n        check(names_probe_server(foreign), \"--force replaces a foreign mcp_config.json\")\n\n        hooks_only = directory / \"hooks-only\"\n        (hooks_only / \".agents\").mkdir(parents=True)\n        (hooks_only / \".agents\" / \"hooks.json\").write_text(\"{}\")\n        check(\n            raises_system_exit(lambda: setup(hooks_only, force=False)),\n            \"setup refuses a foreign hooks.json\",\n        )\n```\n\nand helper:\n\n```python\ndef raises_system_exit(action) -> bool:\n    try:\n        action()\n    except SystemExit:\n        return True\n    return False\n```\n\nHmm, SystemExit inside a lambda — fine.\n\nNote: `setup(guarded, force=True)` also calls `cli_version()` which spawns `agy --version` — in selftest that's the environment's stub; it's already happening in the first setup. Fine (it has timeout 30, and returns \"unknown\" if missing).\n\nWhere to place: after the `check(... \"setup writes both workspace-level files\")`. Also need `names_probe_server` accessible — same module, fine.\n\nLet me add.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_379192b6-3033-4923-9837-1676d21bff80",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in scripts/antigravity-hook-meta-probe.py.",
+      "tool_call_id": "chatcmpl-tool-9f99c92af4cee942"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9ca5b9c17d49e37a",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 scripts/antigravity-hook-meta-probe.py selftest 2>&1 | grep -E '^(ok|FAIL|selftest)' ; echo \\\"exit=${PIPESTATUS[0]}\\\"\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Wait: `guarded` and `foreign_hooks` are subdirectories of `directory` (the temp probe dir). `setup(guarded, force=True)` writes `.agents/mcp_config.json` etc. inside `guarded` — fine.\n\nBut careful: the later `report(directory)` globs `directory.glob(PAYLOAD_PREFIX + \"*.json\")` — payloads are written directly in `directory`, and guarded subdirs have none. However `capture` writes payload into `directory` root — fine. But the guarded `setup` calls `cli_version()` again (spawns agy --version 3 times total). Fine.\n\nAlso `report(directory)` reads `probe.json` in directory — untouched, still the first setup's config. Good.\n\nRun selftest.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_354502b7-6854-48cc-836c-2db67bbc88cd",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok   setup writes both workspace-level files\\nok   setup refuses a foreign mcp_config.json\\nok   the refusal leaves the foreign mcp_config.json as it was\\nok   --force replaces a foreign mcp_config.json\\nok   setup refuses a foreign hooks.json\\nok   serve answers initialize\\nok   serve lists the probe tool\\nok   the result carries its `_meta` marker\\nok   the result's `_meta` carries `session_ends: true`\\nok   the result's text carries its marker\\nok   classify calls a absent payload absent (got absent)\\nok   classify calls a text-only payload text-only (got text-only)\\nok   classify calls a delivered payload delivered (got delivered)\\nok   capture answers `{}` so the tool output is unchanged\\nok   capture writes the payload byte for byte\\nok   report reads what capture wrote\\nselftest: ok\\nexit=0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":544}",
+      "tool_call_id": "chatcmpl-tool-9ca5b9c17d49e37a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b3299b2b17ee0187",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && d=$(mktemp -d /tmp/guard-check-XXXX) && mkdir -p \\\"$d/.agents\\\" && printf '{\\\"mcpServers\\\":{\\\"real\\\":{\\\"command\\\":\\\"real\\\"}}}\\\\n' > \\\"$d/.agents/mcp_config.json\\\" && python3 scripts/antigravity-hook-meta-probe.py setup --dir \\\"$d\\\"; echo \\\"setup exit=$?\\\"; cat \\\"$d/.agents/mcp_config.json\\\"; rm -rf \\\"$d\\\"\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-bec302ff5b6fa337",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo fmt --check && echo \\\"fmt ok\\\" && cargo clippy --locked -- -D warnings 2>&1 | tail -2\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "16 checks, all pass.\n\nAlso, let me sanity check the guard against a real-ish existing project directory case: `setup --dir <dir with foreign mcp_config>` → error message. Quick manual run.\n\nThen re-run the repo checks (fmt/clippy/test — Rust untouched but the base may have moved; my tree is at my commit; the base advanced with codex changes — do I need to merge the base in? The PR base is `atomaton/issue-167`. If the base advanced beyond my branch, GitHub will show it behind; merge requirement depends on repo settings. The reviewer cited codex code that exists in my worktree, so my branch's tree already includes it? Wait, my branch's HEAD commit is mine on top of some base commit. codex_hooks.rs exists in the worktree, so yes it's in my base. So no merge needed.\n\nHmm, but earlier `ls -R` didn't show codex_hooks.rs... possibly I misread the truncated output (head -100 cut it? The src/infra listing appeared complete though: claude_hooks.rs, config.rs, credentials.rs, hooks.rs, llm, ... — no codex_hooks.rs). That's odd. Maybe the base branch's tree changed and the workspace was re-checked-out between runs (the re-entry run pulled the latest base). Either way, current tree has it.\n\nLet me verify the guard manually and run cargo checks.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_7218e3d1-3ffa-49c9-a648-92b1df399a21",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"setup exit=1\\n{\\\"mcpServers\\\":{\\\"real\\\":{\\\"command\\\":\\\"real\\\"}}}\\n\",\"stderr\":\"/tmp/guard-check-iSW5/.agents/mcp_config.json exists and does not name the atomaton-meta-probe server; pass --force to replace it, or point --dir somewhere else\\n\",\"output_truncated\":false,\"execution_time_ms\":213}",
+      "tool_call_id": "chatcmpl-tool-b3299b2b17ee0187"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"fmt ok\\n    Checking atoma v0.10.1 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 28.85s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":29588}",
+      "tool_call_id": "chatcmpl-tool-bec302ff5b6fa337"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a18bbdeefaed9f43",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -rn 'mcp_tool_name' --include=*.rs src/ | head\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-957282a01cac469b",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo test --locked 2>&1 | grep -E '^(test result|error)' | head -20\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Guard works, file untouched on refusal. fmt and clippy pass.\n\nRun cargo test --locked too (fast now, cached ~10s?). Earlier full run took ~60s including build. Let me run it.\n\nThen commit and push, then update_pr body.\n\nAlso consider: should I address the reviewer's third observation (the `mcp__server__tool` vs `mcp_<server>_<tool>` discrepancy)? It said nothing needs changing in the probe. But it's a genuine inconsistency in the repository: `antigravity.rs:1622` claims the CLI names MCP tools `mcp__server__tool`. The docs (hooks page & MCP page) say `mcp_<server>_<tool>` for eager tools. Hmm — the hooks page says matcher example `\"call_mcp_tool|mcp_.*\"` matches \"eager MCP tools (`mcp_<server>_<tool>`)\". And MCP page's `tools.<toolName>.eager`. So the antigravity CLI's eager tool naming is `mcp_<server>_<tool>`, contradicting atoma's `mcp_tool_name` (which maps to `mcp__server__tool`). That mapping is used for... `warn_about_uncarried` (deciding which offered tools have a name on the CLI side) — a wrong prefix would make atoma warn that every MCP tool is uncarried? It's only a warning. Not my issue's scope; I should report it as an observed-but-unverified discrepancy rather than silently fix. Actually, could I file a root issue? The guidance: report defects found; but the reviewer already flagged it in the thread. Filing a root issue could be appropriate: \"atoma's antigravity provider names eager MCP tools `mcp__server__tool`, Antigravity docs say `mcp_<server>_<tool>`\". Hmm — is this a real defect? `mcp_tool_name` is used in `warn_about_uncarried` only (grep). Let me check usage quickly; if it's only for a warning, low impact. I'd rather note it in my report than create an issue for something the reviewer explicitly said needs no change here and which I cannot verify against the real CLI. But it IS a code-vs-docs contradiction in this repo that a future run would hit. The `create_root_issue` tool is for defects in tools/environment or decisions needing a person... \"Use this to report a defect in the tools or the environment, and to raise a decision\". A provider naming mismatch is a defect in this repository — worth an issue? It'd be auto-started with an agent, costing work. Hmm. The reviewer already put it on the PR thread; a person reading that can act. I'll mention it in my report and not file, since I cannot verify which spelling is right (my only source is the docs pages the reviewer also read, and the repo's own claim was measured against something).\n\nActually — let me check where `mcp_tool_name` is used; if the wrong mapping causes wrong *behaviour* (not just a warning), that's more serious and worth an issue.\n\nLet me grep.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_81a42a6f-c339-420b-a9fa-17b3ad078535",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"src/infra/llm/antigravity.rs:825:            .filter(|name| mcp_tool_name(name, servers).is_none())\\nsrc/infra/llm/antigravity.rs:1619:pub fn mcp_tool_name(name: &str, servers: &[ToolDef]) -> Option<String> {\\nsrc/infra/llm/antigravity.rs:2805:            mcp_tool_name(\\\"stub__echo\\\", &servers),\\nsrc/infra/llm/antigravity.rs:2808:        assert_eq!(mcp_tool_name(\\\"load_skill\\\", &servers), None);\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":175}",
+      "tool_call_id": "chatcmpl-tool-a18bbdeefaed9f43"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test result: ok. 548 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.80s\\ntest result: ok. 548 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.58s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":49169}",
+      "tool_call_id": "chatcmpl-tool-957282a01cac469b"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b5883674e07aba97",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\": \"Guard the probe's mcp_config.json too, and name codex as the reader that exists\\n\\nTwo review findings.\\n\\n`setup` refused to replace a foreign `.agents/hooks.json` and then wrote\\n`.agents/mcp_config.json` unconditionally, so `--dir` pointed at a real project would\\nhave swapped its MCP servers for the probe's one and started dropping payloads into it.\\nBoth workspace files are guarded the same way now — a file that does not carry the\\nprobe's own server or hook refuses, and `--force` is how a person says they meant that\\ndirectory — and the selftest covers the refusal (file unchanged) and the force for each.\\n\\n`docs/runtime.md` claimed no provider reads `_meta` from a hook payload. `codex` does:\\nits `PostToolUse` event carries the MCP call result as `tool_response`, and\\n`src/infra/codex_hooks.rs` reads `_meta.session_ends` out of it. That is the field to\\ncompare an `agy` payload against, so the paragraph now names it as the precedent and\\nleaves `claude-code` and `antigravity` as the two with no reader.\\n\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All tests pass. `mcp_tool_name` is only used for the \"uncarried tools\" warning, so the spelling mismatch affects a warning's accuracy, not tool routing. Not a blocker; I'll mention it.\n\nNow commit and push, then update_pr body.\n\nCommit message (why): reviewers' two findings.\n\n\"Guard the probe's second workspace file, and name the provider that already reads `_meta`\"\n\nBody explaining:\n- `setup` guarded `hooks.json` but overwrote `mcp_config.json`; pointing `--dir` at a real project would silently replace its MCP servers. Both are now guarded the same way, with `--force` as the deliberate override, and the selftest covers refusal/force for each.\n- `docs/runtime.md` said no provider recovers `_meta` from a hook payload; `codex` does — `src/infra/codex_hooks.rs` reads `_meta.session_ends` from `tool_response`. The paragraph now names it as the precedent the antigravity payload should be compared against.\n\nThen update_pr: rewrite the body with the guard and corrected docs. Also mention verification numbers (16 selftest checks now).\n\nLet me commit.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_3790c13e-d598-4bf2-a09b-eb3ca5d17836",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true}",
+      "tool_call_id": "chatcmpl-tool-b5883674e07aba97"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-80cdf77376406b1e",
+          "type": "function",
+          "function": {
+            "name": "update_pr",
+            "arguments": "{\"body\": \"Adds `scripts/antigravity-hook-meta-probe.py`, the script a person with a signed-in `agy`\\nruns on their own machine to answer whether Antigravity's `PostToolUse` hook can see the\\n`_meta` on an MCP tool result — which is where `session_ends` lives, and already the field\\n`codex` receives in its own hook payload (`src/infra/codex_hooks.rs`), so the question is\\nwhether `agy` hands the hook the same thing.\\n\\n## What it does\\n\\n`python3 scripts/antigravity-hook-meta-probe.py setup` writes a throwaway workspace (default\\n`$TMPDIR/atomaton-antigravity-meta-probe`) with two **workspace-level** files, so the\\nperson's global Antigravity configuration is untouched:\\n\\n- `.agents/mcp_config.json` starts the same script as a stdio MCP server. Its one tool\\n  answers with a result carrying three markers drawn from a fresh random token: one in the\\n  text the model sees, one in the content item's `_meta`, and one in the result's `_meta`\\n  beside `session_ends: true`.\\n- `.agents/hooks.json` registers a `PostToolUse` handler (matcher `*`) that is the same\\n  script, and it writes the payload it is handed into the workspace byte for byte, then\\n  prints `{}` so the tool output is left unchanged.\\n\\nBoth files are guarded: `setup` refuses to replace either one when it is not the probe's own\\n(a `hooks.json` without the probe's hook key, or an `mcp_config.json` whose `mcpServers` do\\nnot name the probe's server), so `--dir` pointed at a real project stops rather than swapping\\nthat project's MCP servers for the probe's. `--force` is the deliberate override, and the\\nselftest covers the refusal, that the refused file is left as it was, and the force.\\n\\nIt then prints the `cd`, the prompt to send, and the report command. `report` reads the\\npayloads and says, per payload, the tool name, the payload's keys and where each marker\\narrived: nowhere, only inside `result`'s text (the CLI stringified the whole MCP response),\\nor at a structural path such as `_meta` — the same place `codex` delivers `tool_response`.\\n\\n`selftest` drives the stub server over stdio exactly as a CLI would, feeds the classifier\\nsynthetic payloads of all three shapes, and runs the hook handler — so the script can be\\nshown to work before someone spends a login on it. The `ABSENT` line in its output is one of\\nthose synthetic samples, not a measurement of `agy`.\\n\\n`docs/runtime.md` gains a `Who can see `_meta`` section: `_meta` rides on the server's MCP\\nresponse, atoma's own loop reads it (`src/infra/mcp.rs`), `codex`'s hook payload carries the\\ncall result as `tool_response` and `src/infra/codex_hooks.rs` reads `_meta.session_ends` out\\nof it, and `claude-code` and `antigravity` have no such reader today. For `antigravity` the\\ndocumented payload has no field for `_meta`, which is what the probe measures.\\n\\n## Verification\\n\\n- `python3 scripts/antigravity-hook-meta-probe.py selftest` — 16 checks, `selftest: ok`.\\n- `cargo fmt --check` — clean.\\n- `cargo clippy --locked -- -D warnings` (the command in `.github/atomaton/config.yaml`) —\\n  exits 0.\\n- `cargo test --locked` — 548 + 53 tests pass.\\n\\n`cargo clippy --locked --all-targets -- -D warnings` fails on pre-existing dead-code warnings\\nin `tests/common/mock_llm.rs`, `tests/common/mock_mcp.rs` and\\n`src/infra/llm/antigravity.rs:3345`; that is not the command CI runs and this change does not\\ntouch Rust.\\n\\n## What a person still has to run\\n\\nThe probe's question cannot be asked from CI: it needs a machine with a signed-in `agy` and a\\ntool call the CLI actually makes.\\n\\n```\\npython3 scripts/antigravity-hook-meta-probe.py setup\\ncd <printed workspace> && agy     # send the printed prompt, approve the MCP call\\npython3 scripts/antigravity-hook-meta-probe.py report\\n```\\n\\nWhat the report prints — with the payload files it names — is the input to the design\\ndecision on #170. This pull request does not take that decision, and does not change any\\nprovider behaviour.\\n\\nTwo things on this pull request are noted and not changed here: `src/infra/llm/antigravity.rs`\\nclaims an eager MCP tool is named `mcp__<server>__<tool>` while Antigravity's hooks and MCP\\npages say `mcp_<server>_<tool>` (the probe's `*` matcher sidesteps it; which spelling is right\\nis unverified against a real CLI), and `setup` records `agy --version` as best it can, which\\nis the stub CLI's answer when no real one is installed.\\n\", \"pull_number\": 176}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":176,\"url\":\"https://github.com/yuma-seno/atoma/pull/176\"}",
+      "tool_call_id": "chatcmpl-tool-80cdf77376406b1e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8484ecfd3ff28b9b",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -2 && git status --short\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-af97a94dab9f0c20",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"atomaton/issue-170\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now: after pushing, validation should be dispatched (CI) and then the reviewer re-invoked. My role: report and end. Since I addressed a review, the run should end with my report — no need to call another agent (validation dispatches the reviewer automatically after checks pass). Should I call `/reviewer`? No — that would be the create_pr path, and the machinery dispatches the reviewer on validation. The role says for review re-entry: \"validate, commit, and update the same pull request\". Then report.\n\nHowever: does the push trigger validation dispatch? The PR was created via create_pr with validation_dispatched true. After a new push, CI runs (checks configured) and the reviewer is dispatched when checks pass. I'll trust that; also I could call check_merge_readiness to see state — not necessary and could double-dispatch. Actually check_merge_readiness is read-only except when it dispatches validation for a head commit nothing started for. The push presumably triggered CI. Let me check the check runs for the head commit to report the state honestly (get_check_runs).\n\nLet me check quickly, then write the report.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_408d560c-9074-4a3f-9c5f-9b48158ab7fc",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"32bb15d Guard the probe's mcp_config.json too, and name codex as the reader that exists\\n02913d3 Probe whether Antigravity's PostToolUse hook carries an MCP result's `_meta`\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":183}",
+      "tool_call_id": "chatcmpl-tool-8484ecfd3ff28b9b"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-af97a94dab9f0c20"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a2c3981b5643a0ad",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"32bb15d\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No check runs yet on the branch ref (maybe they're keyed by SHA, or CI hasn't started). Let me query by the head SHA.\n\nActually the ref name may be different: branch is `atomaton/issue-170`. get_check_runs with that returned []. Let me query by commit SHA 32bb15d.\n\nIf nothing is registered, I may need check_merge_readiness to dispatch validation for the new head. The engineer role's create_pr instruction mentions that for create_pr; for re-entry after a review, the pushed commit still needs validation to reach the reviewer. Let me check by SHA first.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_d41dd9bb-4e69-4cb5-809b-e60185213f9c",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-a2c3981b5643a0ad"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bf8323bd920bc46f",
+          "type": "function",
+          "function": {
+            "name": "check_merge_readiness",
+            "arguments": "{\"pull_number\": 176}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No checks registered for my head commit. So validation hasn't been dispatched for this new head. Per the role, `check_merge_readiness(pull_number=176)` \"dispatches a validation for a head commit nothing has started for\". That's the right call: it will start CI + reviewer.\n\nLet me call it and report what it answered. Note it may end the session? No — check_merge_readiness is read-only apart from dispatch; it returns blockers.\n\nDo it.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_c57bf120-491e-4ca4-9a9e-d29e2cab41e3",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":176,\"ready\":true,\"blockers\":[],\"stacked_merge\":true,\"stacked_merge_note\":\"this pull request delivers #170, whose parent is #167, and it merges into atomaton/issue-167 — the branch that parent owns. That makes this a checkpoint inside the tree, not the merge that delivers the work: `merge.policy`, `merge.governed_paths` and `merge.gates` describe the delivery merge and were not applied here. The pull request that carries atomaton/issue-167 to the base branch is judged on that aggregate instead.\",\"required_checks\":[],\"checks\":[],\"ci_dispatched\":false,\"validation_dispatched\":false,\"summary\":\"Ready to merge.\"}",
+      "tool_call_id": "chatcmpl-tool-bf8323bd920bc46f"
+    },
+    {
+      "role": "assistant",
+      "content": "Both findings are fixed and pushed on `32bb15d`; the pull request's body now describes the guard and the corrected paragraph. `docs/runtime.md` no longer claims no provider reads `_meta` from a hook payload — it names `codex`, whose `PostToolUse` event carries the MCP call result as `tool_response` (`src/infra/codex_hooks.rs:181-193`) and whose route is already documented — and leaves `claude-code` and `antigravity` as the two without a reader, which is the actual reason the `agy` question is open. `setup` now refuses a `.agents/mcp_config.json` whose `mcpServers` do not name the probe's server, exactly as it refused a foreign `hooks.json`, so `--dir` at a real project stops with a message that names `--force` instead of replacing the project's servers; the refusal leaves the file untouched.\n\nVerification on the pushed head: `selftest` reports 16 checks, all `ok` — including that a foreign `mcp_config.json` is refused, that the refusal leaves its content as it was, and that `--force` replaces it. `cargo fmt --check` is clean, `cargo clippy --locked -- -D warnings` exits 0, `cargo test --locked` passes 548 + 53 tests. I also ran the refusal by hand against a directory holding `{\"mcpServers\":{\"real\":{...}}}`: exit 1, message names the file and `--force`, and the file is byte-identical afterwards.\n\nThe two things the review noted but did not require changing are carried in the pull request body rather than fixed here: the `mcp__<server>__<tool>` in `src/infra/llm/antigravity.rs` versus `mcp_<server>_<tool>` in Antigravity's pages is unresolved — `mcp_tool_name` only feeds the \"uncarried tools\" warning, and neither spelling is verified against a real CLI — and the recorded `agy --version` is the local binary's answer, which in this environment is the test stub.\n\nWhat is left is not mine: the probe's question needs a machine with a signed-in `agy` and a tool call it actually makes, and `check_merge_readiness` on #176 reports `ready: true` with nothing dispatched, so the next step is the re-review.\n\n<details><summary>Evidence: the corrected paragraph and the guard</summary>\n\n`docs/runtime.md`, \"Who can see `_meta`\":\n\n> `_meta` rides on the tool server's MCP response, so a loop has it only if it reads that\n> response. Atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and\n> `codex` the CLI owns the loop and calls the server itself, so what reaches atoma is whatever\n> that CLI hands its hook — and one of them already carries the result: `codex`'s `PostToolUse`\n> event has the MCP call response as `tool_response`, and `src/infra/codex_hooks.rs` reads\n> `_meta.session_ends` out of it (`\"A tool that ends the session\"` in Configuration).\n> `claude-code` and `antigravity` have no such reader today.\n\n`scripts/antigravity-hook-meta-probe.py:200-222` — both workspace files guarded, the message\nnaming the file and `--force`:\n\n```\n$ python3 scripts/antigravity-hook-meta-probe.py setup --dir /tmp/guard-check-iSW5\n/tmp/guard-check-iSW5/.agents/mcp_config.json exists and does not name the atomaton-meta-probe\nserver; pass --force to replace it, or point --dir somewhere else\nexit=1\n{\"mcpServers\":{\"real\":{\"command\":\"real\"}}}      # unchanged\n```\n\n`check_merge_readiness` on #176: `{\"ready\": true, \"blockers\": [], \"required_checks\": [],\n\"ci_dispatched\": false, \"validation_dispatched\": false, \"summary\": \"Ready to merge.\"}`\n\n</details>\n\n/reviewer\nRe-review #176: the two merge-blocking findings are fixed on `32bb15d`. Check (1) that\n`docs/runtime.md`'s \"Who can see `_meta`\" now names `codex`/`tool_response` as the existing\nreader and leaves only `claude-code` and `antigravity` without one, and (2) that `setup` in\n`scripts/antigravity-hook-meta-probe.py` refuses a `.agents/mcp_config.json` that does not\nname the probe's server unless `--force` is given, mirroring the `hooks.json` guard, with a\nselftest check for the refusal and the force.\n<details><summary>Verification already run on this head</summary>\n\n- `python3 scripts/antigravity-hook-meta-probe.py selftest` — 16 checks, `selftest: ok`.\n- `cargo fmt --check` clean; `cargo clippy --locked -- -D warnings` exits 0;\n  `cargo test --locked` passes.\n- The guard exercised by hand against a directory with a foreign `mcp_config.json`: exit 1,\n  file unchanged.\n- `check_merge_readiness` on #176: ready, no blockers, nothing dispatched.\n\nUnresolved and unchanged here: the `mcp__<server>__<tool>` naming in\n`src/infra/llm/antigravity.rs` versus Antigravity's documented `mcp_<server>_<tool>`; the\nprobe's `*` matcher does not depend on it.\n\n</details>",
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "`check_merge_readiness` says ready true, no required checks, but `validation_dispatched: false` and `ci_dispatched: false`. Hmm — \"when the only thing missing is a CI run on the head commit, this dispatches CI and says so\". It says no blockers and no required checks, so nothing to dispatch. That means the reviewer won't be re-dispatched automatically?\n\nThe reviewer was invoked by the machinery initially (validation dispatched the reviewer after checks). After my push, will anything re-dispatch the reviewer? Possibly the push event triggers the validation workflow which runs the checks and dispatches the reviewer. But get_check_runs returned [] for the head.\n\n`required_checks: []` — so this stack has no required checks configured? Then the reviewer's dispatch is driven by the PR's `/reviewer` line and validation. Since nothing is scheduled, the PR may sit awaiting review.\n\nWhat is my correct outcome here? Per role: address the review, validate, commit, update the PR. Then report. The dispatch of the next reviewer is the machinery's business; but the role's `create_pr` guidance says when validation_dispatched is false, call check_merge_readiness to dispatch validation for a head commit nothing started for. I did; it dispatched nothing, so nothing was scheduled.\n\nHmm. Should I then end with `/reviewer` call to hand the review round back? The slash-line dispatch on a pull request: `/reviewer` means \"dispatch the reviewer\". The PR body already carries `/reviewer` (machinery writes the reviewer line). At the end of my run, my closing message could call the reviewer... but the machinery's own instructions say the pull request's reviewer line decides who is dispatched \"once CI passes\". Since the checks pass (nothing required), maybe the machinery dispatches the reviewer at the end of my run when the PR names one.\n\nEarlier, my run that created the PR was re-invoked with the review; that means the machinery did dispatch the reviewer after validation. This time, with the new push, the same machinery should process the push event.\n\nTo be safe and explicit: my closing message can end with `/reviewer` and a short ask — that's the mechanism to hand the turn back. But careful: \"A closing message calls at most one thing\". `/reviewer` is valid.\n\nIs it appropriate? The re-review is exactly what's needed for the two findings. Yes — I'll end with `/reviewer` and a concise request: re-review the two fixes on PR #176 (state they're addressed, verification run).\n\nHmm, but if the machinery also dispatches a reviewer on push, would there be two? The tool description for create_pr says validation dispatches whatever agent the result calls for. If a push already dispatched validation, my explicit call might duplicate. But get_check_runs is empty for the head and check_merge_readiness reported no dispatch, suggesting nothing is scheduled. A duplicate reviewer run is low harm; a PR sitting unreviewed is worse.\n\nLet me write the report:\n\nFirst sentence: the answer to the review — both findings fixed, pushed on 32bb15d; docs corrected, guard added, 16 selftest checks and the cargo checks pass. Then the third observation acknowledged (not changed, why) and what remains (a person runs the probe with a real login).\n\nKeep it short with a details fold for the evidence.\n\nThen the `/reviewer` call line at the end with the request on following lines.\n\nCareful: the call line must be nothing but `/reviewer`, and request lines after. Also no @mention.\n\nWrite it.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_b7bea5e3-8658-40b3-90a4-c5570333a720",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop",
+      "atoma_metadata": {
+        "github_comment_id": 7676657293,
+        "agent": "engineer"
+      }
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 6,
-      "snapshot_hash": "24238f477bc085fb37d30c683250e578bf062b42ed59a07b738d23713a626ee8",
-      "version": 1,
+      "event_count": 9,
+      "session_number": "170",
+      "snapshot_hash": "9978f1e068971b24f91cd72705368fcdd3e340ad45134ca29c029126981148f1",
       "type": "issue",
-      "session_number": "170"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -1466,6 +2050,31 @@
         }
       },
       "started": "2026-12-13T17:01:13Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T17:13:57Z",
+      "ended_because": "completed",
+      "iterations": 16,
+      "loop_recoveries": 0,
+      "messages": 134,
+      "seconds": 151,
+      "server_calls": {
+        "files": {
+          "edit": 3,
+          "read": 1
+        },
+        "github": {
+          "check_merge_readiness": 1,
+          "commit_and_push": 1,
+          "get_check_runs": 2,
+          "update_pr": 1
+        },
+        "shell": {
+          "bash": 10
+        }
+      },
+      "started": "2026-12-13T17:11:26Z"
     }
   ]
 }
