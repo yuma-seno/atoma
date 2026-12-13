@@ -111,6 +111,23 @@ In this path:
   and `finish_reason` as `null` and `ended_because` as `completed` — this is how a run
   that finished by opening a pull request ends, and it is a success
 
+### Who can see `_meta`
+
+`_meta` rides on the tool server's MCP response, so only a loop that reads that response has
+it: atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and `codex`
+the CLI owns the loop and calls the server itself, so atoma sees `_meta` only if that CLI's
+hook payload carries it, and nothing reads it from one today.
+
+For `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is "the text
+output of the tool call" and no field for the response's `_meta`, so nothing in that contract
+lets a server end an `agy` run. Whether a CLI version sends more than its documentation says
+is measured rather than assumed: `scripts/antigravity-hook-meta-probe.py` starts a stub MCP
+server whose result carries `_meta` with `session_ends` next to a random marker, captures the
+`PostToolUse` payload, and reports which marker arrived and where — nowhere, inside `result`'s
+text, or at a path of its own. It writes only into a throwaway workspace below `$TMPDIR` and
+needs a machine with a signed-in `agy`; `setup`, `report` and `selftest` are the commands a
+person runs.
+
 ## A turn's calls run together
 
 The calls one model turn asks for are dispatched before any of them is awaited, so calls
