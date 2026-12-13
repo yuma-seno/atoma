@@ -129,6 +129,20 @@ not at `/usr/local/bin/claude`. A definition that selects this provider may set 
 header set to add to, so `atoma validate` refuses both rather than letting them be
 ignored.
 
+**Images a tool returns, on a CLI provider.** On a provider that runs its own agent loop
+(`claude-code`, `codex`, `antigravity`), a tool server's picture reaches the model through
+the CLI, and atoma never sees it: the result goes server → CLI → model, so the gate that
+withholds a picture from a `vision: false` agent — applied where messages leave atoma, see
+the runner — cannot be placed on this path. Neither CLI's configuration offers a way to
+refuse image content from an MCP tool, so a run whose tools file includes a server that
+returns pictures should either set `vision: true` or drop that server from a text-only
+agent's tools file. What the gate still covers, on every provider, is a picture that
+arrives in the conversation itself — a caller's pasted screenshot, or any other image
+written into a message atoma holds — and the tools file, not atoma, is the boundary for
+the rest. This is a documented limit rather than a gap someone forgot: the alternative
+was for atoma to proxy every tool call the CLI makes, which would give up the whole point
+of running the CLI's loop.
+
 **Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and
 executes the calls; what atoma can tell it is where the servers are. Atoma writes the
 servers it resolved from the tools file into the JSON that `--mcp-config` names, and
@@ -167,9 +181,12 @@ that clock to one tool call, where atoma applies it to every request to the serv
 Nothing else in a server's entry carries, and the difference is worth knowing before
 debugging a run that looks like it ignored a setting:
 
-- `max_output_chars` has no counterpart — a result reaches the model whole. atoma's
-  limit exists because a third-party server cannot know anyone's context window, and on
-  this provider the CLI hands over what the server sent.
+- `max_output_chars` still has no per-server counterpart: Claude Code's MCP entries take
+  no output budget, and a result reaches the model as the server sent it. What atoma can
+  say, it says in its own terms below the tool list — see the hooks section — but the
+  result itself is the CLI's. A third-party server that returns a megabyte in one call
+  spends it here in one message, and the lever for that is the server's own setting, not
+  atoma's.
 - `guess_severity_from_output` does nothing, because the server's log lines are read by
   the CLI rather than by atoma.
 - `before_compaction` does not run: the CLI compacts its own context, and the session the
@@ -492,8 +509,17 @@ model's closing message would be answered as the run's ending (#164). Each compl
 therefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is
 `^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of
 their names would end a run on a `create_pr` that failed to dispatch — and its command is
-`atoma codex-hook --marker <path>`, which reads `_meta.session_ends` out of the event's
-`tool_response` and leaves a marker file in the CLI's `CODEX_HOME`. Once the child has exited,
+`atoma codex-hook --marker <path> --after <script> …`, which reads the result in the event's
+`tool_response` for an ending — the same search the claude-code handler runs, over `_meta`,
+`structuredContent` and a result serialized inside a string, so a server that declares the
+ending in any of those slots is detected here too — and leaves a marker file in the CLI's
+`CODEX_HOME`. The `--after` arguments are the run's `after_tool` scripts, named on the
+command line rather than read back from the tools file: the handler runs them for each call,
+in the payload atoma's own after hooks receive, and answers any notice with
+`hookSpecificOutput.additionalContext`, which the CLI adds to the model's context beside the
+result it describes — the same route, and the same scripts, the claude-code handler answers
+in. The access lists and `before_tool` scripts are still not carried: a notice after the call
+cannot stand in for a decision made before it. Once the child has exited,
 the provider reads that marker and returns the completion as `SessionEnded` with the trailing
 message dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs
 only after a person has trusted that exact definition in `/hooks`, and a headless run has
@@ -504,8 +530,18 @@ cannot, nothing is detected and the run behaves exactly as it did before.
 A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config
 takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`
 — the nearest setting the CLI has, since atoma's bounds every request to the server and this
-bounds one call. `max_output_chars` and `guess_severity_from_output` have no counterpart, for
-the reasons given for `claude-code`.
+bounds one call.
+
+`max_output_chars` becomes the body's top-level `tool_output_token_limit`, the CLI's own
+budget for one tool result: the tightest cap the run's servers declare, or atoma's default,
+from `domain::tool_output` — the one source of truth both sides read. The CLI counts tokens
+where atoma counts characters and atoma does not estimate the conversion, so the number is
+carried as it stands: on Japanese output the CLI then truncates somewhat sooner than
+atoma's own loop would, which is the cheaper wrong direction (truncating a result twice is
+recoverable; never truncating it is the defect this cap exists for). A per-tool
+`output_token_limit` would track atoma's per-server setting more closely, but it is keyed
+by the tool name the CLI's catalog shows, which atoma cannot read back and will not guess.
+`guess_severity_from_output` has no counterpart, for the reasons given for `claude-code`.
 
 **Session continuation.** The CLI names the thread it opened in the first event of the
 stream, and `codex exec resume <thread_id>` continues it — out of `$CODEX_HOME`, which for a

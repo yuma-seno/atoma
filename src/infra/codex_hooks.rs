@@ -10,13 +10,21 @@
 //! # What the handler does, and what it deliberately does not
 //!
 //! The CLI hands `PostToolUse` the tool's own result in `tool_response` ("MCP tools send
-//! the MCP call result", <https://developers.openai.com/codex/hooks>), so MCP's `_meta`
-//! arrives as the sibling of `content` that MCP defines it as. The handler ([`Shim`]) reads
-//! `_meta.session_ends`, writes a marker file, and says nothing. Saying nothing is the
-//! point: `PostToolUse` can answer `continue: false` or `decision: "block"` and end the
-//! CLI's turn, and the ending is not the CLI's to make -- the run ends in atoma, which
-//! reads the marker once the child exits (`infra::llm::codex`) and returns the completion
-//! as `SessionEnded` with the trailing message dropped.
+//! the MCP call result", <https://developers.openai.com/codex/hooks>), so an ending can be
+//! declared in any of the slots a result may carry it in. The handler ([`Shim`]) reads the
+//! result with the same search the claude-code handler runs — [`session_end_in`], shared
+//! so both CLIs detect the same declarations — writes a marker file, and says nothing
+//! about the ending. Saying nothing is the point: `PostToolUse` can answer `continue:
+//! false` or `decision: "block"` and end the CLI's turn, and the ending is not the CLI's
+//! to make -- the run ends in atoma, which reads the marker once the child exits
+//! (`infra::llm::codex`) and returns the completion as `SessionEnded` with the trailing
+//! message dropped.
+//!
+//! What it answers, when there is an answer, is the run's `after_tool` notices. The
+//! scripts are carried on the handler's command line (`--after`), run in the payload
+//! atoma's own after hooks receive, and their notices go out as
+//! `hookSpecificOutput.additionalContext`, which the CLI adds to the model's context
+//! beside the result it describes — the same route the claude-code handler answers in.
 //!
 //! The matcher is the MCP tool prefix, not a list of the tools that declare `session_ends`,
 //! because every one of those declares it conditionally: `create_pr` only when it started a
@@ -40,8 +48,11 @@
 
 use anyhow::{Context, Result};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+use crate::infra::claude_hooks::session_end_in;
+use crate::infra::hooks::run_after_hook;
 use std::path::{Path, PathBuf};
-use tokio::io::AsyncReadExt;
 
 /// The subcommand a generated handler runs.
 pub const SHIM_COMMAND: &str = "codex-hook";
@@ -67,23 +78,33 @@ const MCP_TOOL_MATCHER: &str = "^mcp__.*$";
 /// at different times: the servers are the run's, rendered once, and this names the marker
 /// of one completion, which is known only in the home that completion gave the CLI.
 pub fn table(marker: &Path) -> Result<String> {
+    table_with_after(marker, &[])
+}
+
+/// The same, with `after` naming the `after_tool` scripts the handler runs for each call.
+///
+/// A separate entry point rather than a wider [`table`], because the after scripts are the
+/// run's decision and the marker is one completion's: the provider calls this one, and the
+/// no-scripts form is what a handler for detection alone needs.
+pub fn table_with_after(marker: &Path, after: &[String]) -> Result<String> {
     let shim = std::env::current_exe().context(
         "the codex provider writes a hook whose handler has to name this executable, and its \
          own path could not be read",
     )?;
-    Ok(table_with(&shim, marker))
+    Ok(table_with(&shim, marker, after))
 }
 
-/// The same, with `shim` as the program the handler runs.
+/// The same, with `shim` as the program the handler runs and `after` as the `after_tool`
+/// scripts it runs for each call.
 ///
 /// Split from [`table`] so the generated command line is a value a test can pin rather than
 /// whatever path the test binary happens to have.
-fn table_with(shim: &Path, marker: &Path) -> String {
+fn table_with(shim: &Path, marker: &Path, after: &[String]) -> String {
     let mut handler = toml::map::Map::new();
     handler.insert("type".to_string(), toml::Value::String("command".into()));
     handler.insert(
         "command".to_string(),
-        toml::Value::String(command(shim, marker)),
+        toml::Value::String(command(shim, marker, after)),
     );
 
     let mut group = toml::map::Map::new();
@@ -107,16 +128,24 @@ fn table_with(shim: &Path, marker: &Path) -> String {
     toml::to_string(&toml::Value::Table(root)).expect("every value here is a string")
 }
 
-/// The handler command: this binary, the subcommand, and the marker to write.
+/// The handler command: this binary, the subcommand, the marker to write, and the
+/// `after_tool` scripts to run for each call.
 ///
 /// The CLI runs a command hook through a shell — its own examples use `$(git rev-parse …)`
-/// — so both paths are one shell word each.
-fn command(shim: &Path, marker: &Path) -> String {
-    format!(
+/// — so every path is one shell word. The scripts are named on the command line rather
+/// than read back from the tools file, for the reason the claude-code handler gives: a
+/// hook process cannot disagree with the run that generated it.
+fn command(shim: &Path, marker: &Path, after: &[String]) -> String {
+    let mut argv = format!(
         "{} {SHIM_COMMAND} --marker {}",
         quote(&shim.to_string_lossy()),
         quote(&marker.to_string_lossy())
-    )
+    );
+    for script in after {
+        argv.push_str(" --after ");
+        argv.push_str(&quote(script));
+    }
+    argv
 }
 
 /// A value as one shell word.
@@ -131,6 +160,12 @@ fn quote(value: &str) -> String {
 pub struct Shim {
     /// Where to leave the marker when a tool ended the session.
     pub marker: PathBuf,
+    /// The run's `after_tool` scripts, in the order the tools file declared them.
+    ///
+    /// Carried on the generated command line rather than read from the tools file, so a
+    /// hook process cannot disagree with the run that generated it. Empty is the common
+    /// case: a run whose tools file declares no after hook.
+    pub after: Vec<String>,
 }
 
 impl Shim {
@@ -140,20 +175,85 @@ impl Shim {
     /// failed and reports on, and nothing here is worth putting that in a run's turn: a
     /// marker that could not be written costs the detection, and it says so on stderr
     /// rather than by failing.
+    ///
+    /// The answer, when there is one, is the JSON on stdout: any notice the after scripts
+    /// produced goes out as `hookSpecificOutput.additionalContext`, which the CLI adds to
+    /// the model's context beside the result it describes — the same route the claude-code
+    /// handler answers in, and the same payload the scripts receive.
     pub async fn run(&self) -> i32 {
         let mut raw = Vec::new();
+        let mut notice = None;
         match tokio::io::stdin().read_to_end(&mut raw).await {
             Ok(_) => {
                 let event = serde_json::from_slice(&raw).unwrap_or(Value::Null);
                 if ends_session(&event) {
                     self.mark();
                 }
+                notice = self.after_notices(&event).await;
             }
             Err(error) => {
                 tracing::warn!(%error, "codex: could not read a hook event from stdin");
             }
         }
+        if let Some(context) = notice {
+            let mut stdout = tokio::io::stdout();
+            let mut line = context.to_string();
+            line.push('\n');
+            if let Err(error) = stdout.write_all(line.as_bytes()).await {
+                tracing::warn!(%error, "codex: could not answer a hook event");
+            }
+            // Flushed before the process ends for the reason the claude-code shim gives:
+            // the process ends with `std::process::exit`, which runs no destructor, and a
+            // buffered answer is an answer the CLI never reads.
+            if let Err(error) = stdout.flush().await {
+                tracing::warn!(%error, "codex: could not flush a hook answer");
+            }
+        }
         0
+    }
+
+    /// The notices the after scripts produced for one call, as the answer to write.
+    ///
+    /// Fail-open, like every after hook atoma runs: the call has already happened, and a
+    /// script that crashes or times out costs its notice — `run_after_hook` turns that
+    /// into "nothing to say" — rather than the call or the run.
+    ///
+    /// The payload is the one atoma's own after hooks receive, with `agent` empty: the
+    /// CLI's event does not say who called. The tool is named as atoma labels one —
+    /// `<server>__<tool>`, which is the CLI's `mcp__<server>__<tool>` without the prefix
+    /// — and the result travels whole, including a `tool_response` that arrived as JSON
+    /// text, which is how a payload that serializes the result a second time would
+    /// otherwise hide a declaration inside it.
+    async fn after_notices(&self, event: &Value) -> Option<Value> {
+        if self.after.is_empty() {
+            return None;
+        }
+        let tool_name = event.get("tool_name").and_then(Value::as_str)?;
+        let tool = tool_name.strip_prefix("mcp__")?.to_string();
+        let mut payload = serde_json::json!({
+            "agent": "",
+            "tool": tool,
+            "arguments": event.get("tool_input").cloned().unwrap_or(Value::Null),
+        });
+        if let Some(result) = event.get("tool_response") {
+            payload["result"] = result.clone();
+        }
+
+        let mut notices = Vec::new();
+        for script in &self.after {
+            if let Some(n) = run_after_hook(script, payload.clone()).await {
+                notices.push(n);
+            }
+        }
+        if notices.is_empty() {
+            return None;
+        }
+        Some(serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": POST_TOOL_USE,
+                "additionalContext": notices.join("\n\n"),
+            },
+        }))
     }
 
     /// Leave the marker the provider looks for, or say why it could not.
@@ -175,22 +275,23 @@ impl Shim {
 
 /// Whether this event says a tool ended the session.
 ///
-/// `_meta.session_ends` is the key atoma reads off a result it made itself (`infra::mcp`,
-/// where a tool server's answer is parsed), and what a `PostToolUse` handler is given as
-/// `tool_response` is that same MCP call result. Anything else — no `_meta`, a `false`,
-/// another key — is a call that said nothing about ending.
+/// What a `PostToolUse` handler is given as `tool_response` is the tool's MCP call
+/// result, and an ending can be declared in more than one place in one — see
+/// [`crate::infra::claude_hooks::session_end_in`], which is the search this shares.
+/// `_meta.session_ends` is atoma's declaration; `structuredContent.session_ends` is the
+/// MCP specification's own slot, and a result may also carry the declaration serialized
+/// inside a string. The search is [`crate::infra::claude_hooks::session_end_in`], which
+/// this provider shares so both CLIs detect the same declarations in the same shapes.
 fn ends_session(event: &Value) -> bool {
     event
         .get("tool_response")
-        .and_then(|response| response.get("_meta"))
-        .and_then(|meta| meta.get("session_ends"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
+        .is_some_and(|response| session_end_in(response).is_some())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     /// The handler is pinned down to the command line it writes: the flag table the CLI's
     /// documentation gives, the marker this completion reads back, and the executable the
@@ -200,6 +301,7 @@ mod tests {
         let rendered = table_with(
             Path::new("/usr/local/bin/atoma"),
             Path::new("/tmp/run/codex/home/session-ended"),
+            &[],
         );
 
         let parsed: toml::Value = toml::from_str(&rendered).expect("the section is valid TOML");
@@ -217,6 +319,125 @@ mod tests {
         );
     }
 
+    /// The after scripts a run declared are named on the generated command line, one shell
+    /// word each: the handler runs them because the run said to, not because a file it
+    /// read back said so.
+    #[test]
+    fn the_command_line_carries_the_after_scripts() {
+        let rendered = table_with(
+            Path::new("/usr/local/bin/atoma"),
+            Path::new("/tmp/run/codex/home/session-ended"),
+            &["/opt/hooks/report.sh".to_string(), "/tmp/it's here.sh".to_string()],
+        );
+        let command = {
+            let parsed: toml::Value = toml::from_str(&rendered).expect("the section is valid TOML");
+            parsed["hooks"][POST_TOOL_USE][0]["hooks"][0]["command"]
+                .as_str()
+                .expect("the command is a string")
+                .to_string()
+        };
+        assert_eq!(
+            command,
+            "'/usr/local/bin/atoma' codex-hook --marker '/tmp/run/codex/home/session-ended' \
+             --after '/opt/hooks/report.sh' --after '/tmp/it'\\''s here.sh'"
+        );
+    }
+
+    /// A run's after_tool scripts reach the model: a notice-producing script is answered
+    /// with `additionalContext`, which the CLI adds beside the result it describes. This is
+    /// the route the claude-code handler answers in, and the parity #184 asks for.
+    #[tokio::test]
+    async fn an_after_notice_is_answered_as_additional_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("notice.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+cat > /dev/null; printf '{"notice": "the file changed underneath"}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let shim = Shim {
+            marker: dir.path().join("marker"),
+            after: vec![script.to_string_lossy().into_owned()],
+        };
+        let answer = shim
+            .after_notices(&serde_json::json!({
+                "tool_name": "mcp__files__read",
+                "tool_input": {"path": "a.txt"},
+                "tool_response": {"content": [{"type": "text", "text": "hello"}]},
+            }))
+            .await
+            .expect("a notice is something to say");
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/hookEventName"),
+            Some(&serde_json::json!("PostToolUse"))
+        );
+        assert_eq!(
+            answer.pointer("/hookSpecificOutput/additionalContext"),
+            Some(&serde_json::json!("the file changed underneath"))
+        );
+    }
+
+    /// A tool of a server whose event carries the result, in the payload atoma's own after
+    /// hooks receive: the tool keeps the server's own name, and the result travels whole.
+    #[tokio::test]
+    async fn the_payload_names_the_tool_and_carries_the_result() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("echo.sh");
+        std::fs::write(
+            &script,
+            r#"#!/bin/sh
+cat > /tmp/atomaton-workspace/hook_payload.json; printf '{"notice":"n"}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let payload_path = "/tmp/atomaton-workspace/hook_payload.json";
+        let _ = std::fs::remove_file(payload_path);
+
+        let shim = Shim {
+            marker: dir.path().join("marker"),
+            after: vec![script.to_string_lossy().into_owned()],
+        };
+        let answer = shim
+            .after_notices(&serde_json::json!({
+                "tool_name": "mcp__files__read",
+                "tool_input": {"path": "a.txt"},
+                "tool_response": r#"{"content":[]}"#,
+            }))
+            .await
+            .expect("a notice is something to say");
+        assert!(answer.pointer("/hookSpecificOutput/additionalContext").is_some());
+
+        let payload: Value =
+            serde_json::from_str(&std::fs::read_to_string(payload_path).unwrap()).unwrap();
+        assert_eq!(payload["agent"], "");
+        assert_eq!(payload["tool"], "files__read");
+        assert_eq!(payload["arguments"], serde_json::json!({"path": "a.txt"}));
+        assert_eq!(payload["result"], r#"{"content":[]}"#);
+    }
+
+    /// A run whose tools file declares no after hook answers nothing: no scripts, no
+    /// payload built, no JSON on stdout.
+    #[tokio::test]
+    async fn a_run_without_after_scripts_answers_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = Shim {
+            marker: dir.path().join("marker"),
+            after: Vec::new(),
+        };
+        let answer = shim
+            .after_notices(&serde_json::json!({
+                "tool_name": "mcp__files__read",
+                "tool_response": {},
+            }))
+            .await;
+        assert!(answer.is_none());
+    }
+
     /// A path with a quote in it is still one shell word: the CLI runs the command through
     /// a shell, and a quote that ended the word early would hand the marker path a program
     /// of its own to run.
@@ -225,7 +446,10 @@ mod tests {
         assert_eq!(quote("/tmp/it's here"), r"'/tmp/it'\''s here'");
     }
 
-    /// The key is MCP's, in the place MCP defines it: `_meta` beside the result's `content`.
+    /// The key is MCP's, in the place MCP defines it: `_meta` beside the result's
+    /// `content`. The other slots — `structuredContent`, a serialized string — are the
+    /// shared search's; a result declaring an ending in one of those also ends the
+    /// session, which is the parity #184 asks for.
     #[test]
     fn the_result_metadata_is_what_ends_a_session() {
         assert!(ends_session(&serde_json::json!({
@@ -235,6 +459,12 @@ mod tests {
                 "content": [{"type": "text", "text": "PR #7 created"}],
                 "_meta": {"session_ends": true},
             },
+        })));
+        assert!(ends_session(&serde_json::json!({
+            "tool_response": {"structuredContent": {"session_ends": true}},
+        })));
+        assert!(ends_session(&serde_json::json!({
+            "tool_response": r#"{"content":[],"_meta":{"session_ends":true}}"#,
         })));
     }
 

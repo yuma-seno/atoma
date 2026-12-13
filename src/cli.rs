@@ -171,15 +171,22 @@ pub enum Command {
 }
 
 /// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the
-/// session.
+/// session, and which `after_tool` scripts to run for the call.
 ///
-/// One argument, because one thing is decided: the codex provider knows after its child
-/// exits whether this file is there, and the hook that writes it has nothing else to say.
+/// The marker is the provider's question — it reads the file once its child has exited —
+/// and the scripts are the run's own declaration, named on the command line rather than
+/// read back from the tools file so a hook process cannot disagree with the run that
+/// generated it. Any notice the scripts produce goes out as `additionalContext`; see
+/// `infra::codex_hooks` for the contract.
 #[derive(clap::Args)]
 pub struct CodexHookArgs {
     /// The marker file the codex provider checks once its child has exited
     #[arg(long, value_name = "PATH")]
     pub marker: PathBuf,
+
+    /// `after_tool` scripts, in the order the tools file declared them
+    #[arg(long = "after", value_name = "SCRIPT")]
+    pub after: Vec<String>,
 }
 
 /// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which

@@ -40,6 +40,7 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
 async fn answer_codex_hook(args: &CodexHookArgs) -> i32 {
     infra::codex_hooks::Shim {
         marker: args.marker.clone(),
+        after: args.after.clone(),
     }
     .run()
     .await
