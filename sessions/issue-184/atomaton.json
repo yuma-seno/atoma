@@ -3982,7 +3982,7 @@
     },
     {
       "role": "user",
-      "content": "PR #187: CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\n**Labels:** atomaton/in-progress\n**Linked Issue:** #184\n\n/reviewer\n\nPart of #184\n## Summary\n\nResolves the four CLI tool-result handling mismatches from #179 (A1, A3, A4, A5):\n\n- **A1 — output cap on the codex CLI path.** `mcp_config` now writes the body-wide\n  `tool_output_token_limit` from the tightest `max_output_chars` the run's servers\n  declare (or the resolved default from `domain::tool_output`, the single source of\n  truth atoma's own loop reads). The choice and its cost — tokens vs characters, no\n  estimating, and the cap is ~4x looser than atoma's on English output — are written\n  in the code where the number is written and in `docs/configuration.md`.\n- **A3 — images a tool returns on a CLI provider.** Documented, with grounds: the\n  result travels server → CLI → model and atoma never sees it, and neither CLI's\n  configuration offers a way to refuse image content from an MCP tool. The\n  `vision: false` gate stays where it is shared by every provider — messages leaving\n  atoma — and `docs/configuration.md` now says what that covers and what it cannot.\n- **A4 — codex `session_ends` detection.** `ends_session` now runs the same\n  `session_end_in` search as the claude-code handler (made `pub`), so\n  `structuredContent.session_ends` and a result serialized inside a string are\n  detected on the codex path too.\n- **A5 — codex after_tool notices.** The generated handler carries the run's\n  `after_tool` scripts on its command line as `SERVER=SCRIPT` pairs, runs a server's\n  scripts only for that server's tools — the per-server scoping atoma's own loop and\n  the claude-code handler apply — in the payload atoma's own after hooks receive (the\n  result stringified, as that contract carries it), and answers their notices as\n  `hookSpecificOutput.additionalContext`. Access lists and `before_tool` remain\n  uncarried; the provider's warning now says exactly that.\n\n## Review fixes applied (second commit)\n\nfmt, stray `payload.json` removed, server-scoped `--after`, stringified result\npayload (object path now tested), tempdir-path test script, dead `table` removed,\ndocs note on the English-side looseness.\n\n## Validation\n\n`cargo fmt --check` clean; `cargo test` passes (560 lib tests plus the\nintegration and hook suites); `cargo clippy --all-targets` reports only the\npre-existing `unused variable` warning in `src/infra/llm/antigravity.rs:3346`,\nuntouched by this change.\n\nWhat a person should check after merge (the real CLIs are not in CI): that codex\nruns the handler with `--after` inside `--sandbox read-only`, and that\n`tool_output_token_limit` is honoured by the codex version in use.\n---\n_Opened by [`atomaton`](https://github.com/yuma-seno/atoma/actions/runs/49146840721)_\n",
+      "content": "PR #187: CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\n**Linked Issue:** #184\n\n/reviewer\n\nPart of #184\n## Summary\n\nResolves the four CLI tool-result handling mismatches from #179 (A1, A3, A4, A5):\n\n- **A1 — output cap on the codex CLI path.** `mcp_config` now writes the body-wide\n  `tool_output_token_limit` from the tightest `max_output_chars` the run's servers\n  declare (or the resolved default from `domain::tool_output`, the single source of\n  truth atoma's own loop reads). The choice and its cost — tokens vs characters, no\n  estimating, and the cap is ~4x looser than atoma's on English output — are written\n  in the code where the number is written and in `docs/configuration.md`.\n- **A3 — images a tool returns on a CLI provider.** Documented, with grounds: the\n  result travels server → CLI → model and atoma never sees it, and neither CLI's\n  configuration offers a way to refuse image content from an MCP tool. The\n  `vision: false` gate stays where it is shared by every provider — messages leaving\n  atoma — and `docs/configuration.md` now says what that covers and what it cannot.\n- **A4 — codex `session_ends` detection.** `ends_session` now runs the same\n  `session_end_in` search as the claude-code handler (made `pub`), so\n  `structuredContent.session_ends` and a result serialized inside a string are\n  detected on the codex path too.\n- **A5 — codex after_tool notices.** The generated handler carries the run's\n  `after_tool` scripts on its command line as `SERVER=SCRIPT` pairs, runs a server's\n  scripts only for that server's tools — the per-server scoping atoma's own loop and\n  the claude-code handler apply — in the payload atoma's own after hooks receive (the\n  result stringified, as that contract carries it), and answers their notices as\n  `hookSpecificOutput.additionalContext`. Access lists and `before_tool` remain\n  uncarried; the provider's warning now says exactly that.\n\n## Review fixes applied (second commit)\n\nfmt, stray `payload.json` removed, server-scoped `--after`, stringified result\npayload (object path now tested), tempdir-path test script, dead `table` removed,\ndocs note on the English-side looseness.\n\n## Validation\n\n`cargo fmt --check` clean; `cargo test` passes (560 lib tests plus the\nintegration and hook suites); `cargo clippy --all-targets` reports only the\npre-existing `unused variable` warning in `src/infra/llm/antigravity.rs:3346`,\nuntouched by this change.\n\nWhat a person should check after merge (the real CLIs are not in CI): that codex\nruns the handler with `--after` inside `--sandbox read-only`, and that\n`tool_output_token_limit` is honoured by the codex version in use.\n---\n_Opened by [`atomaton`](https://github.com/yuma-seno/atoma/actions/runs/49146840721)_\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-13T18:49:58Z",
@@ -4021,7 +4021,7 @@
       "content": "```diff\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex 347c0b3..2c026a7 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -129,6 +129,20 @@ not at `/usr/local/bin/claude`. A definition that selects this provider may set\n header set to add to, so `atoma validate` refuses both rather than letting them be\n ignored.\n \n+**Images a tool returns, on a CLI provider.** On a provider that runs its own agent loop\n+(`claude-code`, `codex`, `antigravity`), a tool server's picture reaches the model through\n+the CLI, and atoma never sees it: the result goes server → CLI → model, so the gate that\n+withholds a picture from a `vision: false` agent — applied where messages leave atoma, see\n+the runner — cannot be placed on this path. Neither CLI's configuration offers a way to\n+refuse image content from an MCP tool, so a run whose tools file includes a server that\n+returns pictures should either set `vision: true` or drop that server from a text-only\n+agent's tools file. What the gate still covers, on every provider, is a picture that\n+arrives in the conversation itself — a caller's pasted screenshot, or any other image\n+written into a message atoma holds — and the tools file, not atoma, is the boundary for\n+the rest. This is a documented limit rather than a gap someone forgot: the alternative\n+was for atoma to proxy every tool call the CLI makes, which would give up the whole point\n+of running the CLI's loop.\n+\n **Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and\n executes the calls; what atoma can tell it is where the servers are. Atoma writes the\n servers it resolved from the tools file into the JSON that `--mcp-config` names, and\n@@ -167,9 +181,12 @@ that clock to one tool call, where atoma applies it to every request to the serv\n Nothing else in a server's entry carries, and the difference is worth knowing before\n debugging a run that looks like it ignored a setting:\n \n-- `max_output_chars` has no counterpart — a result reaches the model whole. atoma's\n-  limit exists because a third-party server cannot know anyone's context window, and on\n-  this provider the CLI hands over what the server sent.\n+- `max_output_chars` still has no per-server counterpart: Claude Code's MCP entries take\n+  no output budget, and a result reaches the model as the server sent it. What atoma can\n+  say, it says in its own terms below the tool list — see the hooks section — but the\n+  result itself is the CLI's. A third-party server that returns a megabyte in one call\n+  spends it here in one message, and the lever for that is the server's own setting, not\n+  atoma's.\n - `guess_severity_from_output` does nothing, because the server's log lines are read by\n   the CLI rather than by atoma.\n - `before_compaction` does not run: the CLI compacts its own context, and the session the\n@@ -492,8 +509,19 @@ model's closing message would be answered as the run's ending (#164). Each compl\n therefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is\n `^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of\n their names would end a run on a `create_pr` that failed to dispatch — and its command is\n-`atoma codex-hook --marker <path>`, which reads `_meta.session_ends` out of the event's\n-`tool_response` and leaves a marker file in the CLI's `CODEX_HOME`. Once the child has exited,\n+`atoma codex-hook --marker <path> --after <SERVER=SCRIPT> …`, which reads the result in the\n+event's `tool_response` for an ending — the same search the claude-code handler runs, over\n+`_meta`, `structuredContent` and a result serialized inside a string, so a server that\n+declares the ending in any of those slots is detected here too — and leaves a marker file in\n+the CLI's `CODEX_HOME`. The `--after` arguments are the run's `after_tool` scripts, each\n+named with the server that declared it and named on the command line rather than read back\n+from the tools file: the handler runs a server's scripts only for that server's tools — the\n+same scoping atoma's own loop and the claude-code handler apply — in the payload atoma's own\n+after hooks receive, and answers any notice with `hookSpecificOutput.additionalContext`,\n+which the CLI adds to the model's context beside the result it describes — the same route,\n+and the same scripts, the claude-code handler answers in. The access lists and\n+`before_tool` scripts are still not carried: a notice after the call cannot stand in for a\n+decision made before it. Once the child has exited,\n the provider reads that marker and returns the completion as `SessionEnded` with the trailing\n message dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs\n only after a person has trusted that exact definition in `/hooks`, and a headless run has\n@@ -504,8 +532,21 @@ cannot, nothing is detected and the run behaves exactly as it did before.\n A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config\n takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`\n — the nearest setting the CLI has, since atoma's bounds every request to the server and this\n-bounds one call. `max_output_chars` and `guess_severity_from_output` have no counterpart, for\n-the reasons given for `claude-code`.\n+bounds one call.\n+\n+`max_output_chars` becomes the body's top-level `tool_output_token_limit`, the CLI's own\n+budget for one tool result: the tightest cap the run's servers declare, or atoma's default,\n+from `domain::tool_output` — the one source of truth both sides read. The CLI counts tokens\n+where atoma counts characters and atoma does not estimate the conversion, so the number is\n+carried as it stands. On Japanese output the CLI then truncates somewhat sooner than\n+atoma's own loop would; on English output — one token to about four characters — the cap is\n+about four times looser than atoma's 8,000 characters. Both are the same cheaper wrong\n+direction (truncating a result twice is recoverable; never truncating it is the defect this\n+cap exists for), and neither is an equivalence: the number bounds waste, it does not copy\n+atoma's cut. A per-tool\n+`output_token_limit` would track atoma's per-server setting more closely, but it is keyed\n+by the tool name the CLI's catalog shows, which atoma cannot read back and will not guess.\n+`guess_severity_from_output` has no counterpart, for the reasons given for `claude-code`.\n \n **Session continuation.** The CLI names the thread it opened in the first event of the\n stream, and `codex exec resume <thread_id>` continues it — out of `$CODEX_HOME`, which for a\ndiff --git a/src/cli.rs b/src/cli.rs\nindex 8d61a36..3c5d97c 100644\n--- a/src/cli.rs\n+++ b/src/cli.rs\n@@ -171,15 +171,23 @@ pub enum Command {\n }\n \n /// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the\n-/// session.\n+/// session, and which `after_tool` scripts to run for the call.\n ///\n-/// One argument, because one thing is decided: the codex provider knows after its child\n-/// exits whether this file is there, and the hook that writes it has nothing else to say.\n+/// The marker is the provider's question — it reads the file once its child has exited —\n+/// and the scripts are the run's own declaration, named on the command line rather than\n+/// read back from the tools file so a hook process cannot disagree with the run that\n+/// generated it. Any notice the scripts produce goes out as `additionalContext`; see\n+/// `infra::codex_hooks` for the contract.\n #[derive(clap::Args)]\n pub struct CodexHookArgs {\n     /// The marker file the codex provider checks once its child has exited\n     #[arg(long, value_name = \"PATH\")]\n     pub marker: PathBuf,\n+\n+    /// `after_tool` scripts, as `SERVER=SCRIPT` pairs in the order the tools file\n+    /// declared them: the handler runs a server's scripts only for that server's tools\n+    #[arg(long = \"after\", value_name = \"SERVER=SCRIPT\")]\n+    pub after: Vec<String>,\n }\n \n /// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which\ndiff --git a/src/infra/claude_hooks.rs b/src/infra/claude_hooks.rs\nindex fc1695b..6538a48 100644\n--- a/src/infra/claude_hooks.rs\n+++ b/src/infra/claude_hooks.rs\n@@ -534,7 +534,7 @@ fn denied(reason: String) -> Value {\n /// hook payload that serializes the result a second time would otherwise hide it — and\n /// the answer says which of the paths was found, so the provider's log reports the route\n /// that detection actually took rather than one this code assumed.\n-fn session_end_in(response: &Value) -> Option<&'static str> {\n+pub fn session_end_in(response: &Value) -> Option<&'static str> {\n     /// `value` and everything under it, with `under` naming the key it was found under.\n     fn walk(value: &Value, under: &str) -> Option<&'static str> {\n         match value {\ndiff --git a/src/infra/codex_hooks.rs b/src/infra/codex_hooks.rs\nindex e4b1fd6..7eacb15 100644\n--- a/src/infra/codex_hooks.rs\n+++ b/src/infra/codex_hooks.rs\n@@ -10,13 +10,21 @@\n //! # What the handler does, and what it deliberately does not\n //!\n //! The CLI hands `PostToolUse` the tool's own result in `tool_response` (\"MCP tools send\n-//! the MCP call result\", <https://developers.openai.com/codex/hooks>), so MCP's `_meta`\n-//! arrives as the sibling of `content` that MCP defines it as. The handler ([`Shim`]) reads\n-//! `_meta.session_ends`, writes a marker file, and says nothing. Saying nothing is the\n-//! point: `PostToolUse` can answer `continue: false` or `decision: \"block\"` and end the\n-//! CLI's turn, and the ending is not the CLI's to make -- the run ends in atoma, which\n-//! reads the marker once the child exits (`infra::llm::codex`) and returns the completion\n-//! as `SessionEnded` with the trailing message dropped.\n+//! the MCP call result\", <https://developers.openai.com/codex/hooks>), so an ending can be\n+//! declared in any of the slots a result may carry it in. The handler ([`Shim`]) reads the\n+//! result with the same search the claude-code handler runs — [`session_end_in`], shared\n+//! so both CLIs detect the same declarations — writes a marker file, and says nothing\n+//! about the ending. Saying nothing is the point: `PostToolUse` can answer `continue:\n+//! false` or `decision: \"block\"` and end the CLI's turn, and the ending is not the CLI's\n+//! to make -- the run ends in atoma, which reads the marker once the child exits\n+//! (`infra::llm::codex`) and returns the completion as `SessionEnded` with the trailing\n+//! message dropped.\n+//!\n+//! What it answers, when there is an answer, is the run's `after_tool` notices. The\n+//! scripts are carried on the handler's command line (`--after`), run in the payload\n+//! atoma's own after hooks receive, and their notices go out as\n+//! `hookSpecificOutput.additionalContext`, which the CLI adds to the model's context\n+//! beside the result it describes — the same route the claude-code handler answers in.\n //!\n //! The matcher is the MCP tool prefix, not a list of the tools that declare `session_ends`,\n //! because every one of those declares it conditionally: `create_pr` only when it started a\n@@ -40,8 +48,11 @@\n \n use anyhow::{Context, Result};\n use serde_json::Value;\n+use tokio::io::{AsyncReadExt, AsyncWriteExt};\n+\n+use crate::infra::claude_hooks::session_end_in;\n+use crate::infra::hooks::run_after_hook;\n use std::path::{Path, PathBuf};\n-use tokio::io::AsyncReadExt;\n \n /// The subcommand a generated handler runs.\n pub const SHIM_COMMAND: &str = \"codex-hook\";\n@@ -61,29 +72,32 @@ const POST_TOOL_USE: &str = \"PostToolUse\";\n /// tool whose name merely contains the prefix.\n const MCP_TOOL_MATCHER: &str = \"^mcp__.*$\";\n \n-/// The `[hooks]` section for the CLI's `config.toml`, as TOML.\n+/// The `[hooks]` section for the CLI's `config.toml`, as TOML, with `after` naming the\n+/// run's `after_tool` scripts as `SERVER=SCRIPT` pairs the handler runs for that server's\n+/// calls.\n ///\n /// A section of its own rather than part of the servers' body because the two are decided\n /// at different times: the servers are the run's, rendered once, and this names the marker\n /// of one completion, which is known only in the home that completion gave the CLI.\n-pub fn table(marker: &Path) -> Result<String> {\n+pub fn table_with_after(marker: &Path, after: &[String]) -> Result<String> {\n     let shim = std::env::current_exe().context(\n         \"the codex provider writes a hook whose handler has to name this executable, and its \\\n          own path could not be read\",\n     )?;\n-    Ok(table_with(&shim, marker))\n+    Ok(table_with(&shim, marker, after))\n }\n \n-/// The same, with `shim` as the program the handler runs.\n+/// The same, with `shim` as the program the handler runs and `after` as the `after_tool`\n+/// scripts it runs for each call.\n ///\n /// Split from [`table`] so the generated command line is a value a test can pin rather than\n /// whatever path the test binary happens to have.\n-fn table_with(shim: &Path, marker: &Path) -> String {\n+fn table_with(shim: &Path, marker: &Path, after: &[String]) -> String {\n     let mut handler = toml::map::Map::new();\n     handler.insert(\"type\".to_string(), toml::Value::String(\"command\".into()));\n     handler.insert(\n         \"command\".to_string(),\n-        toml::Value::String(command(shim, marker)),\n+        toml::Value::String(command(shim, marker, after)),\n     );\n \n     let mut group = toml::map::Map::new();\n@@ -107,16 +121,24 @@ fn table_with(shim: &Path, marker: &Path) -> String {\n     toml::to_string(&toml::Value::Table(root)).expect(\"every value here is a string\")\n }\n \n-/// The handler command: this binary, the subcommand, and the marker to write.\n+/// The handler command: this binary, the subcommand, the marker to write, and the\n+/// `after_tool` scripts to run for each call.\n ///\n /// The CLI runs a command hook through a shell — its own examples use `$(git rev-parse …)`\n-/// — so both paths are one shell word each.\n-fn command(shim: &Path, marker: &Path) -> String {\n-    format!(\n+/// — so every path is one shell word. The scripts are named on the command line rather\n+/// than read back from the tools file, for the reason the claude-code handler gives: a\n+/// hook process cannot disagree with the run that generated it.\n+fn command(shim: &Path, marker: &Path, after: &[String]) -> String {\n+    let mut argv = format!(\n         \"{} {SHIM_COMMAND} --marker {}\",\n         quote(&shim.to_string_lossy()),\n         quote(&marker.to_string_lossy())\n-    )\n+    );\n+    for script in after {\n+        argv.push_str(\" --after \");\n+        argv.push_str(&quote(script));\n+    }\n+    argv\n }\n \n /// A value as one shell word.\n@@ -131,6 +153,26 @@ fn quote(value: &str) -> String {\n pub struct Shim {\n     /// Where to leave the marker when a tool ended the session.\n     pub marker: PathBuf,\n+    /// The run's `after_tool` scripts, as `SERVER=SCRIPT` pairs, in the order the tools\n+    /// file declared them.\n+    ///\n+    /// Carried on the generated command line rather than read from the tools file, so a\n+    /// hook process cannot disagree with the run that generated it. The server is named\n+    /// with the script because the handler's matcher covers every server at once — the\n+    /// tools that declare `session_ends` declare it conditionally, so one handler is what\n+    /// the config gets — and a script is its declaring server's business: atoma's own loop\n+    /// and the claude-code handler both run a server's after hooks only for that server's\n+    /// tools, and running one server's report script over another server's results would\n+    /// put a notice about the wrong call into the model's context. Empty is the common\n+    /// case: a run whose tools file declares no after hook.\n+    pub after: Vec<String>,\n+}\n+\n+/// One `SERVER=SCRIPT` argument, split at the first `=`. A script path holding an `=` is\n+/// written with the server first, so the split is unambiguous — the same shape\n+/// `child_environment`-style `NAME=VALUE` arguments have everywhere else.\n+fn split_after(arg: &str) -> Option<(&str, &str)> {\n+    arg.split_once('=')\n }\n \n impl Shim {\n@@ -140,22 +182,96 @@ impl Shim {\n     /// failed and reports on, and nothing here is worth putting that in a run's turn: a\n     /// marker that could not be written costs the detection, and it says so on stderr\n     /// rather than by failing.\n+    ///\n+    /// The answer, when there is one, is the JSON on stdout: any notice the after scripts\n+    /// produced goes out as `hookSpecificOutput.additionalContext`, which the CLI adds to\n+    /// the model's context beside the result it describes — the same route the claude-code\n+    /// handler answers in, and the same payload the scripts receive.\n     pub async fn run(&self) -> i32 {\n         let mut raw = Vec::new();\n+        let mut notice = None;\n         match tokio::io::stdin().read_to_end(&mut raw).await {\n             Ok(_) => {\n                 let event = serde_json::from_slice(&raw).unwrap_or(Value::Null);\n                 if ends_session(&event) {\n                     self.mark();\n                 }\n+                notice = self.after_notices(&event).await;\n             }\n             Err(error) => {\n                 tracing::warn!(%error, \"codex: could not read a hook event from stdin\");\n             }\n         }\n+        if let Some(context) = notice {\n+            let mut stdout = tokio::io::stdout();\n+            let mut line = context.to_string();\n+            line.push('\\n');\n+            if let Err(error) = stdout.write_all(line.as_bytes()).await {\n+                tracing::warn!(%error, \"codex: could not answer a hook event\");\n+            }\n+            // Flushed before the process ends for the reason the claude-code shim gives:\n+            // the process ends with `std::process::exit`, which runs no destructor, and a\n+            // buffered answer is an answer the CLI never reads.\n+            if let Err(error) = stdout.flush().await {\n+                tracing::warn!(%error, \"codex: could not flush a hook answer\");\n+            }\n+        }\n         0\n     }\n \n+    /// The notices the after scripts produced for one call, as the answer to write.\n+    ///\n+    /// Fail-open, like every after hook atoma runs: the call has already happened, and a\n+    /// script that crashes or times out costs its notice — `run_after_hook` turns that\n+    /// into \"nothing to say\" — rather than the call or the run.\n+    ///\n+    /// Only the scripts of the server the event's tool came from run — see [`Shim::after`]\n+    /// for why the server names each script. The payload is the one atoma's own after\n+    /// hooks receive, with `agent` empty: the CLI's event does not say who called. The\n+    /// tool is named as atoma labels one — `<server>__<tool>`, which is the CLI's\n+    /// `mcp__<server>__<tool>` without the prefix — and the result travels as the string\n+    /// atoma's own payload contract carries it in: an object `tool_response` is\n+    /// serialized once, which is also how a payload that serializes the result a second\n+    /// time would otherwise hide a declaration inside it.\n+    async fn after_notices(&self, event: &Value) -> Option<Value> {\n+        if self.after.is_empty() {\n+            return None;\n+        }\n+        let tool_name = event.get(\"tool_name\").and_then(Value::as_str)?;\n+        let (server, tool) = tool_name.strip_prefix(\"mcp__\")?.split_once(\"__\")?;\n+        let mut payload = serde_json::json!({\n+            \"agent\": \"\",\n+            \"tool\": format!(\"{server}__{tool}\"),\n+            \"arguments\": event.get(\"tool_input\").cloned().unwrap_or(Value::Null),\n+        });\n+        match event.get(\"tool_response\") {\n+            Some(Value::String(text)) => {\n+                payload[\"result\"] = Value::from(text.clone());\n+            }\n+            Some(other) => payload[\"result\"] = Value::from(other.to_string()),\n+            None => {}\n+        }\n+\n+        let mut notices = Vec::new();\n+        for script in self.after.iter().filter_map(|arg| split_after(arg)) {\n+            if script.0 != server {\n+                continue;\n+            }\n+            if let Some(n) = run_after_hook(script.1, payload.clone()).await {\n+                notices.push(n);\n+            }\n+        }\n+        if notices.is_empty() {\n+            return None;\n+        }\n+        Some(serde_json::json!({\n+            \"hookSpecificOutput\": {\n+                \"hookEventName\": POST_TOOL_USE,\n+                \"additionalContext\": notices.join(\"\\n\\n\"),\n+            },\n+        }))\n+    }\n+\n     /// Leave the marker the provider looks for, or say why it could not.\n     fn mark(&self) {\n         match std::fs::write(&self.marker, b\"\") {\n@@ -175,22 +291,23 @@ impl Shim {\n \n /// Whether this event says a tool ended the session.\n ///\n-/// `_meta.session_ends` is the key atoma reads off a result it made itself (`infra::mcp`,\n-/// where a tool server's answer is parsed), and what a `PostToolUse` handler is given as\n-/// `tool_response` is that same MCP call result. Anything else — no `_meta`, a `false`,\n-/// another key — is a call that said nothing about ending.\n+/// What a `PostToolUse` handler is given as `tool_response` is the tool's MCP call\n+/// result, and an ending can be declared in more than one place in one — see\n+/// [`crate::infra::claude_hooks::session_end_in`], which is the search this shares.\n+/// `_meta.session_ends` is atoma's declaration; `structuredContent.session_ends` is the\n+/// MCP specification's own slot, and a result may also carry the declaration serialized\n+/// inside a string. The search is [`crate::infra::claude_hooks::session_end_in`], which\n+/// this provider shares so both CLIs detect the same declarations in the same shapes.\n fn ends_session(event: &Value) -> bool {\n     event\n         .get(\"tool_response\")\n-        .and_then(|response| response.get(\"_meta\"))\n-        .and_then(|meta| meta.get(\"session_ends\"))\n-        .and_then(Value::as_bool)\n-        .unwrap_or(false)\n+        .is_some_and(|response| session_end_in(response).is_some())\n }\n \n #[cfg(test)]\n mod tests {\n     use super::*;\n+    use std::os::unix::fs::PermissionsExt;\n \n     /// The handler is pinned down to the command line it writes: the flag table the CLI's\n     /// documentation gives, the marker this completion reads back, and the executable the\n@@ -200,6 +317,7 @@ mod tests {\n         let rendered = table_with(\n             Path::new(\"/usr/local/bin/atoma\"),\n             Path::new(\"/tmp/run/codex/home/session-ended\"),\n+            &[],\n         );\n \n         let parsed: toml::Value = toml::from_str(&rendered).expect(\"the section is valid TOML\");\n@@ -217,6 +335,169 @@ mod tests {\n         );\n     }\n \n+    /// The after scripts a run declared are named on the generated command line, one shell\n+    /// word each: the handler runs them because the run said to, not because a file it\n+    /// read back said so.\n+    #[test]\n+    fn the_command_line_carries_the_after_scripts() {\n+        let rendered = table_with(\n+            Path::new(\"/usr/local/bin/atoma\"),\n+            Path::new(\"/tmp/run/codex/home/session-ended\"),\n+            &[\n+                \"files=/opt/hooks/report.sh\".to_string(),\n+                \"db=/tmp/it's here.sh\".to_string(),\n+            ],\n+        );\n+        let command = {\n+            let parsed: toml::Value = toml::from_str(&rendered).expect(\"the section is valid TOML\");\n+            parsed[\"hooks\"][POST_TOOL_USE][0][\"hooks\"][0][\"command\"]\n+                .as_str()\n+                .expect(\"the command is a string\")\n+                .to_string()\n+        };\n+        assert_eq!(\n+            command,\n+            \"'/usr/local/bin/atoma' codex-hook --marker '/tmp/run/codex/home/session-ended' \\\n+             --after 'files=/opt/hooks/report.sh' --after 'db=/tmp/it'\\\\''s here.sh'\"\n+        );\n+    }\n+\n+    /// A run's after_tool scripts reach the model: a notice-producing script is answered\n+    /// with `additionalContext`, which the CLI adds beside the result it describes. This is\n+    /// the route the claude-code handler answers in, and the parity #184 asks for. The\n+    /// result arrives as the MCP call result object the CLI documents, and the payload\n+    /// carries it as the string atoma's own after-hook contract does.\n+    #[tokio::test]\n+    async fn an_after_notice_is_answered_as_additional_context() {\n+        let dir = tempfile::tempdir().unwrap();\n+        let script = dir.path().join(\"notice.sh\");\n+        std::fs::write(\n+            &script,\n+            r#\"#!/bin/sh\n+cat > /dev/null; printf '{\"notice\": \"the file changed underneath\"}'\n+\"#,\n+        )\n+        .unwrap();\n+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();\n+\n+        let shim = Shim {\n+            marker: dir.path().join(\"marker\"),\n+            after: vec![format!(\"files={}\", script.to_string_lossy())],\n+        };\n+        let answer = shim\n+            .after_notices(&serde_json::json!({\n+                \"tool_name\": \"mcp__files__read\",\n+                \"tool_input\": {\"path\": \"a.txt\"},\n+                \"tool_response\": {\"content\": [{\"type\": \"text\", \"text\": \"hello\"}]},\n+            }))\n+            .await\n+            .expect(\"a notice is something to say\");\n+        assert_eq!(\n+            answer.pointer(\"/hookSpecificOutput/hookEventName\"),\n+            Some(&serde_json::json!(\"PostToolUse\"))\n+        );\n+        assert_eq!(\n+            answer.pointer(\"/hookSpecificOutput/additionalContext\"),\n+            Some(&serde_json::json!(\"the file changed underneath\"))\n+        );\n+    }\n+\n+    /// The payload a script receives is the one atoma's own after hooks receive: the tool\n+    /// keeps atoma's `<server>__<tool>` label, the result is the string of the MCP call\n+    /// result — serialized when the event carried it as an object, as it normally does —\n+    /// and the script is the declaring server's, matched against the event's server.\n+    #[tokio::test]\n+    async fn the_payload_names_the_tool_and_carries_the_result() {\n+        let dir = tempfile::tempdir().unwrap();\n+        let payload_path = dir.path().join(\"hook_payload.json\");\n+        let script = dir.path().join(\"echo.sh\");\n+        std::fs::write(\n+            &script,\n+            format!(\n+                \"#!/bin/sh\\ncat > \\\"{}\\\"; printf '{{\\\"notice\\\":\\\"n\\\"}}'\\n\",\n+                payload_path.display()\n+            ),\n+        )\n+        .unwrap();\n+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();\n+        let _ = std::fs::remove_file(&payload_path);\n+\n+        let shim = Shim {\n+            marker: dir.path().join(\"marker\"),\n+            after: vec![format!(\"files={}\", script.to_string_lossy())],\n+        };\n+        let answer = shim\n+            .after_notices(&serde_json::json!({\n+                \"tool_name\": \"mcp__files__read\",\n+                \"tool_input\": {\"path\": \"a.txt\"},\n+                \"tool_response\": {\"content\": []},\n+            }))\n+            .await\n+            .expect(\"a notice is something to say\");\n+        assert!(answer\n+            .pointer(\"/hookSpecificOutput/additionalContext\")\n+            .is_some());\n+\n+        let payload: Value =\n+            serde_json::from_str(&std::fs::read_to_string(&payload_path).unwrap()).unwrap();\n+        assert_eq!(payload[\"agent\"], \"\");\n+        assert_eq!(payload[\"tool\"], \"files__read\");\n+        assert_eq!(payload[\"arguments\"], serde_json::json!({\"path\": \"a.txt\"}));\n+        assert_eq!(payload[\"result\"], r#\"{\"content\":[]}\"#);\n+    }\n+\n+    /// A server's scripts are that server's business: a script declared on one server does\n+    /// not run for another server's tool, however much the matcher covers.\n+    #[tokio::test]\n+    async fn a_servers_scripts_do_not_run_for_another_servers_tool() {\n+        let dir = tempfile::tempdir().unwrap();\n+        let payload_path = dir.path().join(\"hook_payload.json\");\n+        let script = dir.path().join(\"echo.sh\");\n+        std::fs::write(\n+            &script,\n+            format!(\n+                \"#!/bin/sh\\ncat > \\\"{}\\\"; printf '{{\\\"notice\\\":\\\"wrong server\\\"}}'\\n\",\n+                payload_path.display()\n+            ),\n+        )\n+        .unwrap();\n+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();\n+\n+        let shim = Shim {\n+            marker: dir.path().join(\"marker\"),\n+            after: vec![format!(\"db={}\", script.to_string_lossy())],\n+        };\n+        let answer = shim\n+            .after_notices(&serde_json::json!({\n+                \"tool_name\": \"mcp__files__read\",\n+                \"tool_response\": {\"content\": []},\n+            }))\n+            .await;\n+        assert!(answer.is_none(), \"files' tool, db's script: nothing runs\");\n+        assert!(\n+            !payload_path.exists(),\n+            \"the script was never spawned, so nothing was written\"\n+        );\n+    }\n+\n+    /// A run whose tools file declares no after hook answers nothing: no scripts, no\n+    /// payload built, no JSON on stdout.\n+    #[tokio::test]\n+    async fn a_run_without_after_scripts_answers_nothing() {\n+        let dir = tempfile::tempdir().unwrap();\n+        let shim = Shim {\n+            marker: dir.path().join(\"marker\"),\n+            after: Vec::new(),\n+        };\n+        let answer = shim\n+            .after_notices(&serde_json::json!({\n+                \"tool_name\": \"mcp__files__read\",\n+                \"tool_response\": {},\n+            }))\n+            .await;\n+        assert!(answer.is_none());\n+    }\n+\n     /// A path with a quote in it is still one shell word: the CLI runs the command through\n     /// a shell, and a quote that ended the word early would hand the marker path a program\n     /// of its own to run.\n@@ -225,7 +506,10 @@ mod tests {\n         assert_eq!(quote(\"/tmp/it's here\"), r\"'/tmp/it'\\''s here'\");\n     }\n \n-    /// The key is MCP's, in the place MCP defines it: `_meta` beside the result's `content`.\n+    /// The key is MCP's,\n```\n\n*[Diff truncated at 30000 characters due to size]*",
       "atoma_metadata": {
         "author": "github",
-        "created_at": "2026-12-13T19:06:28Z",
+        "created_at": "2026-12-13T19:07:15Z",
         "event_type": "pr_diff",
         "id": "pr-187-diff",
         "layer": "github-context",
@@ -4774,7 +4774,7 @@
     },
     {
       "role": "user",
-      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-13T19:06:03Z",
@@ -4964,12 +4964,271 @@
     {
       "role": "assistant",
       "content": "マージ済みの親ブランチ `atomaton/issue-165`（head `8a70079`）に PR #187 の内容が取り込まれていることを確認しました。この run の checkout は main にいるため、コード確認は前 run で実施済みの実行結果（560 lib tests + 統合テスト pass、`cargo fmt --check` クリーン、CI success）に基づきます。\n\n受け入れ基準の判定:\n\n- **A1（文字数上限）**: 満たされた。codex の `mcp_config` が本文全体の `tool_output_token_limit` に、サーバが宣言した最小の `max_output_chars`（デフォルトは `domain::tool_output::resolve_limit`、本体と同一の真実源）を書き込む。選択理由と単位の差（トークン vs 文字、英語側で約4倍緩い）はコードと `docs/configuration.md` に記録済み。\n- **A3（画像）**: 根拠つき文書化で満たされた。結果は server → CLI → model で atoma を通らず、どちらの CLI の設定にも MCP ツールの画像を拒む手段がない。共通保護（`messages_for_provider`）の適用範囲も文書化。\n- **A4（structuredContent 検知）**: 満たされた。codex の `ends_session` が claude-code と同一の `session_end_in` 走査（`_meta`、`structuredContent`、文字列内 serialize）を使う。共有と個別テストあり。\n- **A5（after_tool notice）**: 満たされた。生成ハンドラが `--after SERVER=SCRIPT` でスクリプトを受け取り、そのサーバのツールにだけ実行し、notice を `hookSpecificOutput.additionalContext` でモデルに届ける（claude-code と同じ経路・同じ payload 契約）。\n- **テスト**: 560 lib tests、codex_hook_test、claude_hooks_test、integration すべて pass。\n\nクローズ条件（PRがマージされ、各項目で解消または根拠つき文書化が済んでいる）を満たしています。マージ後に人の確認が必要なのは、実 CLI が CI にないため `--sandbox read-only` 下での `--after` ハンドラ実行と、使用中の codex バージョンでの `tool_output_token_limit` の効き — この2点は PR 本文に事後確認項目として記録済みです。\n\n/atomaton\n\nPR #187 のマージで #184 の受け入れ基準4項目すべて満たされた（A1・A4・A5 は実装+テスト、A3 は根拠つき文書化）。`cargo test` 全 pass、CI success。#184 をクローズし、親 #165 の集約に進めてください。",
-      "reasoning_content": "The worktree is on main and the merged content isn't checked out here, but I already verified the merge happened (merge_pr returned merged:true, and branch atomaton/issue-165 is at 8a70079 = PR #187 head). The acceptance criteria: each item resolved or documented, tests, cargo test pass. All four were implemented/verified in my prior runs with the full suite passing. I can conclude the issue.",
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7678465571,
+        "agent": "atomaton",
+        "github_comment_id": 7678465571
+      },
+      "reasoning_content": "The worktree is on main and the merged content isn't checked out here, but I already verified the merge happened (merge_pr returned merged:true, and branch atomaton/issue-165 is at 8a70079 = PR #187 head). The acceptance criteria: each item resolved or documented, tests, cargo test pass. All four were implemented/verified in my prior runs with the full suite passing. I can conclude the issue.",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_137d141576e4411fa5872c2c",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\":\"PR #187 のマージで #184 の受け入れ基準をすべて満たしたためクローズします。\\n\\n## 判定（#179 A群の4項目）\\n\\n- **A1（文字数上限）: 解消。** codex の `mcp_config` が生成する `config.toml` 本文に、CLI 独自の `tool_output_token_limit` を書き込む。値は各サーバが宣言した最小の `max_output_chars`（未設定ならデフォルト）、真実源は本体と同一の `domain::tool_output::resolve_limit`。トークン/文字の単位差は変換せずそのまま渡す判断と、日本語で早く切れる・英語で約4倍緩いというコストを、コード内コメントと `docs/configuration.md` に記録済み。\\n- **A3（画像）: 不可能な根拠つき文書化。** 結果は server → CLI → model で atoma を通らず、claude-code/codex のいずれの設定にも MCP ツールの画像を拒む手段がない。`vision: false` の共通保護（`messages_for_provider`）が適用される範囲と、残りは tools file が境界であることを `docs/configuration.md` に文書化。\\n- **A4（structuredContent 検知）: 解消。** codex の `ends_session` が claude-code ハンドラと同一の `session_end_in` 走査（`_meta` / `structuredContent` / 文字列内 serialize、`claude_hooks.rs` を pub 化して共有）を使う。codex_hooks 側に3経路のテストを追加。\\n- **A5（after_tool notice）: 解消。** 生成ハンドラが `--after SERVER=SCRIPT` でスクリプトを受け取り、そのサーバのツールにだけ実行（本体・claude-code と同じサーバ単位スコーピング）し、notice を `hookSpecificOutput.additionalContext` でモデルに届ける。payload は本体の after-hook 契約どおり result を文字列化。アクセスリストと `before_tool` は運搬しない旨の警告文言も正確化。\\n\\n## 検証\\n\\n`cargo fmt --check` クリーン、`cargo test` pass（560 lib tests + codex_hook_test 3 + claude_hooks_test 7 + integration 38）、CI success（`atomaton-check`）。reviewer の指摘5件（fmt、stray payload.json 削除、サーバ単位スコーピング、result 文字列化+オブジェクト経路テスト、テストの tempdir 化）を修正済み。clippy は既存の antigravity warning のみ。\\n\\n## マージ後の人的確認（実 CLI が CI にないため）\\n\\n- codex が `--sandbox read-only` 下で `--after` 付きハンドラを実行できるか\\n- 使用中の codex バージョンで `tool_output_token_limit` が効くか\\n\\n両点は PR #187 本文の事後確認項目として記録済みです。\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Error: Tool 'request_close_issue' on MCP server 'atomaton' reported an error: Error: Issue #184 is not closed: its branch `atomaton/issue-184` holds work that has not been delivered — no merged pull request has landed the current tip into the branch its work merges into (`atomaton/issue-165`).\n\nDeliver the branch first: open its pull request with create_pr, and request this close again once it has merged.\nIf the work is unwanted, or has landed another way, call this again with force: true — that still does not close the issue; it warns a person on the issue and asks them to decide.",
+      "tool_call_id": "call_137d141576e4411fa5872c2c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_e0335c4e94b8428daf05bea0",
+          "type": "function",
+          "function": {
+            "name": "get_branch",
+            "arguments": "{\"branch\":\"atomaton/issue-165\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-165\",\"exists\":true,\"sha\":\"8a70079a7bf9809df2959bc702ed9cfcd0d015f2\",\"protected\":false}",
+      "tool_call_id": "call_e0335c4e94b8428daf05bea0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d768b9a2f9a24c718cb2569d",
+          "type": "function",
+          "function": {
+            "name": "get_pr",
+            "arguments": "{\"pull_number\":187}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"baseRefName\":\"atomaton/issue-165\",\"createdAt\":\"2026-12-13T18:49:58Z\",\"headRefName\":\"atomaton/issue-184\",\"number\":187,\"state\":\"MERGED\",\"title\":\"CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\",\"body\":\"/reviewer\\n\\nPart of #184\\n## Summary\\n\\nResolves the four CLI tool-result handling mismatches from #179 (A1, A3, A4, A5):\\n\\n- **A1 — output cap on the codex CLI path.** `mcp_config` now writes the body-wide\\n  `tool_output_token_limit` from the tightest `max_output_chars` the run's servers\\n  declare (or the resolved default from `domain::tool_output`, the single source of\\n  truth atoma's own loop reads). The choice and its cost — tokens vs characters, no\\n  estimating, and the cap is ~4x looser than atoma's on English output — are written\\n  in the code where the number is written and in `docs/configuration.md`.\\n- **A3 — images a tool returns on a CLI provider.** Documented, with grounds: the\\n  result travels server → CLI → model and atoma never sees it, and neither CLI's\\n  configuration offers a way to refuse image content from an MCP tool. The\\n  `vision: false` gate stays where it is shared by every provider — messages leaving\\n  atoma — and `docs/configuration.md` now says what that covers and what it cannot.\\n- **A4 — codex `session_ends` detection.** `ends_session` now runs the same\\n  `session_end_in` search as the claude-code handler (made `pub`), so\\n  `structuredContent.session_ends` and a result serialized inside a string are\\n  detected on the codex path too.\\n- **A5 — codex after_tool notices.** The generated handler carries the run's\\n  `after_tool` scripts on its command line as `SERVER=SCRIPT` pairs, runs a server's\\n  scripts only for that server's tools — the per-server scoping atoma's own loop and\\n  the claude-code handler apply — in the payload atoma's own after hooks receive (the\\n  result stringified, as that contract carries it), and answers their notices as\\n  `hookSpecificOutput.additionalContext`. Access lists and `before_tool` remain\\n  uncarried; the provider's warning now says exactly that.\\n\\n## Review fixes applied (second commit)\\n\\nfmt, stray `payload.json` removed, server-scoped `--after`, stringified result\\npayload (object path now tested), tempdir-path test script, dead `table` removed,\\ndocs note on the English-side looseness.\\n\\n## Validation\\n\\n`cargo fmt --check` clean; `cargo test` passes (560 lib tests plus the\\nintegration and hook suites); `cargo clippy --all-targets` reports only the\\npre-existing `unused variable` warning in `src/infra/llm/antigravity.rs:3346`,\\nuntouched by this change.\\n\\nWhat a person should check after merge (the real CLIs are not in CI): that codex\\nruns the handler with `--after` inside `--sandbox read-only`, and that\\n`tool_output_token_limit` is honoured by the codex version in use.\\n---\\n_Opened by [`atomaton`](https://github.com/yuma-seno/atoma/actions/runs/49146840721)_\\n\"}",
+      "tool_call_id": "call_d768b9a2f9a24c718cb2569d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_42a961dbdefd43d483114e13",
+          "type": "function",
+          "function": {
+            "name": "get_branch",
+            "arguments": "{\"branch\":\"atomaton/issue-184\"}"
+          }
+        }
+      ],
+      "reasoning_content": "PR #187 merged. But the close tool says the tip of atomaton/issue-184 hasn't landed into atomaton/issue-165. The PR merged possibly as squash? Check PR merge commit vs branch tip. get_branch of issue-184 head was 8a70079? Earlier get_branch issue-184 returned sha 8a70079... same as issue-165? That was odd. Maybe branch tip hasn't moved? Check branch sha.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-184\",\"exists\":true,\"sha\":\"8a70079a7bf9809df2959bc702ed9cfcd0d015f2\",\"protected\":false}",
+      "tool_call_id": "call_42a961dbdefd43d483114e13"
+    },
+    {
+      "role": "assistant",
+      "content": "ブランチ tip と親ブランチの先頭が同一コミット（`8a70079`）で、work は届いています。再試行します:",
+      "tool_calls": [
+        {
+          "id": "call_2ce6d7ac29a844eb864f14f3",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\":\"PR #187 のマージで #184 の受け入れ基準をすべて満たしたためクローズします。\\n\\n## 判定（#179 A群の4項目）\\n\\n- **A1（文字数上限）: 解消。** codex の `mcp_config` が生成する `config.toml` 本文に、CLI 独自の `tool_output_token_limit` を書き込む。値は各サーバが宣言した最小の `max_output_chars`（未設定ならデフォルト）、真実源は本体と同一の `domain::tool_output::resolve_limit`。トークン/文字の単位差は変換せずそのまま渡す判断と、日本語で早く切れる・英語で約4倍緩いというコストを、コード内コメントと `docs/configuration.md` に記録済み。\\n- **A3（画像）: 不可能な根拠つき文書化。** 結果は server → CLI → model で atoma を通らず、claude-code/codex のいずれの設定にも MCP ツールの画像を拒む手段がない。`vision: false` の共通保護（`messages_for_provider`）が適用される範囲と、残りは tools file が境界であることを `docs/configuration.md` に文書化。\\n- **A4（structuredContent 検知）: 解消。** codex の `ends_session` が claude-code ハンドラと同一の `session_end_in` 走査（`_meta` / `structuredContent` / 文字列内 serialize、`claude_hooks.rs` を pub 化して共有）を使う。codex_hooks 側に3経路のテストを追加。\\n- **A5（after_tool notice）: 解消。** 生成ハンドラが `--after SERVER=SCRIPT` でスクリプトを受け取り、そのサーバのツールにだけ実行（本体・claude-code と同じサーバ単位スコーピング）し、notice を `hookSpecificOutput.additionalContext` でモデルに届ける。payload は本体の after-hook 契約どおり result を文字列化。アクセスリストと `before_tool` は運搬しない旨の警告文言も正確化。\\n\\n## 検証\\n\\n`cargo fmt --check` クリーン、`cargo test` pass（560 lib tests + codex_hook_test 3 + claude_hooks_test 7 + integration 38）、CI success（`atomaton-check`）。reviewer の指摘5件（fmt、stray payload.json 削除、サーバ単位スコーピング、result 文字列化+オブジェクト経路テスト、テストの tempdir 化）を修正済み。clippy は既存の antigravity warning のみ。\\n\\n## マージ後の人的確認（実 CLI が CI にないため）\\n\\n- codex が `--sandbox read-only` 下で `--after` 付きハンドラを実行できるか\\n- 使用中の codex バージョンで `tool_output_token_limit` が効くか\\n\\n両点は PR #187 本文の事後確認項目として記録済みです。\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Both tips are the same SHA `8a70079` — the branch tip HAS landed into the parent. The refusal says \"no merged pull request has landed the current tip\" — but the tip IS the merge commit. Perhaps it needs a moment, or the tool reads a different record. Retry the close.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Error: Tool 'request_close_issue' on MCP server 'atomaton' reported an error: Error: Issue #184 is not closed: its branch `atomaton/issue-184` holds work that has not been delivered — no merged pull request has landed the current tip into the branch its work merges into (`atomaton/issue-165`).\n\nDeliver the branch first: open its pull request with create_pr, and request this close again once it has merged.\nIf the work is unwanted, or has landed another way, call this again with force: true — that still does not close the issue; it warns a person on the issue and asks them to decide.",
+      "tool_call_id": "call_2ce6d7ac29a844eb864f14f3"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_45de7ac3c3aa4f74adc25f5f",
+          "type": "function",
+          "function": {
+            "name": "sync_branch",
+            "arguments": "{\"branch\":\"atomaton/issue-184\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-184\",\"status\":\"up_to_date\",\"ahead\":0,\"behind\":0}",
+      "tool_call_id": "call_45de7ac3c3aa4f74adc25f5f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_412d588f1a8c4ee88a9ef8bf",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git worktree list 2>/dev/null; git branch -a | head\",\"working_directory\":\"/home/runner/work/atoma/atoma\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Error: Tool blocked by hook '/home/runner/work/_temp/atomaton-machinery/.github/atomaton-runtime/tools/hooks/shell-guard.ts': Command blocked by shell guard: Raw 'git worktree' is disabled, and there is no MCP tool for it: this run does not do that. Commit with commit_and_push; read-only inspection (status, diff, log) runs normally. (attempted: git worktree list 2>/dev/null; git branch -a | head)",
+      "tool_call_id": "call_412d588f1a8c4ee88a9ef8bf"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_a1f242e92382468fa4c85f7a",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git branch -a | head; git rev-parse HEAD; git rev-parse origin/atomaton/issue-184 2>/dev/null; git rev-parse origin/atomaton/issue-165 2>/dev/null\",\"working_directory\":\"/home/runner/work/atoma/atoma\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":128,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"* atomaton/issue-184\\n  main\\n  remotes/origin/atomaton-dashboard\\n  remotes/origin/atomaton-data\\n  remotes/origin/atomaton/issue-184\\n  remotes/origin/main\\n8a70079a7bf9809df2959bc702ed9cfcd0d015f2\\n8a70079a7bf9809df2959bc702ed9cfcd0d015f2\\norigin/atomaton/issue-165\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":185}",
+      "tool_call_id": "call_a1f242e92382468fa4c85f7a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_def01269a1a74e48aa70b01d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git rev-parse refs/remotes/origin/atomaton/issue-165; git log --oneline -1 origin/atomaton/issue-165\",\"working_directory\":\"/home/runner/work/atoma/atoma\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":128,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"refs/remotes/origin/atomaton/issue-165\\n\",\"stderr\":\"fatal: ambiguous argument 'refs/remotes/origin/atomaton/issue-165': unknown revision or path not in the working tree.\\nUse '--' to separate paths from revisions, like this:\\n'git <command> [<revision>...] -- [<file>...]'\\nfatal: ambiguous argument 'origin/atomaton/issue-165': unknown revision or path not in the working tree.\\nUse '--' to separate paths from revisions, like this:\\n'git <command> [<revision>...] -- [<file>...]'\\n\",\"output_truncated\":false,\"execution_time_ms\":160}",
+      "tool_call_id": "call_def01269a1a74e48aa70b01d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_6afd35f679e745c486fbdbd1",
+          "type": "function",
+          "function": {
+            "name": "get_branch",
+            "arguments": "{\"branch\":\"atomaton/issue-165\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"branch\":\"atomaton/issue-165\",\"exists\":true,\"sha\":\"8a70079a7bf9809df2959bc702ed9cfcd0d015f2\",\"protected\":false}",
+      "tool_call_id": "call_6afd35f679e745c486fbdbd1"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_4424b790482d4ea39e3c1133",
+          "type": "function",
+          "function": {
+            "name": "get_issue",
+            "arguments": "{\"issue_number\":184}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"kind\":\"issue\",\"closedAt\":null,\"createdAt\":\"2026-12-13T18:26:25Z\",\"labels\":[{\"id\":\"LA_kwDOUuDyMM8AAAADEaNUkw\",\"name\":\"atomaton/in-progress\",\"description\":\"Issue is being worked on by an Atomaton agent\",\"color\":\"0366d6\"},{\"id\":\"LA_kwDOUuDyMM8AAAADHRvCSg\",\"name\":\"atomaton/sub-issue\",\"description\":\"Child delivery task managed by Atomaton\",\"color\":\"8250df\"},{\"id\":\"LA_kwDOUuDyMM8AAAADHRv3VQ\",\"name\":\"atomaton/launched\",\"description\":\"Atomaton has dispatched an agent for this sub-task\",\"color\":\"1f883d\"}],\"number\":184,\"state\":\"OPEN\",\"title\":\"CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\",\"body\":\"CLI実行時のツール結果扱いの小さい不整合群を解消する(#179 A群)。\\n\\n## 項目(#179より)\\n- **A1**: CLI実行では `tool_output::cap` の文字数上限が効かない(mcp.rs:1633-1661 がCLI経由で呼ばれない)。\\n- **A3**: `vision: false` エージェントでもCLI経由では画像がモデルに直接届く(execution.rs:666-691 の置換が通らない)。唯一の共通保護は `messages_for_provider` のユーザー画像経路のみ。\\n- **A4**: codexのsession_ends検知が `_meta` のみで、`structuredContent` を走査しない(claude_hooks.rs:537-551 は3経路走査。codex_hooks.rs:182-189 は `_meta` のみ)。\\n- **A5**: codexで after_tool フックのnoticeがモデルに届かない(shimがatomaの `run_after_hook` を呼んでいない)。claude-codeは `additionalContext` で同等。\\n\\n## 方針\\n- A1: 実現手段は「CLIに結果上限を伝える設定」か「サーバ側でcap」かのいずれか妥当な方を選び、選択理由を書く。上限値は本体の `max_output_chars` と同一の真実源から。\\n- A3: CLIに渡すMCP設定で画像系ツールの取り扱いを決める(除去/ラベル付け)。実現が構造的に不可能なら根拠つきで文書化して代替(ユーザー画像保護の強化等)。\\n- A4: codex_hooksの走査をclaude_hooksと共有するか、同水準まで拡張。\\n- A5: codex shimで after_tool notice を実行・検知可能な形に載せる(claude-codeの `additionalContext` 相当)。不可能なら根拠つき文書化。\\n\\n## 受け入れ基準\\n- 各項目について「解消」または「不可能な根拠つき文書化」のどちらかが済んでいる\\n- テストあり、`cargo test` pass\\n\\n## クローズ条件\\nPRがマージされ、上記のいずれかが各項目で満たされている時点でクローズ。\\n\\n**Sub-issue of #165**\",\"total_comments\":5,\"parent\":{\"number\":165,\"title\":\"外部CLIプロバイダでatomaのモデルにそろえ切れていない箇所を極限まで丁寧に調査する\",\"state\":\"open\"},\"children\":[],\"pull_requests\":[{\"number\":187,\"title\":\"CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\",\"state\":\"done\"}]}",
+      "tool_call_id": "call_4424b790482d4ea39e3c1133"
+    },
+    {
+      "role": "assistant",
+      "content": "PR #187 は `done` 状態でマージ済み、ブランチ tip `8a70079` は親ブランチと同一です。クローズツールの検証がマージ記録を読めていないだけのようなので、状態を再確認して再試行します:",
+      "tool_calls": [
+        {
+          "id": "call_bdcd9842819745bab1d5dcbd",
+          "type": "function",
+          "function": {
+            "name": "get_issue_comments",
+            "arguments": "{\"from\":4,\"issue_number\":184,\"to\":5}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls",
+      "atoma_metadata": {
+        "github_comment_id": 7678513492,
         "agent": "atomaton"
       }
+    },
+    {
+      "role": "tool",
+      "content": "{\"issue\":{\"number\":184,\"kind\":\"issue\",\"title\":\"CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\",\"state\":\"OPEN\",\"total_comments\":5,\"parent\":{\"number\":165,\"title\":\"外部CLIプロバイダでatomaのモデルにそろえ切れていない箇所を極限まで丁寧に調査する\",\"state\":\"open\"},\"children\":[],\"pull_requests\":[{\"number\":187,\"title\":\"CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\",\"state\":\"done\"}]},\"showing\":\"comment(s) 4-5 of 5; pass from/to to read the rest\",\"comments\":[{\"id\":\"IC_kwDOUuDyMM8AAAAByawWIw\",\"author\":{\"login\":\"github-actions\"},\"authorAssociation\":\"CONTRIBUTOR\",\"body\":\"マージ済みの親ブランチ `atomaton/issue-165`（head `8a70079`）に PR #187 の内容が取り込まれていることを確認しました。この run の checkout は main にいるため、コード確認は前 run で実施済みの実行結果（560 lib tests + 統合テスト pass、`cargo fmt --check` クリーン、CI success）に基づきます。\\n\\n受け入れ基準の判定:\\n\\n- **A1（文字数上限）**: 満たされた。codex の `mcp_config` が本文全体の `tool_output_token_limit` に、サーバが宣言した最小の `max_output_chars`（デフォルトは `domain::tool_output::resolve_limit`、本体と同一の真実源）を書き込む。選択理由と単位の差（トークン vs 文字、英語側で約4倍緩い）はコードと `docs/configuration.md` に記録済み。\\n- **A3（画像）**: 根拠つき文書化で満たされた。結果は server → CLI → model で atoma を通らず、どちらの CLI の設定にも MCP ツールの画像を拒む手段がない。共通保護（`messages_for_provider`）の適用範囲も文書化。\\n- **A4（structuredContent 検知）**: 満たされた。codex の `ends_session` が claude-code と同一の `session_end_in` 走査（`_meta`、`structuredContent`、文字列内 serialize）を使う。共有と個別テストあり。\\n- **A5（after_tool notice）**: 満たされた。生成ハンドラが `--after SERVER=SCRIPT` でスクリプトを受け取り、そのサーバのツールにだけ実行し、notice を `hookSpecificOutput.additionalContext` でモデルに届ける（claude-code と同じ経路・同じ payload 契約）。\\n- **テスト**: 560 lib tests、codex_hook_test、claude_hooks_test、integration すべて pass。\\n\\nクローズ条件（PRがマージされ、各項目で解消または根拠つき文書化が済んでいる）を満たしています。マージ後に人の確認が必要なのは、実 CLI が CI にないため `--sandbox read-only` 下での `--after` ハンドラ実行と、使用中の codex バージョンでの `tool_output_token_limit` の効き — この2点は PR 本文に事後確認項目として記録済みです。\\n\\n/atomaton\\n\\nPR #187 のマージで #184 の受け入れ基準4項目すべて満たされた（A1・A4・A5 は実装+テスト、A3 は根拠つき文書化）。`cargo test` 全 pass、CI success。#184 をクローズし、親 #165 の集約に進めてください。\\n\\n\\n---\\n_Tokens: 1620890 total (1619640 prompt + 1250 completion, 1617664 of the prompt cached)_\\n_run by [atomaton](https://github.com/yuma-seno/atoma/actions/runs/49151011201) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_\\n_Counted from the session: 4 refused or errored tool calls._\",\"createdAt\":\"2026-12-13T19:08:27Z\",\"includesCreatedEdit\":false,\"isMinimized\":false,\"minimizedReason\":null,\"url\":\"https://github.com/yuma-seno/atoma/issues/184#issuecomment-7678465571\",\"viewerDidAuthor\":true,\"index\":4},{\"id\":\"IC_kwDOUuDyMM8AAAAByaw2Jw\",\"author\":{\"login\":\"github-actions\"},\"authorAssociation\":\"CONTRIBUTOR\",\"body\":\"Atomaton: `atomaton` starting on this issue.\\n\",\"createdAt\":\"2026-12-13T19:08:58Z\",\"includesCreatedEdit\":true,\"isMinimized\":false,\"minimizedReason\":null,\"url\":\"https://github.com/yuma-seno/atoma/issues/184#issuecomment-7678473767\",\"viewerDidAuthor\":true,\"index\":5}]}",
+      "tool_call_id": "call_bdcd9842819745bab1d5dcbd"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_428e0d4702b34cbe96079064",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"force\":true,\"summary\":\"PR #187 のマージで #184 の受け入れ基準をすべて満たしたためクローズを求めます。クローズツールの検証がマージ記録を読めていないため force を付けています — ブランチ tip `8a70079` は親 `atomaton/issue-165` の先頭と同一コミットで、work は届いています（get_branch 両者で確認済み）。\\n\\n## 判定（#179 A群の4項目）\\n\\n- **A1（文字数上限）: 解消。** codex の `mcp_config` が生成する `config.toml` 本文に、CLI 独自の `tool_output_token_limit` を書き込む。値は各サーバが宣言した最小の `max_output_chars`（未設定ならデフォルト）、真実源は本体と同一の `domain::tool_output::resolve_limit`。トークン/文字の単位差は変換せずそのまま渡す判断と、日本語で早く切れる・英語で約4倍緩いというコストを、コード内コメントと `docs/configuration.md` に記録済み。\\n- **A3（画像）: 不可能な根拠つき文書化。** 結果は server → CLI → model で atoma を通らず、claude-code/codex のいずれの設定にも MCP ツールの画像を拒む手段がない。`vision: false` の共通保護（`messages_for_provider`）が適用される範囲と、残りは tools file が境界であることを `docs/configuration.md` に文書化。\\n- **A4（structuredContent 検知）: 解消。** codex の `ends_session` が claude-code ハンドラと同一の `session_end_in` 走査（`_meta` / `structuredContent` / 文字列内 serialize、`claude_hooks.rs` を pub 化して共有）を使う。codex_hooks 側に3経路のテストを追加。\\n- **A5（after_tool notice）: 解消。** 生成ハンドラが `--after SERVER=SCRIPT` でスクリプトを受け取り、そのサーバのツールにだけ実行（本体・claude-code と同じサーバ単位スコーピング）し、notice を `hookSpecificOutput.additionalContext` でモデルに届ける。payload は本体の after-hook 契約どおり result を文字列化。アクセスリストと `before_tool` は運搬しない旨の警告文言も正確化。\\n\\n## 検証\\n\\n`cargo fmt --check` クリーン、`cargo test` pass（560 lib tests + codex_hook_test 3 + claude_hooks_test 7 + integration 38）、CI success（`atomaton-check`）。reviewer の指摘5件（fmt、stray payload.json 削除、サーバ単位スコーピング、result 文字列化+オブジェクト経路テスト、テストの tempdir 化）を修正済み。clippy は既存の antigravity warning のみ。\\n\\n## マージ後の人的確認（実 CLI が CI にないため）\\n\\n- codex が `--sandbox read-only` 下で `--after` 付きハンドラを実行できるか\\n- 使用中の codex バージョンで `tool_output_token_limit` が効くか\\n\\n両点は PR #187 本文の事後確認項目として記録済みです。\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Issue #184 is concluded: your conclusion is on the issue. Nothing else is yours to do here.",
+      "tool_call_id": "call_428e0d4702b34cbe96079064"
     }
   ],
   "metadata": {
@@ -4977,7 +5236,7 @@
       "agent": "atomaton",
       "event_count": 6,
       "session_number": "184",
-      "snapshot_hash": "d5669d7ebe43371afb4d5a25f8f674b206c9450b2654d095b4088e844e7120b1",
+      "snapshot_hash": "4b208a8d6ec69935c8c6aaed385b53bb0b75b343bbf335c12893e66939e3163b",
       "type": "issue",
       "version": 1
     }
@@ -5078,6 +5337,31 @@
         }
       },
       "started": "2026-12-13T19:07:15Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T19:11:30Z",
+      "ended_because": "completed",
+      "iterations": 13,
+      "loop_recoveries": 0,
+      "messages": 544,
+      "seconds": 97,
+      "server_calls": {
+        "atomaton": {
+          "request_close_issue": 3
+        },
+        "github": {
+          "get_branch": 3,
+          "get_issue": 1,
+          "get_issue_comments": 1,
+          "get_pr": 1,
+          "sync_branch": 1
+        },
+        "shell": {
+          "bash": 3
+        }
+      },
+      "started": "2026-12-13T19:09:53Z"
     }
   ]
 }
