@@ -1,0 +1,32 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #183: CLIプロバイダで skills / load_skill を使えるようにする\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #165\n\nCLIプロバイダでも skills / `load_skill` が機能するようにする。\n\n## 背景(#180)\n- ネイティブ側はスキル目録を `{{AVAILABLE_SKILLS}}` としてシステムプロンプトに埋め込み、`load_skill` を in-process ツールとして提供(src/infra/template.rs:59-64)。\n- CLI側は in-process ツールを渡す経路がなく、`load_skill` は警告を出して失われる(claude_code.rs:44-46)。codex/antigravityでも同様の制約が適用されるはずだが、明示確認は未実施。\n\n## 方針\n`load_skill` は中身を読んでシステムプロンプトへ載せる読み取り操作なので、CLIでも提供可能なはず。実現方法(atoma側MCPサーバ経由でスキルを読ませる、目録の注入だけでもCLIで行う、等)は実装者に委ねる。codex/antigravityでの現状の動作(目録注入の有無、警告の有無)をまず確認してから実装すること。\n\n## 受け入れ基準\n- 3プロバイダで、スキル目録がシステムプロンプトに届き、`load_skill` 呼び出しがスキル本文をモデルに返す(または構造上不可能な範囲を設計決定として文書化し、可能な範囲を実装)\n- テストあり、`cargo test` pass\n- docs の該当記載が実装と一致\n\n## クローズ条件\nPRがマージされテストpassが確認された時点でクローズ。\n\n**Sub-issue of #165**",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-183",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T18:26:09Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "This run was started by the `atomaton` agent, which is waiting on your result. When you finish, report back to it: end your response with a line holding nothing but `/atomaton`, followed by what you concluded and what it should do next. Do not end with a plain comment and no such line -- the agent that started you would never be told the work is done."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "034881559adcc49757489d6585bbb71d0a2054401ad3c87777ae1a7f3d1f364c",
+      "event_count": 1,
+      "agent": "atomaton"
+    }
+  }
+}
