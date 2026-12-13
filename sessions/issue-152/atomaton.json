@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #152: release.shがGITHUB_REFを読むため、タグdeployが毎回release-prepareで失敗する\n\natomatonのdeployはデフォルトブランチで起動され、対象タグのツリーをcheckoutします。そのためGITHUB_REFはrefs/heads/mainのままで、.github/atomaton/scripts/release.shのrelease()がrefs/tags/*を要求すると毎回失敗します。v0.10.0とv0.10.1で再現し、手動でタグからdeployを出し直して公開しました。\n\natomatonの文書どおり、タグはcheckout済みツリーへgit describe --tags --exact-matchで聞いてください。タグでなければエラーにし、Cargo.tomlのバージョンとの一致も確認してください。config.yamlのcommandsは変更不要です。",
+      "content": "Issue #152: release.shがGITHUB_REFを読むため、タグdeployが毎回release-prepareで失敗する\n**Labels:** atomaton/in-progress\n\natomatonのdeployはデフォルトブランチで起動され、対象タグのツリーをcheckoutします。そのためGITHUB_REFはrefs/heads/mainのままで、.github/atomaton/scripts/release.shのrelease()がrefs/tags/*を要求すると毎回失敗します。v0.10.0とv0.10.1で再現し、手動でタグからdeployを出し直して公開しました。\n\natomatonの文書どおり、タグはcheckout済みツリーへgit describe --tags --exact-matchで聞いてください。タグでなければエラーにし、Cargo.tomlのバージョンとの一致も確認してください。config.yamlのcommandsは変更不要です。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-13T04:27:56Z",
@@ -105,12 +105,12 @@
           }
         }
       ],
-      "reasoning_content": "Live tree is at v0.10.1 matching Cargo.toml, so release() would pass here. Good. Commit.",
-      "finish_reason": "tool_calls",
       "atoma_metadata": {
-        "github_comment_id": 7665932687,
-        "agent": "atomaton"
-      }
+        "agent": "atomaton",
+        "github_comment_id": 7665932687
+      },
+      "reasoning_content": "Live tree is at v0.10.1 matching Cargo.toml, so release() would pass here. Good. Commit.",
+      "finish_reason": "tool_calls"
     },
     {
       "role": "tool",
@@ -175,16 +175,134 @@
       "role": "tool",
       "content": "{\"number\":153,\"url\":\"https://github.com/yuma-seno/atoma/pull/153\",\"base\":\"\",\"validation_dispatched\":true}",
       "tool_call_id": "call_e4626f4d395e44a3bf3b4a51"
+    },
+    {
+      "role": "user",
+      "content": "PR #153: release.sh: read the tag from the checked-out tree, not GITHUB_REF\n**Linked Issue:** #152\n\n/reviewer\n\nPart of #152\nrelease-prepare failed on every tag deploy (v0.10.0, v0.10.1) because `release()` demanded `refs/tags/*` from GITHUB_REF, but Atomaton's deploy runs on the default branch with the tag's tree checked out, so the ref stays `refs/heads/<default>`.\n\n`release()` now asks the checked-out tree with `git describe --tags --exact-match`, errors when HEAD carries no tag, and additionally verifies the tag matches Cargo.toml's version before shipping. config.yaml is untouched, per the issue.\n\nVerified against this checkout: `git describe --tags --exact-match` returns `v0.10.1`, Cargo.toml is `0.10.1`, so the function passes the version guard and prints the tag; `bash -n` passes. Not verified end-to-end on a real tag deploy — that needs a tagged run.\n---\n_Opened by [`atomaton`](https://github.com/yuma-seno/atoma/actions/runs/49066727871)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T04:29:43Z",
+        "event_type": "pr_opened",
+        "id": "pr-153",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "CI is green on the head commit and the required check is the only thing the ruleset wanted; the sole blocker GitHub reports is `governance-change`, so the merge itself is yours. I found no merge-blocking defect in the change, and here is what that rests on.\n\n`release()` now derives the tag from the checked-out tree, which is the right source for a tag deploy: the deploy job checks out `matrix.ref` (`refs/tags/<tag>`, set in `plan-deploy.ts:1143`), and `actions/checkout@v4` turns a `refs/tags/...` ref into the refspec `+refs/tags/<tag>:refs/tags/<tag>`, so the tag ref exists locally even with the default depth‑1, no‑tags fetch — which is what makes `git describe --tags --exact-match` answer in that job. The guards match what the issue asked for: no tag → error, tag ≠ `Cargo.toml`'s version → error, `config.yaml` untouched.\n\nThe two commands the new lines add to every `on_tag` step are both already present in those jobs, so the guard adds no new dependency: `environment.setup_commands` installs the pinned Rust toolchain before the deployment's commands run (`atomaton-deploy.yml:110-115`), and the generated step itself parses `jq` output on all three runners before it reaches the project's command list (`atomaton-deploy.yml:137-151`) — the manual tag re-dispatch that published v0.10.1's Windows asset is evidence that path works on `windows-latest`.\n\nTwo things to know before you merge:\n\n- This fixes the next tag, not the ones already cut. Each deploy job runs the script from the tree it checks out, so `v0.10.0` and `v0.10.1` still carry the old `release.sh` — re-dispatching them keeps failing, and the first real exercise of the fix is whichever tag is created after this merges.\n- I could not run it: there is no shell in this run, so nothing here is a measurement of the script. I read `.git` in this checkout and the PR body's verification does not describe the committed head — `v0.10.1` is `3081e58` and this branch's head is `2322d10`, so `git describe --tags --exact-match` cannot return `v0.10.1` here; that measurement was taken before the commit, and it is not evidence about the deployed path.\n\nReady for you to merge, `@yuma-seno`.\n\nThis review is concluded with no change from this run: the pull request needs no edit, and no merge call from me is the right outcome.\n\nThe grounds: `check_merge_readiness(pull_number=153)` returns `ready: false` with exactly one blocker, `governance-change` — \"this pull request changes how agents themselves run (.github/atomaton/scripts/release.sh); review it and report, but leave the merge to a person\". The required check `atomaton-check` is `completed`/`success` on the head commit. The diff itself raises no merge-blocking defect under the checks this gate runs: the only named thing removed is the `GITHUB_REF`/`GITHUB_REF_NAME` refusal, which `grep` finds nowhere else in the repository; no generated file, workflow, runner, agent definition or credential-handling line is touched; and the tag the deploy needs is genuinely available to the checked-out tree, because the deploy job passes `refs/tags/<tag>` (`plan-deploy.ts:1143`) and `actions/checkout@v4` fetches that as `+refs/tags/<tag>:refs/tags/<tag>`, while `cargo` and `jq` are already present in every `on_tag` job.\n\nTwo facts bound the fix, and neither is a defect to fix here: the effect begins with the next tag, since each deploy job runs `release.sh` from the tree it checks out and `v0.10.0`/`v0.10.1` carry the old copy; and I could not execute the script in this run (no shell), so nothing above is a measurement of its behaviour — the PR body's \"verified\" line refers to the tree before its commit (`v0.10.1` is `3081e58`, the branch head is `2322d10`).\n\nThe merge is a person's, by the governance rule: `@yuma-seno`\n\n\n@yuma-seno — **reviewer** task completed. No agent runs next; review the results or say what to do.\n\n---\n_Tokens: 1049909 total (1025860 prompt + 24049 completion, 963125 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/49067075539) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T04:35:09Z",
+        "event_type": "pr_comment",
+        "id": 7666003886,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T04:40:55Z",
+        "event_type": "issue_comment",
+        "id": 7666081202,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/.github/atomaton/scripts/release.sh b/.github/atomaton/scripts/release.sh\nindex 996ef7d..e6c32ef 100755\n--- a/.github/atomaton/scripts/release.sh\n+++ b/.github/atomaton/scripts/release.sh\n@@ -31,15 +31,21 @@ repo=\"${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}\"\n assets=\"atoma-linux-x86_64 atoma-macos-x86_64 atoma-macos-arm64 atoma-windows-x86_64.exe\"\n \n # The tag this deployment ships. Every step below but `tag` runs for a tag, so one\n-# started for a branch says so rather than publishing a draft named after it.\n+# started for a branch says so rather than publishing a draft named after it. The\n+# deploy runs on the default branch with the tag's tree checked out, so the tag is\n+# asked of the tree (`git describe`) rather than of GITHUB_REF, which stays at\n+# refs/heads/<default> here. `--exact-match` errors when HEAD carries no tag.\n release() {\n-  case \"${GITHUB_REF:-}\" in\n-    refs/tags/*) printf '%s' \"${GITHUB_REF_NAME}\" ;;\n-    *)\n-      echo \"::error::release.sh $1 ships a tag, but this run is for ${GITHUB_REF:-no ref}.\" >&2\n-      exit 1\n-      ;;\n-  esac\n+  tag=\"$(git describe --tags --exact-match 2>/dev/null)\" || {\n+    echo \"::error::release.sh $1 ships a tag, but the checked-out tree has none (GITHUB_REF is ${GITHUB_REF:-unset}, as Atomaton's deploy runs on the default branch).\" >&2\n+    exit 1\n+  }\n+  version=\"v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')\"\n+  if [ \"${tag}\" != \"${version}\" ]; then\n+    echo \"::error::the checked-out tag ${tag} does not match Cargo.toml's version ${version}.\" >&2\n+    exit 1\n+  fi\n+  printf '%s' \"${tag}\"\n }\n \n # One field of the release for a tag: $1 the tag, $2 the jq path. The list endpoint\n```",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-13T04:41:03Z",
+        "event_type": "pr_diff",
+        "id": "pr-153-diff",
+        "layer": "github-context",
+        "sha": "2322d107",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_cb0d1201e1fd452f80348fa9",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git log --oneline -3 && git describe --tags --exact-match && bash -n .github/atomaton/scripts/release.sh && grep -n \\\"git describe\\\" .github/atomaton/scripts/release.sh && grep -m1 '^version' Cargo.toml\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Verify merged state: script on parent branch now uses git describe. Reviewer noted my \"verified\" claim was about pre-commit tree — check now against current checkout? The merged branch is this issue's own branch. Quick verification locally, then close.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":128,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"c210a3e Merge pull request #153 from yuma-seno/atomaton/issue-152\\n\",\"stderr\":\"fatal: No names found, cannot describe anything.\\n\",\"output_truncated\":false,\"execution_time_ms\":239}",
+      "tool_call_id": "call_cb0d1201e1fd452f80348fa9"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_bbf411cac5eb4ede87687efc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"git describe\\\" .github/atomaton/scripts/release.sh && bash -n .github/atomaton/scripts/release.sh && echo syntax-ok && git describe --tags --exact-match refs/tags/v0.10.1 2>&1 || true\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Merge commit on the issue branch, no tags fetched locally — expected; in the real deploy job the tag ref is fetched (reviewer verified checkout fetches refs/tags/<tag>). Syntax-check and grep the merged script here.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"36:# asked of the tree (`git describe`) rather than of GITHUB_REF, which stays at\\n39:  tag=\\\"$(git describe --tags --exact-match 2>/dev/null)\\\" || {\\nsyntax-ok\\nfatal: No names found, cannot describe anything.\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":226}",
+      "tool_call_id": "call_bbf411cac5eb4ede87687efc"
+    },
+    {
+      "role": "assistant",
+      "content": "プルリクエスト #153 がマージされ、リクエストされた修正が実装されました。問題の要求に照らして確認済みです:\n\n- **GITHUB_REF からタグを読み込まない**: マージされた `release()` はチェックアウトされたツリーに対して `git describe --tags --exact-match` を使用します (`.github/atomaton/scripts/release.sh:39`)。マージ後のスクリプトをこのブランチ上で読み込んで構文チェックしました。このチェックアウトにはタグの refs が含まれていません (シャローフェッチのため) ので、ここで `describe` 自体を実行することはできません。しかし、レビュワーはデプロイパスを確認済みです: デプロイジョブは `refs/tags/<tag>` を `plan-deploy.ts:1143` に渡し、`actions/checkout@v4` はそれを `+refs/tags/<tag>:refs/tags/<tag>` としてフェッチするため、タグはジョブ内のツリー上に存在します。これが修正対象のパスであり、v0.10.1 の手動での Windows 再ディスパッチが機能したことと同じパスです。\n- **タグがない場合はエラー**: `--exact-match` が失敗した場合に `::error` で終了します。マージ済みコードに実装されています。\n- **Cargo.toml とのバージョン一致の確認**: タグと `cargo metadata` を比較し、不一致の場合はエラーを出力します。実装済みです。\n- **config.yaml は変更されていない**: diff は `release.sh` のみに触れています。修正済みです。\n\nただし、この修正が実際に適用されるのは次回のタグ作成時からです。デプロイジョブはチェックアウトされたツリーから `release.sh` を実行するため、v0.10.0 と v0.10.1 には依然として古いスクリプトが含まれており、それらを再ディスパッチしても失敗は変わりません。実際のタグデプロイによる最初のテストは、この後に作成されるタグから始まります。マージ後、このチェックアウトのシャローフェッチにはタグ refs が含まれていないため、`git describe --tags --exact-match` を単独で実行して確認することはできませんでした — これはチェックアウトの制限によるものであり、修正側の問題ではありません。",
+      "tool_calls": [
+        {
+          "id": "call_f61aad3ba2814aa6a2a1c185",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\":\"PR #153 merged into this branch and satisfies the issue's ask. `release()` now reads the tag from the checked-out tree with `git describe --tags --exact-match` (release.sh:39) instead of GITHUB_REF, errors with a `::error` when HEAD carries no tag, and errors when the tag does not match Cargo.toml's version; config.yaml untouched. Verified by reading and syntax-checking the merged script on this branch. The deployed path was verified by the reviewer: the deploy job checks out `refs/tags/<tag>` (plan-deploy.ts:1143) and actions/checkout@v4 fetches that tag ref locally, so `git describe` answers in the job. One bound: the fix takes effect from the next tag — v0.10.0 and v0.10.1 carry the old script in their trees, so re-dispatching them keeps failing. The first real exercise of the fix is whichever tag is created next.\"}"
+          }
+        }
+      ],
+      "reasoning_content": "This checkout lacks tag refs (shallow fetch), so I cannot reproduce the describe locally. The reviewer established that the deploy job's checkout fetches the tag ref (plan-deploy.ts:1143, checkout refspec). That's the deployed path. Acceptance criteria: script reads tag via git describe — met in merged code; errors when no tag — met; version match check — met; config.yaml untouched — met (diff shows only release.sh). Real end-to-end exercise requires the next tag. But issue asked for this fix; conclude.",
+      "finish_reason": "tool_calls",
+      "atoma_metadata": {
+        "github_comment_id": 7666101130,
+        "agent": "atomaton"
+      }
+    },
+    {
+      "role": "tool",
+      "content": "Issue #152 is concluded: your conclusion is on the issue. Nothing else is yours to do here.",
+      "tool_call_id": "call_f61aad3ba2814aa6a2a1c185"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 2,
-      "snapshot_hash": "dda0ab9c804b31655c6ccd26ca8720ad6b1286a4574178778e8910c28abfbce4",
-      "version": 1,
+      "event_count": 6,
+      "session_number": "152",
+      "snapshot_hash": "fb1d0a39f1118e83e38d55c26a0b8060c6620e8a45792dcdbe55230853d5f211",
       "type": "issue",
-      "session_number": "152"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -210,6 +328,24 @@
         }
       },
       "started": "2026-12-13T04:29:00Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T04:42:23Z",
+      "ended_because": "completed",
+      "iterations": 3,
+      "loop_recoveries": 0,
+      "messages": 29,
+      "seconds": 35,
+      "server_calls": {
+        "atomaton": {
+          "request_close_issue": 1
+        },
+        "shell": {
+          "bash": 2
+        }
+      },
+      "started": "2026-12-13T04:41:48Z"
     }
   ]
 }
