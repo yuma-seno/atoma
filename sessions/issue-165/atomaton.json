@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #165: 外部CLIプロバイダでatomaのモデルにそろえ切れていない箇所を極限まで丁寧に調査する\n**Labels:** atomaton/in-progress\n\n#164の完了後に起動してください。\n\n#164と同じように、外部CLIプロバイダ（Claude Code、Antigravity、Codexなど）の際に、atomaのモデルにそろえ切れていない箇所が残っていないかを、極限まで丁寧に調査してください。\n\nセッションの扱い、ツールの挙動、終了の仕方、権限、コンテキストの渡し方など、atoma本体の推論ループと外部CLIで差が出る箇所を洗い出してください。",
+      "content": "Issue #165: 外部CLIプロバイダでatomaのモデルにそろえ切れていない箇所を極限まで丁寧に調査する\n**Labels:** atomaton/waiting-for-person\n\n#164の完了後に起動してください。\n\n#164と同じように、外部CLIプロバイダ（Claude Code、Antigravity、Codexなど）の際に、atomaのモデルにそろえ切れていない箇所が残っていないかを、極限まで丁寧に調査してください。\n\nセッションの扱い、ツールの挙動、終了の仕方、権限、コンテキストの渡し方など、atoma本体の推論ループと外部CLIで差が出る箇所を洗い出してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-13T15:55:46Z",
@@ -323,7 +323,7 @@
     },
     {
       "role": "user",
-      "content": "Atomaton: All sub-tasks completed (last: #178). Re-invoking the parent's agent for aggregation.",
+      "content": "Atomaton: All sub-tasks completed (last: #178). Re-invoking the parent's agent for aggregation.\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-13T17:49:26Z",
@@ -340,20 +340,132 @@
     {
       "role": "assistant",
       "content": "3件の子調査がそろったので、#165の統合報告を書きます。\n\n## 統合報告: 外部CLIプロバイダでatomaモデルにそろえ切れていない箇所\n\n3領域(セッション/コンテキスト、ツール挙動/終了経路、権限/設定)を子Issue #178/#179/#180で調査し、file:line根拠つきで全観点を比較しました。詳細は各Issueのスレッドにあります。統合結果は以下のとおりです。\n\n### 実装を要する真の不整合(優先度順)\n\n1. **ループガイド(#35)がCLIで機能しない** — 本体は `LoopTracker` で反復呼び出しを検知し停止・回復ノートを出すが、CLI経由ではツール呼び出しがatomaを通らず `loop_tracker.record` が一度も走らない。CLIが同じツールを繰り返してもガイドは沈黙し、iteration/タイム上限のみが止める(#179 D1)。\n2. **Antigravity の `session_ends` 未検知** — 既知の省略(#170で上流の目印機構の設計は確定済み)だが、3プロバイダ中1つだけ挙動が違う現状が続いている(#179 D8)。\n3. **CLIプロセス死・タイムアウト打ち切りに再試行がない** — 本体は切断を `StreamInterrupted` 再リクエストで回復するが、CLIのプロセス死はターン全体の失敗になり得る(#179 D6)。\n4. **skills / `load_skill` がCLIプロバイダで使用不能** — in-processツールをCLIに渡す経路がなく、claude-codeでは警告つきで失われる(codex/antigravityも同様とみられるが、明示確認はまだ)(#180)。\n5. **小さい不整合群** — CLI実行では結果の文字数上限・健康注釈が効かない(A1/A2)、`vision: false` でもCLI経由では画像がモデルに届く(A3)、codexは `structuredContent.session_ends` を検知しない(A4)、codexでafter_tool noticeがモデルに届かない(A5)。\n\n### 差はあるが意図的・文書化済み(対応不要と判断)\n\n- セッション履歴・resume・compaction・Turnセマンティクス: 3プロバイダで設計上統一されており、ずれは安全側に倒れる(#178、不整合なし)。\n- サンドボックス/承認の方針は3様式(codex=read-only封じ、claude-code=ソース排除+bypass、antigravity=承認モード)。安全性の担保機構は別だが強度は揃っていない(#180)。\n- シークレット最小化(1資格のみ+他ベンダ変数削除+事後除去)、プロセス保護、プロバイダ選択の文書/実装一致は確認済み(#180)。#167のサンドボックス内マーカー書き込み懸念はcodexの設計で回避済み。\n\n### 確認できなかったこと\n\n- 観点「元Issue本文・親Issueコンテキストの組み立て」はそのコードがsrc/に存在せず比較不能(#178)。呼び出し側のホストランタイム側にあるため、ここはリポジトリ外の確認が必要。\n- codex/antigravityでのskills目録注入の有無(#180、実装コードでの裏取りまで未実施)。\n\n調査の成果はこの報告で完成です。次の着手候補(1〜5のうちどこから直すか)は人の判断事項として、Issueは開いたままにします。@yuma-seno 上記のうち着手する項目があれば指示をください。特に1(ループガイド)は緩和策の設計判断が必要で、決まり次第 `/architect` か `/engineer` に回せます。",
-      "reasoning_content": "All three children done. Aggregate findings into a report on #165. This was an investigation — deliverable is the report, leave issue open (person decides). Write consolidated report, end with no call (or the person? The issue was opened by a person, deliverable is the judgement — investigation ends with report posted and issue stays open). Post report, no call, machinery notifies @yuma-seno.",
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7677226844,
-        "agent": "atomaton"
+        "agent": "atomaton",
+        "github_comment_id": 7677793196
+      },
+      "reasoning_content": "All three children done. Aggregate findings into a report on #165. This was an investigation — deliverable is the report, leave issue open (person decides). Write consolidated report, end with no call (or the person? The issue was opened by a person, deliverable is the judgement — investigation ends with report posted and issue stays open). Post report, no call, machinery notifies @yuma-seno.",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\n5件すべて対応してください。2番のAntigravityのsession_endsは、フックで_metaが取れるかを確認するスクリプトの結果待ちなので、それ以外を先に進めてください。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-13T18:24:18Z",
+        "event_type": "issue_comment",
+        "id": 7677754016,
+        "layer": "github-context",
+        "source": "github"
       }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_6abf74c517bb4847ae818876",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"外部CLIプロバイダ(claude-code / codex / antigravity)で、本体ループのLoopTracker(#35ループガイド)が機能しない問題を解消する。\\n\\n## 背景(#179 D1)\\n- 本体は `LoopTracker` がツール呼び出しシグネチャを記録し、LoopVerdictで停止/1回回復(回復ノート)する(src/application/runner/execution.rs:342-455, 1140-1177)。\\n- CLI経由ではツール呼び出しがatomaを通らないため `loop_tracker.record` が一度も実行されず、同じツール呼び出しを繰り返してもガイドは沈黙。iteration上限・タイム上限のみが止める。`--loop-retries` の回復ノート機構も発火しない。\\n\\n## 方針\\nCLIの進行イベント(claude-codeのstream JSONのtool_use、codex/antigravityの進行イベント)からツール呼び出しを観測し、LoopTrackerに記録して本体と同じverdict判定を適用する。回復ノートの出し方(次のCLIプロンプトへの注入)は実装者に委ねるが、「CLIでは本体と同じガイド・同じ回復手順が効く」ことを受け入れ基準とする。\\n\\n## 受け入れ基準\\n- 3プロバイダで、同じツール呼び出しの反復がLoopTrackerで検知され、verdictが本体ループと同じ挙動(stop/1回回復)になる\\n- 回復ノートが次ターンのプロンプトに届く(または構造上不可能なら、その根拠と代替を設計決定として書いて実装)\\n- テスト: 既存LoopTrackerテストに加え、CLI観測経路のユニットテスト\\n- 検証: `cargo test` pass\\n\\n## クローズ条件\\n上記を受け入れ基準とするPRがマージされ、テストpassが確認された時点でクローズ。\\n\\n**Sub-issue of #165**\",\"title\":\"CLIプロバイダでもループガイド(#35)を効かせる\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Plan: create sub-issues for items 1,3,4,5 and dispatch. Item 2 waits on #170/#176 probe. Item 4 includes verifying codex/antigravity skills. Item 5 is several small fixes — could be one issue or split. Items: 1 loop guide, 3 CLI process-death retry, 4 skills, 5 small mismatches (A1/A3/A4/A5). Each is an engineer-leaf. Create 4 sub-issues, dispatch all.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":181,\"url\":\"https://github.com/yuma-seno/atoma/issues/181\",\"parent\":165}",
+      "tool_call_id": "call_6abf74c517bb4847ae818876"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_28c7ee16cc8a47eb89b0eee8",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"CLIプロバイダのプロセス死・完了タイムアウト(ceiling打ち切り)時に、本体の StreamInterrupted 再リクエストと同等の回復を入れる。\\n\\n## 背景(#179 D6)\\n- 本体は切断を検知して同じターンを再リクエストする(MAX_STREAM_RETRIES相当)。\\n- CLIでは非0終了・result無し・is_error・非JSON行・`ATOMA_LLM_TIMEOUT` ceilingでのkill(claude_code.rs:679-729, codex.rs:721-756, antigravity.rs:1231-1249)がすべてエラーになり、回復せずrunが落ち得る。\\n\\n## 方針\\nCLIのターン完了が「プロセス死/タイムアウト/読み取り断」で失敗した場合、既存の本体の再リクエスト機構と同じ上限・同じ間隔で再試行する。結果が途中まで読めている場合の取り扱い(破棄して全再試行)は本体に揃える。意図的失敗(モデルが明確なエラー応答を返した場合)は再試行対象外。\\n\\n## 受け入れ基準\\n- 3プロバイダで、プロセス死/ceiling打ち切りが既定で再試行され、上限超過で元のエラーになる\\n- テスト: 再試行と上限超過のユニットテスト\\n- 検証: `cargo test` pass\\n\\n## クローズ条件\\nPRがマージされテストpassが確認された時点でクローズ。\\n\\n**Sub-issue of #165**\",\"title\":\"CLIプロセス死・タイムアウト打ち切りに対する再試行(本体のStreamInterrupted回復に揃える)\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":182,\"url\":\"https://github.com/yuma-seno/atoma/issues/182\",\"parent\":165}",
+      "tool_call_id": "call_28c7ee16cc8a47eb89b0eee8"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_865c41833bf6477b96af4cae",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"CLIプロバイダでも skills / `load_skill` が機能するようにする。\\n\\n## 背景(#180)\\n- ネイティブ側はスキル目録を `{{AVAILABLE_SKILLS}}` としてシステムプロンプトに埋め込み、`load_skill` を in-process ツールとして提供(src/infra/template.rs:59-64)。\\n- CLI側は in-process ツールを渡す経路がなく、`load_skill` は警告を出して失われる(claude_code.rs:44-46)。codex/antigravityでも同様の制約が適用されるはずだが、明示確認は未実施。\\n\\n## 方針\\n`load_skill` は中身を読んでシステムプロンプトへ載せる読み取り操作なので、CLIでも提供可能なはず。実現方法(atoma側MCPサーバ経由でスキルを読ませる、目録の注入だけでもCLIで行う、等)は実装者に委ねる。codex/antigravityでの現状の動作(目録注入の有無、警告の有無)をまず確認してから実装すること。\\n\\n## 受け入れ基準\\n- 3プロバイダで、スキル目録がシステムプロンプトに届き、`load_skill` 呼び出しがスキル本文をモデルに返す(または構造上不可能な範囲を設計決定として文書化し、可能な範囲を実装)\\n- テストあり、`cargo test` pass\\n- docs の該当記載が実装と一致\\n\\n## クローズ条件\\nPRがマージされテストpassが確認された時点でクローズ。\\n\\n**Sub-issue of #165**\",\"title\":\"CLIプロバイダで skills / load_skill を使えるようにする\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":183,\"url\":\"https://github.com/yuma-seno/atoma/issues/183\",\"parent\":165}",
+      "tool_call_id": "call_865c41833bf6477b96af4cae"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d65e7943c8d44935855d2baf",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"CLI実行時のツール結果扱いの小さい不整合群を解消する(#179 A群)。\\n\\n## 項目(#179より)\\n- **A1**: CLI実行では `tool_output::cap` の文字数上限が効かない(mcp.rs:1633-1661 がCLI経由で呼ばれない)。\\n- **A3**: `vision: false` エージェントでもCLI経由では画像がモデルに直接届く(execution.rs:666-691 の置換が通らない)。唯一の共通保護は `messages_for_provider` のユーザー画像経路のみ。\\n- **A4**: codexのsession_ends検知が `_meta` のみで、`structuredContent` を走査しない(claude_hooks.rs:537-551 は3経路走査。codex_hooks.rs:182-189 は `_meta` のみ)。\\n- **A5**: codexで after_tool フックのnoticeがモデルに届かない(shimがatomaの `run_after_hook` を呼んでいない)。claude-codeは `additionalContext` で同等。\\n\\n## 方針\\n- A1: 実現手段は「CLIに結果上限を伝える設定」か「サーバ側でcap」かのいずれか妥当な方を選び、選択理由を書く。上限値は本体の `max_output_chars` と同一の真実源から。\\n- A3: CLIに渡すMCP設定で画像系ツールの取り扱いを決める(除去/ラベル付け)。実現が構造的に不可能なら根拠つきで文書化して代替(ユーザー画像保護の強化等)。\\n- A4: codex_hooksの走査をclaude_hooksと共有するか、同水準まで拡張。\\n- A5: codex shimで after_tool notice を実行・検知可能な形に載せる(claude-codeの `additionalContext` 相当)。不可能なら根拠つき文書化。\\n\\n## 受け入れ基準\\n- 各項目について「解消」または「不可能な根拠つき文書化」のどちらかが済んでいる\\n- テストあり、`cargo test` pass\\n\\n## クローズ条件\\nPRがマージされ、上記のいずれかが各項目で満たされている時点でクローズ。\\n\\n**Sub-issue of #165**\",\"title\":\"CLI実行時のツール結果扱いの不整合群を解消(文字数上限・画像・structuredContent検知・after_tool notice)\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":184,\"url\":\"https://github.com/yuma-seno/atoma/issues/184\",\"parent\":165}",
+      "tool_call_id": "call_d65e7943c8d44935855d2baf"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_070cd69e2eaa47b183011e84",
+          "type": "function",
+          "function": {
+            "name": "launch_sub_agent",
+            "arguments": "{\"tasks\":[{\"agent\": \"atomaton\", \"issue\": 181}, {\"agent\": \"atomaton\", \"issue\": 182}, {\"agent\": \"atomaton\", \"issue\": 183}, {\"agent\": \"atomaton\", \"issue\": 184}]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"dispatched\":[\"#181→atomaton\",\"#182→atomaton\",\"#183→atomaton\",\"#184→atomaton\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
+      "tool_call_id": "call_070cd69e2eaa47b183011e84"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 6,
+      "event_count": 7,
       "session_number": "165",
-      "snapshot_hash": "d46d9493c2db612790b7a11d58e440bb97667fe55c494d97f32a2fdc8b124c4f",
+      "snapshot_hash": "0053051e3fa6ca457cf4a9ae5bfc103f4354cb6ac7c7ade7e2dbc4efc35dab87",
       "type": "issue",
       "version": 1
     }
@@ -395,6 +507,24 @@
       "seconds": 19,
       "server_calls": {},
       "started": "2026-12-13T17:50:40Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T18:26:49Z",
+      "ended_because": "completed",
+      "iterations": 5,
+      "loop_recoveries": 0,
+      "messages": 46,
+      "seconds": 81,
+      "server_calls": {
+        "atomaton": {
+          "launch_sub_agent": 1
+        },
+        "github": {
+          "create_sub_issue": 4
+        }
+      },
+      "started": "2026-12-13T18:25:28Z"
     }
   ]
 }
