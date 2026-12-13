@@ -1084,6 +1084,17 @@ pub async fn inference_loop(
             }
         }
 
+        // Counted and billed above, decided here: an external CLI provider runs the
+        // tools in its own loop, so a `session_ends` declaration never reaches
+        // `execute_tool_calls` and the provider reports it on the completion instead.
+        // The text below is what the model wrote afterwards, so it is not read at all —
+        // this is the same ending a tool that asks for the session to end produces, and
+        // the run's answer is not the model's afterthought about it.
+        if response.session_ended {
+            tracing::info!("A tool ended the run during this completion; ending inference loop");
+            return Ok(InferenceResult::SessionEnded);
+        }
+
         let choice = response
             .choices
             .into_iter()

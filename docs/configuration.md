@@ -184,8 +184,29 @@ translates the CLI's event into atoma's hook contract, runs the same scripts, an
 with `permissionDecision`. The order and the directions are the ones
 [tools-and-skills.md](tools-and-skills.md#hooks-and-failure-behavior) documents: denylist
 before allowlist before `before_tool`, and a before hook that cannot answer refuses the
-call where an after hook that cannot answer only costs its notice. A run whose tools file
-declares no hook gets no settings file and no `--settings`.
+call where an after hook that cannot answer only costs its notice. Every server gets a
+`PostToolUse` handler whether or not its section declares anything, because that handler
+is also where a tool ending the run is seen — see `session_ends` below.
+
+**`session_ends`.** A tool that ends the session says so with
+`_meta.session_ends: true` on its MCP result. The built-in loop reads it off the result it
+executed; here the CLI executed the call, so the declaration never reaches atoma, and the
+CLI is the only party holding it. The `PostToolUse` handler therefore looks for it — in
+`_meta`, in `structuredContent`, and anywhere else in the tool's response, including a
+response that arrived as serialized JSON — and records what it found in a marker file.
+After the child exits, this provider reads that marker: when it is set, the text the model
+wrote after the tool call is dropped rather than returned, and the run ends as
+`SessionEnded`, exactly as a tool atoma executed itself would have ended it. The marker is
+cleared before every completion, so a turn that declares nothing answers as it always did,
+and a run whose tools never declare an ending is unaffected. Which path detected it is in
+the marker and in the log line, because whether Claude Code forwards an MCP result's
+metadata to a `PostToolUse` hook is its own decision and not something atoma can pin —
+`_meta` and `structuredContent` are both searched, and the one that was found is named.
+
+A list of tool names that would end a run when called was considered and left out: the
+tools that declare this do it conditionally — atomaton's `create_pr` answers
+`meta: validationDispatched ? { session_ends: true } : {}` — so a name would end runs that
+were still going.
 
 Two differences are worth knowing. Atoma hides a denied tool from the model at
 registration, while the CLI is told about every tool its server advertises and refuses the
