@@ -4486,6 +4486,61 @@
     ]
   },
   {
+    "path": "sessions/issue-170/architect.json",
+    "agent": "architect",
+    "messages": 45,
+    "calls": 24,
+    "failed": 0,
+    "refused": 0,
+    "skills": [
+      "japanese"
+    ],
+    "reported": true,
+    "tools": {
+      "load_skill": 1,
+      "search_issues": 2,
+      "search_code": 2,
+      "list": 2,
+      "grep": 12,
+      "read": 5
+    },
+    "acts": {},
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-13T16:18:07Z",
+        "ended_because": "completed",
+        "iterations": 15,
+        "loop_recoveries": 0,
+        "messages": 43,
+        "seconds": 410,
+        "server_calls": {
+          "files_readonly": {
+            "grep": 12,
+            "list": 2,
+            "read": 5
+          },
+          "search": {
+            "search_code": 2,
+            "search_issues": 2
+          }
+        },
+        "started": "2026-12-13T16:11:17Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-13T16:18:24Z",
+        "ended_because": "completed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 45,
+        "seconds": 16,
+        "server_calls": {},
+        "started": "2026-12-13T16:18:08Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-25/atomaton.json",
     "agent": "atomaton",
     "messages": 229,
