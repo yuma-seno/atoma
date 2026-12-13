@@ -1,0 +1,31 @@
+ok   setup writes both workspace-level files
+ok   serve answers initialize
+ok   serve lists the probe tool
+ok   the result carries its `_meta` marker
+ok   the result's `_meta` carries `session_ends: true`
+ok   the result's text carries its marker
+ok   classify calls a absent payload absent (got absent)
+ok   classify calls a text-only payload text-only (got text-only)
+ok   classify calls a delivered payload delivered (got delivered)
+ok   capture answers `{}` so the tool output is unchanged
+ok   capture writes the payload byte for byte
+probe workspace: /tmp/tmpo9hc7uuy
+agy version:     1.5.30 (as reported by `agy --version`)
+token:           6ec07448e9886de3
+payloads:        1
+
+payload-20261213T170252-7132.json
+  tool:      call_mcp_tool
+  keys:      result, toolCall
+  text:      result
+  item meta: (no marker)
+  result meta: (no marker)
+  verdict:   ABSENT -- the tool's text reached the hook and its `_meta` did not
+
+summary
+  ABSENT -- the tool's text reached the hook and its `_meta` did not (1 of 1 probe payload(s))
+
+  what is owed: the payload files above, or this output. They are the answer to whether Antigravity can carry `session_ends` at all; the design decision that follows belongs to whoever owns the issue, not to this script.
+ok   report reads what capture wrote
+
+selftest: ok
