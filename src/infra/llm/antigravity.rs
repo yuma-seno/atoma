@@ -107,13 +107,16 @@
 //! the CLI looking the id up in its own store under the run's `HOME`, which a later run
 //! builds again and a restored session does not carry, so an id alone would resume nothing.
 //! They travel in the record and are written back under the home before the first turn, the
-//! same arrangement `codex` has for its thread files (#107, #149). They are found by name
-//! — a file under `.gemini/antigravity-cli/conversations` whose name carries the
-//! conversation id — and only there: the home's other tenants are the token files,
-//! `settings.json` and the global `mcp_config.json`, and a session record that carried the
-//! credential or a server's env into the data branch would be the worst thing this provider
-//! could do. A record carrying none of the files is an error rather than a new conversation
-//! over the same history.
+//! same arrangement `codex` has for its thread files (#107, #149).
+//!
+//! They are found by name — a file, or a whole directory, under
+//! `.gemini/antigravity-cli/conversations` whose name carries the conversation id — and
+//! only there: the home's other tenants are the token files, `settings.json` and the
+//! global `mcp_config.json`, and a session record that carried the credential or a server's
+//! env into the data branch would be the worst thing this provider could do. The bytes are
+//! base64 in the record, because the store holds SQLite databases as well as text, and a
+//! file this cannot read is not a file this can skip: a store that cannot be read whole
+//! leaves the record without files rather than a record over part of a conversation.
 //!
 //! `covers` is what keeps a resumed session facing forwards: a session another provider
 //! appended to sends that tail, and one that was compacted down to fewer messages than the
@@ -123,6 +126,15 @@
 //! carries the answers as it does for every provider. An answer that arrives in a different
 //! conversation than the one resumed is logged and the record updated to the one the CLI
 //! used, so the session does not keep naming a conversation nobody continued.
+//!
+//! A record carrying no files is one of two things, and both are answered where the
+//! session is resumed. One is a session written before #149 — the id-and-count form this
+//! provider wrote first — and its files are taken from the session directory's home, which
+//! is the migration claude-code makes for its transcript; a session whose home lost the
+//! conversation is the error that migration cannot repair. The other is a conversation the
+//! CLI answered without leaving a file under the store, which the run says so about and
+//! keeps the id for: it still resumes while the session directory stands, and a session
+//! restored elsewhere names a conversation the CLI does not have, which the error reports.
 //!
 //! Only a turn of the conversation resumes or replaces the record, which is why [`Turn`]
 //! exists: compaction runs one inference over a prefix of the conversation to summarize
@@ -162,6 +174,8 @@
 
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
+use base64::engine::general_purpose::STANDARD as BASE64_ENGINE;
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -291,10 +305,12 @@ const CONTENTS_KEY: &str = "contents";
 
 /// Where the CLI keeps its conversations under the run's `HOME`, searched by name.
 ///
-/// The changelog this CLI ships names the directory, and the layout below it is the CLI's
-/// own — a conversation file is found by carrying the conversation id in its name, not by a
-/// path this provider would have to know. Only this directory is searched, and that is
-/// deliberate: the home's other files are the token files, `settings.json` and the global
+/// The changelog this CLI ships names the directory ("keep all saved conversations in
+/// `~/.gemini/antigravity-cli/conversations`"), and the layout below it is the CLI's own:
+/// an entry is matched by carrying the conversation id in a name — a file's, or a
+/// directory's, everything under which belongs to that conversation — not by a path this
+/// provider would have to know. Only this directory is searched, and that is deliberate:
+/// the home's other files are the token files, `settings.json` and the global
 /// `mcp_config.json`, and a session record that carried the credential or the servers' env
 /// into the data branch would be the worst thing this provider could do.
 const CONVERSATIONS_DIR: &str = ".gemini/antigravity-cli/conversations";
@@ -447,12 +463,28 @@ struct Record {
 }
 
 /// One of a conversation's files: where the CLI filed it, and its bytes.
+///
+/// The bytes travel base64-encoded. The store holds SQLite databases as well as text, so
+/// `contents` is not the file's text and cannot be: reading a database as a string is a
+/// conversation carried in part, which is the history loss this record exists to prevent
+/// spelled more politely. Base64 makes the record honest about carrying bytes;
+/// `session.json` is text either way.
 #[derive(Debug, Clone)]
 struct ConversationFile {
     /// Relative to the CLI's `HOME`. Relative rather than absolute so a session restored
     /// somewhere else lands under the home that run has.
     path: String,
+    /// The file's bytes, base64-encoded.
     contents: String,
+}
+
+impl ConversationFile {
+    /// The file's bytes, decoded.
+    fn bytes(&self) -> Result<Vec<u8>> {
+        BASE64_ENGINE
+            .decode(&self.contents)
+            .with_context(|| format!("antigravity: could not decode {}", self.path))
+    }
 }
 
 impl Record {
@@ -472,10 +504,13 @@ impl Record {
 
     /// The record a session carries, or the error a session cannot be resumed with.
     ///
-    /// Nothing here repairs or guesses: a record naming no conversation, one that does not
-    /// say what it covers, and one carrying none of the conversation's files are all a
-    /// session that says it continues elsewhere and cannot. Starting a new conversation over
-    /// one would be the cover-up this error exists to prevent.
+    /// Nothing here repairs or guesses: a record naming no conversation, and one that does
+    /// not say what it covers, are both a session that says it continues elsewhere and
+    /// cannot. Starting a new conversation over one would be the cover-up this error
+    /// exists to prevent. A record carrying no files is the id-and-count form written
+    /// before #149: it is accepted here, and [`AntigravityClient::resume_session`] takes
+    /// its files from the run's home or refuses there — deciding here, from the record
+    /// alone, would refuse a session the session directory can still resume.
     fn from_state(state: &Value) -> Result<Self> {
         let conversation_id = state
             .get(CONVERSATION_KEY)
@@ -504,11 +539,6 @@ impl Record {
                     .collect()
             })
             .unwrap_or_default();
-        if files.is_empty() {
-            return Err(unreadable_record(
-                "it carries none of the conversation's files, so the CLI has nothing to resume",
-            ));
-        }
         Ok(Record {
             conversation_id: conversation_id.to_string(),
             covers,
@@ -531,17 +561,36 @@ fn unreadable_record(what: &str) -> anyhow::Error {
 ///
 /// Found by name rather than by a path this would have to know: the layout below the
 /// conversations directory is the CLI's, and it is free to change it. A file whose name
-/// carries the conversation id is that conversation's, whatever subdirectory it is in.
+/// carries the conversation id is that conversation's, and so is everything under a
+/// directory whose name does — the CLI keeps per-conversation directories as well as
+/// per-conversation files, and which of the two a version uses is not something this
+/// provider knows. A matched directory is taken whole: a conversation split between a
+/// directory and loose files beside it is still one conversation's bytes, and taking only
+/// the files whose own names match would claim the rest was never there.
+///
 /// Only [`CONVERSATIONS_DIR`] is searched, so the token files, `settings.json` and the
 /// global `mcp_config.json` — the home's other tenants — never reach a session record.
-fn conversation_files(home: &Path, conversation_id: &str) -> Vec<ConversationFile> {
+///
+/// The error is any file that exists and cannot be read: a record carrying some of the
+/// conversation claims to carry all of it, and `covers` tells the next run so. Nothing is
+/// recorded on an error rather than a record over part of a conversation.
+fn conversation_files(home: &Path, conversation_id: &str) -> Result<Vec<ConversationFile>> {
     let root = home.join(CONVERSATIONS_DIR);
     let mut found = Vec::new();
-    collect_conversation_files(&root, &root, conversation_id, &mut found);
+    let mut unreadable = Vec::new();
+    collect_conversation_files(&root, &root, conversation_id, &mut found, &mut unreadable);
     // Sorted so the record is the same for the same conversation whatever order the
     // directory walk happened to return.
     found.sort_by(|a, b| a.path.cmp(&b.path));
-    found
+    if let Some(path) = unreadable.iter().min() {
+        bail!(
+            "antigravity: the CLI filed this conversation under {}, which could not be read; \
+             a record carrying the rest would claim the conversation was carried whole, so \
+             nothing is recorded",
+            path.display()
+        );
+    }
+    Ok(found)
 }
 
 fn collect_conversation_files(
@@ -549,33 +598,67 @@ fn collect_conversation_files(
     dir: &Path,
     conversation_id: &str,
     found: &mut Vec<ConversationFile>,
+    unreadable: &mut Vec<PathBuf>,
 ) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            collect_conversation_files(root, &path, conversation_id, found);
-            continue;
-        }
         let name = entry.file_name().to_string_lossy().to_string();
-        if !name.contains(conversation_id) {
+        let matched = name.contains(conversation_id);
+        if path.is_dir() {
+            if matched {
+                take_conversation_dir(root, &path, found, unreadable);
+            } else {
+                collect_conversation_files(root, &path, conversation_id, found, unreadable);
+            }
             continue;
         }
-        let Ok(contents) = std::fs::read_to_string(&path) else {
+        if !matched {
             continue;
-        };
-        let Ok(relative) = path.strip_prefix(root) else {
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => found.push(ConversationFile {
+                path: Path::new(CONVERSATIONS_DIR)
+                    .join(path.strip_prefix(root).expect("walked under root"))
+                    .to_string_lossy()
+                    .to_string(),
+                contents: BASE64_ENGINE.encode(bytes),
+            }),
+            Err(_) => unreadable.push(path),
+        }
+    }
+}
+
+/// Every file under a directory whose own name carried the conversation id.
+fn take_conversation_dir(
+    root: &Path,
+    dir: &Path,
+    found: &mut Vec<ConversationFile>,
+    unreadable: &mut Vec<PathBuf>,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        // The directory itself is what is unreadable.
+        unreadable.push(dir.to_path_buf());
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            take_conversation_dir(root, &path, found, unreadable);
             continue;
-        };
-        found.push(ConversationFile {
-            path: Path::new(CONVERSATIONS_DIR)
-                .join(relative)
-                .to_string_lossy()
-                .to_string(),
-            contents,
-        });
+        }
+        match std::fs::read(&path) {
+            Ok(bytes) => found.push(ConversationFile {
+                path: Path::new(CONVERSATIONS_DIR)
+                    .join(path.strip_prefix(root).expect("walked under root"))
+                    .to_string_lossy()
+                    .to_string(),
+                contents: BASE64_ENGINE.encode(bytes),
+            }),
+            Err(_) => unreadable.push(path),
+        }
     }
 }
 
@@ -583,16 +666,18 @@ fn collect_conversation_files(
 fn write_conversation_files(home: &Path, files: &[ConversationFile]) -> Result<()> {
     for file in files {
         let relative = inside_home(&file.path)?;
-        write_private(&home.join(relative), &file.contents)?;
+        write_private(&home.join(relative), &file.bytes()?)?;
     }
     Ok(())
 }
 
-/// A recorded path, as one that stays inside the home it is written under.
+/// A recorded path, as one that stays under the conversations directory it came from.
 ///
 /// The path comes out of a session file, which is another program's output, and it is used
-/// to write: an absolute path or one climbing out with `..` would let a session file name
-/// somewhere else on disk. Nothing legitimate is either.
+/// to write: an absolute path, one climbing out with `..`, or one pointing elsewhere in the
+/// home would let a session file name somewhere else on disk. Nothing legitimate is any of
+/// those — the collector only ever writes paths under [`CONVERSATIONS_DIR`], so a record
+/// naming anything else is a record somebody else wrote.
 fn inside_home(path: &str) -> Result<PathBuf> {
     let relative = Path::new(path);
     // `all` on no components is true, and a path with none is the home itself rather than a
@@ -601,11 +686,13 @@ fn inside_home(path: &str) -> Result<PathBuf> {
         && relative.components().next().is_some()
         && relative
             .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        && relative.starts_with(CONVERSATIONS_DIR);
     if !confined {
         bail!(
             "antigravity: this session files its conversation under {path:?}, which is not a \
-             path inside the CLI's own directory; nothing is written there"
+             path under the CLI's conversation store ({}); nothing is written there",
+            CONVERSATIONS_DIR
         );
     }
     Ok(relative.to_path_buf())
@@ -815,7 +902,7 @@ impl AntigravityClient {
         }
         let mut written = Vec::with_capacity(read.len());
         for (path, half, _) in &read {
-            write_private(path, state.contents(*half))?;
+            write_private(path, state.contents(*half).as_bytes())?;
             written.push(WrittenFile { path: path.clone() });
         }
         Ok(written)
@@ -847,7 +934,7 @@ impl AntigravityClient {
     /// Write the run's permission rules into this completion's `HOME`.
     fn write_settings(&self, home: &Path) -> Result<WrittenFile> {
         let path = home.join(SETTINGS_FILE);
-        write_private(&path, &self.settings().to_string())?;
+        write_private(&path, self.settings().to_string().as_bytes())?;
         Ok(WrittenFile { path })
     }
 
@@ -857,7 +944,7 @@ impl AntigravityClient {
             return Ok(None);
         };
         let path = home.join(MCP_CONFIG_FILE);
-        write_private(&path, &config.to_string())?;
+        write_private(&path, config.to_string().as_bytes())?;
         Ok(Some(WrittenFile { path }))
     }
 
@@ -1208,26 +1295,53 @@ impl AntigravityClient {
             }
         }
         // The conversation's files are the half that makes the id resumable, so a run whose
-        // CLI left none records nothing and says so: an id alone would be a session that
-        // claims to continue and cannot.
+        // CLI left none keeps the id-and-count record it would have written before #149 —
+        // which the CLI can still honour while the session directory's home stands — rather
+        // than dropping the session's thread on a guess about a store layout this run has
+        // not seen. A record that names files which later turn out to be missing resumes
+        // through the same fallback and says so.
         let home = self.session.get().expect("checked above");
-        let files = conversation_files(home, &conversation);
-        if files.is_empty() {
-            tracing::warn!(
-                conversation = %conversation,
-                "antigravity: the CLI left no file for this conversation under the run's HOME, \
-                 so nothing about it is kept: a later run starts a new conversation from the \
-                 session's messages rather than resuming one the CLI cannot find. Is the \
-                 CLI's conversation store not under `{}`?",
-                CONVERSATIONS_DIR
-            );
-            return response;
+        match conversation_files(home, &conversation) {
+            Ok(files) if files.is_empty() => {
+                tracing::warn!(
+                    conversation = %conversation,
+                    "antigravity: the CLI left no file for this conversation under the run's \
+                     HOME, so the session keeps the id alone: it resumes while the run's \
+                     session directory holds the CLI's home, and a session restored elsewhere \
+                     names a conversation the CLI does not have. Is the CLI's conversation \
+                     store not under `{}`?",
+                    CONVERSATIONS_DIR
+                );
+                *self.record.lock().unwrap() = Some(Record {
+                    conversation_id: conversation,
+                    covers: non_system_count(messages) + 1,
+                    files,
+                });
+                return response;
+            }
+            Ok(files) => {
+                *self.record.lock().unwrap() = Some(Record {
+                    conversation_id: conversation,
+                    covers: non_system_count(messages) + 1,
+                    files,
+                });
+            }
+            Err(error) => {
+                // A store this cannot read whole is a store recording half of: the id is
+                // still kept, but the failure is named rather than passed over.
+                tracing::warn!(
+                    conversation = %conversation,
+                    %error,
+                    "antigravity: the CLI's conversation store could not be read whole, so the \
+                     session keeps the id alone"
+                );
+                *self.record.lock().unwrap() = Some(Record {
+                    conversation_id: conversation,
+                    covers: non_system_count(messages) + 1,
+                    files: Vec::new(),
+                });
+            }
         }
-        *self.record.lock().unwrap() = Some(Record {
-            conversation_id: conversation,
-            covers: non_system_count(messages) + 1,
-            files,
-        });
         response
     }
 }
@@ -1359,7 +1473,7 @@ impl LlmPort for AntigravityClient {
                 session.provider_session = Some(record);
             }
             Some(record) => {
-                let record = Record::from_state(&record.state)?;
+                let mut record = Record::from_state(&record.state)?;
                 let held = non_system_count(&session.messages);
                 if record.covers > held {
                     tracing::warn!(
@@ -1376,8 +1490,38 @@ impl LlmPort for AntigravityClient {
                 // `HOME`, which a later run builds again and a restored session does not
                 // carry: the files travel in the record and are put back here, before the
                 // first turn asks for them.
+                //
+                // A record without files is a session written before the record carried
+                // them (#149): the id-and-count form this provider wrote first. Its files
+                // are still under the session directory's home if that stands, so they are
+                // taken from there rather than the session being refused — the same
+                // migration claude-code makes for its transcript. A session restored
+                // without the directory, or one whose home lost the conversation, is the
+                // error the migration cannot repair.
                 let home = self.session.get().expect("checked above");
-                write_conversation_files(home, &record.files)?;
+                let files = if record.files.is_empty() {
+                    let recovered = conversation_files(home, &record.conversation_id)?;
+                    tracing::info!(
+                        conversation = %record.conversation_id,
+                        files = recovered.len(),
+                        "antigravity: the session's record predates the conversation travelling \
+                         with it; its files are taken from this run's HOME"
+                    );
+                    recovered
+                } else {
+                    std::mem::take(&mut record.files)
+                };
+                if files.is_empty() {
+                    bail!(
+                        "antigravity: this session names conversation {} and carries none of its \
+                         files, and the CLI's store under this run's HOME has none either, so \
+                         there is nothing to resume. Restore the session's directory from a \
+                         copy that has the CLI's home, or run without --in-session to start a \
+                         new conversation.",
+                        record.conversation_id
+                    );
+                }
+                write_conversation_files(home, &files)?;
                 tracing::info!(
                     conversation = %record.conversation_id,
                     covers = record.covers,
@@ -1748,7 +1892,7 @@ fn private_dir(path: &Path) -> Result<()> {
 /// The token file is written on every completion and the CLI may have rewritten it between
 /// two of them, so this truncates rather than creating exclusively — with the mode set on
 /// what it leaves behind, not only on what it creates.
-fn write_private(path: &Path, body: &str) -> Result<()> {
+fn write_private(path: &Path, body: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent() {
         private_dir(parent)?;
     }
@@ -1765,7 +1909,7 @@ fn write_private(path: &Path, body: &str) -> Result<()> {
             path.display()
         )
     })?;
-    file.write_all(body.as_bytes())
+    file.write_all(body)
         .with_context(|| format!("antigravity: could not write {}", path.display()))?;
     #[cfg(unix)]
     {
@@ -1926,16 +2070,20 @@ mod tests {
     /// to the caller as before, and the conversation id pulled out of the envelope names the
     /// conversation store's file. Kept out of `scripted`'s format string because the body
     /// itself carries braces and quotes.
+    /// The stub's tail, built per body: the body's stdout lands in a file, is printed back
+    /// unchanged, and the conversation id pulled out of the envelope names the conversation
+    /// store's file. The body's own exit status is the script's — `exit 2` in a body still
+    /// ends the stub as a failing CLI — because the tail ends by exiting with it.
     fn store_tail(dir: &Path, body: &str) -> String {
         let captured = dir.join("envelope");
         let captured = captured.display();
         format!(
-            "{{ {body} }} > '{captured}'\n\
-             cat '{captured}'\n\
+            "{{ {body} }} > '{captured}'; status=$?; cat '{captured}'; \
              id=$(sed -n 's/.*\"conversation_id\"[ :]*\"\\([^\"]*\\)\".*/\\1/p' '{captured}' | head -n 1); \
              if [ -n \"$id\" ]; then \
              mkdir -p \"$HOME/.gemini/antigravity-cli/conversations\" && \
-             printf '{CONVERSATION_BODY}' > \"$HOME/.gemini/antigravity-cli/conversations/$id\"; fi\n"
+             printf '{CONVERSATION_BODY}' > \"$HOME/.gemini/antigravity-cli/conversations/$id\"; fi; \
+             exit $status\n"
         )
     }
 
@@ -2152,7 +2300,7 @@ warehouse:
         serde_json::json!({
             CONVERSATION_KEY: conversation,
             COVERS_KEY: covers,
-            FILES_KEY: [{ PATH_KEY: format!("{CONVERSATIONS_DIR}/{conversation}"), CONTENTS_KEY: CONVERSATION_BODY }],
+            FILES_KEY: [{ PATH_KEY: format!("{CONVERSATIONS_DIR}/{conversation}"), CONTENTS_KEY: BASE64_ENGINE.encode(CONVERSATION_BODY) }],
         })
     }
 
@@ -3035,8 +3183,9 @@ warehouse:
         );
     }
 
-    /// A record whose conversation files are gone is an error, not a fresh conversation
-    /// over the same history: the session says it continues and cannot.
+    /// A record whose conversation files are gone, and whose store has none either, is an
+    /// error, not a fresh conversation over the same history: the session says it continues
+    /// and cannot. This is the form a restored session without its directory arrives in.
     #[tokio::test]
     async fn a_record_without_its_files_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
@@ -3046,6 +3195,7 @@ warehouse:
             .unwrap();
 
         let mut session = Session {
+            messages: vec![Message::user("hi")],
             provider_session: Some(ProviderSession {
                 provider: NAME.to_string(),
                 state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 1 }),
@@ -3058,11 +3208,11 @@ warehouse:
         assert!(error.to_string().contains("files"), "{error}");
     }
 
-    /// The CLI left no file for the conversation it answered in: the id alone would be a
-    /// session that claims to continue and cannot, so nothing is recorded and the run says
-    /// so.
+    /// The CLI left no file for the conversation it answered in: the session keeps the
+    /// id-and-count record — the form written before #149 — so it still resumes while the
+    /// session directory's home stands, and says why it carries no files.
     #[tokio::test]
-    async fn a_conversation_the_cli_left_no_file_for_is_not_recorded() {
+    async fn a_conversation_the_cli_left_no_file_for_keeps_the_id_alone() {
         let dir = tempfile::tempdir().unwrap();
         // A body that answers without running the store tail: the conversation store stays
         // empty, which is what a CLI filing conversations elsewhere looks like.
@@ -3096,9 +3246,217 @@ warehouse:
         let mut session = session_after(&messages, response);
         client.keep_session_state(&mut session);
 
+        let record = session.provider_state(NAME).expect("the id is still kept");
+        assert_eq!(
+            record.get(CONVERSATION_KEY).and_then(Value::as_str),
+            Some(SESSION)
+        );
         assert!(
-            session.provider_state(NAME).is_none(),
-            "an id with no files is not a resumable session"
+            record
+                .get(FILES_KEY)
+                .and_then(Value::as_array)
+                .map(|a| a.is_empty())
+                .unwrap_or(true),
+            "no file was collected, so the record carries none"
+        );
+    }
+
+    /// A record whose store holds a directory named after the conversation — the layout the
+    /// CLI uses for conversations with artifacts — is collected whole, files under it
+    /// included.
+    #[tokio::test]
+    async fn a_conversation_kept_in_a_directory_is_collected_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir
+            .path()
+            .join("sessions")
+            .join(SESSION_DIR_NAME)
+            .join("home")
+            .join(CONVERSATIONS_DIR)
+            .join(SESSION);
+        std::fs::create_dir_all(store.join(".system_generated/logs")).unwrap();
+        std::fs::write(store.join("dbtrajectory.sqlite"), b"sqlite-bytes").unwrap();
+        std::fs::write(
+            store.join(".system_generated/logs/transcript.jsonl"),
+            b"transcript-line\n",
+        )
+        .unwrap();
+        // A bare stub that only prints the envelope: the store the test filled in the
+        // directory layout is what the collection reads, so the stub must not write it.
+        let bare = dir.path().join("agy-dir");
+        crate::infra::test_scripts::write(
+            &bare,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{v}'; exit 0; fi\n{said}\n",
+                v = VERSION,
+                said = says(&[&answered_with("Hello")]),
+            ),
+        );
+        let client = AntigravityClient::new(
+            bare.to_string_lossy().into_owned(),
+            Credential {
+                token: "oauth-test".to_string(),
+                session: String::new(),
+            },
+            None,
+            Duration::from_secs(30),
+        );
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let messages = vec![Message::user("hi")];
+        let response = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let mut session = session_after(&messages, response);
+        client.keep_session_state(&mut session);
+
+        let record = session.provider_state(NAME).expect("the turn is recorded");
+        let files = record
+            .get(FILES_KEY)
+            .and_then(Value::as_array)
+            .expect("the files are recorded");
+        let paths: Vec<&str> = files
+            .iter()
+            .filter_map(|f| f.get(PATH_KEY).and_then(Value::as_str))
+            .collect();
+        assert_eq!(
+            paths.len(),
+            2,
+            "both files under the conversation's directory: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("dbtrajectory.sqlite")),
+            "the sqlite file is carried: {paths:?}"
+        );
+        assert!(
+            paths.iter().any(|p| p.ends_with("transcript.jsonl")),
+            "the transcript under the directory is carried: {paths:?}"
+        );
+        // The bytes round-trip: base64 in the record, the file's bytes on disk.
+        let sqlite = files
+            .iter()
+            .find(|f| {
+                f.get(PATH_KEY)
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .ends_with("dbtrajectory.sqlite")
+            })
+            .unwrap();
+        let bytes = BASE64_ENGINE
+            .decode(sqlite.get(CONTENTS_KEY).and_then(Value::as_str).unwrap())
+            .unwrap();
+        assert_eq!(bytes, b"sqlite-bytes");
+    }
+
+    /// A store that cannot be read whole records the id alone and names the file it could
+    /// not read: a record over part of a conversation claims the whole was carried.
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_whole_is_not_recorded_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir
+            .path()
+            .join("sessions")
+            .join(SESSION_DIR_NAME)
+            .join("home")
+            .join(CONVERSATIONS_DIR);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join(SESSION), b"sqlite-bytes").unwrap();
+        // Make the file unreadable to this user; root ignores mode bits, so skip when
+        // running as root (CI containers sometimes do).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if unsafe { libc::geteuid() } == 0 {
+                return;
+            }
+            std::fs::set_permissions(store.join(SESSION), std::fs::Permissions::from_mode(0o000))
+                .unwrap();
+        }
+        // A bare stub: the store the test filled is what the collection reads, and a
+        // readable store would have the stub's tail overwrite the mode the test set.
+        let bare = dir.path().join("agy-unreadable");
+        crate::infra::test_scripts::write(
+            &bare,
+            &format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{v}'; exit 0; fi\n{said}\n",
+                v = VERSION,
+                said = says(&[&answered_with("Hello")]),
+            ),
+        );
+        let client = AntigravityClient::new(
+            bare.to_string_lossy().into_owned(),
+            Credential {
+                token: "oauth-test".to_string(),
+                session: String::new(),
+            },
+            None,
+            Duration::from_secs(30),
+        );
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+
+        let messages = vec![Message::user("hi")];
+        let response = client
+            .chat_completion("m", &messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let mut session = session_after(&messages, response);
+        client.keep_session_state(&mut session);
+
+        let record = session.provider_state(NAME).expect("the id is kept");
+        assert!(
+            record
+                .get(FILES_KEY)
+                .and_then(Value::as_array)
+                .map(|a| a.is_empty())
+                .unwrap_or(true),
+            "a store that cannot be read whole is not recorded over"
+        );
+    }
+
+    /// A record in the id-and-count form — what this provider wrote before #149 — resumes
+    /// when the session directory's home still holds the conversation: the files are taken
+    /// from there, the migration claude-code makes for its transcript.
+    #[tokio::test]
+    async fn a_record_without_files_is_migrated_from_the_run_s_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client.use_session_dir(&session_dir).unwrap();
+        // The session directory's home still holds the conversation: this is the store an
+        // earlier run of the same session directory left behind.
+        let store = session_dir
+            .join(SESSION_DIR_NAME)
+            .join("home")
+            .join(CONVERSATIONS_DIR);
+        std::fs::create_dir_all(&store).unwrap();
+        std::fs::write(store.join(SESSION), CONVERSATION_BODY).unwrap();
+
+        let mut session = Session {
+            messages: vec![Message::user("hi")],
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 1 }),
+            }),
+            ..Default::default()
+        };
+        client.resume_session(&mut session).unwrap();
+
+        let written = session_dir
+            .join(SESSION_DIR_NAME)
+            .join("home")
+            .join(CONVERSATIONS_DIR)
+            .join(SESSION);
+        assert_eq!(
+            std::fs::read_to_string(&written).unwrap(),
+            CONVERSATION_BODY,
+            "the conversation was taken from the run's home and written back under the home \
+             the session uses: {:?}",
+            written
         );
     }
 
@@ -3127,7 +3485,12 @@ warehouse:
         let error = client
             .resume_session(&mut session)
             .expect_err("a path out of the home is refused");
-        assert!(error.to_string().contains("not a path inside"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("not a path under the CLI's conversation store"),
+            "{error}"
+        );
         assert!(
             !dir.path().join("elsewhere").exists(),
             "nothing is written outside the home"

@@ -84,6 +84,7 @@ version = "0.10.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64",
  "clap",
  "futures-util",
  "libc",

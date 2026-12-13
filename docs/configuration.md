@@ -351,19 +351,33 @@ The files are what make the id resumable: `--conversation` is answered by the CL
 the id up in its own store under the run's `HOME`, which a later run builds again and a
 restored session does not carry, so an id alone would resume nothing (#107). They travel in
 the record and are written back under the home before the first turn, the same arrangement
-`codex` has for its thread files. They are found by name — a file under
-`.gemini/antigravity-cli/conversations` whose name carries the conversation id — and only
-there: the home's other tenants are the token files, `settings.json` and the global
+`codex` has for its thread files. They are found by name — a file, or a whole directory,
+under `.gemini/antigravity-cli/conversations` whose name carries the conversation id — and
+only there: the home's other tenants are the token files, `settings.json` and the global
 `mcp_config.json`, and a session record that carried the credential or a server's env into
-the data branch would be the worst thing this provider could do. The CLI's transcript
-format is read by nothing here, and `session.json`'s `messages` carries the answers as it
-does for every provider. A resumed turn passes `--conversation <id>` and sends the messages
-the record does not cover, so the tail rule above is the same. A record that cannot be
-read — no conversation id, nothing saying what it covers, or none of the conversation's
-files — is an error rather than a new conversation over the same history. An answer that
-arrives in a different conversation than the one resumed is logged and the record updated
-to the one the CLI used, so the session does not keep pointing at a conversation nobody
-continued.
+the data branch would be the worst thing this provider could do. The bytes travel
+base64-encoded, because the store holds SQLite databases as well as text; `contents` is
+base64 of the file, not the file's text. The CLI's transcript format is read by nothing
+here, and `session.json`'s `messages` carries the answers as it does for every provider. A
+resumed turn passes `--conversation <id>` and sends the messages the record does not cover,
+so the tail rule above is the same. A store that cannot be read whole — a conversation file
+that exists and cannot be read — leaves the record without files rather than a record over
+part of a conversation, and names the file it could not read. A record that cannot be read
+— no conversation id, or nothing saying what it covers — is an error rather than a new
+conversation over the same history. An answer that arrives in a different conversation than
+the one resumed is logged and the record updated to the one the CLI used, so the session
+does not keep pointing at a conversation nobody continued.
+
+Two records carry no files, and both are answered when the session is resumed. A session
+written before the conversation travelled with it holds the id-and-count form this
+provider wrote first; its files are taken from the session directory's home, which is the
+migration claude-code makes for its transcript, and a session whose home lost the
+conversation is the error that migration cannot repair. And a conversation the CLI
+answered without leaving a file under the store — the store layout turned out to be
+somewhere else, or the CLI file conversations in a form this does not recognise — keeps
+the id alone, with a warning saying so: it still resumes while the session directory's
+home stands, and a session restored elsewhere names a conversation the CLI does not have,
+which is reported as the CLI answers it.
 
 The CLI refreshes its OAuth token and rewrites the token file when it does. That is
 detected — every file the run wrote is compared with what it holds — and never treated as a
@@ -380,6 +394,17 @@ names in the error it gives anything else, since there is no text-mode prompt on
 out of the file names above, a refresh rewrites one of them, and the answer carried the word
 it was asked for. The word matters because a `SUCCESS` status and a conversation id say a
 turn ran, not that the prompt arrived.
+
+What the stub cannot say about `antigravity` is where the real CLI files a conversation,
+and none of that is measured yet either: what is owed is a check with a real token — that
+after a turn there is a file or a directory under
+`~/.gemini/antigravity-cli/conversations` whose name carries the conversation id, that
+resuming after the session directory's home is rebuilt puts those files back where the CLI
+looks, and that a session restored without the directory either resumes or names what is
+missing. Until that check, the record's files are the shape the stub exercises: if the
+real CLI files conversations elsewhere or under names without the id, the run says so —
+the warning about a conversation the CLI left no file for — and the session keeps the
+id-and-count record, which resumes while the session directory stands.
 
 `codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per
 completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non-interactive

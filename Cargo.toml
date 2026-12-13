@@ -22,6 +22,12 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "0.8"
 
+# The antigravity record carries the CLI's conversation files, which are not all text --
+# the store holds SQLite databases -- so the bytes go into `session.json` as base64.
+# Already in the tree transitively via reqwest/rustls, so the dependency graph does not
+# grow.
+base64 = "0.22"
+
 # `join_all`, and nothing else: the tool calls of one turn are polled together, and
 # tokio has no combinator for a list of futures whose length is only known at run time.
 # `default-features = false` keeps the rest of the crate out of the build -- `join_all`
