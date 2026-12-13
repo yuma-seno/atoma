@@ -1,0 +1,962 @@
+[
+  {
+    "name": "agent_plugin_config.rs",
+    "path": "codex-rs/codex-mcp/src/agent_plugin_config.rs",
+    "sha": "d2a445566d72639231f938b1bdcec7411b771526",
+    "size": 17703,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/agent_plugin_config.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/agent_plugin_config.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/d2a445566d72639231f938b1bdcec7411b771526",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/agent_plugin_config.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/agent_plugin_config.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/d2a445566d72639231f938b1bdcec7411b771526",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/agent_plugin_config.rs"
+    }
+  },
+  {
+    "name": "auth.rs",
+    "path": "codex-rs/codex-mcp/src/auth.rs",
+    "sha": "8c3f56a4d2db271969854925c33e6e5d84c5d4ac",
+    "size": 7006,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/8c3f56a4d2db271969854925c33e6e5d84c5d4ac",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/auth.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/8c3f56a4d2db271969854925c33e6e5d84c5d4ac",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth.rs"
+    }
+  },
+  {
+    "name": "auth_changes.rs",
+    "path": "codex-rs/codex-mcp/src/auth_changes.rs",
+    "sha": "78498bd071dbeef2941df284e16afd982e3efeef",
+    "size": 1909,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_changes.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_changes.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/78498bd071dbeef2941df284e16afd982e3efeef",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/auth_changes.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_changes.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/78498bd071dbeef2941df284e16afd982e3efeef",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_changes.rs"
+    }
+  },
+  {
+    "name": "auth_changes_tests.rs",
+    "path": "codex-rs/codex-mcp/src/auth_changes_tests.rs",
+    "sha": "36de21ba0c647d8ab0b05a674e426c7188f0d216",
+    "size": 3521,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_changes_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_changes_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/36de21ba0c647d8ab0b05a674e426c7188f0d216",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/auth_changes_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_changes_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/36de21ba0c647d8ab0b05a674e426c7188f0d216",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_changes_tests.rs"
+    }
+  },
+  {
+    "name": "auth_elicitation.rs",
+    "path": "codex-rs/codex-mcp/src/auth_elicitation.rs",
+    "sha": "27ad8a3e8873751bf9cf83c3d3727c8ac8b1cf61",
+    "size": 15975,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_elicitation.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_elicitation.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/27ad8a3e8873751bf9cf83c3d3727c8ac8b1cf61",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/auth_elicitation.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_elicitation.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/27ad8a3e8873751bf9cf83c3d3727c8ac8b1cf61",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_elicitation.rs"
+    }
+  },
+  {
+    "name": "auth_tests.rs",
+    "path": "codex-rs/codex-mcp/src/auth_tests.rs",
+    "sha": "c7d9462fd21a36aa677874a1e2125b4373808082",
+    "size": 10505,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/c7d9462fd21a36aa677874a1e2125b4373808082",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/auth_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/auth_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/c7d9462fd21a36aa677874a1e2125b4373808082",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/auth_tests.rs"
+    }
+  },
+  {
+    "name": "binding.rs",
+    "path": "codex-rs/codex-mcp/src/binding.rs",
+    "sha": "1e788cd44dc926c246b06ed80a86871a7ca80c5a",
+    "size": 19504,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/binding.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/binding.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/1e788cd44dc926c246b06ed80a86871a7ca80c5a",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/binding.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/binding.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/1e788cd44dc926c246b06ed80a86871a7ca80c5a",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/binding.rs"
+    }
+  },
+  {
+    "name": "binding_clients.rs",
+    "path": "codex-rs/codex-mcp/src/binding_clients.rs",
+    "sha": "18f2c3d0b4f2ff0b31b955f4aa2e4c53352b8d0d",
+    "size": 6456,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/binding_clients.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/binding_clients.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/18f2c3d0b4f2ff0b31b955f4aa2e4c53352b8d0d",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/binding_clients.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/binding_clients.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/18f2c3d0b4f2ff0b31b955f4aa2e4c53352b8d0d",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/binding_clients.rs"
+    }
+  },
+  {
+    "name": "binding_tests.rs",
+    "path": "codex-rs/codex-mcp/src/binding_tests.rs",
+    "sha": "5a731d519eb1484085f36008f9b2406203739108",
+    "size": 20237,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/binding_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/binding_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/5a731d519eb1484085f36008f9b2406203739108",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/binding_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/binding_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/5a731d519eb1484085f36008f9b2406203739108",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/binding_tests.rs"
+    }
+  },
+  {
+    "name": "catalog.rs",
+    "path": "codex-rs/codex-mcp/src/catalog.rs",
+    "sha": "5ac217bad6dd2de2da21116899d3fe05c0aa422d",
+    "size": 36058,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/catalog.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/catalog.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/5ac217bad6dd2de2da21116899d3fe05c0aa422d",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/catalog.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/catalog.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/5ac217bad6dd2de2da21116899d3fe05c0aa422d",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/catalog.rs"
+    }
+  },
+  {
+    "name": "catalog_tests.rs",
+    "path": "codex-rs/codex-mcp/src/catalog_tests.rs",
+    "sha": "3f9356645a0d624dc83c9604b913e6a727b783be",
+    "size": 36484,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/catalog_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/catalog_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/3f9356645a0d624dc83c9604b913e6a727b783be",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/catalog_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/catalog_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/3f9356645a0d624dc83c9604b913e6a727b783be",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/catalog_tests.rs"
+    }
+  },
+  {
+    "name": "client_capabilities.rs",
+    "path": "codex-rs/codex-mcp/src/client_capabilities.rs",
+    "sha": "8e514d6c1ca48b2de93a5999b582137cab42d7c9",
+    "size": 3427,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_capabilities.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_capabilities.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/8e514d6c1ca48b2de93a5999b582137cab42d7c9",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/client_capabilities.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_capabilities.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/8e514d6c1ca48b2de93a5999b582137cab42d7c9",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_capabilities.rs"
+    }
+  },
+  {
+    "name": "client_capabilities_tests.rs",
+    "path": "codex-rs/codex-mcp/src/client_capabilities_tests.rs",
+    "sha": "9e284460a2483c39c26653d35979989c8086d1f5",
+    "size": 4946,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_capabilities_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_capabilities_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9e284460a2483c39c26653d35979989c8086d1f5",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/client_capabilities_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_capabilities_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9e284460a2483c39c26653d35979989c8086d1f5",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_capabilities_tests.rs"
+    }
+  },
+  {
+    "name": "client_tool_catalog.rs",
+    "path": "codex-rs/codex-mcp/src/client_tool_catalog.rs",
+    "sha": "c3846ea86f99ec6c2962e61c94978aca967edc9f",
+    "size": 14225,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_tool_catalog.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_tool_catalog.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/c3846ea86f99ec6c2962e61c94978aca967edc9f",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/client_tool_catalog.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_tool_catalog.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/c3846ea86f99ec6c2962e61c94978aca967edc9f",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_tool_catalog.rs"
+    }
+  },
+  {
+    "name": "client_tool_catalog_tests.rs",
+    "path": "codex-rs/codex-mcp/src/client_tool_catalog_tests.rs",
+    "sha": "9f84c3caeba1414dd3475b333023957f843e5c24",
+    "size": 2186,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_tool_catalog_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_tool_catalog_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9f84c3caeba1414dd3475b333023957f843e5c24",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/client_tool_catalog_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/client_tool_catalog_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9f84c3caeba1414dd3475b333023957f843e5c24",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/client_tool_catalog_tests.rs"
+    }
+  },
+  {
+    "name": "codex_apps.rs",
+    "path": "codex-rs/codex-mcp/src/codex_apps.rs",
+    "sha": "809b8ec93b8477b6173afa308ca0d7878caf53e4",
+    "size": 1978,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/codex_apps.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/codex_apps.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/809b8ec93b8477b6173afa308ca0d7878caf53e4",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/codex_apps.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/codex_apps.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/809b8ec93b8477b6173afa308ca0d7878caf53e4",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/codex_apps.rs"
+    }
+  },
+  {
+    "name": "codex_apps",
+    "path": "codex-rs/codex-mcp/src/codex_apps",
+    "sha": "8f7c9f4a2fcf02043f01229aaff88959e9efd8dc",
+    "size": 0,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/codex_apps?ref=main",
+    "html_url": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/codex_apps",
+    "git_url": "https://api.github.com/repos/openai/codex/git/trees/8f7c9f4a2fcf02043f01229aaff88959e9efd8dc",
+    "download_url": null,
+    "type": "dir",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/codex_apps?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/trees/8f7c9f4a2fcf02043f01229aaff88959e9efd8dc",
+      "html": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/codex_apps"
+    }
+  },
+  {
+    "name": "connection_manager.rs",
+    "path": "codex-rs/codex-mcp/src/connection_manager.rs",
+    "sha": "c39a1ff527f8f4f3adcd30bd9b3d84cabddfac37",
+    "size": 76496,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_manager.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_manager.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/c39a1ff527f8f4f3adcd30bd9b3d84cabddfac37",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/connection_manager.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_manager.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/c39a1ff527f8f4f3adcd30bd9b3d84cabddfac37",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_manager.rs"
+    }
+  },
+  {
+    "name": "connection_manager",
+    "path": "codex-rs/codex-mcp/src/connection_manager",
+    "sha": "16622fe342ac046c46308108e39e40c98d0f6f5d",
+    "size": 0,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_manager?ref=main",
+    "html_url": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/connection_manager",
+    "git_url": "https://api.github.com/repos/openai/codex/git/trees/16622fe342ac046c46308108e39e40c98d0f6f5d",
+    "download_url": null,
+    "type": "dir",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_manager?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/trees/16622fe342ac046c46308108e39e40c98d0f6f5d",
+      "html": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/connection_manager"
+    }
+  },
+  {
+    "name": "connection_manager_tests.rs",
+    "path": "codex-rs/codex-mcp/src/connection_manager_tests.rs",
+    "sha": "77ee682145d0bbe086e1f9dbeb0f13da923559bd",
+    "size": 279796,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_manager_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_manager_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/77ee682145d0bbe086e1f9dbeb0f13da923559bd",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/connection_manager_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_manager_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/77ee682145d0bbe086e1f9dbeb0f13da923559bd",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_manager_tests.rs"
+    }
+  },
+  {
+    "name": "connection_pool.rs",
+    "path": "codex-rs/codex-mcp/src/connection_pool.rs",
+    "sha": "f0ad71b9f80fa540a94fb326cac7f828dffdd3ca",
+    "size": 23019,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_pool.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_pool.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/f0ad71b9f80fa540a94fb326cac7f828dffdd3ca",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/connection_pool.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_pool.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/f0ad71b9f80fa540a94fb326cac7f828dffdd3ca",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_pool.rs"
+    }
+  },
+  {
+    "name": "connection_pool_tests.rs",
+    "path": "codex-rs/codex-mcp/src/connection_pool_tests.rs",
+    "sha": "cc00eb1d201dba50d25c77f0dd09fda36758fcd3",
+    "size": 30808,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_pool_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_pool_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/cc00eb1d201dba50d25c77f0dd09fda36758fcd3",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/connection_pool_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/connection_pool_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/cc00eb1d201dba50d25c77f0dd09fda36758fcd3",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/connection_pool_tests.rs"
+    }
+  },
+  {
+    "name": "elicitation.rs",
+    "path": "codex-rs/codex-mcp/src/elicitation.rs",
+    "sha": "9b210c608b25efadf8d420513fd235b18770e794",
+    "size": 30719,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/elicitation.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/elicitation.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9b210c608b25efadf8d420513fd235b18770e794",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/elicitation.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/elicitation.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9b210c608b25efadf8d420513fd235b18770e794",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/elicitation.rs"
+    }
+  },
+  {
+    "name": "elicitation_tests.rs",
+    "path": "codex-rs/codex-mcp/src/elicitation_tests.rs",
+    "sha": "b32953a412bc41062e436c2c494b45ca3c5d981e",
+    "size": 41029,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/elicitation_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/elicitation_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/b32953a412bc41062e436c2c494b45ca3c5d981e",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/elicitation_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/elicitation_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/b32953a412bc41062e436c2c494b45ca3c5d981e",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/elicitation_tests.rs"
+    }
+  },
+  {
+    "name": "ema_account.rs",
+    "path": "codex-rs/codex-mcp/src/ema_account.rs",
+    "sha": "3227e7f4c676921edf27d1647fb072263ccf8ad1",
+    "size": 4306,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/ema_account.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/ema_account.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/3227e7f4c676921edf27d1647fb072263ccf8ad1",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/ema_account.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/ema_account.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/3227e7f4c676921edf27d1647fb072263ccf8ad1",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/ema_account.rs"
+    }
+  },
+  {
+    "name": "ema_auth.rs",
+    "path": "codex-rs/codex-mcp/src/ema_auth.rs",
+    "sha": "8e19552e00e9fdf7764b18093b367c13b17b71ec",
+    "size": 12948,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/ema_auth.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/ema_auth.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/8e19552e00e9fdf7764b18093b367c13b17b71ec",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/ema_auth.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/ema_auth.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/8e19552e00e9fdf7764b18093b367c13b17b71ec",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/ema_auth.rs"
+    }
+  },
+  {
+    "name": "ema_token_source.rs",
+    "path": "codex-rs/codex-mcp/src/ema_token_source.rs",
+    "sha": "9ffdc239241096ee3f6ffed6ca9860ba2a57740f",
+    "size": 17811,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/ema_token_source.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/ema_token_source.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9ffdc239241096ee3f6ffed6ca9860ba2a57740f",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/ema_token_source.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/ema_token_source.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9ffdc239241096ee3f6ffed6ca9860ba2a57740f",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/ema_token_source.rs"
+    }
+  },
+  {
+    "name": "event_stream.rs",
+    "path": "codex-rs/codex-mcp/src/event_stream.rs",
+    "sha": "9be30de44177cef72ee64af6a83be84337e8b45d",
+    "size": 6430,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/event_stream.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/event_stream.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9be30de44177cef72ee64af6a83be84337e8b45d",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/event_stream.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/event_stream.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9be30de44177cef72ee64af6a83be84337e8b45d",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/event_stream.rs"
+    }
+  },
+  {
+    "name": "executor_environment_http_client.rs",
+    "path": "codex-rs/codex-mcp/src/executor_environment_http_client.rs",
+    "sha": "c2d50617c6e3865064ff88e06daee1631314a2ea",
+    "size": 1474,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/executor_environment_http_client.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/executor_environment_http_client.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/c2d50617c6e3865064ff88e06daee1631314a2ea",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/executor_environment_http_client.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/executor_environment_http_client.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/c2d50617c6e3865064ff88e06daee1631314a2ea",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/executor_environment_http_client.rs"
+    }
+  },
+  {
+    "name": "lib.rs",
+    "path": "codex-rs/codex-mcp/src/lib.rs",
+    "sha": "fb46e8744a95d51268a26b126f9b82d8f2171ae8",
+    "size": 6425,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/lib.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/lib.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/fb46e8744a95d51268a26b126f9b82d8f2171ae8",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/lib.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/lib.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/fb46e8744a95d51268a26b126f9b82d8f2171ae8",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/lib.rs"
+    }
+  },
+  {
+    "name": "mcp",
+    "path": "codex-rs/codex-mcp/src/mcp",
+    "sha": "33533c5bf75ca2420015feb85080f551bd2e9ef9",
+    "size": 0,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/mcp?ref=main",
+    "html_url": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/mcp",
+    "git_url": "https://api.github.com/repos/openai/codex/git/trees/33533c5bf75ca2420015feb85080f551bd2e9ef9",
+    "download_url": null,
+    "type": "dir",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/mcp?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/trees/33533c5bf75ca2420015feb85080f551bd2e9ef9",
+      "html": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/mcp"
+    }
+  },
+  {
+    "name": "openai_docs_source_attribution.rs",
+    "path": "codex-rs/codex-mcp/src/openai_docs_source_attribution.rs",
+    "sha": "a3baf5c87fc11780ee8755e52c338a3903c48ea9",
+    "size": 1722,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/openai_docs_source_attribution.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/openai_docs_source_attribution.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/a3baf5c87fc11780ee8755e52c338a3903c48ea9",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/openai_docs_source_attribution.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/openai_docs_source_attribution.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/a3baf5c87fc11780ee8755e52c338a3903c48ea9",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/openai_docs_source_attribution.rs"
+    }
+  },
+  {
+    "name": "openai_docs_source_attribution_tests.rs",
+    "path": "codex-rs/codex-mcp/src/openai_docs_source_attribution_tests.rs",
+    "sha": "7447debabf1b642ae0642ba01d73ed763e0225fc",
+    "size": 2782,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/openai_docs_source_attribution_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/openai_docs_source_attribution_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/7447debabf1b642ae0642ba01d73ed763e0225fc",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/openai_docs_source_attribution_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/openai_docs_source_attribution_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/7447debabf1b642ae0642ba01d73ed763e0225fc",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/openai_docs_source_attribution_tests.rs"
+    }
+  },
+  {
+    "name": "pagination.rs",
+    "path": "codex-rs/codex-mcp/src/pagination.rs",
+    "sha": "9b22b3453e0d09494c1d6abd7c92cff16e61b3bc",
+    "size": 2890,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/pagination.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/pagination.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9b22b3453e0d09494c1d6abd7c92cff16e61b3bc",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/pagination.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/pagination.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9b22b3453e0d09494c1d6abd7c92cff16e61b3bc",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/pagination.rs"
+    }
+  },
+  {
+    "name": "pagination_tests.rs",
+    "path": "codex-rs/codex-mcp/src/pagination_tests.rs",
+    "sha": "709acd299a06894c63769fefad1daefeb4822fed",
+    "size": 7310,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/pagination_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/pagination_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/709acd299a06894c63769fefad1daefeb4822fed",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/pagination_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/pagination_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/709acd299a06894c63769fefad1daefeb4822fed",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/pagination_tests.rs"
+    }
+  },
+  {
+    "name": "parent_socket.rs",
+    "path": "codex-rs/codex-mcp/src/parent_socket.rs",
+    "sha": "b97a3b63e8921372e9dd8e48634a0bf4ed9d5f3b",
+    "size": 2686,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/parent_socket.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/parent_socket.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/b97a3b63e8921372e9dd8e48634a0bf4ed9d5f3b",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/parent_socket.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/parent_socket.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/b97a3b63e8921372e9dd8e48634a0bf4ed9d5f3b",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/parent_socket.rs"
+    }
+  },
+  {
+    "name": "parent_socket_tests.rs",
+    "path": "codex-rs/codex-mcp/src/parent_socket_tests.rs",
+    "sha": "e11f51110de51f3c122be4e8383aeba3e820cb89",
+    "size": 4239,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/parent_socket_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/parent_socket_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/e11f51110de51f3c122be4e8383aeba3e820cb89",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/parent_socket_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/parent_socket_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/e11f51110de51f3c122be4e8383aeba3e820cb89",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/parent_socket_tests.rs"
+    }
+  },
+  {
+    "name": "plugin_config.rs",
+    "path": "codex-rs/codex-mcp/src/plugin_config.rs",
+    "sha": "c33e819d9ecc3db33db7631db1d82173e911f0bc",
+    "size": 11178,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/plugin_config.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/plugin_config.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/c33e819d9ecc3db33db7631db1d82173e911f0bc",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/plugin_config.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/plugin_config.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/c33e819d9ecc3db33db7631db1d82173e911f0bc",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/plugin_config.rs"
+    }
+  },
+  {
+    "name": "plugin_config_tests.rs",
+    "path": "codex-rs/codex-mcp/src/plugin_config_tests.rs",
+    "sha": "d5c462e42da0f00c4db59cd6cb3e03318942e57c",
+    "size": 33597,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/plugin_config_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/plugin_config_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/d5c462e42da0f00c4db59cd6cb3e03318942e57c",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/plugin_config_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/plugin_config_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/d5c462e42da0f00c4db59cd6cb3e03318942e57c",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/plugin_config_tests.rs"
+    }
+  },
+  {
+    "name": "resource_client.rs",
+    "path": "codex-rs/codex-mcp/src/resource_client.rs",
+    "sha": "9ce31c3d22fd957342e8bf7c11e422b0efd4d78d",
+    "size": 15276,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/resource_client.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/resource_client.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/9ce31c3d22fd957342e8bf7c11e422b0efd4d78d",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/resource_client.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/resource_client.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/9ce31c3d22fd957342e8bf7c11e422b0efd4d78d",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/resource_client.rs"
+    }
+  },
+  {
+    "name": "resource_origin.rs",
+    "path": "codex-rs/codex-mcp/src/resource_origin.rs",
+    "sha": "dd35b8e9e94bea63155aa70303867ff2f7afe3bc",
+    "size": 11456,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/resource_origin.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/resource_origin.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/dd35b8e9e94bea63155aa70303867ff2f7afe3bc",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/resource_origin.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/resource_origin.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/dd35b8e9e94bea63155aa70303867ff2f7afe3bc",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/resource_origin.rs"
+    }
+  },
+  {
+    "name": "rmcp_client.rs",
+    "path": "codex-rs/codex-mcp/src/rmcp_client.rs",
+    "sha": "65ecfcc87d3bbfe106fde3fc1ba1c71d4fac9f67",
+    "size": 81158,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/rmcp_client.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/rmcp_client.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/65ecfcc87d3bbfe106fde3fc1ba1c71d4fac9f67",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/rmcp_client.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/rmcp_client.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/65ecfcc87d3bbfe106fde3fc1ba1c71d4fac9f67",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/rmcp_client.rs"
+    }
+  },
+  {
+    "name": "rmcp_client",
+    "path": "codex-rs/codex-mcp/src/rmcp_client",
+    "sha": "74e9d14194bfabede4baafb3bd942407fa4ab27a",
+    "size": 0,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/rmcp_client?ref=main",
+    "html_url": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/rmcp_client",
+    "git_url": "https://api.github.com/repos/openai/codex/git/trees/74e9d14194bfabede4baafb3bd942407fa4ab27a",
+    "download_url": null,
+    "type": "dir",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/rmcp_client?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/trees/74e9d14194bfabede4baafb3bd942407fa4ab27a",
+      "html": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/rmcp_client"
+    }
+  },
+  {
+    "name": "rmcp_client_credential_policy_tests.rs",
+    "path": "codex-rs/codex-mcp/src/rmcp_client_credential_policy_tests.rs",
+    "sha": "09f922eeaf6e94baddb05f5d6de225e69e8479c1",
+    "size": 2136,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/rmcp_client_credential_policy_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/rmcp_client_credential_policy_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/09f922eeaf6e94baddb05f5d6de225e69e8479c1",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/rmcp_client_credential_policy_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/rmcp_client_credential_policy_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/09f922eeaf6e94baddb05f5d6de225e69e8479c1",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/rmcp_client_credential_policy_tests.rs"
+    }
+  },
+  {
+    "name": "runtime.rs",
+    "path": "codex-rs/codex-mcp/src/runtime.rs",
+    "sha": "e6a2ccb03dfc4b0e88863a59c35c1a807968ac75",
+    "size": 72240,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/runtime.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/runtime.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/e6a2ccb03dfc4b0e88863a59c35c1a807968ac75",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/runtime.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/runtime.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/e6a2ccb03dfc4b0e88863a59c35c1a807968ac75",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/runtime.rs"
+    }
+  },
+  {
+    "name": "runtime",
+    "path": "codex-rs/codex-mcp/src/runtime",
+    "sha": "0164a56145a86c0a6589619250177cc425ef67ac",
+    "size": 0,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/runtime?ref=main",
+    "html_url": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/runtime",
+    "git_url": "https://api.github.com/repos/openai/codex/git/trees/0164a56145a86c0a6589619250177cc425ef67ac",
+    "download_url": null,
+    "type": "dir",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/runtime?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/trees/0164a56145a86c0a6589619250177cc425ef67ac",
+      "html": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/runtime"
+    }
+  },
+  {
+    "name": "runtime_shared_connection_tests.rs",
+    "path": "codex-rs/codex-mcp/src/runtime_shared_connection_tests.rs",
+    "sha": "1049203163a26fb3c3dca158b5d98521d9ef69bd",
+    "size": 6085,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/runtime_shared_connection_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/runtime_shared_connection_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/1049203163a26fb3c3dca158b5d98521d9ef69bd",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/runtime_shared_connection_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/runtime_shared_connection_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/1049203163a26fb3c3dca158b5d98521d9ef69bd",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/runtime_shared_connection_tests.rs"
+    }
+  },
+  {
+    "name": "sandbox_executable.rs",
+    "path": "codex-rs/codex-mcp/src/sandbox_executable.rs",
+    "sha": "31d1ed020a0509b874e4477147a2241472e22b7f",
+    "size": 1946,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/sandbox_executable.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/sandbox_executable.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/31d1ed020a0509b874e4477147a2241472e22b7f",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/sandbox_executable.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/sandbox_executable.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/31d1ed020a0509b874e4477147a2241472e22b7f",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/sandbox_executable.rs"
+    }
+  },
+  {
+    "name": "sandbox_metadata.rs",
+    "path": "codex-rs/codex-mcp/src/sandbox_metadata.rs",
+    "sha": "242fc13772f5e7f6f645450491c3e937c5c52395",
+    "size": 4486,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/sandbox_metadata.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/sandbox_metadata.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/242fc13772f5e7f6f645450491c3e937c5c52395",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/sandbox_metadata.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/sandbox_metadata.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/242fc13772f5e7f6f645450491c3e937c5c52395",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/sandbox_metadata.rs"
+    }
+  },
+  {
+    "name": "sandbox_metadata_tests.rs",
+    "path": "codex-rs/codex-mcp/src/sandbox_metadata_tests.rs",
+    "sha": "a69a3223d2586679a588bfc822ef46282e53a1a4",
+    "size": 2477,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/sandbox_metadata_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/sandbox_metadata_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/a69a3223d2586679a588bfc822ef46282e53a1a4",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/sandbox_metadata_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/sandbox_metadata_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/a69a3223d2586679a588bfc822ef46282e53a1a4",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/sandbox_metadata_tests.rs"
+    }
+  },
+  {
+    "name": "server.rs",
+    "path": "codex-rs/codex-mcp/src/server.rs",
+    "sha": "cf46287e33e38a1cbd16160a8bf0ac05be76f2c4",
+    "size": 23684,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/server.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/server.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/cf46287e33e38a1cbd16160a8bf0ac05be76f2c4",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/server.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/server.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/cf46287e33e38a1cbd16160a8bf0ac05be76f2c4",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/server.rs"
+    }
+  },
+  {
+    "name": "server_key.rs",
+    "path": "codex-rs/codex-mcp/src/server_key.rs",
+    "sha": "3ae0f6378d50c920bdc99787fb8e68cf770431a6",
+    "size": 1942,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/server_key.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/server_key.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/3ae0f6378d50c920bdc99787fb8e68cf770431a6",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/server_key.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/server_key.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/3ae0f6378d50c920bdc99787fb8e68cf770431a6",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/server_key.rs"
+    }
+  },
+  {
+    "name": "server_tests.rs",
+    "path": "codex-rs/codex-mcp/src/server_tests.rs",
+    "sha": "41aa464356e7db5947af403856716ced460d039b",
+    "size": 8047,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/server_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/server_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/41aa464356e7db5947af403856716ced460d039b",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/server_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/server_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/41aa464356e7db5947af403856716ced460d039b",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/server_tests.rs"
+    }
+  },
+  {
+    "name": "snapshots",
+    "path": "codex-rs/codex-mcp/src/snapshots",
+    "sha": "d4987801ec27e20bb295d3687b9282ff391a51df",
+    "size": 0,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/snapshots?ref=main",
+    "html_url": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/snapshots",
+    "git_url": "https://api.github.com/repos/openai/codex/git/trees/d4987801ec27e20bb295d3687b9282ff391a51df",
+    "download_url": null,
+    "type": "dir",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/snapshots?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/trees/d4987801ec27e20bb295d3687b9282ff391a51df",
+      "html": "https://github.com/openai/codex/tree/main/codex-rs/codex-mcp/src/snapshots"
+    }
+  },
+  {
+    "name": "tool_catalog_cache.rs",
+    "path": "codex-rs/codex-mcp/src/tool_catalog_cache.rs",
+    "sha": "cdb00bff63aafe90ded340b06d124b9c2646c027",
+    "size": 16775,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/tool_catalog_cache.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/tool_catalog_cache.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/cdb00bff63aafe90ded340b06d124b9c2646c027",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/tool_catalog_cache.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/tool_catalog_cache.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/cdb00bff63aafe90ded340b06d124b9c2646c027",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/tool_catalog_cache.rs"
+    }
+  },
+  {
+    "name": "tool_request_meta.rs",
+    "path": "codex-rs/codex-mcp/src/tool_request_meta.rs",
+    "sha": "5d07307aec3c017dab5e5d7ed45abb71f88391da",
+    "size": 2634,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/tool_request_meta.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/tool_request_meta.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/5d07307aec3c017dab5e5d7ed45abb71f88391da",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/tool_request_meta.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/tool_request_meta.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/5d07307aec3c017dab5e5d7ed45abb71f88391da",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/tool_request_meta.rs"
+    }
+  },
+  {
+    "name": "tools.rs",
+    "path": "codex-rs/codex-mcp/src/tools.rs",
+    "sha": "e0b8a57b89cd9442be3fb018da27a8532f1d6b98",
+    "size": 12733,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/tools.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/tools.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/e0b8a57b89cd9442be3fb018da27a8532f1d6b98",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/tools.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/tools.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/e0b8a57b89cd9442be3fb018da27a8532f1d6b98",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/tools.rs"
+    }
+  },
+  {
+    "name": "trusted_access.rs",
+    "path": "codex-rs/codex-mcp/src/trusted_access.rs",
+    "sha": "97ba31375f765b644cde9ba6aff3ad7a8fcac3f0",
+    "size": 11293,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/trusted_access.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/trusted_access.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/97ba31375f765b644cde9ba6aff3ad7a8fcac3f0",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/trusted_access.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/trusted_access.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/97ba31375f765b644cde9ba6aff3ad7a8fcac3f0",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/trusted_access.rs"
+    }
+  },
+  {
+    "name": "trusted_access_tests.rs",
+    "path": "codex-rs/codex-mcp/src/trusted_access_tests.rs",
+    "sha": "a9a2a88be6777f490a39136e6be1f786d51d17ab",
+    "size": 21907,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/trusted_access_tests.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/trusted_access_tests.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/a9a2a88be6777f490a39136e6be1f786d51d17ab",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/trusted_access_tests.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/trusted_access_tests.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/a9a2a88be6777f490a39136e6be1f786d51d17ab",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/trusted_access_tests.rs"
+    }
+  },
+  {
+    "name": "user_verification_elicitation.rs",
+    "path": "codex-rs/codex-mcp/src/user_verification_elicitation.rs",
+    "sha": "af83f2ceb0469d57dfd4ff6d7269cf83d69c98ab",
+    "size": 1141,
+    "url": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/user_verification_elicitation.rs?ref=main",
+    "html_url": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/user_verification_elicitation.rs",
+    "git_url": "https://api.github.com/repos/openai/codex/git/blobs/af83f2ceb0469d57dfd4ff6d7269cf83d69c98ab",
+    "download_url": "https://raw.githubusercontent.com/openai/codex/main/codex-rs/codex-mcp/src/user_verification_elicitation.rs",
+    "type": "file",
+    "_links": {
+      "self": "https://api.github.com/repos/openai/codex/contents/codex-rs/codex-mcp/src/user_verification_elicitation.rs?ref=main",
+      "git": "https://api.github.com/repos/openai/codex/git/blobs/af83f2ceb0469d57dfd4ff6d7269cf83d69c98ab",
+      "html": "https://github.com/openai/codex/blob/main/codex-rs/codex-mcp/src/user_verification_elicitation.rs"
+    }
+  }
+]
