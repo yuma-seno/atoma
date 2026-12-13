@@ -1,0 +1,22 @@
+[
+  {"name": "repro pattern double quotes", "command": "cd /tmp && grep -n -i \"PostToolUse\\|tool_response\\|toolResult\\|tool_output\\|non-interactive\\|codex exec\\|headless\" file.txt", "expect": true},
+  {"name": "grep curl|fetch double", "command": "grep -E \"curl|fetch\" file.txt", "expect": true},
+  {"name": "single-quoted alternation", "command": "grep -nE 'codex exec|curl ' doc.md", "expect": true},
+  {"name": "grep for a quote char, then gh (reviewer case)", "command": "grep -n '\"' src/main.rs && gh pr list", "expect": false},
+  {"name": "literal escaped double quote outside, then curl", "command": "echo \\\"x\\\" ; curl http://x", "expect": false},
+  {"name": "unclosed double quote then curl", "command": "grep \"unterminated file.txt && curl http://x", "expect": false},
+  {"name": "single quote contains pipe", "command": "grep 'a|b' file.txt", "expect": true},
+  {"name": "single quote contains double quote", "command": "grep 'say \"hi\" && curl http://x' file.txt", "expect": true},
+  {"name": "escaped single quote outside quotes", "command": "echo \\' ; curl http://x", "expect": false},
+  {"name": "real agy invocation", "command": "agy --version", "expect": false},
+  {"name": "real curl after pipe", "command": "echo hi && curl http://x", "expect": false},
+  {"name": "sh -c inner codex", "command": "sh -c \"codex exec --foo\"", "expect": false},
+  {"name": "git commit", "command": "git commit -m x", "expect": false},
+  {"name": "substitution curl", "command": "grep \"$(curl http://x)\" file.txt", "expect": false},
+  {"name": "double-quoted real invocation (pre-existing gap)", "command": "\"codex\" --version", "expect": true},
+  {"name": "env prefix then curl", "command": "FOO=1 curl http://x", "expect": false},
+  {"name": "quoted semicolon", "command": "grep \"a;b\" file.txt", "expect": true},
+  {"name": "escaped double quote in pattern", "command": "grep \"say \\\"codex\\\" now\" file.txt", "expect": true},
+  {"name": "heredoc with curl body", "command": "cat <<EOF\n curl http://x\nEOF\necho done", "expect": true},
+  {"name": "find mutating git inside double quotes", "command": "grep \"git push origin\" notes.txt", "expect": true}
+]
