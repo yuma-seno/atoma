@@ -1,0 +1,40 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #183: CLIプロバイダで skills / load_skill を使えるようにする\n**Labels:** atomaton/in-progress, atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #165\n\nCLIプロバイダでも skills / `load_skill` が機能するようにする。\n\n## 背景(#180)\n- ネイティブ側はスキル目録を `{{AVAILABLE_SKILLS}}` としてシステムプロンプトに埋め込み、`load_skill` を in-process ツールとして提供(src/infra/template.rs:59-64)。\n- CLI側は in-process ツールを渡す経路がなく、`load_skill` は警告を出して失われる(claude_code.rs:44-46)。codex/antigravityでも同様の制約が適用されるはずだが、明示確認は未実施。\n\n## 方針\n`load_skill` は中身を読んでシステムプロンプトへ載せる読み取り操作なので、CLIでも提供可能なはず。実現方法(atoma側MCPサーバ経由でスキルを読ませる、目録の注入だけでもCLIで行う、等)は実装者に委ねる。codex/antigravityでの現状の動作(目録注入の有無、警告の有無)をまず確認してから実装すること。\n\n## 受け入れ基準\n- 3プロバイダで、スキル目録がシステムプロンプトに届き、`load_skill` 呼び出しがスキル本文をモデルに返す(または構造上不可能な範囲を設計決定として文書化し、可能な範囲を実装)\n- テストあり、`cargo test` pass\n- docs の該当記載が実装と一致\n\n## クローズ条件\nPRがマージされテストpassが確認された時点でクローズ。\n\n**Sub-issue of #165**",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-183",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T18:26:09Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer\n\n**CLI プロバイダ (claude-code, codex, antigravity) で skills / `load_skill` を機能させる** — issue #183。スキル目録のシステムプロンプト注入は既に 3 プロバイダ全てで届いているため、欠けているのは `load_skill` 呼び出しの実行経路だけです。それを「atoma 自身を MCP サーバとして CLI に見せる」ことで埋めてください。\n\n<details><summary>背景と設計(推奨案)</summary>\n\n**現状(コード読みで確認済み)**: runner は `SkillCatalog` を読み `{{AVAILABLE_SKILLS}}` で目録をシステムプロンプトに埋め込み(src/infra/template.rs:59-64, 214-224)、`RuntimeTools` が常に `load_skill` 定義を offers する(src/application/tools.rs)。その定義は全プロバイダの `chat_completion(tools=...)` に入るが、CLI プロバイダは in-process ツールを実行できず、`warn_about_uncarried`(claude_code.rs:449 / codex.rs:522 / antigravity.rs:816)が一度警告して終わり — モデルが `load_skill` を呼んでも実行されない。システムプロンプト自体は 3 プロバイダ全てに届いている(claude-code は `--system-prompt`、codex/antigravity は `render_prompt` の `[system]` ブロック経由)。\n\n**推奨設計**: atoma バイナリ自身を stdio MCP サーバとして起動させる。\n- 新しい隠しサブコマンド `atoma skill-server --skills-dir <path>` を追加(claude-hook / codex-hook と同様、src/cli.rs の `Command` に hidden で、src/main.rs で早期 exit)。`initialize` / `tools/list`(`load_skill` 1個、`skill_name` に enum でスキル名を列挙)/ `tools/call`(スキル本文を text content で返す)だけを答える手書き JSON-RPC サーバ。符号化は src/infra/mcp.rs のクライアント側と対になる形で。**依存関係は増やさない**(rmcp 等を Cargo.toml に追加しない)。\n- 読み取りは `infra::persistence::skill::load` / `SkillCatalog` を再利用。読み取り専用・状態なし。\n- 配線: runner(src/application/runner/mod.rs:449-508)は skills_dir が Some のとき、内部サーバ 1台分の `ToolDef`(command = `std::env::current_exe()`, args = `[\"skill-server\", \"--skills-dir\", path]`)を tool_defs に足して `deps.llm.use_tool_servers(&tool_defs)` へ渡す。現在の `if agent.mcp_servers.is_empty()` ゲートは skills-only ラン(サーバ0台)でも内部サーバを渡せるよう緩める必要がある。\n- 各プロバイダは既存の config 生成経路にそのまま流れる:claude-code は `--mcp-config`(claude_code.rs:1369)、codex は `config.toml` の `[mcp_servers.<name>]`(codex.rs:994)、antigravity は `mcp_config.json`(antigravity.rs:1573, write_mcp_config:947)。3 CLl とも stdio サーバ(command/args/env)を公式ドキュメントでサポートすることは確認済み。\n- **名前の扱いが核心**: CLI 側のツール名は `mcp__<server>__<tool>` 形なので、プロンプトの裸名 `load_skill` とズレる。推奨は、CLI プロバイダのランでは in-process の `load_skill` 定義を offers から外し、代わりに `atoma-skills__load_skill` という server-prefixed 名で offers する — 既存の `claude_tool_name` / `mcp_tool_name` / `served_by` マッピングがそのまま正しい CLI 名へ変換し、`warn_about_uncarried` も警告しなくなる。テンプレートの `{{LOAD_SKILL_TOOL}}` プレースホルダ(src/infra/template.rs:228)はこのとき実際の名前を解決する値を受ける(`domain/ports.rs:429` の `PromptContext` の拡張方法は実装者に委ねる)。ネイティブ(HTTP)プロバイダの現行動作は一切変えないこと。`RuntimeTools::new` の名前衝突ガード(tools.rs:59-68)との整合に注意。\n- antigravity は lazy loading がデフォルトのため、内部サーバのエントリに `\"tools\": {\"load_skill\": {\"eager\": true}}` を入れて直接呼び出し可能にする(https://antigravity.google/docs/mcp の eager 設定)。codex は `[mcp_servers.<name>]` に `tool_timeout_sec` を明示して文書化(デフォルト 60s)。\n\n</details>\n\n**受け入れ基準**\n1. 3 プロバイダとも、スキル目録がシステムプロンプトに届き、`load_skill` 呼び出しがスキル本文をモデルへ返す。プロンプト内のツール名は CLI が実際に advertise する名前と一致すること。\n2. `atoma skill-server` が stdio MCP として `tools/list` と `tools/call` に答えるテスト(実サブプロセス起動)。tests/claude_code_tools_test.rs のスタブサーバパターンと src/infra/llm 配下のサブプロセススタブパターンを参照。\n3. 3 プロバイダの config 生成テスト:生成された config に内部サーバのエントリが含まれ、`warn_about_uncarried` / `served_by` が `load_skill` を警告対象にしない。\n4. `cargo test` が通る。実 CLI での動作確認はマージ後の smoke テストとし、PR に手順を書くこと(既存の先行例と同じ扱い)。\n5. docs 更新:docs/configuration.md の 3 ヶ所の「Atoma's in-process tools do not arrive」ブロック、docs/tools-and-skills.md の「Progressive disclosure of skills」(~line 400)、`skill-server` サブコマンドの記載。\n\n**制約**\n- 依存関係を増やさない(手書き JSON-RPC、Cargo.toml 現状維持)。\n- skill-server は読み取り専用・状態なし・認証なし(CLI が子プロセスとして起すため env での機微情報渡しは不要)。\n- ネイティブプロバイダの動作は変更しない。後方互換フォールバックは追加しない。\n- `tools.yaml` の外部サーバが `load_skill` や `atoma-skills` を名乗った場合の扱い(衝突エラー)も決めてテストすること。\n\n\n---\n_Tokens: 25491973 total (25445705 prompt + 46268 completion, 25002176 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/atoma/actions/runs/49146832210) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_\n_Counted from the session: 8 refused or errored tool calls._",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7678239313,
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T18:54:05Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "c55333e5f7373c26e3d53f0c803623c563ab2aed70c477511f285d2f16b8a3d4",
+      "event_count": 2,
+      "agent": "engineer"
+    }
+  }
+}
