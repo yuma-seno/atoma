@@ -26,7 +26,8 @@
 # refusal is in the record instead of collapsing into an empty answer. (`stream-json`
 # is the reading this provider does not parse; whether `-p` accepts it is one of the
 # things the run shows. If it does not, `--output-format json` gives the envelope
-# #156 already saw, which is a worse record but not nothing.)
+# #156 already saw: a worse record, which holds no tool call at all, so the report
+# says it cannot classify rather than reading that emptiness as B.)
 #
 # One `agy -p` per probe, and each costs a turn on the subscription:
 #
@@ -163,6 +164,7 @@ self_test() {
   trap 'rm -rf "$self_test_scratch"' EXIT
   printf 'not-a-real-token' > "$scratch/token"
 
+  # A: the model reaches for the CLI's own run_command, and it is refused.
   stub_a="$scratch/agy-a"
   cat > "$stub_a" <<'STUB'
 #!/usr/bin/env bash
@@ -172,34 +174,50 @@ printf '%s\n' '{"type":"result","status":"SUCCESS","response":""}'
 printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
 exit 0
 STUB
-  # Reading B's shape: a turn that called nothing, refused anyway.
+  # B: refused for `command` only once the servers are declared, and calling nothing --
+  # the baseline is the difference B rests on.
   stub_b="$scratch/agy-b"
   cat > "$stub_b" <<'STUB'
 #!/usr/bin/env bash
 [ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
-printf '%s\n' '{"type":"init","servers":["files","shell"]}'
-printf '%s\n' '{"type":"result","status":"SUCCESS","response":""}'
-printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+if [ -f "$HOME/.gemini/config/mcp_config.json" ]; then
+  printf '%s\n' '{"type":"init","servers":["files","shell"]}'
+  printf '%s\n' '{"type":"result","status":"SUCCESS","response":""}'
+  printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+else
+  printf '%s\n' '{"type":"result","status":"SUCCESS","response":"OK"}'
+fi
 exit 0
 STUB
   chmod +x "$stub_a" "$stub_b"
 
   log="$scratch/log"
   bash "$0" --binary "$stub_a" --token-file "$scratch/token" --assume-ready \
-    --out "$scratch/out-a" --probe 'idle,tool' >"$log" 2>&1 ||
-    { cat "$log"; die "self-test: the probe run against the reading-A stub failed"; }
+    --out "$scratch/out-a" --probe 'baseline,idle,tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the reading-A stub failed'; }
   grep -q 'Reading A' "$scratch/out-a/summary.txt" ||
-    { cat "$scratch/out-a/summary.txt"; die "self-test: a built-in run_command in the transcript did not read as A"; }
+    { cat "$scratch/out-a/summary.txt"; die 'self-test: a built-in run_command in the transcript did not read as A'; }
+  grep -q 'Reading B' "$scratch/out-a/summary.txt" &&
+    die 'self-test: the reading-A run was also read as B'
 
   bash "$0" --binary "$stub_b" --token-file "$scratch/token" --assume-ready \
-    --out "$scratch/out-b" --probe 'idle,tool' >"$log" 2>&1 ||
-    { cat "$log"; die "self-test: the probe run against the reading-B stub failed"; }
+    --out "$scratch/out-b" --probe 'baseline,idle,tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the reading-B stub failed'; }
   grep -q 'Reading B' "$scratch/out-b/summary.txt" ||
-    { cat "$scratch/out-b/summary.txt"; die "self-test: a refused turn with no built-in tool did not read as B"; }
+    { cat "$scratch/out-b/summary.txt"; die 'self-test: a baseline that was allowed against a refused servers-declared turn did not read as B'; }
   grep -q 'Reading A' "$scratch/out-b/summary.txt" &&
-    die "self-test: the reading-A stub was also read as B"
+    die 'self-test: the reading-B run was also read as A'
 
-  say 'self-test: the scan reads a built-in tool call as A and an MCP call as B.'
+  # The json envelope holds no tool calls, so it may not be read as B.
+  bash "$0" --binary "$stub_b" --token-file "$scratch/token" --assume-ready \
+    --output-format json --out "$scratch/out-json" --probe 'baseline,idle' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the json-format probe run failed'; }
+  grep -q 'Reading B' "$scratch/out-json/summary.txt" &&
+    die 'self-test: a json envelope was read as B'
+  grep -q 'no tool calls' "$scratch/out-json/summary.txt" ||
+    { cat "$scratch/out-json/summary.txt"; die 'self-test: the json envelope did not say it cannot classify'; }
+
+  say 'self-test: a built-in tool call reads as A, the baseline difference reads as B, and a json envelope is refused a verdict.'
 }
 
 [ "$self_test" -eq 1 ] && { self_test; exit 0; }
@@ -475,7 +493,7 @@ for name in $probe_list; do
     fi
     say "argv: HOME=$home AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 $binary -p '$prompt' --output-format $format --model '$model' --disable-slash-commands --add-dir $workspace${effort:+ --effort $effort}"
     say '  (with GEMINI_API_KEY, GOOGLE_API_KEY, AGY_ADC_AUTH, GOOGLE_APPLICATION_CREDENTIALS,'
-    say '   ANTIGRAVITY_OAUTH_TOKEN and ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE removed)'
+    say '   ANTIGRAVITY_OAUTH_TOKEN_FILE and ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE removed)'
     ran="$ran $name"
     continue
   fi
@@ -491,7 +509,7 @@ for name in $probe_list; do
 
   set -- env \
     -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
-    -u ANTIGRAVITY_OAUTH_TOKEN -u ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE \
+    -u ANTIGRAVITY_OAUTH_TOKEN_FILE -u ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE \
     HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
     "$binary" -p "$prompt" --output-format "$format" --model "$model" \
     --disable-slash-commands --add-dir "$workspace"
@@ -538,7 +556,7 @@ say ''
 say '== reading'
 report '== reading'
 
-command_denied=''
+denied_command=''
 reading_a=''
 reading_b=''
 used_mcp_and_denied=''
@@ -553,15 +571,38 @@ for name in $ran; do
     other_permissions="$other_permissions $name:$permission"
     continue
   fi
-  command_denied="$command_denied $name"
-  if [ -n "$(matching "$dir" '(run_command|write_to_file)')" ]; then
-    reading_a="$reading_a $name"
-  elif [ -n "$(matching "$dir" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')" ]; then
-    used_mcp_and_denied="$used_mcp_and_denied $name"
-  else
-    reading_b="$reading_b $name"
-  fi
+  denied_command="$denied_command $name"
 done
+
+# A is in the record whatever the outcome was: a built-in tool name anywhere means the
+# model reached for the CLI's own tool. The json envelope carries no tool calls at all,
+# so neither this nor B can be read out of it -- see the line below that says so, rather
+# than reading the envelope's silence as B.
+if [ "$format" = stream-json ]; then
+  for name in $ran; do
+    if [ -n "$(matching "$out/$name" '(run_command|write_to_file)')" ]; then
+      reading_a="$reading_a $name"
+    fi
+  done
+  for name in $denied_command; do
+    case " $reading_a " in
+      *" $name "*) continue ;;
+    esac
+    if [ -n "$(matching "$out/$name" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')" ]; then
+      used_mcp_and_denied="$used_mcp_and_denied $name"
+    else
+      reading_b="$reading_b $name"
+    fi
+  done
+fi
+
+# B is a difference, not an absence: a turn with no servers declared that was allowed,
+# against one with them declared that was refused for `command`. The baseline is what
+# takes that difference, so B is only claimed when one ran and was not refused itself.
+baseline_named=''
+case " $ran " in
+  *' baseline '*) baseline_named="$(permission_named "$out/baseline")" ;;
+esac
 
 # A multi-line string rather than an array: macOS ships bash 3.2, where an empty
 # array under `set -u` is an unbound variable.
@@ -572,11 +613,26 @@ No probe named a refused permission, so #156 did not reproduce with this token, 
 fi
 if [ -n "$reading_a" ]; then
   verdict="$verdict
-Reading A fits $(names "$reading_a"): run_command/write_to_file appears in the record of a refused turn, so the model reached for the CLI's own command tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*)."
+Reading A fits $(names "$reading_a"): their record names run_command or write_to_file, so the model reached for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*)."
 fi
 if [ -n "$reading_b" ]; then
+  case " $ran " in
+    *' baseline '*)
+      if [ -z "$baseline_named" ]; then
+        verdict="$verdict
+Reading B fits $(names "$reading_b"): the baseline named no permission and these did, and their record holds no tool call at all, so declaring a stdio server was enough to make the CLI ask for the \"command\" permission. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes."
+      else
+        verdict="$verdict
+$(names "$reading_b") named the \"command\" permission with no tool call in the record, which is B's shape -- but the baseline named it too ($baseline_named), so the difference B rests on was not taken. Read $out/baseline/stderr.txt before concluding anything."
+      fi ;;
+    *)
+      verdict="$verdict
+$(names "$reading_b") named the \"command\" permission with no tool call in the record, which is B's shape, but this run took no baseline. B is a difference -- a turn with no servers declared that was allowed, against one with them declared that was refused -- so it is not claimed here. Re-run with --probe baseline,idle." ;;
+  esac
+fi
+if [ -n "$denied_command" ] && [ "$format" != stream-json ]; then
   verdict="$verdict
-Reading B fits $(names "$reading_b"): the CLI named the \"command\" permission in a turn whose record shows no built-in tool call, so declaring a stdio server was enough to make it ask. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes."
+This run asked for --output-format json, whose record is one envelope and carries no tool calls, so A cannot be seen and B cannot be told from it. The permission named above still stands; re-run with --output-format stream-json to classify $(names "$denied_command")."
 fi
 if [ -n "$used_mcp_and_denied" ]; then
   verdict="$verdict
@@ -588,9 +644,9 @@ Another permission was named $(names "$other_permissions"), which is neither of 
 fi
 case " $ran " in
   *' trusted '*)
-    case " $command_denied " in
+    case " $denied_command " in
       *' idle '*)
-        case " $command_denied " in
+        case " $denied_command " in
           *' trusted '*)
             verdict="$verdict
 Both idle and trusted named the command permission, so workspace trust is not what stands in the way; do not add trustedWorkspaces on this evidence." ;;
