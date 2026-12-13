@@ -1540,6 +1540,7 @@ impl ResultMessage {
             // The CLI names a session rather than a request, and a session id in this
             // field would point a support conversation at the wrong thing.
             request_id: None,
+            session_ended: false,
         }
     }
 }

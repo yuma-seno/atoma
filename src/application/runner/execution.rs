@@ -1084,6 +1084,19 @@ pub async fn inference_loop(
             }
         }
 
+        // A tool that ends the session on a provider whose CLI runs the agent loop itself:
+        // the tool result never reaches this loop, so the adapter found out out of band and
+        // says so on the response. The ending is the one the `session_ends` below reaches,
+        // and the text the model wrote after the tool is dropped with the completion -- the
+        // same text a provider atoma drives itself would never have been sent, because the
+        // loop returns before it can make another turn.
+        if response.session_ended {
+            tracing::info!(
+                "a tool ended the session in this turn; the completion's text is discarded"
+            );
+            return Ok(InferenceResult::SessionEnded);
+        }
+
         let choice = response
             .choices
             .into_iter()

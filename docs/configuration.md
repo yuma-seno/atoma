@@ -445,11 +445,28 @@ the work, as they do for `claude-code`:
 1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the
    run names the tools it could not carry in one warning and continues.
 2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
-   `codex` has its own hook mechanism and this provider writes none: the tools file's lists
-   and scripts do not apply to a run of this provider.
+   The tools file's lists and scripts do not apply to a run of this provider. The one hook
+   the CLI is given is atoma's own, described under "A tool that ends the session" below.
 3. **Nothing is renamed.** Which name the CLI shows the model for a server's tool is its
    own and cannot be derived from a definition, so the entry is keyed by the name atoma gave
    the server and no name table is built.
+
+**A tool that ends the session.** atoma's tools declare `_meta.session_ends` on a result that
+ends the run — `create_pr` once it has started a validation, `request_close_issue` once the
+aggregation is settled — and on a provider atoma drives itself the loop stops there. Here the
+result goes to the CLI, so without a channel of its own the run would carry on and the
+model's closing message would be answered as the run's ending (#164). Each completion
+therefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is
+`^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of
+their names would end a run on a `create_pr` that failed to dispatch — and its command is
+`atoma codex-hook --marker <path>`, which reads `_meta.session_ends` out of the event's
+`tool_response` and leaves a marker file in the CLI's `CODEX_HOME`. Once the child has exited,
+the provider reads that marker and returns the completion as `SessionEnded` with the trailing
+message dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs
+only after a person has trusted that exact definition in `/hooks`, and a headless run has
+nobody to give that review. Whether the CLI runs a hook inside `--sandbox read-only`, and so
+whether the marker can be written at all, has not been checked against the real CLI — if it
+cannot, nothing is detected and the run behaves exactly as it did before.
 
 A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config
 takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`

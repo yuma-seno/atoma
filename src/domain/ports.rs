@@ -36,6 +36,20 @@ pub struct LlmResponse {
     /// Atoma records it and acts on nothing. What to do with a correlation key belongs
     /// to whoever reads the log.
     pub request_id: Option<String>,
+    /// Whether a tool in this completion said the session ends here.
+    ///
+    /// A provider whose CLI runs its own agent loop makes the tool calls itself, so the
+    /// `_meta.session_ends` a tool answers with never comes back through
+    /// [`ToolCallResult`]: the runner only ever sees the text the model wrote after it.
+    /// Such an adapter finds out out of band — the `codex` provider leaves a marker file
+    /// that its own post-processing reads — and states the outcome here instead. The
+    /// runner ends the run as `InferenceResult::SessionEnded` and keeps none of this
+    /// completion's text, which is the ending a tool reaches on a provider atoma drives
+    /// itself.
+    ///
+    /// `false` is "no tool said so", which is every completion atoma made its own tool
+    /// calls in.
+    pub session_ended: bool,
 }
 
 /// A single choice returned by the LLM.

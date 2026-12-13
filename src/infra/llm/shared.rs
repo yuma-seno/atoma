@@ -824,6 +824,7 @@ impl StreamAccumulator {
                 }
             }),
             request_id,
+            session_ended: false,
         }
     }
 }
@@ -1307,6 +1308,7 @@ pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> L
             }
         }),
         request_id,
+        session_ended: false,
     }
 }
 
