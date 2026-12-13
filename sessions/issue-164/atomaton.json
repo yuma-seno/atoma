@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #164: 外部CLIプロバイダでsession_endsが効かず、ツールがrunを止められない\n**Labels:** atomaton/waiting-for-person\n\natomatonのツールは、PR作成や子エージェント起動などでrunを終わらせるために、MCP応答の_meta.session_endsを宣言します。atoma本体の推論ループはこれを見て即座に止まりますが、Claude Codeなどの外部CLIプロバイダではこの宣言が効かず、モデルがその後も文章を返してしまいます。\n\n実例：MizuRyu/nota#6で、Claude CodeのengineerがPR #8を作成した後に文章を返し、元のIssueへ終了コメントが書かれました。通常のプロバイダでは起きません。\n\nPR作成時だけではなく、ツールがrunを止める処理すべてで同じ問題が起きそうです。\n\n各エージェントCLIのhooksに、atomaと挙動を合わせるための処理を注入するような修正を検討してください。AntigravityとCodexでも同様の現象が起きないか精査してください。",
+      "content": "Issue #164: 外部CLIプロバイダでsession_endsが効かず、ツールがrunを止められない\n**Labels:** atomaton/in-progress\n\natomatonのツールは、PR作成や子エージェント起動などでrunを終わらせるために、MCP応答の_meta.session_endsを宣言します。atoma本体の推論ループはこれを見て即座に止まりますが、Claude Codeなどの外部CLIプロバイダではこの宣言が効かず、モデルがその後も文章を返してしまいます。\n\n実例：MizuRyu/nota#6で、Claude CodeのengineerがPR #8を作成した後に文章を返し、元のIssueへ終了コメントが書かれました。通常のプロバイダでは起きません。\n\nPR作成時だけではなく、ツールがrunを止める処理すべてで同じ問題が起きそうです。\n\n各エージェントCLIのhooksに、atomaと挙動を合わせるための処理を注入するような修正を検討してください。AntigravityとCodexでも同様の現象が起きないか精査してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-13T15:52:32Z",
@@ -273,14 +273,131 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#166→engineer\",\"#167→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "call_afc6c30957f444b9927f1e9f"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #166**\n\n#166 の受け入れ基準1〜4は、`atomaton/issue-164` に入った #171 の内容で満たされていると判断し、この Issue を閉じます。\n\n基準1は2層とも通っています。検知側は `src/infra/claude_hooks.rs` の `record_ending` が `PostToolUse` の `tool_response` から `session_ends` を見つけてマーカーを書き、後処理側は `src/infra/llm/claude_code.rs` が子プロセス終了後にマーカーを読んで末尾のアシスタントテキストを捨て、`src/application/runner/execution.rs` が choices を読む前に `SessionEnded` を返します。基準3は同じクライアントで2回目の完了文がそのまま返ることを確かめるテストで、基準2はPR作成前のローカル実行で `cargo fmt --check`・`cargo clippy -- -D warnings`・`cargo test --locked` が全件 pass したことで確認しています。基準4はモジュールコメントに加え、マーカーの中身とログ行が「どの経路で見つけたか」を持つ形で残っています。\n\n残る不確かさは `_meta` が Claude Code の `PostToolUse` に実際に届くかどうかです。届かなければこの変更は何も検知せず、run は従来どおり末尾テキストで終わります。実機のCLIと資格情報が要るため、PRのチェックでもこの run でも確かめられていません。届かなかった場合の代替（`--mcp-config` とMCPサーバーの間に挟むラッパー）は #164 の設計判断として残ります。\n\nレビューが指摘したコメントのずれ2箇所は動作に影響しませんが、片方は読んだ人が「フックを宣言しない tools ファイルには `--settings` を渡さない」という元の最適化を戻すと、フックを宣言しないサーバーの検知が表に出ずに効かなくなる箇所です。マージ済みのコードなのでこの run では触っていません。1行の修正なので、#164 か後続で直すのが妥当だと考えます。\n\n<details><summary>検証の内訳</summary>\n\n- `claude_hooks` の単体テスト: `_meta`・`structuredContent`・シリアライズされた JSON の3経路を探すこと、通常の結果ではどれも名指しされないこと、after フェーズがマーカーを書くことと書かないこと、ツール名だけでは run が終わらないこと。\n- `tests/claude_hooks_test.rs`: 実バイナリに `claude-hook --phase after --ended-marker <file>` を渡し、`_meta` の結果で `` `_meta.session_ends` `` が書かれ、stdout が空であること。\n- `claude_code` のスタブCLIテスト: マーカーがセットされると `session_ended` が立ち末尾テキストが落ちること、その次の通常の完了は従来どおり返ること。\n- `tests/integration_test.rs`: `session_ended: true` の応答で `RunOutcome::SessionEnded` になり、テキストが使われないこと。\n- 生成される settings: 全サーバーが `--ended-marker` 付きの `PostToolUse` ハンドラを持ち、`--ended-marker` は reporting 側だけに付くこと。\n\n</details>\n\nLinked pull requests:\n- #171 End a claude-code run when a tool declares session_ends (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T16:20:44Z",
+        "event_type": "issue_comment",
+        "id": 7675829833,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #167**\n\n## #167 の結論:完了\n\n2プロバイダの実装方針は確定し、Codex 分は実装済みで親ブランチ `atomaton/issue-164` に届きました(PR #174 マージ済み、head `f4235ee`)。\n\n### 受け入れ基準の判定\n\n- **Codex** — (a) `PostToolUse`(config.toml インライン、matcher `^mcp__.*$`)+(b) `tool_response` に `_meta` が渡る根拠(公式ドキュメントの引用)を確定し、(d) マーカー + `SessionEnded` の後処理層まで**実装済み**。レビューのマージ条件(#171 との重複一本化、compaction ターンの `turn == Turn::Session` ガード)も満たしてマージ。テストは3層で pass。\n- **Antigravity** — (b) `_meta` はフックの `result` に渡らないとドキュメント根拠つきで確定、(c) ツール名フォールバックは部分失敗時の誤検知のため**不採用・確定**。代わりに「結果本文末尾への nonce 付き目印」(`atomaton-session-ends nonce=\"<hex>\"/`、env `ATOMA_SESSION_END_NONCE` ありのときだけ、上流 `atomaton.ts` の `serveMcpServer` 1か所)の設計決定を #170 で確定し、上流要請の起票方法も確定。(d) 後処理層は Codex と同じマーカー方式。実装子Issueは上流着地後に親 #164 が切る形。\n- **確かめられなかったこと**(報告済み、いずれも実装で追加検証予定): 実 CLI でのフック発火、`--sandbox read-only` 内でのマーカー書き込み、codex の `tool_response` に `_meta` が実際に載るか、`agy` の `result` への `_meta` 混入の可能性。外れた場合は挙動が変更前に倒れる(fail-safe)。Antigravity の `_meta` 実測用に `scripts/antigravity-hook-meta-probe.py`(selftest 付き)を同梱済み。\n\n### 親 #164 への引き継ぎ\n\n1. Antigravity 実装子Issueは上流の目印対応着地後に起票(nonce 注入 / PostToolUse shim / 後処理 / 検証)。\n2. 実 CLI が使える環境でのスモーク(手順は #169 の報告と PR 本文)。\n\n完了条件(調査報告の親への返却、2プロバイダの方針確定)は満たしています。\n\nLinked pull requests:\n- #174 codex: PostToolUse フックによる session_ends 検知(#169 の成果を #164 へ) (done)\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:18:53Z",
+        "event_type": "issue_comment",
+        "id": 7676731531,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #167). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:18:56Z",
+        "event_type": "issue_comment",
+        "id": 7676732312,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d0a0a6406a4d4e1a9fcfb70a",
+          "type": "function",
+          "function": {
+            "name": "get_issue",
+            "arguments": "{\"issue_number\":164}"
+          }
+        },
+        {
+          "id": "call_614c29f18df5416fb02bd38f",
+          "type": "function",
+          "function": {
+            "name": "list_prs",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"kind\":\"issue\",\"closedAt\":null,\"createdAt\":\"2026-12-13T15:52:32Z\",\"labels\":[{\"id\":\"LA_kwDOUuDyMM8AAAADEaNUkw\",\"name\":\"atomaton/in-progress\",\"description\":\"Issue is being worked on by an Atomaton agent\",\"color\":\"0366d6\"}],\"number\":164,\"state\":\"OPEN\",\"title\":\"外部CLIプロバイダでsession_endsが効かず、ツールがrunを止められない\",\"body\":\"atomatonのツールは、PR作成や子エージェント起動などでrunを終わらせるために、MCP応答の_meta.session_endsを宣言します。atoma本体の推論ループはこれを見て即座に止まりますが、Claude Codeなどの外部CLIプロバイダではこの宣言が効かず、モデルがその後も文章を返してしまいます。\\n\\n実例：MizuRyu/nota#6で、Claude CodeのengineerがPR #8を作成した後に文章を返し、元のIssueへ終了コメントが書かれました。通常のプロバイダでは起きません。\\n\\nPR作成時だけではなく、ツールがrunを止める処理すべてで同じ問題が起きそうです。\\n\\n各エージェントCLIのhooksに、atomaと挙動を合わせるための処理を注入するような修正を検討してください。AntigravityとCodexでも同様の現象が起きないか精査してください。\",\"total_comments\":9,\"children\":[{\"number\":166,\"title\":\"Claude Code: PostToolUseフックでsession_endsを検知し、末尾テキストを破棄してSessionEndedにする\",\"state\":\"done\"},{\"number\":167,\"title\":\"Antigravity・Codex: session_ends検知に使えるフック機構を調査し、実装方針を確定する\",\"state\":\"done\"}],\"pull_requests\":[]}",
+      "tool_call_id": "call_d0a0a6406a4d4e1a9fcfb70a"
+    },
+    {
+      "role": "tool",
+      "content": "{\"state\":\"open\",\"limit\":30,\"returned\":2,\"total\":2,\"pull_requests\":[{\"baseRefName\":\"main\",\"headRefName\":\"atomaton/issue-157\",\"number\":175,\"state\":\"OPEN\",\"title\":\"antigravity: 実トークンで headless 拒否の原因を測る probe スクリプト\"},{\"baseRefName\":\"main\",\"headRefName\":\"atomaton/issue-168\",\"number\":172,\"state\":\"OPEN\",\"title\":\"shell-guard: treat |, ;, & inside double quotes as pattern text, not command separators\"}]}",
+      "tool_call_id": "call_614c29f18df5416fb02bd38f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_6fee94fa94c24b068f374d80",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git log --oneline -8 && git status --short | head\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Both children are done; their PRs (#171, #174) merged into atomaton/issue-164. Now parent #164 needs delivery: create_pr for this issue's branch (atomaton/issue-164 → main), with a reviewer. But wait — children's PRs merged into parent branch. Are there outstanding items: antigravity implementation blocked on upstream; the comment-offset fix noted by #166's report (1-line fix). Should I fix that small mechanical thing? It's a 1-line comment fix — small mechanical, I can do it. Let me look at the branch state first.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"13835d7 Merge pull request #174 from yuma-seno/atomaton/issue-167\\nf4235ee Merge pull request #176 from yuma-seno/atomaton/issue-170\\n32bb15d Guard the probe's mcp_config.json too, and name codex as the reader that exists\\nde45bd6 codex: fold the session-ended flag into #171's, and keep the marker to session turns\\n02913d3 Probe whether Antigravity's PostToolUse hook carries an MCP result's `_meta`\\n70b8ea3 Merge pull request #173 from yuma-seno/atomaton/issue-169\\n9320997 Merge pull request #171 from yuma-seno/atomaton/issue-166\\n2eb8443 codex: end the run when a tool answers session_ends\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":195}",
+      "tool_call_id": "call_6fee94fa94c24b068f374d80"
+    },
+    {
+      "role": "assistant",
+      "content": "両方の子(#166、#167)の作業が `atomaton/issue-164` ブランチに着地しているので、親Issue #164 としてそのブランチのPRを開いてレビューに回します。",
+      "tool_calls": [
+        {
+          "id": "call_056b8481f9cb4864a6b508d7",
+          "type": "function",
+          "function": {
+            "name": "create_pr",
+            "arguments": "{\"body\":\"外部CLIプロバイダでも `_meta.session_ends` でrunを終えられるようにする修正 (#164)。\\n\\n## 内容\\n\\n- **claude-code**: `PostToolUse` フックがツール結果の `_meta.session_ends`(`structuredContent`、シリアライズJSONも含む)を検知してマーカーファイルを書き、プロバイダがサブプロセス終了後にマーカーを確認して末尾のアシスタントテキストを破棄、`SessionEnded` として終了する(#171)。\\n- **codex**: 同じマーカー方式を `PostToolUse` フック(config.toml インライン、`tool_response` の `_meta` を観察)で実装。フラグは #171 のものと統合し、セッションターンのみ有効(#174)。\\n- **antigravity**: 調査の結果、フックの `result` に `_meta` は渡らないため、ツール名フォールバックも誤検知の観点で不採用。上流のMCPサーバーが応答本文末尾へ nonce 付き目印を書く設計を確定し、実測用プローブ `scripts/antigravity-hook-meta-probe.py` を同梱(#170/#176)。実装は上流の nonce 対応着地後に別Issueで行う。\\n\\n## 確認済み\\n\\n- `cargo fmt --check`・`cargo clippy -- -D warnings`・`cargo test --locked` 全件pass(PR作成前のローカル実行)。\\n- 検知できない場合の挙動は従来動作に倒れる(fail-safe)。\\n\\n## 未検証と残作業\\n\\n- `_meta` が各CLIのフックに実際に届くかは、実CLIと資格情報が必要なため未検証。外れた場合は検知が効かず、末尾テキストが従来どおり返るだけ。\\n- 残作業: antigravity 実装子Issue(上流 nonce 対応待ち)、実CLIでのスモーク、#171 のレビュー指摘コメント1行修正(フックを宣言しないtoolsファイルの `--settings` 最適化を戻すと検知が効かなくなる旨)。\",\"reviewer\":\"reviewer\",\"title\":\"外部CLIプロバイダ(Claude Code・Codex)でsession_endsによるrun終了を効かせる\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Both children done. Work landed on atomaton/issue-164 (branch of this issue). Remaining: Antigravity implementation child waits on upstream nonce support — a dependency, not launchable now. So deliver parent's branch: create PR for this issue's branch to base, or hand to engineer. The work is already committed/merged into atomaton/issue-164. Next step: create_pr for the issue branch. Reviewer: engineer? reviewer agent \"reviewer\". Use create_pr with reviewer=\"reviewer\".\n\nNote there's a leftover 1-line comment fix mentioned by #166. Could be done now but it's in merged code; note it. Create PR now.",
+      "finish_reason": "tool_calls",
+      "atoma_metadata": {
+        "github_comment_id": 7676753591,
+        "agent": "atomaton"
+      }
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":177,\"url\":\"https://github.com/yuma-seno/atoma/pull/177\",\"base\":\"\",\"validation_dispatched\":true}",
+      "tool_call_id": "call_056b8481f9cb4864a6b508d7"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 3,
+      "event_count": 6,
       "session_number": "164",
-      "snapshot_hash": "4ab2d25b231ead9391d9f3f72d1d47414f92f0e4ac3c0cc155cdaf45783690ee",
+      "snapshot_hash": "a07edd34ab15fe683c07d3e4f28cedc4f1ee26df16869ab7ed2a7e558159c706",
       "type": "issue",
       "version": 1
     }
@@ -327,6 +444,26 @@
         }
       },
       "started": "2026-12-13T16:01:45Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T17:20:22Z",
+      "ended_because": "completed",
+      "iterations": 3,
+      "loop_recoveries": 0,
+      "messages": 39,
+      "seconds": 34,
+      "server_calls": {
+        "github": {
+          "create_pr": 1,
+          "get_issue": 1,
+          "list_prs": 1
+        },
+        "shell": {
+          "bash": 1
+        }
+      },
+      "started": "2026-12-13T17:19:48Z"
     }
   ]
 }
