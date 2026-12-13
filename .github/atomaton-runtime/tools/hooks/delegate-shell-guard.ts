@@ -111,7 +111,28 @@ var RESERVED_WORDS = new Set([
   "]]"
 ]);
 function segmentsOf(text) {
-  return text.split(/\s*(?:&&|\|\||[;|&\n])\s*/);
+  const chars = [...text];
+  let inDouble = false;
+  const DOUBLE_ESCAPABLE = new Set(["$", "`", String.fromCharCode(34), "\\", "\n"]);
+  for (let index = 0; index < chars.length; index += 1) {
+    const char = chars[index];
+    if (!inDouble) {
+      if (char === String.fromCharCode(34))
+        inDouble = true;
+      continue;
+    }
+    if (char === String.fromCharCode(34)) {
+      inDouble = false;
+      continue;
+    }
+    if (char === "\\" && DOUBLE_ESCAPABLE.has(chars[index + 1] ?? "")) {
+      index += 1;
+      continue;
+    }
+    if (char === "|" || char === ";" || char === "&" || char === "\n")
+      chars[index] = " ";
+  }
+  return chars.join("").split(/\s*(?:&&|\|\||[;|&\n])\s*/);
 }
 var HEREDOC = /<<-?\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1/g;
 function withoutHeredocBodies(command) {
