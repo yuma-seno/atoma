@@ -671,9 +671,15 @@ impl CodexClient {
         if servers_config.is_some() {
             // The hook above is a non-managed one, and the CLI runs it only after a person
             // has trusted that exact definition in `/hooks` -- a review a headless run has
-            // nobody to give. Without this flag the hook is skipped on every turn, so
-            // nothing is ever detected; the flag is the CLI's own answer for automation that
-            // vets its hook sources itself, which is what writing the file here is.
+            // nobody to give, so without this flag the hook is skipped on every turn and
+            // nothing is ever detected.
+            //
+            // The flag is per invocation and covers every hook source the CLI reads for it,
+            // not only the file written here: the system `/etc/codex/hooks.json`, this
+            // completion's `$CODEX_HOME`, and a trusted project's `.codex/hooks.json`. The
+            // other two hold nothing by construction rather than by trust in atoma: a fresh
+            // home carries no persisted trust, so a project layer is never loaded, and a
+            // system file is the host image's rather than this run's.
             command.arg("--dangerously-bypass-hook-trust");
         }
         if let Some((thread, _)) = resume.as_ref() {
@@ -778,7 +784,13 @@ impl CodexClient {
         // What the hook this completion wrote may have left: a tool in this turn said the
         // session ends. Read after the child is gone, because that is when the file is the
         // turn's complete answer rather than a partial one.
-        let ended = marker.exists();
+        //
+        // Only a session turn's marker is this adapter's answer. The hook is written, and
+        // the marker cleared, for every completion including the summarising one
+        // (`Turn::Outside`), and a tool called there that declares `session_ends` would
+        // otherwise empty a summary the runner refuses to accept -- a compaction turned
+        // into a failed run by a tool doing what it was told.
+        let ended = turn == Turn::Session && marker.exists();
         if ended {
             tracing::info!(
                 "codex: a tool ended the session in this turn; the CLI's closing message is \
@@ -2104,6 +2116,48 @@ warehouse:
                 .as_ref()
                 .and_then(Value::as_str),
             Some("the second answer")
+        );
+    }
+
+    /// A summarising completion is not a turn of the session, so a marker left during one
+    /// ends nothing and the summary it answered is still the answer.
+    #[tokio::test]
+    async fn a_marker_in_a_summarising_completion_ends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(
+            dir.path(),
+            &format!(
+                "printf '' > \"$CODEX_HOME/{}\"\n{}",
+                codex_hooks::MARKER_FILE,
+                answered("the summary of the prefix")
+            ),
+        );
+
+        let mut on_delta = |_: &str| -> Result<()> { Ok(()) };
+        let response = client
+            .chat_completion_outside_session(
+                "gpt-5-codex",
+                &[Message::user("summarise the prefix")],
+                None,
+                &HashMap::new(),
+                &mut on_delta,
+            )
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            !response.session_ended,
+            "a compaction is not a turn a tool can end: {:?}",
+            response.choices
+        );
+        assert_eq!(
+            response.choices[0]
+                .message
+                .content
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("the summary of the prefix"),
+            "the summary the run compacts with is still its answer"
         );
     }
 

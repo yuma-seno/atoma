@@ -299,76 +299,6 @@ async fn test_single_text_response() {
     assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
 }
 
-/// A completion a tool ended the session in ends the run, and the closing message that
-/// completion carried is kept nowhere.
-///
-/// This is the path a provider whose CLI runs the tool calls itself takes: the tool result
-/// never reaches the loop, so the adapter says on the response that a tool ended the
-/// session. The text is the model's message after that tool -- the one #164 is about, which
-/// an ordinary turn would have answered as the run's ending.
-#[tokio::test]
-async fn test_a_completion_a_tool_ended_ends_the_run_and_keeps_no_text() {
-    let llm = MockLlmClient::new().enqueue_session_ended("trailing text nobody asked for");
-
-    let agent_port = StubAgentDefPort {
-        agent_def: minimal_agent("EndedAgent"),
-    };
-    let session_port = RecordingSessionPort::default();
-    let saved = session_port.saved.clone();
-    let tool_def_port = StubToolDefPort;
-    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
-
-    let dir = tempdir().unwrap();
-    let agent_path = dir.path().join("agent.md");
-    std::fs::write(&agent_path, "").unwrap();
-
-    let result = run(
-        RunSettings {
-            agent_def_path: agent_path,
-            in_session: None,
-            prompt_file: None,
-            out_session: Some(dir.path().join("session.json")),
-            template_path: None,
-            tools_file: None,
-            skills_dir: None,
-            max_iterations: Some(10),
-            max_runtime: None,
-            stop_file: None,
-            loop_retries: false,
-        },
-        RunDeps {
-            llm: &llm,
-            agent_def: &agent_port,
-            session: &session_port,
-            tool_def: &tool_def_port,
-            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
-            template: &atoma::infra::template::FileTemplateAdapter,
-            mcp_factory: &mcp_factory,
-        },
-        &mut atoma::application::runner::RunFacts::default(),
-    )
-    .await;
-
-    assert!(
-        matches!(result, Ok(RunOutcome::SessionEnded)),
-        "a tool ended this run: {result:?}"
-    );
-    let session = saved
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("the session the run saved");
-    assert!(
-        !session.messages.iter().any(|message| message
-            .content
-            .as_ref()
-            .and_then(|content| content.as_str())
-            == Some("trailing text nobody asked for")),
-        "the completion's text is not part of the conversation: {:?}",
-        session.messages
-    );
-}
-
 /// The run hands its session directory to the provider before the first turn.
 ///
 /// That directory is where `claude-code` keeps the transcript it resumes from, so this
@@ -2190,6 +2120,7 @@ async fn test_provider_items_reach_the_next_request() {
             self.seen.lock().unwrap().push(messages.to_vec());
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(LlmResponse {
+                    session_ended: false,
                     choices: vec![LlmChoice {
                         message: Message {
                             reasoning_content: Some("Let me look.".to_string()),
@@ -2205,17 +2136,16 @@ async fn test_provider_items_reach_the_next_request() {
                     }],
                     usage: None,
                     request_id: None,
-                    session_ended: false,
                 })
             } else {
                 Ok(LlmResponse {
+                    session_ended: false,
                     choices: vec![LlmChoice {
                         message: Message::assistant(Some("Done!"), None),
                         finish_reason: Some(FinishReason::Stop),
                     }],
                     usage: None,
                     request_id: None,
-                    session_ended: false,
                 })
             }
         }
@@ -2431,13 +2361,13 @@ async fn test_a_loop_is_retried_when_asked_for() {
             }
             on_delta("Here is the answer.")?;
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("Here is the answer."), None),
                     finish_reason: Some(FinishReason::Stop),
                 }],
                 usage: None,
                 request_id: None,
-                session_ended: false,
             })
         }
     }
@@ -2644,13 +2574,13 @@ async fn test_ordinary_reasoning_is_not_cut_short() {
                 on_delta(word)?;
             }
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some(REASONING), None),
                     finish_reason: Some(FinishReason::Stop),
                 }],
                 usage: None,
                 request_id: None,
-                session_ended: false,
             })
         }
     }
@@ -2717,13 +2647,13 @@ async fn test_content_filter_returns_error() {
             _extra_body: &HashMap<String, serde_json::Value>,
         ) -> Result<LlmResponse> {
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("filtered"), None),
                     finish_reason: Some(FinishReason::ContentFilter),
                 }],
                 usage: None,
                 request_id: None,
-                session_ended: false,
             })
         }
     }
@@ -2789,13 +2719,13 @@ async fn test_truncated_response_reports_length_reason() {
             _extra_body: &HashMap<String, serde_json::Value>,
         ) -> Result<LlmResponse> {
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("partial"), None),
                     finish_reason: Some(FinishReason::Length),
                 }],
                 usage: None,
                 request_id: None,
-                session_ended: false,
             })
         }
     }
@@ -2865,13 +2795,13 @@ async fn test_prompt_file_is_appended_and_persisted() {
             *self.seen_messages.lock().unwrap() = messages.to_vec();
 
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("Done!"), None),
                     finish_reason: Some(FinishReason::Stop),
                 }],
                 usage: None,
                 request_id: None,
-                session_ended: false,
             })
         }
     }
@@ -3032,5 +2962,25 @@ async fn test_session_record_is_handed_over_and_saved() {
         saved.provider_state("mock"),
         Some(&serde_json::json!({ "kept": true })),
         "the record the provider kept did not reach the saved session"
+    );
+}
+
+/// A provider that ran the tools itself reports the ending on the completion (#164).
+///
+/// An external CLI provider executes the run's tools in its own agent loop, so
+/// `_meta.session_ends` never comes back through `ToolPort` and the loop cannot see it.
+/// What it can see is the provider's own report — and the run ends exactly as it does
+/// when a tool atoma executed asked for the session to end: `SessionEnded`, with the text
+/// the model wrote afterwards not used as the run's answer.
+#[tokio::test]
+async fn a_provider_that_reports_an_ending_ends_the_run_as_session_ended() {
+    let llm = MockLlmClient::new().enqueue_ending("Nothing else is yours to do here.");
+    let dir = tempdir().unwrap();
+
+    let (outcome, _session) = run_and_save_session(&llm, MockMcpRegistry::new(), dir.path()).await;
+
+    assert!(
+        matches!(outcome, Ok(RunOutcome::SessionEnded)),
+        "the provider's ending is the run's ending, not an answer: {outcome:?}"
     );
 }

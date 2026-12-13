@@ -30,6 +30,7 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
         allow: args.allow.clone(),
         before: args.before.clone(),
         after: args.after.clone(),
+        ended_marker: args.ended_marker.clone(),
     };
     shim.run().await
 }

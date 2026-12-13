@@ -2041,6 +2041,7 @@ impl Envelope {
 
     fn into_response(self) -> LlmResponse {
         LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(
                     Some(self.response.as_deref().unwrap_or_default()),
@@ -2052,7 +2053,6 @@ impl Envelope {
             // The CLI names a conversation rather than a request, and a conversation id in
             // this field would point a support conversation at the wrong thing.
             request_id: None,
-            session_ended: false,
         }
     }
 }

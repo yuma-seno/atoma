@@ -286,6 +286,7 @@ impl ResponsesStreamAccumulator {
         };
 
         Ok(LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message {
                     provider_items: (!self.carried.is_empty()).then_some(self.carried),
@@ -310,7 +311,6 @@ impl ResponsesStreamAccumulator {
                 }
             }),
             request_id,
-            session_ended: false,
         })
     }
 }
@@ -691,6 +691,7 @@ fn reply_to_llm_response(raw: ResponsesReply, request_id: Option<String>) -> Res
     };
 
     Ok(LlmResponse {
+        session_ended: false,
         choices: vec![LlmChoice {
             message: Message {
                 provider_items: (!carried.is_empty()).then_some(carried),
@@ -716,7 +717,6 @@ fn reply_to_llm_response(raw: ResponsesReply, request_id: Option<String>) -> Res
             }
         }),
         request_id,
-        session_ended: false,
     })
 }
 

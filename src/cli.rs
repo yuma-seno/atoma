@@ -219,6 +219,10 @@ pub struct ClaudeHookArgs {
     /// `after_tool` scripts, in the order the tools file declared them
     #[arg(long = "after", value_name = "SCRIPT")]
     pub after: Vec<String>,
+
+    /// The file to record in when this call ends the run
+    #[arg(long = "ended-marker", value_name = "FILE")]
+    pub ended_marker: Option<PathBuf>,
 }
 
 /// `atoma run`'s arguments.

@@ -105,6 +105,7 @@ impl LlmPort for BudgetedLlm {
         _on_delta: &mut DeltaHandler<'_>,
     ) -> Result<LlmResponse> {
         Ok(LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some("work continues"), None),
                 finish_reason: Some(FinishReason::Stop),
@@ -117,7 +118,6 @@ impl LlmPort for BudgetedLlm {
                 written_prompt_tokens: None,
             }),
             request_id: None,
-            session_ended: false,
         })
     }
 }
@@ -354,6 +354,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
                 _ => (1_000, 1_001),
             };
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message,
                     finish_reason: Some(if n == 1 {
@@ -370,7 +371,6 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
                     written_prompt_tokens: None,
                 }),
                 request_id: None,
-                session_ended: false,
             })
         }
     }

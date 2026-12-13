@@ -797,6 +797,7 @@ impl StreamAccumulator {
             .collect();
 
         LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message {
                     reasoning_content: (!self.reasoning.is_empty()).then_some(self.reasoning),
@@ -824,7 +825,6 @@ impl StreamAccumulator {
                 }
             }),
             request_id,
-            session_ended: false,
         }
     }
 }
@@ -1276,6 +1276,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
 /// deserialising one — has it in hand at the same point.
 pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> LlmResponse {
     LlmResponse {
+        session_ended: false,
         choices: resp
             .choices
             .into_iter()
@@ -1308,7 +1309,6 @@ pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> L
             }
         }),
         request_id,
-        session_ended: false,
     }
 }
 

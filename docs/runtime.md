@@ -102,6 +102,11 @@ Tool calls are persisted as ordinary conversation history:
 
 If any tool returns `_meta.session_ends: true`, runtime ends the loop cleanly and returns `SessionEnded`.
 
+On an external CLI provider (`claude-code`) the tools run in the CLI's own loop instead,
+so the declaration is detected there and reported on the completion; the run still ends the
+same way, and the text the model wrote afterwards is not its answer. See
+[configuration.md](configuration.md#provider-selection).
+
 In this path:
 
 - session can still be saved
