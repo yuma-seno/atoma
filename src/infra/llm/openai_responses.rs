@@ -310,6 +310,7 @@ impl ResponsesStreamAccumulator {
                 }
             }),
             request_id,
+            session_ended: false,
         })
     }
 }
@@ -715,6 +716,7 @@ fn reply_to_llm_response(raw: ResponsesReply, request_id: Option<String>) -> Res
             }
         }),
         request_id,
+        session_ended: false,
     })
 }
 

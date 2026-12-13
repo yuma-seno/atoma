@@ -117,6 +117,7 @@ impl LlmPort for BudgetedLlm {
                 written_prompt_tokens: None,
             }),
             request_id: None,
+            session_ended: false,
         })
     }
 }
@@ -369,6 +370,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
                     written_prompt_tokens: None,
                 }),
                 request_id: None,
+                session_ended: false,
             })
         }
     }

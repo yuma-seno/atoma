@@ -2052,6 +2052,7 @@ impl Envelope {
             // The CLI names a conversation rather than a request, and a conversation id in
             // this field would point a support conversation at the wrong thing.
             request_id: None,
+            session_ended: false,
         }
     }
 }

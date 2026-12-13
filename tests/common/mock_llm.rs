@@ -50,6 +50,7 @@ impl MockLlmClient {
                 written_prompt_tokens: None,
             }),
             request_id: None,
+            session_ended: false,
         };
         self.queue.lock().unwrap().push_back(response);
         self
@@ -67,6 +68,24 @@ impl MockLlmClient {
             }],
             usage: None,
             request_id: None,
+            session_ended: false,
+        };
+        self.queue.lock().unwrap().push_back(response);
+        self
+    }
+
+    /// A completion a tool ended the session in: it carries text, because a provider whose
+    /// CLI runs the tool calls still gets a closing message from the model, and the point of
+    /// the flag is that the run keeps none of it.
+    pub fn enqueue_session_ended(self, text: &str) -> Self {
+        let response = LlmResponse {
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some(text), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+            session_ended: true,
         };
         self.queue.lock().unwrap().push_back(response);
         self
@@ -114,6 +133,7 @@ impl MockLlmClient {
             }],
             usage: None,
             request_id: None,
+            session_ended: false,
         };
         self.queue.lock().unwrap().push_back(response);
         self

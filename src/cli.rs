@@ -163,6 +163,23 @@ pub enum Command {
     /// provider's generated settings and not meant to be typed)
     #[command(hide = true)]
     ClaudeHook(ClaudeHookArgs),
+
+    /// Answer one hook event from the codex CLI (internal; written by the codex provider's
+    /// generated config.toml and not meant to be typed)
+    #[command(hide = true)]
+    CodexHook(CodexHookArgs),
+}
+
+/// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the
+/// session.
+///
+/// One argument, because one thing is decided: the codex provider knows after its child
+/// exits whether this file is there, and the hook that writes it has nothing else to say.
+#[derive(clap::Args)]
+pub struct CodexHookArgs {
+    /// The marker file the codex provider checks once its child has exited
+    #[arg(long, value_name = "PATH")]
+    pub marker: PathBuf,
 }
 
 /// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which
