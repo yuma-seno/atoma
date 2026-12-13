@@ -6182,14 +6182,14 @@
   {
     "path": "sessions/issue-184/atomaton.json",
     "agent": "atomaton",
-    "messages": 484,
-    "calls": 238,
+    "messages": 496,
+    "calls": 243,
     "failed": 11,
     "refused": 3,
     "skills": [],
     "reported": true,
     "tools": {
-      "bash": 137,
+      "bash": 138,
       "grep": 7,
       "fetch": 6,
       "get_issue": 1,
@@ -6201,10 +6201,14 @@
       "edit": 75,
       "search_remote_code": 1,
       "create_pr": 1,
-      "update_pr": 1
+      "update_pr": 1,
+      "get_check_runs": 1,
+      "get_pr": 1,
+      "check_merge_readiness": 1,
+      "merge_pr": 1
     },
     "acts": {
-      "other": 13,
+      "other": 14,
       "open": 47,
       "search": 37,
       "verify": 38,
@@ -6264,6 +6268,27 @@
           }
         },
         "started": "2026-12-13T18:57:04Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-13T19:06:14Z",
+        "ended_because": "completed",
+        "iterations": 6,
+        "loop_recoveries": 0,
+        "messages": 496,
+        "seconds": 53,
+        "server_calls": {
+          "github": {
+            "check_merge_readiness": 1,
+            "get_check_runs": 1,
+            "get_pr": 1,
+            "merge_pr": 1
+          },
+          "shell": {
+            "bash": 1
+          }
+        },
+        "started": "2026-12-13T19:05:21Z"
       }
     ]
   },
