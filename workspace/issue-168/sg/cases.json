@@ -1,0 +1,14 @@
+[
+  {"name": "repro pattern", "command": "cd /tmp/atomaton-workspace/fetch && grep -n -i \"PostToolUse\\|tool_response\\|toolResult\\|tool_output\\|non-interactive\\|codex exec\\|headless\" file.txt", "expect": true},
+  {"name": "grep curl|fetch", "command": "grep -E \"curl|fetch\" file.txt", "expect": true},
+  {"name": "quoted semicolon", "command": "grep \"a;b\" file.txt", "expect": true},
+  {"name": "real agy invocation", "command": "agy --version", "expect": false},
+  {"name": "real curl after pipe", "command": "echo hi && curl http://x", "expect": false},
+  {"name": "sh -c inner codex", "command": "sh -c \"codex exec --foo\"", "expect": false},
+  {"name": "git commit", "command": "git commit -m x", "expect": false},
+  {"name": "substitution curl", "command": "grep \"$(curl http://x)\" file.txt", "expect": false},
+  {"name": "escaped double quote in pattern", "command": "grep \"say \\\"codex\\\" now\" file.txt", "expect": true},
+  {"name": "quoted pipe simple", "command": "grep \"line1|line2\" file.txt", "expect": true},
+  {"name": "double-quoted real invocation", "command": "\"codex\" --version", "expect": false},
+  {"name": "env prefix then curl", "command": "FOO=1 curl http://x", "expect": false}
+]
