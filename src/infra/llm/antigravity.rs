@@ -1517,8 +1517,13 @@ impl LlmPort for AntigravityClient {
                 } else {
                     std::mem::take(&mut record.files)
                 };
+                // The files stay in the record as well as going under the home: a run that
+                // ends before its first turn answers still saves `session.json`, and a
+                // record without its files in it would save a session that says it carries
+                // the conversation and does not.
                 if !files.is_empty() {
                     write_conversation_files(home, &files)?;
+                    record.files = files;
                 }
                 tracing::info!(
                     conversation = %record.conversation_id,
@@ -3249,6 +3254,45 @@ warehouse:
             Some(SESSION),
             "the id-only record still resumes: {args:?}"
         );
+    }
+
+    /// A run that ends before its first turn answers — the CLI failed, the ceiling ran
+    /// out, or only an outside inference ran — still saves `session.json`, so the record
+    /// put back at resume time must keep its files: a saved session carries the
+    /// conversation it says it carries, whatever happened to the run that resumed it.
+    #[tokio::test]
+    async fn a_resumed_record_keeps_its_files_when_the_run_saves_before_any_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client.use_session_dir(&session_dir).unwrap();
+
+        let mut session = Session {
+            messages: vec![Message::user("hi")],
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
+                state: record_state(SESSION, 1),
+            }),
+            ..Default::default()
+        };
+        client.resume_session(&mut session).unwrap();
+        // No turn ran: what a run that dies here saves is what the record was handed back.
+        client.keep_session_state(&mut session);
+
+        let record = session.provider_state(NAME).expect("the record is saved");
+        let files = record
+            .get(FILES_KEY)
+            .and_then(Value::as_array)
+            .expect("the files survive in the saved record");
+        assert_eq!(
+            files.len(),
+            1,
+            "the saved record still carries the conversation"
+        );
+        let contents = BASE64_ENGINE
+            .decode(files[0].get(CONTENTS_KEY).and_then(Value::as_str).unwrap())
+            .unwrap();
+        assert_eq!(contents, CONVERSATION_BODY.as_bytes());
     }
 
     /// The CLI left no file for the conversation it answered in: the session keeps the
