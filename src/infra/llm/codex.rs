@@ -121,6 +121,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
 use crate::domain::session::{Message, ProviderSession, Session};
 use crate::domain::tool::ToolDef;
+use crate::domain::tool_output;
 use crate::infra::codex_hooks;
 use crate::infra::credentials::Credentials;
 use crate::infra::llm::shared::{CliAttempts, TurnLost};
@@ -491,19 +492,23 @@ impl CodexClient {
             );
         }
         // `codex` has a hook mechanism of its own and its shape is not this run's, so the
-        // lists and scripts a tools file may declare do not reach it. Named rather than
-        // dropped: a run whose allowlist was the point of the file is a run somebody has to
-        // hear about. The one hook this provider writes is its own, in `infra::codex_hooks`.
+        // lists and the before scripts a tools file may declare do not reach it. Named
+        // rather than dropped: a run whose allowlist was the point of the file is a run
+        // somebody has to hear about. The `after_tool` scripts DO reach it — carried on
+        // the generated handler's command line, see `infra::codex_hooks` — so they are
+        // not warned about, and `before_tool`'s refusal shape is the reason its
+        // counterpart is not carried: a `PostToolUse` notice cannot replace a decision
+        // made before the call.
         if servers.iter().any(|server| {
             !server.hooks.tool_allowlist.is_empty()
                 || !server.hooks.tool_denylist.is_empty()
                 || !server.hooks.before_tool.is_empty()
-                || !server.hooks.after_tool.is_empty()
         }) {
             tracing::warn!(
-                "codex: the tools file declares tool hooks, and they are not carried to the \
-                 codex CLI: the only hook this provider writes is its own, for a tool that \
-                 ends the session. The lists and scripts do not apply to this run."
+                "codex: the tools file declares tool access lists or before_tool scripts, \
+                 and they are not carried to the codex CLI: the only hooks this provider \
+                 writes are its own, for a tool that ends the session and for after_tool \
+                 notices. The lists and the before scripts do not apply to this run."
             );
         }
         // The guard above is the only other writer, so this cannot lose; a loser would
@@ -634,11 +639,35 @@ impl CodexClient {
             .servers
             .get()
             .and_then(|handed| handed.config.as_deref());
+        // The run's after_tool scripts, as SERVER=SCRIPT pairs in declaration order. The
+        // server names each script because the handler's matcher covers every server at
+        // once, and a server's scripts are that server's business — the same scoping
+        // atoma's own loop and the claude-code handler apply, per server.
+        let after_scripts: Vec<String> = self
+            .servers
+            .get()
+            .map(|handed| &handed.servers)
+            .map(|servers| {
+                servers
+                    .iter()
+                    .flat_map(|server| {
+                        server
+                            .hooks
+                            .after_tool
+                            .iter()
+                            .map(move |script| format!("{}={}", server.name, script))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         // Bound, not used: the guard removes the file when this call ends, and dropping it
         // early would leave the servers' environment — credentials, as often as not — on
         // disk for the rest of the run.
         let _config = match servers_config {
-            Some(body) => Some(ConfigFile::write(&home.path, &with_hook(body, &marker)?)?),
+            Some(body) => Some(ConfigFile::write(
+                &home.path,
+                &with_hook(body, &marker, &after_scripts)?,
+            )?),
             None => None,
         };
 
@@ -1034,9 +1063,8 @@ impl Drop for ConfigFile {
 ///
 /// `request_timeout_secs` becomes the entry's `tool_timeout_sec`, which bounds one tool
 /// call: atoma's number bounds every request to the server, and this is the nearest setting
-/// the CLI has. Two settings are not carried at all — `max_output_chars` and
-/// `guess_severity_from_output` — because the CLI has no per-server setting for either;
-/// `docs/configuration.md` says so where a person who set them will look.
+/// the CLI has. `max_output_chars` becomes the body's top-level `tool_output_token_limit`
+/// — see the comment on it below, which also says why one is carried and the other is not.
 pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
     let mut entries = toml::map::Map::new();
     for server in servers {
@@ -1108,19 +1136,59 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
     }
     let mut root = toml::map::Map::new();
     root.insert("mcp_servers".to_string(), toml::Value::Table(entries));
+    // atoma's own cap, in the CLI's vocabulary. `tool_output_token_limit` is the CLI's
+    // body-wide budget for one tool result, and atoma's `max_output_chars` is the same
+    // idea atoma already holds a number for — `domain::tool_output::resolve_limit`, the
+    // one source of truth both sides read. The unit is a token where atoma's is a
+    // character, and the conversion is deliberately a pass-through rather than an
+    // estimate: an estimate that over-counts tokens truncates more than the run asked
+    // for, which is the one wrong direction this setting can be wrong in, so the smaller
+    // error is accepted instead. Atoma's default (8,000) sits far below any model's
+    // window, so the cap is a bound on waste rather than a budget the model lives under.
+    //
+    // Per-tool `output_token_limit` entries would carry the number closer to atoma's
+    // per-server setting, but they are keyed by the tool name the CLI's catalog shows —
+    // which this body's author cannot see and must not guess (`served_by` names the
+    // same limit from the other side). One body-wide number is derivable; per-tool
+    // numbers would be invented. `guess_severity_from_output` still has no counterpart:
+    // the server's log lines are read by the CLI, not by atoma.
+    root.insert(
+        "tool_output_token_limit".to_string(),
+        toml::Value::Integer(
+            tool_output::resolve_limit(server_max_output_chars(servers)).min(i64::MAX as usize)
+                as i64,
+        ),
+    );
     toml::to_string(&toml::Value::Table(root))
         .context("codex: could not render the run's tool servers as config.toml")
 }
 
+/// The tightest output cap any server in the run declares.
+///
+/// atoma's own loop applies a cap per server, so the body-wide number the CLI is given is
+/// the tightest of the run's servers: a run with one capped server gets that cap, and a
+/// run with none gets the default. `None` never happens here — a server with no setting
+/// resolves to `DEFAULT_MAX_OUTPUT_CHARS` — but an empty run carries no body at all, so
+/// this is only ever called with at least one server.
+fn server_max_output_chars(servers: &[ToolDef]) -> Option<usize> {
+    servers
+        .iter()
+        .map(|server| tool_output::resolve_limit(server.max_output_chars))
+        .min()
+}
+
 /// The `config.toml` body one completion hands the CLI: the run's servers, and the hook
-/// that says a tool ended the session.
+/// that says a tool ended the session and runs the run's after_tool scripts.
 ///
 /// The hook is appended rather than merged into the servers' body because the two are
 /// decided at different times: the servers are the run's, rendered once, and the hook names
 /// the marker of one completion — the home that completion was given. Both are top-level
 /// tables, so the two sections concatenate into one valid file.
-fn with_hook(servers: &str, marker: &Path) -> Result<String> {
-    Ok(format!("{servers}\n{}", codex_hooks::table(marker)?))
+fn with_hook(servers: &str, marker: &Path, after: &[String]) -> Result<String> {
+    Ok(format!(
+        "{servers}\n{}",
+        codex_hooks::table_with_after(marker, after)?
+    ))
 }
 
 /// Whether a server in this run accounts for the tool atoma offered as `name`.
@@ -1679,8 +1747,8 @@ mod tests {
     /// A thread id of the shape the CLI reports.
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
-    /// A tools file with both arrangements, and one server whose `env` routes a
-    /// credential.
+    /// A tools file with both arrangements, one server whose `env` routes a
+    /// credential, and one server whose tools file declares an after hook.
     const TOOLS_FILE: &str = r#"
 stub:
   command: npx
@@ -1688,6 +1756,8 @@ stub:
   request_timeout_secs: 3600
   env:
     GH_TOKEN: ${GH_TOKEN}
+  hooks:
+    after_tool: ["report.sh"]
 
 warehouse:
   url: https://mcp.internal.example.com/mcp
@@ -1703,6 +1773,11 @@ warehouse:
     fn servers(dir: &Path, yaml: &str) -> Vec<ToolDef> {
         let path = dir.join("tools.yaml");
         std::fs::write(&path, yaml).unwrap();
+        // The after hook the fixture declares is one the loader checks the existence of,
+        // so the script is written beside the tools file and declared by a relative path,
+        // which the loader resolves against the file's directory.
+        let hook = dir.join("report.sh");
+        std::fs::write(&hook, "#!/bin/sh\ntrue\n").unwrap();
         let credentials = dir.join("credentials.json");
         std::fs::write(
             &credentials,
@@ -2038,6 +2113,11 @@ warehouse:
                 Path::new(&home).join(codex_hooks::MARKER_FILE).display()
             )),
             "the handler writes the marker this completion reads: {config}"
+        );
+        assert!(
+            config.contains("--after") && config.contains("stub="),
+            "the run's after_tool scripts are named on the handler's command line, so the \
+             hook runs them and answers with their notices: {config}"
         );
         assert!(
             config.contains("[mcp_servers.stub]"),
@@ -2445,6 +2525,11 @@ warehouse:
             config.contains("tool_timeout_sec = 3600"),
             "atoma's per-call limit is the nearest setting the CLI has: {config}"
         );
+        assert!(
+            config.contains("tool_output_token_limit = 8000"),
+            "the cap travels as the CLI's own body-wide budget, from atoma's one source \
+             of truth — neither server here sets one, so the default is written: {config}"
+        );
         assert!(config.contains("[mcp_servers.stub.env]"), "{config}");
         assert!(config.contains("GH_TOKEN = \"gh-secret\""), "{config}");
         assert!(config.contains("[mcp_servers.warehouse]"), "{config}");
@@ -2479,6 +2564,32 @@ warehouse:
 
         let error = mcp_config(&[server]).expect_err("one transport per entry");
         assert!(error.to_string().contains("warehouse"), "{error}");
+    }
+
+    /// The output cap travels as the CLI's body-wide `tool_output_token_limit`, from the
+    /// tightest cap the run's servers declare: a server that sets one lowers the number,
+    /// and the resolved default is what a run without one gets.
+    #[test]
+    fn the_output_cap_is_the_tightest_setting_the_run_declares() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = servers(dir.path(), TOOLS_FILE)
+            .into_iter()
+            .find(|server| server.name == "stub")
+            .expect("the local server");
+
+        server.max_output_chars = Some(500);
+        let config = mcp_config(&[server.clone()]).expect("one transport per entry");
+        assert!(
+            config.contains("tool_output_token_limit = 500"),
+            "a declared cap is the number written: {config}"
+        );
+
+        server.max_output_chars = Some(0);
+        let config = mcp_config(&[server]).expect("one transport per entry");
+        assert!(
+            config.contains("tool_output_token_limit = 8000"),
+            "zero reads as unset, as it does in atoma's own loop: {config}"
+        );
     }
 
     /// A run with no servers is written no config at all, which is a different arrangement

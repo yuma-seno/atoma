@@ -534,7 +534,7 @@ fn denied(reason: String) -> Value {
 /// hook payload that serializes the result a second time would otherwise hide it — and
 /// the answer says which of the paths was found, so the provider's log reports the route
 /// that detection actually took rather than one this code assumed.
-fn session_end_in(response: &Value) -> Option<&'static str> {
+pub fn session_end_in(response: &Value) -> Option<&'static str> {
     /// `value` and everything under it, with `under` naming the key it was found under.
     fn walk(value: &Value, under: &str) -> Option<&'static str> {
         match value {
