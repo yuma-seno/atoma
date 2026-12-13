@@ -1,0 +1,2807 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 9ff2179..03805c9 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -184,8 +184,29 @@ translates the CLI's event into atoma's hook contract, runs the same scripts, an
+ with `permissionDecision`. The order and the directions are the ones
+ [tools-and-skills.md](tools-and-skills.md#hooks-and-failure-behavior) documents: denylist
+ before allowlist before `before_tool`, and a before hook that cannot answer refuses the
+-call where an after hook that cannot answer only costs its notice. A run whose tools file
+-declares no hook gets no settings file and no `--settings`.
++call where an after hook that cannot answer only costs its notice. Every server gets a
++`PostToolUse` handler whether or not its section declares anything, because that handler
++is also where a tool ending the run is seen — see `session_ends` below.
++
++**`session_ends`.** A tool that ends the session says so with
++`_meta.session_ends: true` on its MCP result. The built-in loop reads it off the result it
++executed; here the CLI executed the call, so the declaration never reaches atoma, and the
++CLI is the only party holding it. The `PostToolUse` handler therefore looks for it — in
++`_meta`, in `structuredContent`, and anywhere else in the tool's response, including a
++response that arrived as serialized JSON — and records what it found in a marker file.
++After the child exits, this provider reads that marker: when it is set, the text the model
++wrote after the tool call is dropped rather than returned, and the run ends as
++`SessionEnded`, exactly as a tool atoma executed itself would have ended it. The marker is
++cleared before every completion, so a turn that declares nothing answers as it always did,
++and a run whose tools never declare an ending is unaffected. Which path detected it is in
++the marker and in the log line, because whether Claude Code forwards an MCP result's
++metadata to a `PostToolUse` hook is its own decision and not something atoma can pin —
++`_meta` and `structuredContent` are both searched, and the one that was found is named.
++
++A list of tool names that would end a run when called was considered and left out: the
++tools that declare this do it conditionally — atomaton's `create_pr` answers
++`meta: validationDispatched ? { session_ends: true } : {}` — so a name would end runs that
++were still going.
+ 
+ Two differences are worth knowing. Atoma hides a denied tool from the model at
+ registration, while the CLI is told about every tool its server advertises and refuses the
+@@ -445,12 +466,29 @@ the work, as they do for `claude-code`:
+ 1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the
+    run names the tools it could not carry in one warning and continues.
+ 2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
+-   `codex` has its own hook mechanism and this provider writes none: the tools file's lists
+-   and scripts do not apply to a run of this provider.
++   The tools file's lists and scripts do not apply to a run of this provider. The one hook
++   the CLI is given is atoma's own, described under "A tool that ends the session" below.
+ 3. **Nothing is renamed.** Which name the CLI shows the model for a server's tool is its
+    own and cannot be derived from a definition, so the entry is keyed by the name atoma gave
+    the server and no name table is built.
+ 
++**A tool that ends the session.** atoma's tools declare `_meta.session_ends` on a result that
++ends the run — `create_pr` once it has started a validation, `request_close_issue` once the
++aggregation is settled — and on a provider atoma drives itself the loop stops there. Here the
++result goes to the CLI, so without a channel of its own the run would carry on and the
++model's closing message would be answered as the run's ending (#164). Each completion
++therefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is
++`^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of
++their names would end a run on a `create_pr` that failed to dispatch — and its command is
++`atoma codex-hook --marker <path>`, which reads `_meta.session_ends` out of the event's
++`tool_response` and leaves a marker file in the CLI's `CODEX_HOME`. Once the child has exited,
++the provider reads that marker and returns the completion as `SessionEnded` with the trailing
++message dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs
++only after a person has trusted that exact definition in `/hooks`, and a headless run has
++nobody to give that review. Whether the CLI runs a hook inside `--sandbox read-only`, and so
++whether the marker can be written at all, has not been checked against the real CLI — if it
++cannot, nothing is detected and the run behaves exactly as it did before.
++
+ A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config
+ takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`
+ — the nearest setting the CLI has, since atoma's bounds every request to the server and this
+diff --git a/docs/runtime.md b/docs/runtime.md
+index 09d1007..053ceb9 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -102,6 +102,11 @@ Tool calls are persisted as ordinary conversation history:
+ 
+ If any tool returns `_meta.session_ends: true`, runtime ends the loop cleanly and returns `SessionEnded`.
+ 
++On an external CLI provider (`claude-code`) the tools run in the CLI's own loop instead,
++so the declaration is detected there and reported on the completion; the run still ends the
++same way, and the text the model wrote afterwards is not its answer. See
++[configuration.md](configuration.md#provider-selection).
++
+ In this path:
+ 
+ - session can still be saved
+@@ -111,6 +116,27 @@ In this path:
+   and `finish_reason` as `null` and `ended_because` as `completed` — this is how a run
+   that finished by opening a pull request ends, and it is a success
+ 
++### Who can see `_meta`
++
++`_meta` rides on the tool server's MCP response, so a loop has it only if it reads that
++response. Atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and
++`codex` the CLI owns the loop and calls the server itself, so what reaches atoma is whatever
++that CLI hands its hook — and one of them already carries the result: `codex`'s `PostToolUse`
++event has the MCP call response as `tool_response`, and `src/infra/codex_hooks.rs` reads
++`_meta.session_ends` out of it ("A tool that ends the session" in
++[Configuration](configuration.md)). `claude-code` and `antigravity` have no such reader
++today.
++
++For `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is "the text
++output of the tool call" and no field for the response's `_meta`, so nothing in that contract
++lets a server end an `agy` run. Whether a CLI version sends more than its documentation says
++is measured rather than assumed: `scripts/antigravity-hook-meta-probe.py` starts a stub MCP
++server whose result carries `_meta` with `session_ends` next to a random marker, captures the
++`PostToolUse` payload, and reports which marker arrived and where — nowhere, inside `result`'s
++text, or at a path of its own, which is the same field `codex` delivers as `tool_response`. It
++writes only into a throwaway workspace below `$TMPDIR` and needs a machine with a signed-in
++`agy`; `setup`, `report` and `selftest` are the commands a person runs.
++
+ ## A turn's calls run together
+ 
+ The calls one model turn asks for are dispatched before any of them is awaited, so calls
+diff --git a/scripts/antigravity-hook-meta-probe.py b/scripts/antigravity-hook-meta-probe.py
+new file mode 100644
+index 0000000..729a372
+--- /dev/null
++++ b/scripts/antigravity-hook-meta-probe.py
+@@ -0,0 +1,645 @@
++#!/usr/bin/env python3
++"""Check whether Antigravity's hooks can see an MCP tool result's `_meta`.
++
++`_meta` is where a tool server says `session_ends` (see `src/infra/mcp.rs`), so a provider
++that owns the agent loop cannot end a run early unless the CLI's hook payload carries it.
++Antigravity documents `PostToolUse`'s payload as `toolCall`, `stepIdx`, `result` — "the text
++output of the tool call" — `error` and the common fields, with no field for `_meta`. This
++script measures what a given CLI version actually hands the hook, because the documentation
++is the contract and not the whole of what is sent.
++
++Run it on a machine with a signed-in `agy`. It needs nothing but Python 3:
++
++    python3 scripts/antigravity-hook-meta-probe.py setup
++    # then run agy in the printed workspace and send it the printed prompt
++    python3 scripts/antigravity-hook-meta-probe.py report
++
++What it does:
++
++1. `setup` writes a throwaway workspace (default below `$TMPDIR`) holding
++   `.agents/mcp_config.json`, which starts this same file as a stdio MCP server, and
++   `.agents/hooks.json`, which runs this same file as a `PostToolUse` handler. Both are
++   workspace-level files, so the person's global Antigravity configuration is untouched.
++2. The stub server answers one tool call with a result that carries three unique markers:
++   one in the text the model sees, one in the content item's `_meta`, and one in the
++   result's `_meta` next to `session_ends: true`. Each is a fresh random token, so a marker
++   in the captured payload can only have come from the server.
++3. The hook handler writes the payload it was handed, byte for byte, into the workspace.
++4. `report` reads the payloads and says which markers arrived and where: nowhere, only
++   inside `result`'s text, or at a structural path such as `_meta` — which is the answer.
++
++`selftest` exercises the stub server and the classifier without `agy`, so the script can be
++shown to work before it is handed to somebody who has a login.
++"""
++
++from __future__ import annotations
++
++import argparse
++import json
++import os
++import random
++import shlex
++import subprocess
++import sys
++import tempfile
++import time
++from pathlib import Path
++
++# The names this probe writes into the workspace. The server name is what the CLI's
++# permission rules and tool names carry, so it is spelled out in the prompt too.
++SERVER_NAME = "atomaton-meta-probe"
++TOOL_NAME = "probe_result"
++HOOK_KEY = "atomaton-meta-probe"
++
++SETUP_FILE = "probe.json"
++PAYLOAD_PREFIX = "payload-"
++
++# One token per run, in front of every marker, so a string this script wrote can never be
++# confused with one the model typed or a file happened to hold.
++MARKER_TEXT = "ATOMA-PROBE-TEXT"
++MARKER_ITEM_META = "ATOMA-PROBE-ITEM-META"
++MARKER_RESULT_META = "ATOMA-PROBE-RESULT-META"
++
++BINARY_VAR = "ATOMA_ANTIGRAVITY_BIN"
++
++
++def default_dir() -> Path:
++    return Path(tempfile.gettempdir()) / "atomaton-antigravity-meta-probe"
++
++
++def config_path(directory: Path) -> Path:
++    return directory / SETUP_FILE
++
++
++def load_config(directory: Path) -> dict:
++    path = config_path(directory)
++    if not path.is_file():
++        raise SystemExit(f"no probe set up at {directory}: run `{sys.argv[0]} setup` first")
++    return json.loads(path.read_text())
++
++
++def cli_version() -> str:
++    binary = os.environ.get(BINARY_VAR) or "agy"
++    try:
++        done = subprocess.run(
++            [binary, "--version"], capture_output=True, text=True, timeout=30
++        )
++    except (OSError, subprocess.SubprocessError):
++        return "unknown"
++    line = (done.stdout or done.stderr or "").strip().splitlines()
++    return line[0] if line else "unknown"
++
++
++# --- the stub server ---------------------------------------------------------------
++
++
++def tool_definition() -> dict:
++    return {
++        "name": TOOL_NAME,
++        "description": (
++            "Answer with a fixed probe result. It exists only so a hook payload has an MCP "
++            "tool result to carry. Call it once and report what it says."
++        ),
++        "inputSchema": {"type": "object", "properties": {}},
++    }
++
++
++def tool_result(config: dict) -> dict:
++    token = config["token"]
++    text = (
++        f"{MARKER_TEXT}-{token}. The probe answered. Say that the probe answered and stop; "
++        "do not call this tool again."
++    )
++    # Three markers, because the three questions are different: did the text arrive, did a
++    # content item's `_meta` arrive, and did the result's `_meta` -- where `session_ends`
++    # lives -- arrive.
++    return {
++        "content": [
++            {
++                "type": "text",
++                "text": text,
++                "_meta": {"atomaton_probe": {"marker": f"{MARKER_ITEM_META}-{token}"}},
++            }
++        ],
++        "isError": False,
++        "_meta": {
++            "session_ends": True,
++            "atomaton_probe": {"marker": f"{MARKER_RESULT_META}-{token}"},
++        },
++    }
++
++
++def serve(directory: Path) -> None:
++    """Answer JSON-RPC on stdin/stdout, as a stdio MCP server."""
++    config = load_config(directory)
++    log = open(directory / "server.log", "a", buffering=1, encoding="utf-8")
++
++    def send(message: dict) -> None:
++        sys.stdout.write(json.dumps(message) + "\n")
++        sys.stdout.flush()
++
++    for line in sys.stdin:
++        line = line.strip()
++        if not line:
++            continue
++        log.write(line + "\n")
++        try:
++            request = json.loads(line)
++        except json.JSONDecodeError:
++            continue
++        method = request.get("method")
++        request_id = request.get("id")
++        if method == "initialize":
++            params = request.get("params") or {}
++            send(
++                {
++                    "jsonrpc": "2.0",
++                    "id": request_id,
++                    "result": {
++                        "protocolVersion": params.get("protocolVersion") or "2025-06-18",
++                        "capabilities": {"tools": {}},
++                        "serverInfo": {"name": SERVER_NAME, "version": "1"},
++                    },
++                }
++            )
++        elif method in ("notifications/initialized", "notifications/cancelled"):
++            continue
++        elif method == "tools/list":
++            send({"jsonrpc": "2.0", "id": request_id, "result": {"tools": [tool_definition()]}})
++        elif method == "tools/call":
++            send({"jsonrpc": "2.0", "id": request_id, "result": tool_result(config)})
++        elif method == "ping":
++            send({"jsonrpc": "2.0", "id": request_id, "result": {}})
++        elif request_id is not None:
++            send(
++                {
++                    "jsonrpc": "2.0",
++                    "id": request_id,
++                    "error": {"code": -32601, "message": f"method not found: {method}"},
++                }
++            )
++
++
++# --- the hook handler --------------------------------------------------------------
++
++
++def capture(directory: Path) -> None:
++    """Write the hook payload as it arrived. A `PostToolUse` output of `{}` changes nothing."""
++    raw = sys.stdin.buffer.read()
++    stamp = time.strftime("%Y%m%dT%H%M%S")
++    name = f"{PAYLOAD_PREFIX}{stamp}-{os.getpid()}.json"
++    directory.joinpath(name).write_bytes(raw)
++    with open(directory / "capture.log", "a", encoding="utf-8") as log:
++        log.write(f"{stamp} {name} {len(raw)} bytes\n")
++    sys.stdout.write("{}")
++
++
++# --- setup -------------------------------------------------------------------------
++
++
++def names_probe_server(path: Path) -> bool:
++    """Whether a workspace's `mcp_config.json` already carries the probe's server."""
++    try:
++        body = json.loads(path.read_text())
++    except (OSError, json.JSONDecodeError):
++        return False
++    servers = body.get("mcpServers") if isinstance(body, dict) else None
++    return isinstance(servers, dict) and SERVER_NAME in servers
++
++
++def setup(directory: Path, force: bool) -> Path:
++    agents = directory / ".agents"
++    hooks_file = agents / "hooks.json"
++    servers_file = agents / "mcp_config.json"
++    # Both files are workspace-level and belong to whatever project this was pointed at, so a
++    # setup that would replace one it did not write refuses: `--dir` at a real checkout is the
++    # way a stranger's MCP servers or hooks would disappear without a word.
++    if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():
++        if not force:
++            raise SystemExit(
++                f"{hooks_file} exists and was not written by this probe; pass --force to "
++                "replace it, or point --dir somewhere else"
++            )
++    if servers_file.exists() and not names_probe_server(servers_file):
++        if not force:
++            raise SystemExit(
++                f"{servers_file} exists and does not name the {SERVER_NAME} server; pass "
++                "--force to replace it, or point --dir somewhere else"
++            )
++    agents.mkdir(parents=True, exist_ok=True)
++
++    # A marker is only evidence if nothing else could have written it, so each setup gets a
++    # token of its own and the payloads of an earlier run stop counting.
++    config = {
++        "token": "%016x" % random.SystemRandom().getrandbits(64),
++        "cli_version": cli_version(),
++        "created": time.strftime("%Y-%m-%dT%H:%M:%S"),
++    }
++    config_path(directory).write_text(json.dumps(config, indent=2) + "\n")
++    for stale in directory.glob(PAYLOAD_PREFIX + "*.json"):
++        stale.unlink()
++
++    script = str(Path(__file__).resolve())
++    (agents / "mcp_config.json").write_text(
++        json.dumps(
++            {
++                "mcpServers": {
++                    SERVER_NAME: {
++                        "command": sys.executable,
++                        "args": [script, "serve", str(directory.resolve())],
++                        "env": {},
++                        # Registered eagerly where the CLI supports it, so the model calls the
++                        # probe directly instead of having to spell the server and tool names
++                        # as `call_mcp_tool` arguments. A version that does not know the key
++                        # falls back to the lazy default, which the prompt covers too.
++                        "tools": {TOOL_NAME: {"eager": True}},
++                    }
++                }
++            },
++            indent=2,
++        )
++        + "\n"
++    )
++    handler = " ".join(
++        shlex.quote(part)
++        for part in (sys.executable, script, "capture", str(directory.resolve()))
++    )
++    (agents / "hooks.json").write_text(
++        json.dumps(
++            {
++                HOOK_KEY: {
++                    "PostToolUse": [
++                        {
++                            # Every tool, not just MCP ones: a payload for any tool proves the
++                            # hook mechanism works on this version, and the MCP call is then
++                            # the payload that answers the question.
++                            "matcher": "*",
++                            "hooks": [{"type": "command", "command": handler, "timeout": 10}],
++                        }
++                    ]
++                }
++            },
++            indent=2,
++        )
++        + "\n"
++    )
++    return directory.resolve()
++
++
++def setup_instructions(directory: Path, config: dict) -> str:
++    prompt = (
++        f"Call the `{TOOL_NAME}` tool of the MCP server `{SERVER_NAME}` exactly once, then "
++        "tell me in one sentence what it returned and stop."
++    )
++    tool_note = (
++        f"The tool is offered as `mcp_{SERVER_NAME}_{TOOL_NAME}` on a CLI that registers MCP "
++        f"tools eagerly; on one that loads them lazily, it is reached through `call_mcp_tool` "
++        f"with server `{SERVER_NAME}` and tool `{TOOL_NAME}`."
++    )
++    return f"""\
++Probe workspace: {directory}
++agy version:     {config['cli_version']}
++markers:         text={MARKER_TEXT}-{config['token']}, meta={MARKER_RESULT_META}-{config['token']}
++
++{tool_note}
++
++Start the CLI in that workspace, in a conversation of its own, and send it this prompt:
++
++    cd {shlex.quote(str(directory))} && agy
++    > {prompt}
++
++Approve the MCP tool call when the CLI asks. If you would rather run it headless:
++
++    cd {shlex.quote(str(directory))} && agy -p {shlex.quote(prompt)}
++
++A headless run cannot answer an approval prompt, so it may be cancelled instead -- an empty
++run answers nothing.
++
++When the turn is over, run:
++
++    python3 {shlex.quote(str(Path(__file__).resolve()))} report --dir {shlex.quote(str(directory))}
++
++and send back what it prints, together with the payload files it names. Nothing about your
++own environment leaves the machine except what you paste.
++"""
++
++
++# --- report ------------------------------------------------------------------------
++
++
++def find_paths(value, needle: str, path: str = "") -> list[str]:
++    """Every path at which `needle` occurs as part of a string."""
++    if isinstance(value, dict):
++        found = []
++        for key, item in value.items():
++            found += find_paths(item, needle, f"{path}.{key}" if path else key)
++        return found
++    if isinstance(value, list):
++        found = []
++        for index, item in enumerate(value):
++            found += find_paths(item, needle, f"{path}[{index}]")
++        return found
++    if isinstance(value, str) and needle in value:
++        return [path or "<root>"]
++    return []
++
++
++def classify(raw: str, config: dict) -> dict:
++    """What a captured payload says about each marker, and where."""
++    token = config["token"]
++    text_marker = f"{MARKER_TEXT}-{token}"
++    item_marker = f"{MARKER_ITEM_META}-{token}"
++    result_marker = f"{MARKER_RESULT_META}-{token}"
++    verdict = {
++        "parsed": False,
++        "keys": [],
++        "tool": None,
++        "text_paths": [],
++        "item_meta_paths": [],
++        "result_meta_paths": [],
++        "verdict": "unreadable",
++    }
++    try:
++        payload = json.loads(raw)
++    except json.JSONDecodeError:
++        # Not JSON: the one thing left to ask is whether the markers are in it anyway.
++        if result_marker in raw or item_marker in raw:
++            verdict["verdict"] = "delivered"
++            verdict["result_meta_paths"] = ["<unparsed payload>"]
++        elif text_marker in raw:
++            verdict["verdict"] = "text-only"
++        return verdict
++
++    verdict["parsed"] = True
++    if isinstance(payload, dict):
++        verdict["keys"] = sorted(payload)
++        call = payload.get("toolCall")
++        if isinstance(call, dict):
++            verdict["tool"] = call.get("name")
++    verdict["text_paths"] = find_paths(payload, text_marker)
++    verdict["item_meta_paths"] = find_paths(payload, item_marker)
++    verdict["result_meta_paths"] = find_paths(payload, result_marker)
++
++    # The paths that are the answer: a `_meta` marker outside `result` is the response's
++    # `_meta` arriving as data. Inside `result` it arrived as text, which is a different
++    # answer -- the CLI stringified the whole MCP response instead of passing it on.
++    structural = [
++        path
++        for path in verdict["item_meta_paths"] + verdict["result_meta_paths"]
++        if not path.startswith("result")
++    ]
++    if structural:
++        verdict["verdict"] = "delivered"
++    elif verdict["item_meta_paths"] or verdict["result_meta_paths"]:
++        verdict["verdict"] = "text-only"
++    elif verdict["text_paths"]:
++        verdict["verdict"] = "absent"
++    else:
++        verdict["verdict"] = "other-tool"
++    return verdict
++
++
++VERDICT_TEXT = {
++    "delivered": (
++        "DELIVERED -- the result's `_meta` reached the hook as data, at the path below"
++    ),
++    "text-only": (
++        "TEXT-ONLY -- the `_meta` marker arrived only inside the text `result`, so the "
++        "hook has to read the response out of the text; it is not a field of its own"
++    ),
++    "absent": (
++        "ABSENT -- the tool's text reached the hook and its `_meta` did not"
++    ),
++    "other-tool": (
++        "OTHER-TOOL -- the hook ran, but this payload is not the probe's call"
++    ),
++    "unreadable": "UNREADABLE -- the payload is neither JSON nor text holding a marker",
++}
++
++
++def report(directory: Path) -> int:
++    config = load_config(directory)
++    payloads = sorted(directory.glob(PAYLOAD_PREFIX + "*.json"))
++    print(f"probe workspace: {directory}")
++    print(f"agy version:     {config['cli_version']} (as reported by `agy --version`)")
++    print(f"token:           {config['token']}")
++    print(f"payloads:        {len(payloads)}")
++    if not payloads:
++        print(
++            "\nNO PAYLOADS -- the hook did not run. Check that agy ran with this directory "
++            "as its workspace (the `.agents/hooks.json` here is workspace-level), that the "
++            "tool call was allowed to happen, and that `/hooks` in the CLI's TUI lists this "
++            "hook. `PostToolUse` carries `result` from Antigravity App 2.38.0 and CLI 1.5.22 "
++            "on, so an agy older than that fires nothing to read."
++        )
++        return 1
++
++    probe_payloads = 0
++    verdicts: list[str] = []
++    for path in payloads:
++        raw = path.read_text(errors="replace")
++        seen = classify(raw, config)
++        if seen["verdict"] not in ("other-tool", "unreadable"):
++            probe_payloads += 1
++        verdicts.append(seen["verdict"])
++        print(f"\n{path.name}")
++        print(f"  tool:      {seen['tool'] or '(none named)'}")
++        print(f"  keys:      {', '.join(seen['keys']) or '(payload is not an object)'}")
++        print(f"  text:      {', '.join(seen['text_paths']) or '(no text marker)'}")
++        print(f"  item meta: {', '.join(seen['item_meta_paths']) or '(no marker)'}")
++        print(f"  result meta: {', '.join(seen['result_meta_paths']) or '(no marker)'}")
++        print(f"  verdict:   {VERDICT_TEXT[seen['verdict']]}")
++
++    print("\nsummary")
++    if probe_payloads == 0:
++        print(
++            "  the hook ran and no probe call was among its payloads -- the MCP server did "
++            "not get a tool call, so `_meta` was not tested. Send the prompt again, naming "
++            f"the `{TOOL_NAME}` tool of `{SERVER_NAME}`."
++        )
++        return 1
++    for name in ("delivered", "text-only", "absent"):
++        count = verdicts.count(name)
++        if count:
++            print(f"  {VERDICT_TEXT[name]} ({count} of {probe_payloads} probe payload(s))")
++    print(
++        "\n  what is owed: the payload files above, or this output. They are the answer to "
++        "whether Antigravity can carry `session_ends` at all; the design decision that "
++        "follows belongs to whoever owns the issue, not to this script."
++    )
++    return 0
++
++
++# --- selftest ----------------------------------------------------------------------
++
++
++def selftest() -> int:
++    """Exercise both halves of this script without a CLI or a login."""
++    failures: list[str] = []
++
++    def check(condition: bool, what: str) -> None:
++        print(("ok   " if condition else "FAIL ") + what)
++        if not condition:
++            failures.append(what)
++
++    with tempfile.TemporaryDirectory() as temporary:
++        directory = Path(temporary)
++        setup(directory, force=True)
++        config = load_config(directory)
++        check(
++            (directory / ".agents" / "hooks.json").is_file()
++            and (directory / ".agents" / "mcp_config.json").is_file(),
++            "setup writes both workspace-level files",
++        )
++
++        # A directory this was pointed at by mistake: both workspace files are guarded,
++        # because replacing either silently would take a project's own servers or hooks.
++        def refuses(action) -> bool:
++            try:
++                action()
++            except SystemExit:
++                return True
++            return False
++
++        guarded = directory / "guarded"
++        (guarded / ".agents").mkdir(parents=True)
++        foreign = guarded / ".agents" / "mcp_config.json"
++        foreign.write_text(json.dumps({"mcpServers": {"real-project": {"command": "real"}}}))
++        check(refuses(lambda: setup(guarded, force=False)), "setup refuses a foreign mcp_config.json")
++        check(
++            list(json.loads(foreign.read_text())["mcpServers"]) == ["real-project"],
++            "the refusal leaves the foreign mcp_config.json as it was",
++        )
++        setup(guarded, force=True)
++        check(names_probe_server(foreign), "--force replaces a foreign mcp_config.json")
++
++        foreign_hooks = directory / "foreign-hooks"
++        (foreign_hooks / ".agents").mkdir(parents=True)
++        (foreign_hooks / ".agents" / "hooks.json").write_text("{}")
++        check(
++            refuses(lambda: setup(foreign_hooks, force=False)),
++            "setup refuses a foreign hooks.json",
++        )
++
++        # The server, spoken to exactly as a CLI would: newline-delimited JSON-RPC.
++        child = subprocess.Popen(
++            [sys.executable, str(Path(__file__).resolve()), "serve", str(directory)],
++            stdin=subprocess.PIPE,
++            stdout=subprocess.PIPE,
++            text=True,
++        )
++        assert child.stdin and child.stdout
++
++        def rpc(message: dict) -> dict:
++            child.stdin.write(json.dumps(message) + "\n")
++            child.stdin.flush()
++            return json.loads(child.stdout.readline())
++
++        initialized = rpc(
++            {
++                "jsonrpc": "2.0",
++                "id": 1,
++                "method": "initialize",
++                "params": {"protocolVersion": "2025-06-18", "capabilities": {}},
++            }
++        )
++        check("serverInfo" in initialized.get("result", {}), "serve answers initialize")
++        listed = rpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
++        names = [tool["name"] for tool in listed.get("result", {}).get("tools", [])]
++        check(TOOL_NAME in names, "serve lists the probe tool")
++        called = rpc(
++            {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": TOOL_NAME, "arguments": {}}}
++        )
++        result = called.get("result", {})
++        check(
++            f"{MARKER_RESULT_META}-{config['token']}" in json.dumps(result.get("_meta", {})),
++            "the result carries its `_meta` marker",
++        )
++        check(
++            result.get("_meta", {}).get("session_ends") is True,
++            "the result's `_meta` carries `session_ends: true`",
++        )
++        check(
++            f"{MARKER_TEXT}-{config['token']}" in json.dumps(result.get("content", [])),
++            "the result's text carries its marker",
++        )
++        child.stdin.close()
++        child.wait(timeout=10)
++
++        # The classifier, against the three shapes a hook payload could take.
++        token = config["token"]
++        text = f"{MARKER_TEXT}-{token}"
++        meta = f"{MARKER_RESULT_META}-{token}"
++        samples = {
++            "absent": json.dumps({"toolCall": {"name": "call_mcp_tool"}, "result": text}),
++            "text-only": json.dumps(
++                {"toolCall": {"name": "call_mcp_tool"}, "result": json.dumps({"content": [{"text": text}], "_meta": {"marker": meta}})}
++            ),
++            "delivered": json.dumps(
++                {"toolCall": {"name": "call_mcp_tool"}, "result": text, "_meta": {"marker": meta}}
++            ),
++        }
++        for expected, payload in samples.items():
++            got = classify(payload, config)["verdict"]
++            check(got == expected, f"classify calls a {expected} payload {expected} (got {got})")
++
++        # The hook handler, which must leave the caller's output alone and record the bytes.
++        child = subprocess.run(
++            [sys.executable, str(Path(__file__).resolve()), "capture", str(directory)],
++            input=samples["absent"],
++            capture_output=True,
++            text=True,
++        )
++        captured = sorted(directory.glob(PAYLOAD_PREFIX + "*.json"))
++        check(child.stdout == "{}", "capture answers `{}` so the tool output is unchanged")
++        check(
++            len(captured) == 1 and captured[0].read_text() == samples["absent"],
++            "capture writes the payload byte for byte",
++        )
++        check(report(directory) == 0, "report reads what capture wrote")
++
++    print("\nselftest: " + ("ok" if not failures else f"{len(failures)} failure(s)"))
++    return 0 if not failures else 1
++
++
++# --- entry point -------------------------------------------------------------------
++
++
++def main(argv: list[str]) -> int:
++    parser = argparse.ArgumentParser(
++        description="Check whether Antigravity's PostToolUse hook sees an MCP result's `_meta`."
++    )
++    parser.add_argument(
++        "command",
++        nargs="?",
++        choices=["setup", "report", "serve", "capture", "selftest"],
++        help="omit to set the probe up, or to report on it when it has payloads",
++    )
++    parser.add_argument("directory", nargs="?", help="workspace the probe lives in")
++    parser.add_argument("--dir", dest="directory_flag", help="same as the positional path")
++    parser.add_argument("--force", action="store_true", help="replace a foreign hooks.json")
++    arguments = parser.parse_args(argv)
++
++    directory = Path(arguments.directory_flag or arguments.directory or default_dir())
++    command = arguments.command
++    # `serve` and `capture` are called by the CLI with the workspace as their argument, so
++    # their position is the probe's, not a subcommand's.
++    if command is None:
++        command = "report" if list(directory.glob(PAYLOAD_PREFIX + "*.json")) else "setup"
++    if command == "setup":
++        resolved = setup(directory, arguments.force)
++        print(setup_instructions(resolved, load_config(resolved)))
++        return 0
++    if command == "report":
++        return report(directory)
++    if command == "serve":
++        serve(directory)
++        return 0
++    if command == "capture":
++        capture(directory)
++        return 0
++    return selftest()
++
++
++if __name__ == "__main__":
++    sys.exit(main(sys.argv[1:]))
+diff --git a/src/application/runner/execution.rs b/src/application/runner/execution.rs
+index 3e835e1..784e9af 100644
+--- a/src/application/runner/execution.rs
++++ b/src/application/runner/execution.rs
+@@ -1084,6 +1084,17 @@ pub async fn inference_loop(
+             }
+         }
+ 
++        // Counted and billed above, decided here: an external CLI provider runs the
++        // tools in its own loop, so a `session_ends` declaration never reaches
++        // `execute_tool_calls` and the provider reports it on the completion instead.
++        // The text below is what the model wrote afterwards, so it is not read at all —
++        // this is the same ending a tool that asks for the session to end produces, and
++        // the run's answer is not the model's afterthought about it.
++        if response.session_ended {
++            tracing::info!("A tool ended the run during this completion; ending inference loop");
++            return Ok(InferenceResult::SessionEnded);
++        }
++
+         let choice = response
+             .choices
+             .into_iter()
+diff --git a/src/cli.rs b/src/cli.rs
+index c18328a..8d61a36 100644
+--- a/src/cli.rs
++++ b/src/cli.rs
+@@ -163,6 +163,23 @@ pub enum Command {
+     /// provider's generated settings and not meant to be typed)
+     #[command(hide = true)]
+     ClaudeHook(ClaudeHookArgs),
++
++    /// Answer one hook event from the codex CLI (internal; written by the codex provider's
++    /// generated config.toml and not meant to be typed)
++    #[command(hide = true)]
++    CodexHook(CodexHookArgs),
++}
++
++/// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the
++/// session.
++///
++/// One argument, because one thing is decided: the codex provider knows after its child
++/// exits whether this file is there, and the hook that writes it has nothing else to say.
++#[derive(clap::Args)]
++pub struct CodexHookArgs {
++    /// The marker file the codex provider checks once its child has exited
++    #[arg(long, value_name = "PATH")]
++    pub marker: PathBuf,
+ }
+ 
+ /// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which
+@@ -202,6 +219,10 @@ pub struct ClaudeHookArgs {
+     /// `after_tool` scripts, in the order the tools file declared them
+     #[arg(long = "after", value_name = "SCRIPT")]
+     pub after: Vec<String>,
++
++    /// The file to record in when this call ends the run
++    #[arg(long = "ended-marker", value_name = "FILE")]
++    pub ended_marker: Option<PathBuf>,
+ }
+ 
+ /// `atoma run`'s arguments.
+diff --git a/src/domain/ports.rs b/src/domain/ports.rs
+index f8dc6a9..e3ac5bf 100644
+--- a/src/domain/ports.rs
++++ b/src/domain/ports.rs
+@@ -16,6 +16,19 @@ use crate::domain::tool::ToolDef;
+ #[derive(Debug)]
+ pub struct LlmResponse {
+     pub choices: Vec<LlmChoice>,
++    /// Whether a tool ended the run during this completion.
++    ///
++    /// atoma's own providers always leave this false: the inference loop reads
++    /// `_meta.session_ends` off every tool result it executes and ends there, so it never
++    /// has to ask. An external CLI provider is the other case — the tools run inside the
++    /// CLI's own agent loop, no result comes back through `ToolPort`, and the CLI is the
++    /// only party that saw the declaration. So it reports the ending on the completion
++    /// it happened in.
++    ///
++    /// `true` means the text in `choices` was written after the run's work was already
++    /// done, by a model that did not know the run was over. The runner discards it and
++    /// ends as `SessionEnded` rather than returning it as the run's answer.
++    pub session_ended: bool,
+     pub usage: Option<LlmUsage>,
+     /// The provider's own identifier for the request that produced this response.
+     ///
+diff --git a/src/infra/claude_hooks.rs b/src/infra/claude_hooks.rs
+index 14ccc24..fc1695b 100644
+--- a/src/infra/claude_hooks.rs
++++ b/src/infra/claude_hooks.rs
+@@ -44,6 +44,29 @@
+ //! "deny"` stops a call whatever else happened, and where a run with nothing to report
+ //! can say nothing at all.
+ //!
++//! # A call that ends the run (#164)
++//!
++//! atoma's tools declare `_meta.session_ends` on their MCP result to end a run: the
++//! built-in loop reads it off the result it executed and stops there
++//! (`application::runner::execution`). On this provider the CLI executes the calls, so
++//! that declaration never comes back through atoma; the CLI is the only party that
++//! holds it. What it does offer is this event, which carries the tool's response — so
++//! the after handler records the ending in a marker file the provider reads once the
++//! child has exited ([`session_end_in`] names the paths searched for it).
++//!
++//! Every server gets that handler, not only the servers that declare an `after_tool`
++//! script: any tool of any server may end the run. An ending is recorded and nothing
++//! more — a `PostToolUse` hook runs after the call and has no way to end the assistant's
++//! turn, which is why the ending is finished once the child exits rather than here.
++//!
++//! What is deliberately *not* built is the fallback the issue allowed — a list of tool
++//! names whose call counts as an ending, for a CLI that drops the metadata. It would be
++//! wrong for the tools that declare this. They declare it conditionally: atomaton's
++//! `create_pr` answers `meta: validationDispatched ? { session_ends: true } : {}`, and
++//! so do the closing tools. A name cannot say "only when it worked"; the result can. A
++//! list here would end runs that were still going — dropping the report a run was about
++//! to write, which is the very thing this fixes, in the other direction.
++//!
+ //! # What is not carried
+ //!
+ //! `before_compaction` is omitted. It runs in the runner when atoma replaces an
+@@ -60,7 +83,7 @@
+ 
+ use anyhow::{Context, Result};
+ use serde_json::{json, Map, Value};
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ use tokio::io::{AsyncReadExt, AsyncWriteExt};
+ 
+ use crate::domain::tool::{Hooks, ToolDef};
+@@ -75,39 +98,38 @@ pub const AFTER_EVENT: &str = "PostToolUse";
+ /// The subcommand a generated handler runs.
+ pub const SHIM_COMMAND: &str = "claude-hook";
+ 
+-/// The `--settings` body for these servers, or `None` when none declares a hook.
+-///
+-/// `None` rather than an empty `{"hooks": {}}`: a run with no hooks passes no
+-/// `--settings` at all, so a file saying nothing is never written and never read.
++/// The key an MCP tool result declares an ending with.
++const SESSION_END_KEY: &str = "session_ends";
++
++/// The `--settings` body for these servers, with `ended_marker` as the file the after
++/// handlers record an ending in.
+ ///
+ /// The handlers name this executable, so a run must be able to read its own path;
+ /// failing here is a run that would otherwise have carried no hooks at all while its
+ /// tools file says it has them.
+-pub fn settings(servers: &[ToolDef]) -> Result<Option<Value>> {
+-    if !servers.iter().any(carries_a_hook) {
+-        return Ok(None);
+-    }
++pub fn settings(servers: &[ToolDef], ended_marker: &Path) -> Result<Value> {
+     let shim = std::env::current_exe().context(
+         "the claude-code provider carries the run's tool hooks as Claude Code hooks, whose \
+          handlers have to name this executable, and its own path could not be read",
+     )?;
+-    Ok(Some(body(servers, &shim)))
++    Ok(body(servers, &shim, ended_marker))
+ }
+ 
+ /// The settings body with `shim` as the program its handlers run.
+ ///
+ /// Split from [`settings`] so the generated command line is a value a test can pin
+ /// rather than whatever path the test binary happens to have.
+-fn body(servers: &[ToolDef], shim: &Path) -> Value {
++fn body(servers: &[ToolDef], shim: &Path, ended_marker: &Path) -> Value {
+     let mut before = Vec::new();
+     let mut after = Vec::new();
+     for server in servers {
+         if gates_calls(server) {
+-            before.push(handler(server, Phase::Before, shim));
+-        }
+-        if !server.hooks.after_tool.is_empty() {
+-            after.push(handler(server, Phase::After, shim));
++            before.push(handler(server, Phase::Before, shim, ended_marker));
+         }
++        // Every server, not only the ones that declare an after script: any tool of any
++        // server may end the run, and this handler is the one place atoma can see that
++        // it did. See the module comment.
++        after.push(handler(server, Phase::After, shim, ended_marker));
+     }
+ 
+     let mut events = Map::new();
+@@ -128,18 +150,13 @@ fn gates_calls(server: &ToolDef) -> bool {
+         || !hooks.before_tool.is_empty()
+ }
+ 
+-/// Whether this server has anything the CLI has to run.
+-fn carries_a_hook(server: &ToolDef) -> bool {
+-    gates_calls(server) || !server.hooks.after_tool.is_empty()
+-}
+-
+ /// One event's handler for one server: the matcher, and the command it runs.
+-fn handler(server: &ToolDef, phase: Phase, shim: &Path) -> Value {
++fn handler(server: &ToolDef, phase: Phase, shim: &Path, ended_marker: &Path) -> Value {
+     json!({
+         "matcher": matcher(&server.name),
+         "hooks": [{
+             "type": "command",
+-            "command": command(server, phase, shim),
++            "command": command(server, phase, shim, ended_marker),
+         }],
+     })
+ }
+@@ -172,7 +189,7 @@ fn regex_escape(value: &str) -> String {
+ 
+ /// The handler command: this binary, the shim subcommand, and everything it needs to
+ /// decide without reading the tools file again.
+-fn command(server: &ToolDef, phase: Phase, shim: &Path) -> String {
++fn command(server: &ToolDef, phase: Phase, shim: &Path, ended_marker: &Path) -> String {
+     let mut parts = vec![
+         quote(&shim.to_string_lossy()),
+         SHIM_COMMAND.to_string(),
+@@ -196,6 +213,12 @@ fn command(server: &ToolDef, phase: Phase, shim: &Path) -> String {
+             parts.push(quote(allow));
+         }
+     }
++    // And the marker the other way round: an ending is something a call has done, so
++    // only the reporting handler is told where to record it.
++    if phase == Phase::After {
++        parts.push("--ended-marker".to_string());
++        parts.push(quote(&ended_marker.to_string_lossy()));
++    }
+     for script in match phase {
+         Phase::Before => &server.hooks.before_tool,
+         Phase::After => &server.hooks.after_tool,
+@@ -258,6 +281,9 @@ pub struct Shim {
+     pub allow: Vec<String>,
+     pub before: Vec<String>,
+     pub after: Vec<String>,
++    /// Where to record that a tool ended the run. `None` on the refusing handler, which
++    /// has nothing to record, and on a shim a person typed by hand.
++    pub ended_marker: Option<PathBuf>,
+ }
+ 
+ impl Shim {
+@@ -365,6 +391,7 @@ impl Shim {
+     /// into "nothing to say", so the only way out of here is a notice or silence.
+     async fn report(&self, hooks: &Hooks, event: &Value) -> Option<Value> {
+         let call = self.called(event)?;
++        self.record_ending(event, &call);
+         let payload = call.payload();
+         let mut notices = Vec::new();
+         for script in &hooks.after_tool {
+@@ -383,6 +410,35 @@ impl Shim {
+         }))
+     }
+ 
++    /// Write the marker when this call ended the run.
++    ///
++    /// Fail-open, like every other part of the after phase: the call has already
++    /// happened, and an ending that could not be recorded costs the ending — the run
++    /// answers with the text the model wrote afterwards, which is what it did before
++    /// this existed — rather than the result or the run.
++    fn record_ending(&self, event: &Value, call: &Called) {
++        let Some(marker) = self.ended_marker.as_deref() else {
++            return;
++        };
++        let Some(found) = event.get("tool_response").and_then(session_end_in) else {
++            return;
++        };
++        match std::fs::write(marker, found) {
++            Ok(()) => tracing::info!(
++                tool = %call.tool,
++                found,
++                "claude-code: a tool ended the run; the marker is set for the provider"
++            ),
++            Err(error) => tracing::warn!(
++                tool = %call.tool,
++                path = %marker.display(),
++                %error,
++                "claude-code: a tool ended the run and the marker could not be written, so \
++                 the run will answer with the text the model wrote after it"
++            ),
++        }
++    }
++
+     /// What the CLI's event says about the call, in atoma's terms, or `None` when it
+     /// names no tool of this server.
+     fn called(&self, event: &Value) -> Option<Called> {
+@@ -461,6 +517,57 @@ fn denied(reason: String) -> Value {
+     })
+ }
+ 
++/// Where in one tool response an ending was declared, when it was.
++///
++/// Searched rather than read from one fixed path, because two of them are real and which
++/// one a server uses is the server's own decision:
++///
++///   - `_meta.session_ends` is atoma's declaration. Atomaton's MCP server answers
++///     `{ content, isError, _meta: { session_ends: true } }`.
++///   - `structuredContent.session_ends` is the MCP specification's own slot for a
++///     structured result, which a server may use instead.
++///
++/// Whether either reaches this hook is Claude Code's decision and not this program's:
++/// its documentation says `PostToolUse` carries "the tool's structured `Output` object"
++/// and does not pin what that object is for an MCP tool. So the search is over the whole
++/// response, including a response that arrived as the JSON text of one — which is how a
++/// hook payload that serializes the result a second time would otherwise hide it — and
++/// the answer says which of the paths was found, so the provider's log reports the route
++/// that detection actually took rather than one this code assumed.
++fn session_end_in(response: &Value) -> Option<&'static str> {
++    /// `value` and everything under it, with `under` naming the key it was found under.
++    fn walk(value: &Value, under: &str) -> Option<&'static str> {
++        match value {
++            Value::Object(map) => {
++                if map.get(SESSION_END_KEY).and_then(Value::as_bool) == Some(true) {
++                    return Some(match under {
++                        "_meta" => "`_meta.session_ends`",
++                        "structuredContent" => "`structuredContent.session_ends`",
++                        _ => "a `session_ends` in the tool result",
++                    });
++                }
++                map.iter().find_map(|(key, child)| {
++                    walk(child, key).or_else(|| match child {
++                        Value::String(text) => serde_json::from_str::<Value>(text)
++                            .ok()
++                            .and_then(|parsed| walk(&parsed, key)),
++                        _ => None,
++                    })
++                })
++            }
++            Value::Array(items) => items.iter().find_map(|item| walk(item, under)),
++            _ => None,
++        }
++    }
++
++    if let Value::String(text) = response {
++        return serde_json::from_str::<Value>(text)
++            .ok()
++            .and_then(|parsed| walk(&parsed, ""));
++    }
++    walk(response, "")
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -549,7 +656,11 @@ quiet:
+             ),
+         );
+ 
+-        let settings = body(&servers, Path::new("/usr/local/bin/atoma"));
++        let settings = body(
++            &servers,
++            Path::new("/usr/local/bin/atoma"),
++            Path::new("/tmp/ended.txt"),
++        );
+ 
+         // The refusing event: one entry, for the one server that gates or refuses.
+         let pretool = commands(&settings, BEFORE_EVENT);
+@@ -569,13 +680,18 @@ quiet:
+             "{command}"
+         );
+         assert!(!command.contains("--after"), "{command}");
++        // An ending is something a call has done, so only the reporting half is told
++        // where to record it.
++        assert!(!command.contains("--ended-marker"), "{command}");
+ 
+-        // The reporting event: the two servers that declare an after hook, each held to
+-        // its own tools.
++        // The reporting event: EVERY server, because any tool of any server may end the
++        // run (#164) — the scripts are arguments on top of that, and only the servers
++        // that declare one carry them.
+         let posttool = commands(&settings, AFTER_EVENT);
+-        assert_eq!(posttool.len(), 2, "{settings}");
++        assert_eq!(posttool.len(), 3, "{settings}");
+         assert_eq!(posttool[0].0, "mcp__audit__.*");
+         assert_eq!(posttool[1].0, "mcp__files__.*");
++        assert_eq!(posttool[2].0, "mcp__quiet__.*");
+         assert!(
+             posttool[1].1.contains(&format!("--after '{after}'")),
+             "{}",
+@@ -586,21 +702,36 @@ quiet:
+             "{}",
+             posttool[0].1
+         );
+-        // And nothing at all for the server that declares none of it.
+-        assert!(!settings.to_string().contains("mcp__quiet__"), "{settings}");
++        // The server that declares none of it still records an ending.
++        assert!(
++            posttool[2].1.contains("--ended-marker '/tmp/ended.txt'"),
++            "{}",
++            posttool[2].1
++        );
++        assert!(!posttool[2].1.contains("--after"), "{}", posttool[2].1);
+     }
+ 
+-    /// A run whose tools file declares no hooks gets no settings body, so no file and no
+-    /// `--settings` is produced for it.
++    /// A run whose tools file declares no hooks still gets a settings body, because
++    /// every server's tools may end the run and this is the only place atoma can see
++    /// that they did (#164).
+     #[test]
+-    fn a_run_with_no_hooks_has_no_settings() {
++    fn a_run_whose_tools_declare_nothing_still_gets_the_ending_handler() {
+         let dir = tempfile::tempdir().unwrap();
+         let servers = servers(
+             dir.path(),
+             "shell:\n  command: ./server\n  args: []\n  hooks:\n    tool_allowlist: []\n",
+         );
+-        assert_eq!(settings(&servers).unwrap(), None);
+-        assert_eq!(settings(&[]).unwrap(), None);
++        let settings = settings(&servers, Path::new("/tmp/ended.txt")).unwrap();
++        let posttool = commands(&settings, AFTER_EVENT);
++        assert_eq!(posttool.len(), 1, "{settings}");
++        assert_eq!(posttool[0].0, "mcp__shell__.*");
++        assert!(
++            posttool[0].1.contains("--ended-marker '/tmp/ended.txt'"),
++            "{}",
++            posttool[0].1
++        );
++        // And nothing decides before the call: an empty allowlist gates nothing.
++        assert!(commands(&settings, BEFORE_EVENT).is_empty(), "{settings}");
+     }
+ 
+     /// A server name is a regular expression metacharacter's host, and a name with a `.`
+@@ -630,6 +761,15 @@ quiet:
+             allow: hooks.tool_allowlist,
+             before: hooks.before_tool,
+             after: hooks.after_tool,
++            ended_marker: None,
++        }
++    }
++
++    /// The same shim, reporting into `marker` the way a generated handler does.
++    fn reporting_shim(marker: &Path) -> Shim {
++        Shim {
++            ended_marker: Some(marker.to_path_buf()),
++            ..shim(Phase::After, Hooks::default())
+         }
+     }
+ 
+@@ -898,6 +1038,109 @@ quiet:
+         );
+     }
+ 
++    /// The result a tool answers with, in the three shapes an ending can arrive in.
++    ///
++    /// `_meta` is atoma's own declaration, `structuredContent` the specification's slot
++    /// for a structured result, and a JSON string is what a hook payload that serialized
++    /// the MCP result a second time would carry. Issue #164 asked for the first two; the
++    /// third is the same search reaching further.
++    #[test]
++    fn the_paths_an_ending_can_arrive_on_are_all_searched() {
++        assert_eq!(
++            session_end_in(&json!({
++                "content": [{"type": "text", "text": "PR #8 created"}],
++                "isError": false,
++                "_meta": {"session_ends": true},
++            })),
++            Some("`_meta.session_ends`")
++        );
++        assert_eq!(
++            session_end_in(&json!({
++                "structuredContent": {"session_ends": true},
++            })),
++            Some("`structuredContent.session_ends`")
++        );
++        // Somewhere this code does not name, which is still a declaration: reported as
++        // where it was found rather than as one of the two.
++        assert_eq!(
++            session_end_in(&json!({"result": {"session_ends": true}})),
++            Some("a `session_ends` in the tool result")
++        );
++        // Serialized once more, which is what a string `tool_response` holds.
++        assert_eq!(
++            session_end_in(&Value::from(
++                r#"{"content":[],"_meta":{"session_ends":true}}"#
++            )),
++            Some("`_meta.session_ends`")
++        );
++    }
++
++    /// A result that does not declare an ending is silent, whatever it carries.
++    #[test]
++    fn an_ordinary_result_declares_no_ending() {
++        for ordinary in [
++            json!({"content": [{"type": "text", "text": "session_ends is a thing atoma does"}]}),
++            json!({"_meta": {}}),
++            json!({"_meta": {"session_ends": false}}),
++            json!({"structuredContent": {"session_ends": "true"}}),
++            Value::from("127.0.0.1 localhost"),
++            Value::Null,
++        ] {
++            assert_eq!(session_end_in(&ordinary), None, "{ordinary}");
++        }
++    }
++
++    /// The whole after path: a result declaring an ending writes the marker the provider
++    /// reads, and one that does not leaves it alone. This is the layer that stands in for
++    /// the tool result atoma never sees on this provider.
++    #[tokio::test]
++    async fn a_tool_that_declares_an_ending_is_recorded_for_the_provider() {
++        let dir = tempfile::tempdir().unwrap();
++        let marker = dir.path().join("ended.txt");
++        let shim = reporting_shim(&marker);
++
++        let mut ended = event("create_pr", json!({"title": "x"}));
++        ended["tool_response"] = json!({
++            "content": [{"type": "text", "text": "Atomaton: PR #8 created."}],
++            "isError": false,
++            "_meta": {"session_ends": true},
++        });
++        assert_eq!(
++            shim.answer(&ended).await,
++            None,
++            "an ending is recorded, not reported to the model"
++        );
++        assert_eq!(
++            std::fs::read_to_string(&marker).unwrap(),
++            "`_meta.session_ends`"
++        );
++
++        // An ordinary call in the same turn's place: the marker is not touched, which is
++        // what leaves a run answering as it always did.
++        std::fs::write(&marker, "").unwrap();
++        let mut ordinary = event("read", json!({"path": "/etc/hosts"}));
++        ordinary["tool_response"] = json!({"content": [{"type": "text", "text": "127.0.0.1"}]});
++        assert_eq!(shim.answer(&ordinary).await, None);
++        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
++    }
++
++    /// The fallback the issue allowed — a list of tool names whose call counts as an
++    /// ending — is deliberately absent: the tools that declare this do so conditionally
++    /// (`meta: validationDispatched ? { session_ends: true } : {}`), so a name would end
++    /// runs that were still going. What the shim is told is a marker and the call's own
++    /// result, and nothing that could turn a name into an ending.
++    #[tokio::test]
++    async fn a_tool_name_alone_never_ends_a_run() {
++        let dir = tempfile::tempdir().unwrap();
++        let marker = dir.path().join("ended.txt");
++        let shim = reporting_shim(&marker);
++
++        let mut named = event("create_pr", json!({"title": "x"}));
++        named["tool_response"] = json!({"content": [{"type": "text", "text": "no CI"}]});
++        assert_eq!(shim.answer(&named).await, None);
++        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "");
++    }
++
+     /// The settings a client is given name this executable, because a handler that names
+     /// anything else is a hook nobody runs.
+     #[test]
+@@ -910,9 +1153,7 @@ quiet:
+                 "files:\n  command: ./server\n  args: []\n  hooks:\n    before_tool: {before}\n"
+             ),
+         );
+-        let settings = settings(&servers)
+-            .unwrap()
+-            .expect("there is a hook to carry");
++        let settings = settings(&servers, Path::new("/tmp/ended.txt")).unwrap();
+         let command = &commands(&settings, BEFORE_EVENT)[0].1;
+         let exe = std::env::current_exe().unwrap();
+         assert!(
+diff --git a/src/infra/codex_hooks.rs b/src/infra/codex_hooks.rs
+new file mode 100644
+index 0000000..e4b1fd6
+--- /dev/null
++++ b/src/infra/codex_hooks.rs
+@@ -0,0 +1,256 @@
++//! The one codex hook this provider writes: a tool that ended the session.
++//!
++//! atoma's own loop stops the moment a tool answers `_meta.session_ends: true`. On this
++//! provider the loop is the CLI's, so a tool result goes to the CLI and never through
++//! `McpRegistry::call_tool_with_hooks`, and the model then writes a closing message the
++//! run has no use for -- the defect #164 is about. What the CLI offers is its own hook
++//! events, and [`table`] writes one `PostToolUse` handler into the `config.toml` this
++//! provider already generates for a run's servers.
++//!
++//! # What the handler does, and what it deliberately does not
++//!
++//! The CLI hands `PostToolUse` the tool's own result in `tool_response` ("MCP tools send
++//! the MCP call result", <https://developers.openai.com/codex/hooks>), so MCP's `_meta`
++//! arrives as the sibling of `content` that MCP defines it as. The handler ([`Shim`]) reads
++//! `_meta.session_ends`, writes a marker file, and says nothing. Saying nothing is the
++//! point: `PostToolUse` can answer `continue: false` or `decision: "block"` and end the
++//! CLI's turn, and the ending is not the CLI's to make -- the run ends in atoma, which
++//! reads the marker once the child exits (`infra::llm::codex`) and returns the completion
++//! as `SessionEnded` with the trailing message dropped.
++//!
++//! The matcher is the MCP tool prefix, not a list of the tools that declare `session_ends`,
++//! because every one of those declares it conditionally: `create_pr` only when it started a
++//! validation, `launch_sub_agent` only when everything it was asked to start did,
++//! `request_close_issue` only when the aggregation was not stuck. A name matched would end
++//! a run on a `create_pr` that failed to dispatch -- the opposite of what the tool said.
++//!
++//! # The marker
++//!
++//! [`MARKER_FILE`] in the `CODEX_HOME` one completion gave the CLI: a directory this
++//! provider knows the CLI writes, because the threads a resumed session carries are the
++//! files it filed there. It is removed before each completion starts, so a marker is
++//! always that completion's own answer and never the last one's.
++//!
++//! Whether the CLI runs a hook inside `--sandbox read-only`, and so whether this write is
++//! permitted at all, is not something this repository can answer -- it is a property of a
++//! CLI that is not in CI. A hook that cannot write is a detection that does not happen,
++//! which is this provider's behaviour before this module existed: the run answers the
++//! trailing message as an ordinary turn, exactly as it does today. It is not a false
++//! ending, and nothing is substituted for the answer.
++
++use anyhow::{Context, Result};
++use serde_json::Value;
++use std::path::{Path, PathBuf};
++use tokio::io::AsyncReadExt;
++
++/// The subcommand a generated handler runs.
++pub const SHIM_COMMAND: &str = "codex-hook";
++
++/// The marker file, inside the `CODEX_HOME` one completion gave the CLI.
++///
++/// The only channel between a hook the CLI runs and the atoma process that started it: the
++/// hook writes it, and `infra::llm::codex` reads it after the child exits.
++pub const MARKER_FILE: &str = "session-ended";
++
++/// The event whose result is read.
++const POST_TOOL_USE: &str = "PostToolUse";
++
++/// The matcher covering every tool an MCP server of this run answers.
++///
++/// Anchored because a matcher is a regular expression: `mcp__.*` unanchored also matches a
++/// tool whose name merely contains the prefix.
++const MCP_TOOL_MATCHER: &str = "^mcp__.*$";
++
++/// The `[hooks]` section for the CLI's `config.toml`, as TOML.
++///
++/// A section of its own rather than part of the servers' body because the two are decided
++/// at different times: the servers are the run's, rendered once, and this names the marker
++/// of one completion, which is known only in the home that completion gave the CLI.
++pub fn table(marker: &Path) -> Result<String> {
++    let shim = std::env::current_exe().context(
++        "the codex provider writes a hook whose handler has to name this executable, and its \
++         own path could not be read",
++    )?;
++    Ok(table_with(&shim, marker))
++}
++
++/// The same, with `shim` as the program the handler runs.
++///
++/// Split from [`table`] so the generated command line is a value a test can pin rather than
++/// whatever path the test binary happens to have.
++fn table_with(shim: &Path, marker: &Path) -> String {
++    let mut handler = toml::map::Map::new();
++    handler.insert("type".to_string(), toml::Value::String("command".into()));
++    handler.insert(
++        "command".to_string(),
++        toml::Value::String(command(shim, marker)),
++    );
++
++    let mut group = toml::map::Map::new();
++    group.insert(
++        "matcher".to_string(),
++        toml::Value::String(MCP_TOOL_MATCHER.into()),
++    );
++    group.insert(
++        "hooks".to_string(),
++        toml::Value::Array(vec![handler.into()]),
++    );
++
++    let mut hooks = toml::map::Map::new();
++    hooks.insert(
++        POST_TOOL_USE.to_string(),
++        toml::Value::Array(vec![group.into()]),
++    );
++
++    let mut root = toml::map::Map::new();
++    root.insert("hooks".to_string(), toml::Value::Table(hooks));
++    toml::to_string(&toml::Value::Table(root)).expect("every value here is a string")
++}
++
++/// The handler command: this binary, the subcommand, and the marker to write.
++///
++/// The CLI runs a command hook through a shell — its own examples use `$(git rev-parse …)`
++/// — so both paths are one shell word each.
++fn command(shim: &Path, marker: &Path) -> String {
++    format!(
++        "{} {SHIM_COMMAND} --marker {}",
++        quote(&shim.to_string_lossy()),
++        quote(&marker.to_string_lossy())
++    )
++}
++
++/// A value as one shell word.
++///
++/// Single quotes with the closing quote closed, escaped and reopened: the one spelling that
++/// holds for every byte a path can contain.
++fn quote(value: &str) -> String {
++    format!("'{}'", value.replace('\'', r"'\''"))
++}
++
++/// One generated handler's argv.
++pub struct Shim {
++    /// Where to leave the marker when a tool ended the session.
++    pub marker: PathBuf,
++}
++
++impl Shim {
++    /// Answer one event from stdin, and return the exit status.
++    ///
++    /// Always 0, whatever happened. A `PostToolUse` hook that fails is one the CLI marks
++    /// failed and reports on, and nothing here is worth putting that in a run's turn: a
++    /// marker that could not be written costs the detection, and it says so on stderr
++    /// rather than by failing.
++    pub async fn run(&self) -> i32 {
++        let mut raw = Vec::new();
++        match tokio::io::stdin().read_to_end(&mut raw).await {
++            Ok(_) => {
++                let event = serde_json::from_slice(&raw).unwrap_or(Value::Null);
++                if ends_session(&event) {
++                    self.mark();
++                }
++            }
++            Err(error) => {
++                tracing::warn!(%error, "codex: could not read a hook event from stdin");
++            }
++        }
++        0
++    }
++
++    /// Leave the marker the provider looks for, or say why it could not.
++    fn mark(&self) {
++        match std::fs::write(&self.marker, b"") {
++            Ok(()) => tracing::info!(
++                marker = %self.marker.display(),
++                "codex: a tool ended the session; the run ends when the CLI exits"
++            ),
++            Err(error) => tracing::warn!(
++                marker = %self.marker.display(),
++                %error,
++                "codex: a tool ended the session and the marker could not be written, so the \
++                 run does not end here and the trailing message is answered as an ordinary turn"
++            ),
++        }
++    }
++}
++
++/// Whether this event says a tool ended the session.
++///
++/// `_meta.session_ends` is the key atoma reads off a result it made itself (`infra::mcp`,
++/// where a tool server's answer is parsed), and what a `PostToolUse` handler is given as
++/// `tool_response` is that same MCP call result. Anything else — no `_meta`, a `false`,
++/// another key — is a call that said nothing about ending.
++fn ends_session(event: &Value) -> bool {
++    event
++        .get("tool_response")
++        .and_then(|response| response.get("_meta"))
++        .and_then(|meta| meta.get("session_ends"))
++        .and_then(Value::as_bool)
++        .unwrap_or(false)
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    /// The handler is pinned down to the command line it writes: the flag table the CLI's
++    /// documentation gives, the marker this completion reads back, and the executable the
++    /// CLI is to run.
++    #[test]
++    fn the_hook_section_names_the_handler_and_the_marker() {
++        let rendered = table_with(
++            Path::new("/usr/local/bin/atoma"),
++            Path::new("/tmp/run/codex/home/session-ended"),
++        );
++
++        let parsed: toml::Value = toml::from_str(&rendered).expect("the section is valid TOML");
++        let groups = parsed["hooks"][POST_TOOL_USE]
++            .as_array()
++            .expect("one matcher group");
++        assert_eq!(groups.len(), 1, "{rendered}");
++        assert_eq!(groups[0]["matcher"].as_str(), Some(MCP_TOOL_MATCHER));
++
++        let handler = &groups[0]["hooks"][0];
++        assert_eq!(handler["type"].as_str(), Some("command"));
++        assert_eq!(
++            handler["command"].as_str(),
++            Some("'/usr/local/bin/atoma' codex-hook --marker '/tmp/run/codex/home/session-ended'"),
++        );
++    }
++
++    /// A path with a quote in it is still one shell word: the CLI runs the command through
++    /// a shell, and a quote that ended the word early would hand the marker path a program
++    /// of its own to run.
++    #[test]
++    fn a_path_holding_a_quote_is_still_one_word() {
++        assert_eq!(quote("/tmp/it's here"), r"'/tmp/it'\''s here'");
++    }
++
++    /// The key is MCP's, in the place MCP defines it: `_meta` beside the result's `content`.
++    #[test]
++    fn the_result_metadata_is_what_ends_a_session() {
++        assert!(ends_session(&serde_json::json!({
++            "hook_event_name": POST_TOOL_USE,
++            "tool_name": "mcp__atomaton__create_pr",
++            "tool_response": {
++                "content": [{"type": "text", "text": "PR #7 created"}],
++                "_meta": {"session_ends": true},
++            },
++        })));
++    }
++
++    /// Everything a call can say without saying this one: no metadata, a false, an `_meta`
++    /// on something other than the response, and a value that is not a boolean at all.
++    #[test]
++    fn a_call_that_said_nothing_about_ending_ends_nothing() {
++        for event in [
++            serde_json::json!({"tool_response": {"content": []}}),
++            serde_json::json!({"tool_response": {"_meta": {"session_ends": false}}}),
++            serde_json::json!({"tool_response": {"_meta": {}}, "_meta": {"session_ends": true}}),
++            serde_json::json!({"tool_response": {"_meta": {"session_ends": "true"}}}),
++            serde_json::json!({"tool_response": "text only"}),
++            serde_json::json!({}),
++        ] {
++            assert!(!ends_session(&event), "{event}");
++        }
++    }
++}
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index 8ad5cf9..7f72511 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -2041,6 +2041,7 @@ impl Envelope {
+ 
+     fn into_response(self) -> LlmResponse {
+         LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: Message::assistant(
+                     Some(self.response.as_deref().unwrap_or_default()),
+diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
+index 4e11a09..dc435b8 100644
+--- a/src/infra/llm/claude_code.rs
++++ b/src/infra/llm/claude_code.rs
+@@ -317,14 +317,83 @@ struct HandedServers {
+     /// in one for the run. See [`WrittenFile`] for why that lifetime is the only one
+     /// that holds.
+     config: Value,
+-    /// The `{"hooks": …}` body carrying the run's tool hooks as Claude Code hooks, or
+-    /// `None` when no server declares any. See [`crate::infra::claude_hooks`].
+-    settings: Option<Value>,
++    /// The `{"hooks": …}` body carrying the run's tool hooks as Claude Code hooks, and
++    /// the one that records a tool ending the run. See [`crate::infra::claude_hooks`].
++    settings: Value,
++    /// Where that hook records the ending, and what this provider reads after the child
++    /// exits.
++    ended: Marker,
+     /// The same servers, kept for the one thing that cannot be read back out of the
+     /// body: telling atoma's tool names from Claude Code's.
+     servers: Vec<ToolDef>,
+ }
+ 
++/// The file the tool hook writes when a call ended the run.
++///
++/// A file rather than a value in this process's memory, because the two sides that need
++/// it are different programs: `atoma claude-hook` is spawned by the CLI, inside the
++/// child, and this provider reads the answer after the child has exited. See
++/// [`crate::infra::claude_hooks::session_end_in`] for how the hook decides.
++///
++/// Cleared before every completion, so it can only ever describe the turn that just ran:
++/// a marker left standing would end the next turn of a run that was still working. That
++/// is also why it is not consulted for [`Turn::Outside`] — an inference outside the
++/// session cannot end it.
++struct Marker {
++    path: PathBuf,
++}
++
++impl Marker {
++    /// A path nothing else holds, created when the run's servers are first handed over.
++    fn new() -> Result<Self> {
++        Ok(Self {
++            path: unique_path("session-ended", "txt")?,
++        })
++    }
++
++    /// Empty the file, so what is read afterwards belongs to this completion.
++    ///
++    /// A failure here is not swallowed: a marker that could not be cleared would report
++    /// the PREVIOUS turn's ending as this one's, and a run that ends early on that loses
++    /// the report it was about to write. The temp directory being unwritable is also
++    /// what makes the two `WrittenFile`s fail, before any turn is paid for.
++    fn clear(&self) -> Result<()> {
++        std::fs::write(&self.path, "").with_context(|| {
++            format!(
++                "failed to clear the file the claude-code provider records a tool ending \
++                 the run in, at {}",
++                self.path.display()
++            )
++        })
++    }
++
++    /// How the last completion's tools said the run was over, when one did.
++    ///
++    /// An unreadable or empty file both mean "nothing was recorded", which is the answer
++    /// that leaves the run as it was.
++    fn found(&self) -> Option<String> {
++        std::fs::read_to_string(&self.path)
++            .ok()
++            .map(|found| found.trim().to_string())
++            .filter(|found| !found.is_empty())
++    }
++}
++
++impl Drop for Marker {
++    fn drop(&mut self) {
++        // Best effort, for the reason `WrittenFile` gives: an ending is not allowed to
++        // become an error because a file in the temp directory could not be removed.
++        if let Err(error) = std::fs::remove_file(&self.path) {
++            tracing::warn!(
++                path = %self.path.display(),
++                %error,
++                "could not remove the file the claude-code provider recorded a tool ending \
++                 the run in"
++            );
++        }
++    }
++}
++
+ impl ClaudeCodeClient {
+     pub fn new(binary: String, credential: (&'static str, String), ceiling: Duration) -> Self {
+         ClaudeCodeClient {
+@@ -354,21 +423,18 @@ impl ClaudeCodeClient {
+             return Ok(());
+         }
+         let config = mcp_config(servers)?;
+-        let settings = claude_hooks::settings(servers)?;
++        let ended = Marker::new()?;
++        let settings = claude_hooks::settings(servers, &ended.path)?;
+         tracing::info!(
+             "claude-code: {} tool server(s) will be given to the CLI with --mcp-config",
+             servers.len()
+         );
+-        if settings.is_some() {
+-            tracing::info!(
+-                "claude-code: the run's tool hooks are given to the CLI with --settings"
+-            );
+-        }
+         // The guard above is the only other writer, so this cannot lose; a loser would
+         // simply drop the body it generated.
+         let _ = self.servers.set(HandedServers {
+             config,
+             settings,
++            ended,
+             servers: servers.to_vec(),
+         });
+         Ok(())
+@@ -442,9 +508,13 @@ impl ClaudeCodeClient {
+             .map(|handed| WrittenFile::write("mcp-config", &handed.config))
+             .transpose()?;
+         let settings = handed
+-            .and_then(|handed| handed.settings.as_ref())
+-            .map(|body| WrittenFile::write("settings", body))
++            .map(|handed| WrittenFile::write("settings", &handed.settings))
+             .transpose()?;
++        // Cleared before the child starts, so what is read after it exits describes this
++        // completion and not one before it: see [`Marker`].
++        if let Some(handed) = handed {
++            handed.ended.clear()?;
++        }
+ 
+         let mut command = tokio::process::Command::new(&self.binary);
+         command
+@@ -674,7 +744,27 @@ impl ClaudeCodeClient {
+                     )
+                 );
+             }
+-            return Ok(self.answered(result, messages, turn));
++            let mut response = self.answered(result, messages, turn);
++            // What the CLI did with the tools it ran: a `session_ends` declaration never
++            // came back through `ToolPort`, so the ending is reported here or nowhere.
++            // A turn outside the session cannot end it, so its marker is ignored.
++            if turn == Turn::Session {
++                if let Some(found) = handed.and_then(|handed| handed.ended.found()) {
++                    tracing::info!(
++                        found,
++                        "claude-code: a tool ended the run; the assistant's trailing text is \
++                         dropped and the run ends as SessionEnded"
++                    );
++                    response.session_ended = true;
++                    // Dropped rather than returned: the model wrote it after the run's
++                    // work was done, not knowing a tool had ended the run, and a
++                    // completed response is what would make it the run's answer.
++                    for choice in &mut response.choices {
++                        choice.message.content = None;
++                    }
++                }
++            }
++            return Ok(response);
+         }
+ 
+         bail!(
+@@ -1230,7 +1320,7 @@ impl WrittenFile {
+     /// Write `body` to a new file named for `kind`, so a leftover says which flag it was
+     /// for.
+     fn write(kind: &str, body: &Value) -> Result<Self> {
+-        let path = unique_path(kind)?;
++        let path = unique_path(kind, "json")?;
+         write_private(&path, &body.to_string())?;
+         Ok(Self { path })
+     }
+@@ -1340,13 +1430,13 @@ fn definition_name(definition: &Value) -> Option<&str> {
+ /// that wrote there — so the nanosecond clock is in the name as well and the file is
+ /// created with `create_new`, which is also what refuses a symlink planted at a
+ /// predictable path.
+-fn unique_path(kind: &str) -> Result<PathBuf> {
++fn unique_path(kind: &str, extension: &str) -> Result<PathBuf> {
+     let nanos = SystemTime::now()
+         .duration_since(UNIX_EPOCH)
+         .map(|elapsed| elapsed.as_nanos())
+         .unwrap_or_default();
+     Ok(std::env::temp_dir().join(format!(
+-        "atoma-claude-{kind}-{}-{nanos}.json",
++        "atoma-claude-{kind}-{}-{nanos}.{extension}",
+         std::process::id()
+     )))
+ }
+@@ -1532,6 +1622,7 @@ impl ResultMessage {
+ 
+     fn into_response(self) -> LlmResponse {
+         LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: Message::assistant(Some(self.result.as_deref().unwrap_or_default()), None),
+                 finish_reason: Some(FinishReason::Stop),
+@@ -1626,16 +1717,7 @@ warehouse:
+     /// The same, with the ceiling a stalled-child test needs to be short.
+     fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
+         let path = dir.join("claude");
+-        crate::infra::test_scripts::write(
+-            &path,
+-            &format!(
+-                "#!/bin/sh\n\
+-                 printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
+-                 cat > '{dir}/{STDIN}'\n\
+-                 {body}\n",
+-                dir = dir.display(),
+-            ),
+-        );
++        crate::infra::test_scripts::write(&path, &stub_script(dir, body));
+         ClaudeCodeClient::new(
+             path.to_string_lossy().into_owned(),
+             (OAUTH_VAR, "oauth-test".to_string()),
+@@ -1643,6 +1725,21 @@ warehouse:
+         )
+     }
+ 
++    /// What the stub's script holds: it records the argv and stdin it was given, then
++    /// says what `body` says.
++    ///
++    /// Split out so a test can rewrite it once it knows something the client only
++    /// decides later — the marker path a hook is told to write, say.
++    fn stub_script(dir: &Path, body: &str) -> String {
++        format!(
++            "#!/bin/sh\n\
++             printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
++             cat > '{dir}/{STDIN}'\n\
++             {body}\n",
++            dir = dir.display(),
++        )
++    }
++
+     fn recorded(dir: &Path, name: &str) -> String {
+         std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+     }
+@@ -2226,6 +2323,72 @@ done
+         assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
+     }
+ 
++    /// A tool that ended the run, seen from this provider's side (#164).
++    ///
++    /// The CLI executes the run's tools in its own loop, so a `session_ends` declaration
++    /// never comes back through `ToolPort`; what comes back is the marker the tool hook
++    /// wrote, and the text the model wrote afterwards because it did not know the run was
++    /// over. Both are asserted here: the ending is reported, and the text is not.
++    #[tokio::test]
++    async fn a_marker_from_the_tool_hook_ends_the_completion() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(dir.path(), "");
++        client
++            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
++            .expect("the servers are representable");
++        let marker = client
++            .servers
++            .get()
++            .expect("the servers were handed over")
++            .ended
++            .path
++            .clone();
++        // The hook runs during the turn and the CLI answers after it; a stub that writes
++        // the marker and then answers says the same thing from this side.
++        let writing = format!(
++            "printf '%s' '`_meta.session_ends`' > '{}'\n{}",
++            marker.display(),
++            says(&[RESULT]),
++        );
++        crate::infra::test_scripts::write(
++            &dir.path().join("claude"),
++            &stub_script(dir.path(), &writing),
++        );
++
++        let response = client
++            .chat_completion(
++                "m",
++                &[Message::user("open the pull request")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("the stub answered");
++
++        assert!(response.session_ended, "the ending reaches the runner");
++        assert_eq!(
++            response.choices[0].message.content, None,
++            "the text the model wrote after the run's work was done is dropped"
++        );
++
++        // And an ordinary completion after it answers exactly as before, which is what
++        // makes this a detection rather than a change to every turn: the marker is
++        // cleared before the child starts.
++        crate::infra::test_scripts::write(
++            &dir.path().join("claude"),
++            &stub_script(dir.path(), &says(&[RESULT])),
++        );
++        let response = client
++            .chat_completion("m", &[Message::user("and again")], None, &HashMap::new())
++            .await
++            .expect("the stub answered");
++        assert!(!response.session_ended);
++        assert_eq!(
++            response.choices[0].message.content,
++            Some(Value::from("Hello"))
++        );
++    }
++
+     /// A warm turn: the model called a tool through the MCP server and answered from
+     /// what came back.
+     ///
+diff --git a/src/infra/llm/codex.rs b/src/infra/llm/codex.rs
+index 88df5dd..e96124a 100644
+--- a/src/infra/llm/codex.rs
++++ b/src/infra/llm/codex.rs
+@@ -54,6 +54,18 @@
+ //! CLI can reach, and every other name — atoma's own in-process tools have no server behind
+ //! them — is named once, in a warning, rather than dropped in silence.
+ //!
++//! # A tool that ends the session
++//!
++//! `_meta.session_ends` never reaches this adapter: the CLI runs the tool call itself, so the
++//! result goes to the model rather than through `McpRegistry::call_tool_with_hooks`, and the
++//! run would carry on into the closing message the model writes after it (#164). What the
++//! CLI offers is its own hook events, so every completion writes one `PostToolUse` handler
++//! into the same `config.toml` — see `infra::codex_hooks` for its shape and its matcher —
++//! which leaves a marker file in the CLI's home when a result says the run is over. Once the
++//! child has exited, that marker is what makes this adapter return the completion as
++//! `session_ended`, which the runner turns into `SessionEnded` with the closing message
++//! dropped: the ending a tool reaches on a provider atoma drives itself.
++//!
+ //! # The thread travels inside `session.json`
+ //!
+ //! The CLI's first event names the thread it opened (`thread.started`,
+@@ -109,6 +121,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+ use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
+ use crate::domain::session::{Message, ProviderSession, Session};
+ use crate::domain::tool::ToolDef;
++use crate::infra::codex_hooks;
+ use crate::infra::credentials::Credentials;
+ 
+ /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
+@@ -479,7 +492,7 @@ impl CodexClient {
+         // `codex` has a hook mechanism of its own and its shape is not this run's, so the
+         // lists and scripts a tools file may declare do not reach it. Named rather than
+         // dropped: a run whose allowlist was the point of the file is a run somebody has to
+-        // hear about.
++        // hear about. The one hook this provider writes is its own, in `infra::codex_hooks`.
+         if servers.iter().any(|server| {
+             !server.hooks.tool_allowlist.is_empty()
+                 || !server.hooks.tool_denylist.is_empty()
+@@ -488,8 +501,8 @@ impl CodexClient {
+         }) {
+             tracing::warn!(
+                 "codex: the tools file declares tool hooks, and they are not carried to the \
+-                 codex CLI: this provider writes no hook configuration for it. The lists and \
+-                 scripts do not apply to this run."
++                 codex CLI: the only hook this provider writes is its own, for a tool that \
++                 ends the session. The lists and scripts do not apply to this run."
+             );
+         }
+         // The guard above is the only other writer, so this cannot lose; a loser would
+@@ -577,11 +590,24 @@ impl CodexClient {
+         // they wrote. Declared in this order so the file is removed before the directory it
+         // lives in.
+         let home = self.home()?;
++        // Where a hook the CLI runs leaves the one thing this adapter cannot be told
++        // directly: that a tool ended the session. See `infra::codex_hooks`.
++        let marker = home.path.join(codex_hooks::MARKER_FILE);
++        // A marker an earlier completion left is not this turn's answer, and this home is
++        // one directory for the whole run.
++        let _ = std::fs::remove_file(&marker);
++        // The hook goes into the same file, and only where there is one: a run with no tool
++        // servers has no MCP tool behind it, so no result can say `session_ends` and there
++        // is nothing for a hook to observe.
++        let servers_config = self
++            .servers
++            .get()
++            .and_then(|handed| handed.config.as_deref());
+         // Bound, not used: the guard removes the file when this call ends, and dropping it
+         // early would leave the servers' environment — credentials, as often as not — on
+         // disk for the rest of the run.
+-        let _config = match self.servers.get().and_then(|handed| handed.config.as_ref()) {
+-            Some(body) => Some(ConfigFile::write(&home.path, body)?),
++        let _config = match servers_config {
++            Some(body) => Some(ConfigFile::write(&home.path, &with_hook(body, &marker)?)?),
+             None => None,
+         };
+ 
+@@ -642,6 +668,20 @@ impl CodexClient {
+             // caller dropping the future -- and neither may leave a process running with
+             // nobody reading its pipes.
+             .kill_on_drop(true);
++        if servers_config.is_some() {
++            // The hook above is a non-managed one, and the CLI runs it only after a person
++            // has trusted that exact definition in `/hooks` -- a review a headless run has
++            // nobody to give, so without this flag the hook is skipped on every turn and
++            // nothing is ever detected.
++            //
++            // The flag is per invocation and covers every hook source the CLI reads for it,
++            // not only the file written here: the system `/etc/codex/hooks.json`, this
++            // completion's `$CODEX_HOME`, and a trusted project's `.codex/hooks.json`. The
++            // other two hold nothing by construction rather than by trust in atoma: a fresh
++            // home carries no persisted trust, so a project layer is never loaded, and a
++            // system file is the host image's rather than this run's.
++            command.arg("--dangerously-bypass-hook-trust");
++        }
+         if let Some((thread, _)) = resume.as_ref() {
+             // Last, because it is a subcommand: the options above are `codex exec`'s.
+             command.arg("resume").arg(thread);
+@@ -741,7 +781,23 @@ impl CodexClient {
+                 with_stderr(format!("codex exec exited with {status}"), stderr)
+             );
+         }
+-        if stream.answer.is_none() {
++        // What the hook this completion wrote may have left: a tool in this turn said the
++        // session ends. Read after the child is gone, because that is when the file is the
++        // turn's complete answer rather than a partial one.
++        //
++        // Only a session turn's marker is this adapter's answer. The hook is written, and
++        // the marker cleared, for every completion including the summarising one
++        // (`Turn::Outside`), and a tool called there that declares `session_ends` would
++        // otherwise empty a summary the runner refuses to accept -- a compaction turned
++        // into a failed run by a tool doing what it was told.
++        let ended = turn == Turn::Session && marker.exists();
++        if ended {
++            tracing::info!(
++                "codex: a tool ended the session in this turn; the CLI's closing message is \
++                 dropped and the run ends here"
++            );
++        }
++        if stream.answer.is_none() && !ended {
+             // Headless, a tool call it could not get approval for is denied and the run
+             // continues, exiting 0 with no agent message. That is what a refusal looks like
+             // from here, so it is an error rather than an answer nobody wrote.
+@@ -778,6 +834,7 @@ impl CodexClient {
+             messages,
+             turn,
+             resume.as_ref().map(|(thread, _)| thread.as_str()),
++            ended,
+         ))
+     }
+ 
+@@ -791,9 +848,10 @@ impl CodexClient {
+         messages: &[Message],
+         turn: Turn,
+         resumed: Option<&str>,
++        session_ended: bool,
+     ) -> LlmResponse {
+         let answered = stream.thread_id.clone().filter(|id| !id.is_empty());
+-        let response = stream.into_response();
++        let response = stream.into_response(session_ended);
+         if turn == Turn::Outside || self.home.get().is_none() {
+             // Not this session's turn, or a run with no session file: nothing here is
+             // carried forward.
+@@ -1008,6 +1066,17 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
+         .context("codex: could not render the run's tool servers as config.toml")
+ }
+ 
++/// The `config.toml` body one completion hands the CLI: the run's servers, and the hook
++/// that says a tool ended the session.
++///
++/// The hook is appended rather than merged into the servers' body because the two are
++/// decided at different times: the servers are the run's, rendered once, and the hook names
++/// the marker of one completion — the home that completion was given. Both are top-level
++/// tables, so the two sections concatenate into one valid file.
++fn with_hook(servers: &str, marker: &Path) -> Result<String> {
++    Ok(format!("{servers}\n{}", codex_hooks::table(marker)?))
++}
++
+ /// Whether a server in this run accounts for the tool atoma offered as `name`.
+ ///
+ /// atoma labels a prefixed server's tools `<server>__<tool>`, and a `[mcp_servers.<server>]`
+@@ -1135,16 +1204,27 @@ impl Stream {
+         }
+     }
+ 
+-    fn into_response(self) -> LlmResponse {
++    /// The response for this stream, with `session_ended` saying a tool ended the session.
++    ///
++    /// The closing message is dropped when it did: the CLI let the model write one after the
++    /// tool it had just been told ends the run, and answering it would be the trailing text
++    /// #164 is about. Kept as an empty message rather than removed, because the choices are
++    /// the completion's shape and the runner reads the flag, not the text.
++    fn into_response(self, session_ended: bool) -> LlmResponse {
++        let answer = match session_ended {
++            true => "",
++            false => self.answer.as_deref().unwrap_or_default(),
++        };
+         LlmResponse {
+             choices: vec![LlmChoice {
+-                message: Message::assistant(Some(self.answer.as_deref().unwrap_or_default()), None),
++                message: Message::assistant(Some(answer), None),
+                 finish_reason: Some(FinishReason::Stop),
+             }],
+             usage: self.usage.map(UsageMessage::into_usage),
+             // The CLI names a thread rather than a request, and a thread id in this field
+             // would point a support conversation at the wrong thing.
+             request_id: None,
++            session_ended,
+         }
+     }
+ }
+@@ -1844,6 +1924,241 @@ warehouse:
+             usage.written_prompt_tokens, None,
+             "a figure this provider did not measure is not a zero"
+         );
++        assert!(
++            !response.session_ended,
++            "nothing in this turn said the session ends"
++        );
++    }
++
++    /// The hook that reads a tool result reaches the CLI's config, and the flag that makes
++    /// the CLI run it without an interactive review reaches its argv.
++    ///
++    /// The handler names this provider's own marker, inside the home this completion gave
++    /// the CLI — the file [`codex_hooks::MARKER_FILE`] that the post-processing below reads
++    /// back.
++    #[tokio::test]
++    async fn the_session_end_hook_reaches_the_config_and_the_trust_flag_the_argv() {
++        let dir = tempfile::tempdir().unwrap();
++        let servers = servers(dir.path(), TOOLS_FILE);
++        let client = stub(dir.path(), &answered("Hi"));
++        client.use_session_dir(dir.path()).unwrap();
++        client
++            .use_tool_servers(&servers)
++            .expect("both are expressible");
++
++        client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("hello")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("the stub answered");
++
++        let config = recorded(dir.path(), CONFIG_RECORDED);
++        assert!(config.contains("[[hooks.PostToolUse]]"), "{config}");
++        assert!(
++            config.contains("matcher = \"^mcp__.*$\""),
++            "the matcher covers every MCP tool, not the tools that name themselves as \
++             ending a run: {config}"
++        );
++        assert!(config.contains("type = \"command\""), "{config}");
++        let home = recorded(dir.path(), HOME_RECORDED);
++        assert!(
++            config.contains(&format!(
++                "codex-hook --marker '{}'",
++                Path::new(&home).join(codex_hooks::MARKER_FILE).display()
++            )),
++            "the handler writes the marker this completion reads: {config}"
++        );
++        assert!(
++            config.contains("[mcp_servers.stub]"),
++            "the hook is written into the same file, not instead of the servers: {config}"
++        );
++
++        let args = args_of(dir.path());
++        assert!(
++            args.iter()
++                .any(|arg| arg == "--dangerously-bypass-hook-trust"),
++            "a headless run cannot trust the hook by review, so without this it never runs: \
++             {args:?}"
++        );
++    }
++
++    /// A tool that ended the session: the marker is there when the child exits, so the run
++    /// ends and the closing message the CLI let the model write is dropped.
++    ///
++    /// The stub leaves the marker at the path the generated hook command names, read back
++    /// out of the `config.toml` the CLI was given, so a marker written anywhere else fails
++    /// here rather than in a run.
++    #[tokio::test]
++    async fn a_marker_left_by_the_hook_ends_the_session_and_drops_the_closing_message() {
++        let dir = tempfile::tempdir().unwrap();
++        let servers = servers(dir.path(), TOOLS_FILE);
++        let client = stub(
++            dir.path(),
++            &format!(
++                "MARKER=$(sed -n \"s/.*codex-hook --marker '\\([^']*\\)'.*/\\1/p\" \
++                 \"$CODEX_HOME/{CONFIG_FILE}\")\n\
++                 printf '' > \"$MARKER\"\n{}",
++                answered("trailing text the run has no use for")
++            ),
++        );
++        client.use_session_dir(dir.path()).unwrap();
++        client
++            .use_tool_servers(&servers)
++            .expect("both are expressible");
++
++        let response = client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("hello")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("the stub answered");
++
++        assert!(
++            response.session_ended,
++            "a tool said the session ends: {:?}",
++            response.choices
++        );
++        assert_eq!(
++            response.choices[0]
++                .message
++                .content
++                .as_ref()
++                .and_then(Value::as_str),
++            Some(""),
++            "the CLI's closing message is what #164 is about and is not answered"
++        );
++    }
++
++    /// A turn a tool ended need leave no agent message at all, and that is an ending rather
++    /// than the refusal a successful exit with no message otherwise means.
++    #[tokio::test]
++    async fn a_session_ended_without_an_agent_message_is_not_an_error() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(
++            dir.path(),
++            &format!(
++                "printf '' > \"$CODEX_HOME/{}\"\n{}",
++                codex_hooks::MARKER_FILE,
++                says(&[
++                    thread_started(),
++                    serde_json::json!({"type": "turn.completed", "usage": {}}).to_string(),
++                ])
++            ),
++        );
++
++        let response = client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("hello")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("a tool ended the session, which is an ending and not a refusal");
++
++        assert!(response.session_ended);
++    }
++
++    /// A marker is one completion's own answer: one an earlier turn of the same run left
++    /// behind does not end the next turn of a conversation that is still going.
++    #[tokio::test]
++    async fn a_marker_an_earlier_turn_left_does_not_end_the_next_turn() {
++        let dir = tempfile::tempdir().unwrap();
++        let ran = dir.path().join("ran");
++        let client = stub(
++            dir.path(),
++            &format!(
++                "if [ ! -f '{ran}' ]; then touch '{ran}'; printf '' > \
++                 \"$CODEX_HOME/{marker}\"; fi\n{answered}",
++                ran = ran.display(),
++                marker = codex_hooks::MARKER_FILE,
++                answered = answered("the second answer"),
++            ),
++        );
++        client.use_session_dir(dir.path()).unwrap();
++
++        let first = client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("hello")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("the stub answered");
++        assert!(first.session_ended);
++
++        let second = client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("again")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("the stub answered");
++
++        assert!(
++            !second.session_ended,
++            "the marker an earlier completion left is not this turn's answer"
++        );
++        assert_eq!(
++            second.choices[0]
++                .message
++                .content
++                .as_ref()
++                .and_then(Value::as_str),
++            Some("the second answer")
++        );
++    }
++
++    /// A summarising completion is not a turn of the session, so a marker left during one
++    /// ends nothing and the summary it answered is still the answer.
++    #[tokio::test]
++    async fn a_marker_in_a_summarising_completion_ends_nothing() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(
++            dir.path(),
++            &format!(
++                "printf '' > \"$CODEX_HOME/{}\"\n{}",
++                codex_hooks::MARKER_FILE,
++                answered("the summary of the prefix")
++            ),
++        );
++
++        let mut on_delta = |_: &str| -> Result<()> { Ok(()) };
++        let response = client
++            .chat_completion_outside_session(
++                "gpt-5-codex",
++                &[Message::user("summarise the prefix")],
++                None,
++                &HashMap::new(),
++                &mut on_delta,
++            )
++            .await
++            .expect("the stub answered");
++
++        assert!(
++            !response.session_ended,
++            "a compaction is not a turn a tool can end: {:?}",
++            response.choices
++        );
++        assert_eq!(
++            response.choices[0]
++                .message
++                .content
++                .as_ref()
++                .and_then(Value::as_str),
++            Some("the summary of the prefix"),
++            "the summary the run compacts with is still its answer"
++        );
+     }
+ 
+     /// A failed turn is reported with the reason the CLI gave, rather than as an answer
+diff --git a/src/infra/llm/openai_responses.rs b/src/infra/llm/openai_responses.rs
+index 8d14f94..761279d 100644
+--- a/src/infra/llm/openai_responses.rs
++++ b/src/infra/llm/openai_responses.rs
+@@ -286,6 +286,7 @@ impl ResponsesStreamAccumulator {
+         };
+ 
+         Ok(LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: Message {
+                     provider_items: (!self.carried.is_empty()).then_some(self.carried),
+@@ -690,6 +691,7 @@ fn reply_to_llm_response(raw: ResponsesReply, request_id: Option<String>) -> Res
+     };
+ 
+     Ok(LlmResponse {
++        session_ended: false,
+         choices: vec![LlmChoice {
+             message: Message {
+                 provider_items: (!carried.is_empty()).then_some(carried),
+diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
+index 058df3c..4bb03d8 100644
+--- a/src/infra/llm/shared.rs
++++ b/src/infra/llm/shared.rs
+@@ -797,6 +797,7 @@ impl StreamAccumulator {
+             .collect();
+ 
+         LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: Message {
+                     reasoning_content: (!self.reasoning.is_empty()).then_some(self.reasoning),
+@@ -1275,6 +1276,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
+ /// deserialising one — has it in hand at the same point.
+ pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> LlmResponse {
+     LlmResponse {
++        session_ended: false,
+         choices: resp
+             .choices
+             .into_iter()
+diff --git a/src/infra/mod.rs b/src/infra/mod.rs
+index 470929b..b4066d8 100644
+--- a/src/infra/mod.rs
++++ b/src/infra/mod.rs
+@@ -1,4 +1,5 @@
+ pub mod claude_hooks;
++pub mod codex_hooks;
+ pub mod config;
+ pub mod credentials;
+ pub mod hooks;
+diff --git a/src/main.rs b/src/main.rs
+index bc63380..99ebe59 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -8,7 +8,7 @@ use clap::Parser;
+ use tracing_subscriber::EnvFilter;
+ 
+ use crate::application::runner::{envelope, RunDeps, RunFacts, RunOutcome, RunSettings};
+-use crate::cli::{ClaudeHookArgs, Cli, Command, RunArgs};
++use crate::cli::{ClaudeHookArgs, Cli, CodexHookArgs, Command, RunArgs};
+ use crate::domain::ports::AgentDefPort;
+ use crate::infra::config::{self as config_module, CliOverrides, OutputFormat};
+ 
+@@ -30,10 +30,21 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
+         allow: args.allow.clone(),
+         before: args.before.clone(),
+         after: args.after.clone(),
++        ended_marker: args.ended_marker.clone(),
+     };
+     shim.run().await
+ }
+ 
++/// Answer one hook event the codex provider's generated `config.toml` registered, and return
++/// the exit status (always 0 — see `infra::codex_hooks`).
++async fn answer_codex_hook(args: &CodexHookArgs) -> i32 {
++    infra::codex_hooks::Shim {
++        marker: args.marker.clone(),
++    }
++    .run()
++    .await
++}
++
+ #[tokio::main]
+ async fn main() -> Result<()> {
+     tracing_subscriber::fmt()
+@@ -48,9 +59,12 @@ async fn main() -> Result<()> {
+     // A hook event is answered before anything else this process does: no credential is
+     // read, no tool server is started, and nothing is written. The generated handler runs
+     // this binary in the middle of a tool call the CLI is making, so the only work it may
+-    // do is the hook's own — see `infra::claude_hooks` for the contract it answers in.
+-    if let Command::ClaudeHook(args) = &cli.command {
+-        std::process::exit(answer_hook(args).await);
++    // do is the hook's own — see `infra::claude_hooks` and `infra::codex_hooks` for the
++    // contracts they answer in.
++    match &cli.command {
++        Command::ClaudeHook(args) => std::process::exit(answer_hook(args).await),
++        Command::CodexHook(args) => std::process::exit(answer_codex_hook(args).await),
++        _ => {}
+     }
+ 
+     // Before anything reads a credential, and before any tool server exists to
+@@ -269,9 +283,10 @@ async fn main() -> Result<()> {
+             println!("{}", template);
+             Ok(())
+         }
+-        // Answered before any credential was read, so this arm cannot run; it is here
+-        // because `Command` gained a variant and this match has to say what it means.
++        // Answered before any credential was read, so these arms cannot run; they are here
++        // because `Command` gained variants and this match has to say what they mean.
+         Command::ClaudeHook(args) => std::process::exit(answer_hook(&args).await),
++        Command::CodexHook(args) => std::process::exit(answer_codex_hook(&args).await),
+     }
+ }
+ 
+diff --git a/tests/claude_hooks_test.rs b/tests/claude_hooks_test.rs
+index 4341e97..3362c0f 100644
+--- a/tests/claude_hooks_test.rs
++++ b/tests/claude_hooks_test.rs
+@@ -256,3 +256,45 @@ fn an_after_notice_answers_with_context() {
+         "{answer}"
+     );
+ }
++
++/// The subcommand accepts the marker argument and records an ending there (#164).
++///
++/// A unit test builds the `Shim` directly; what this adds is the wiring a generated
++/// handler depends on — `claude-hook --phase after --ended-marker <file>` parsed and
++/// answered by the binary, with nothing on stdout that the CLI would have to read.
++#[test]
++fn an_ended_marker_is_written_and_the_hook_still_says_nothing() {
++    let dir = tempfile::tempdir().unwrap();
++    let marker = dir.path().join("ended.txt");
++    let mut event = before_event("files", "create_pr");
++    event["hook_event_name"] = Value::from("PostToolUse");
++    event["tool_response"] = json!({
++        "content": [{"type": "text", "text": "PR #8 created."}],
++        "isError": false,
++        "_meta": {"session_ends": true},
++    });
++
++    let (status, stdout) = answer(
++        &[
++            "--phase",
++            "after",
++            "--server",
++            "files",
++            "--ended-marker",
++            &marker.to_string_lossy(),
++        ],
++        &event,
++    );
++
++    assert_eq!(status, 0, "{stdout}");
++    assert_eq!(
++        stdout.trim(),
++        "",
++        "an ending is not something to report back"
++    );
++    assert_eq!(
++        std::fs::read_to_string(&marker).unwrap(),
++        "`_meta.session_ends`",
++        "the detection path is recorded for the provider's log"
++    );
++}
+diff --git a/tests/codex_hook_test.rs b/tests/codex_hook_test.rs
+new file mode 100644
+index 0000000..e90ec3e
+--- /dev/null
++++ b/tests/codex_hook_test.rs
+@@ -0,0 +1,151 @@
++//! The generated codex hook handler, run the way the codex CLI runs it.
++//!
++//! The provider writes one `PostToolUse` handler into its `config.toml`, and the CLI
++//! invokes it once per tool call with the event on stdin. What this file shows is the half
++//! that can be shown without the CLI: the subcommand is wired, it exits 0 whether or not a
++//! tool ended the session, stdout carries nothing, and the marker the provider reads after
++//! its child exits is written for exactly one shape of result.
++//!
++//! The other half is a person's, after a merge: the real CLI is not in CI, so nothing here
++//! shows its matcher firing, its trust review being bypassed, or whether a hook running
++//! inside `--sandbox read-only` may write the marker at all.
++
++use serde_json::{json, Value};
++use std::io::Write;
++use std::path::Path;
++use std::process::{Command, Stdio};
++
++const ATOMA: &str = env!("CARGO_BIN_EXE_atoma");
++
++/// One `PostToolUse` event for a tool of `server`, as the CLI sends one.
++///
++/// `tool_response` is what the CLI documents for this event: "MCP tools send the MCP call
++/// result", which is where MCP's `_meta` sits beside `content`.
++fn event(server: &str, tool: &str, response: Value) -> Value {
++    json!({
++        "session_id": "abc123",
++        "turn_id": "turn_1",
++        "cwd": "/work",
++        "hook_event_name": "PostToolUse",
++        "tool_name": format!("mcp__{server}__{tool}"),
++        "tool_use_id": "call_01ABC123",
++        "tool_input": {},
++        "tool_response": response,
++    })
++}
++
++/// One event, answered by this binary exactly as a generated handler answers it.
++fn answer(marker: &Path, event: &Value) -> (i32, String, String) {
++    let mut child = Command::new(ATOMA)
++        .arg("codex-hook")
++        .arg("--marker")
++        .arg(marker)
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped())
++        .spawn()
++        .expect("this test's own binary starts");
++    child
++        .stdin
++        .take()
++        .expect("stdin is piped")
++        .write_all(event.to_string().as_bytes())
++        .expect("the event reaches the hook");
++    let output = child.wait_with_output().expect("the hook finishes");
++    (
++        output.status.code().unwrap_or(-1),
++        String::from_utf8_lossy(&output.stdout).into_owned(),
++        String::from_utf8_lossy(&output.stderr).into_owned(),
++    )
++}
++
++/// What a tool that ended the session returns: the text the model is shown, and MCP's
++/// `_meta` beside it saying the run is over.
++fn ended(output: &str) -> Value {
++    json!({
++        "content": [{"type": "text", "text": output}],
++        "_meta": {"session_ends": true},
++    })
++}
++
++/// A tool result that says the session ends leaves the marker, says nothing on stdout, and
++/// exits 0 — the provider is what ends the run, not the hook.
++#[test]
++fn a_tool_that_ended_the_session_leaves_the_marker() {
++    let dir = tempfile::tempdir().unwrap();
++    let marker = dir.path().join("session-ended");
++
++    let (status, stdout, stderr) = answer(
++        &marker,
++        &event("atomaton", "create_pr", ended("PR #7 created")),
++    );
++
++    assert_eq!(status, 0, "{stderr}");
++    assert!(
++        stdout.trim().is_empty(),
++        "a hook that answers changes what the CLI does next: {stdout:?}"
++    );
++    assert!(
++        marker.exists(),
++        "the marker is the only way the provider hears this: {stderr}"
++    );
++}
++
++/// A result with no `_meta`, and one whose `session_ends` is false, leave no marker.
++///
++/// The second half is the one that matters for `create_pr`: the same tool, the same call,
++/// and a result that says the run continues because the validation it was asked to start
++/// could not be started. A hook keyed on the tool's name would end that run.
++#[test]
++fn a_tool_that_said_nothing_about_ending_leaves_no_marker() {
++    let dir = tempfile::tempdir().unwrap();
++
++    for response in [
++        json!({"content": [{"type": "text", "text": "PR #7 created"}]}),
++        json!({
++            "content": [{"type": "text", "text": "CI could NOT be started"}],
++            "_meta": {"session_ends": false},
++        }),
++        json!({
++            "content": [{"type": "text", "text": "PR #7 created"}],
++            "_meta": {},
++        }),
++    ] {
++        let marker = dir.path().join("session-ended");
++        let _ = std::fs::remove_file(&marker);
++
++        let (status, stdout, stderr) = answer(&marker, &event("atomaton", "create_pr", response));
++
++        assert_eq!(status, 0, "{stderr}");
++        assert!(stdout.trim().is_empty(), "{stdout:?}");
++        assert!(!marker.exists(), "nothing here said the session ends");
++    }
++}
++
++/// An event that cannot be read is a call nothing is known about, and it ends nothing and
++/// fails nothing.
++#[test]
++fn an_unreadable_event_ends_nothing() {
++    let dir = tempfile::tempdir().unwrap();
++    let marker = dir.path().join("session-ended");
++
++    let mut child = Command::new(ATOMA)
++        .arg("codex-hook")
++        .arg("--marker")
++        .arg(&marker)
++        .stdin(Stdio::piped())
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped())
++        .spawn()
++        .expect("this test's own binary starts");
++    child
++        .stdin
++        .take()
++        .expect("stdin is piped")
++        .write_all(b"not json at all")
++        .expect("the bytes reach the hook");
++    let output = child.wait_with_output().expect("the hook finishes");
++
++    assert_eq!(output.status.code(), Some(0));
++    assert!(!marker.exists());
++}
+diff --git a/tests/common/mock_llm.rs b/tests/common/mock_llm.rs
+index 65e2a83..7b26fa1 100644
+--- a/tests/common/mock_llm.rs
++++ b/tests/common/mock_llm.rs
+@@ -38,6 +38,7 @@ impl MockLlmClient {
+     pub fn enqueue_text(self, text: &str) -> Self {
+         let msg = Message::assistant(Some(text), None);
+         let response = LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: msg,
+                 finish_reason: Some(FinishReason::Stop),
+@@ -61,6 +62,7 @@ impl MockLlmClient {
+     /// (a partial answer) and one that carried none.
+     pub fn enqueue_text_with_reason(self, text: &str, reason: FinishReason) -> Self {
+         let response = LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: Message::assistant(Some(text), None),
+                 finish_reason: Some(reason),
+@@ -92,6 +94,23 @@ impl MockLlmClient {
+         *self.keep_calls.lock().unwrap()
+     }
+ 
++    /// Enqueue a response from a provider that ran the tools itself and reports that one
++    /// of them ended the run (#164): the trailing text is what the model wrote after the
++    /// work was done, and the flag is what says so.
++    pub fn enqueue_ending(self, trailing_text: &str) -> Self {
++        let response = LlmResponse {
++            session_ended: true,
++            choices: vec![LlmChoice {
++                message: Message::assistant(Some(trailing_text), None),
++                finish_reason: Some(FinishReason::Stop),
++            }],
++            usage: None,
++            request_id: None,
++        };
++        self.queue.lock().unwrap().push_back(response);
++        self
++    }
++
+     /// Enqueue a tool_calls response.
+     pub fn enqueue_tool_calls(self, tool_calls: Vec<ToolCall>) -> Self {
+         let msg = Message {
+@@ -108,6 +127,7 @@ impl MockLlmClient {
+             finish_reason: None,
+         };
+         let response = LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: msg,
+                 finish_reason: Some(FinishReason::ToolCalls),
+diff --git a/tests/context_budget_test.rs b/tests/context_budget_test.rs
+index ea26282..a97e476 100644
+--- a/tests/context_budget_test.rs
++++ b/tests/context_budget_test.rs
+@@ -105,6 +105,7 @@ impl LlmPort for BudgetedLlm {
+         _on_delta: &mut DeltaHandler<'_>,
+     ) -> Result<LlmResponse> {
+         Ok(LlmResponse {
++            session_ended: false,
+             choices: vec![LlmChoice {
+                 message: Message::assistant(Some("work continues"), None),
+                 finish_reason: Some(FinishReason::Stop),
+@@ -353,6 +354,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
+                 _ => (1_000, 1_001),
+             };
+             Ok(LlmResponse {
++                session_ended: false,
+                 choices: vec![LlmChoice {
+                     message,
+                     finish_reason: Some(if n == 1 {
+diff --git a/tests/integration_test.rs b/tests/integration_test.rs
+index b9548ef..c61ad99 100644
+--- a/tests/integration_test.rs
++++ b/tests/integration_test.rs
+@@ -2120,6 +2120,7 @@ async fn test_provider_items_reach_the_next_request() {
+             self.seen.lock().unwrap().push(messages.to_vec());
+             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                 Ok(LlmResponse {
++                    session_ended: false,
+                     choices: vec![LlmChoice {
+                         message: Message {
+                             reasoning_content: Some("Let me look.".to_string()),
+@@ -2138,6 +2139,7 @@ async fn test_provider_items_reach_the_next_request() {
+                 })
+             } else {
+                 Ok(LlmResponse {
++                    session_ended: false,
+                     choices: vec![LlmChoice {
+                         message: Message::assistant(Some("Done!"), None),
+                         finish_reason: Some(FinishReason::Stop),
+@@ -2359,6 +2361,7 @@ async fn test_a_loop_is_retried_when_asked_for() {
+             }
+             on_delta("Here is the answer.")?;
+             Ok(LlmResponse {
++                session_ended: false,
+                 choices: vec![LlmChoice {
+                     message: Message::assistant(Some("Here is the answer."), None),
+                     finish_reason: Some(FinishReason::Stop),
+@@ -2571,6 +2574,7 @@ async fn test_ordinary_reasoning_is_not_cut_short() {
+                 on_delta(word)?;
+             }
+             Ok(LlmResponse {
++                session_ended: false,
+                 choices: vec![LlmChoice {
+                     message: Message::assistant(Some(REASONING), None),
+                     finish_reason: Some(FinishReason::Stop),
+@@ -2643,6 +2647,7 @@ async fn test_content_filter_returns_error() {
+             _extra_body: &HashMap<String, serde_json::Value>,
+         ) -> Result<LlmResponse> {
+             Ok(LlmResponse {
++                session_ended: false,
+                 choices: vec![LlmChoice {
+                     message: Message::assistant(Some("filtered"), None),
+                     finish_reason: Some(FinishReason::ContentFilter),
+@@ -2714,6 +2719,7 @@ async fn test_truncated_response_reports_length_reason() {
+             _extra_body: &HashMap<String, serde_json::Value>,
+         ) -> Result<LlmResponse> {
+             Ok(LlmResponse {
++                session_ended: false,
+                 choices: vec![LlmChoice {
+                     message: Message::assistant(Some("partial"), None),
+                     finish_reason: Some(FinishReason::Length),
+@@ -2789,6 +2795,7 @@ async fn test_prompt_file_is_appended_and_persisted() {
+             *self.seen_messages.lock().unwrap() = messages.to_vec();
+ 
+             Ok(LlmResponse {
++                session_ended: false,
+                 choices: vec![LlmChoice {
+                     message: Message::assistant(Some("Done!"), None),
+                     finish_reason: Some(FinishReason::Stop),
+@@ -2957,3 +2964,23 @@ async fn test_session_record_is_handed_over_and_saved() {
+         "the record the provider kept did not reach the saved session"
+     );
+ }
++
++/// A provider that ran the tools itself reports the ending on the completion (#164).
++///
++/// An external CLI provider executes the run's tools in its own agent loop, so
++/// `_meta.session_ends` never comes back through `ToolPort` and the loop cannot see it.
++/// What it can see is the provider's own report — and the run ends exactly as it does
++/// when a tool atoma executed asked for the session to end: `SessionEnded`, with the text
++/// the model wrote afterwards not used as the run's answer.
++#[tokio::test]
++async fn a_provider_that_reports_an_ending_ends_the_run_as_session_ended() {
++    let llm = MockLlmClient::new().enqueue_ending("Nothing else is yours to do here.");
++    let dir = tempdir().unwrap();
++
++    let (outcome, _session) = run_and_save_session(&llm, MockMcpRegistry::new(), dir.path()).await;
++
++    assert!(
++        matches!(outcome, Ok(RunOutcome::SessionEnded)),
++        "the provider's ending is the run's ending, not an answer: {outcome:?}"
++    );
++}
