@@ -371,13 +371,15 @@ does not keep pointing at a conversation nobody continued.
 Two records carry no files, and both are answered when the session is resumed. A session
 written before the conversation travelled with it holds the id-and-count form this
 provider wrote first; its files are taken from the session directory's home, which is the
-migration claude-code makes for its transcript, and a session whose home lost the
-conversation is the error that migration cannot repair. And a conversation the CLI
-answered without leaving a file under the store — the store layout turned out to be
-somewhere else, or the CLI file conversations in a form this does not recognise — keeps
-the id alone, with a warning saying so: it still resumes while the session directory's
-home stands, and a session restored elsewhere names a conversation the CLI does not have,
-which is reported as the CLI answers it.
+migration claude-code makes for its transcript. And a conversation the CLI answered
+without leaving a file under the store — the store layout turned out to be somewhere
+else, or the CLI files conversations in a form this does not recognise — keeps the id
+alone, with a warning saying so. Both resume by `--conversation <id>`: the CLI looks the
+conversation up itself, and a store elsewhere, a home that lost the conversation, or a
+session restored elsewhere naming a conversation that is not there is the CLI's answer,
+not a run that fails before its first turn. The refusal is for a record that names files
+which cannot be written back — a path outside the store, or contents that do not decode —
+which is a session file that says more than it can do.
 
 The CLI refreshes its OAuth token and rewrites the token file when it does. That is
 detected — every file the run wrote is compared with what it holds — and never treated as a
@@ -404,7 +406,7 @@ looks, and that a session restored without the directory either resumes or names
 missing. Until that check, the record's files are the shape the stub exercises: if the
 real CLI files conversations elsewhere or under names without the id, the run says so —
 the warning about a conversation the CLI left no file for — and the session keeps the
-id-and-count record, which resumes while the session directory stands.
+id-and-count record, which resumes by id from the session directory.
 
 `codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per
 completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non-interactive

@@ -130,11 +130,13 @@
 //! A record carrying no files is one of two things, and both are answered where the
 //! session is resumed. One is a session written before #149 — the id-and-count form this
 //! provider wrote first — and its files are taken from the session directory's home, which
-//! is the migration claude-code makes for its transcript; a session whose home lost the
-//! conversation is the error that migration cannot repair. The other is a conversation the
+//! is the migration claude-code makes for its transcript. The other is a conversation the
 //! CLI answered without leaving a file under the store, which the run says so about and
-//! keeps the id for: it still resumes while the session directory stands, and a session
-//! restored elsewhere names a conversation the CLI does not have, which the error reports.
+//! keeps the id for: both resume by id, the CLI looks the conversation up itself, and a
+//! store elsewhere or a conversation it cannot find is its answer rather than a run that
+//! fails before its first turn. The refusal is for a record that names files which cannot
+//! be written back — a path outside the store — which is a session file that says more
+//! than it can do.
 //!
 //! Only a turn of the conversation resumes or replaces the record, which is why [`Turn`]
 //! exists: compaction runs one inference over a prefix of the conversation to summarize
@@ -509,8 +511,9 @@ impl Record {
     /// cannot. Starting a new conversation over one would be the cover-up this error
     /// exists to prevent. A record carrying no files is the id-and-count form written
     /// before #149: it is accepted here, and [`AntigravityClient::resume_session`] takes
-    /// its files from the run's home or refuses there — deciding here, from the record
-    /// alone, would refuse a session the session directory can still resume.
+    /// accepted here, and [`AntigravityClient::resume_session`] takes its files from the
+    /// run's home or resumes by id alone — deciding here, from the record alone, would
+    /// refuse a session the session directory can still resume.
     fn from_state(state: &Value) -> Result<Self> {
         let conversation_id = state
             .get(CONVERSATION_KEY)
@@ -1493,35 +1496,30 @@ impl LlmPort for AntigravityClient {
                 //
                 // A record without files is a session written before the record carried
                 // them (#149): the id-and-count form this provider wrote first. Its files
-                // are still under the session directory's home if that stands, so they are
-                // taken from there rather than the session being refused — the same
-                // migration claude-code makes for its transcript. A session restored
-                // without the directory, or one whose home lost the conversation, is the
-                // error the migration cannot repair.
+                // are taken from the session directory's home when that stands — the same
+                // migration claude-code makes for its transcript — and when the home has
+                // none either the session still resumes by id: the CLI looks the
+                // conversation up itself, and whatever it cannot find it reports. The
+                // refusal is for a record that names files and cannot have them written
+                // back, which is a session file that says more than it can do.
                 let home = self.session.get().expect("checked above");
                 let files = if record.files.is_empty() {
                     let recovered = conversation_files(home, &record.conversation_id)?;
-                    tracing::info!(
-                        conversation = %record.conversation_id,
-                        files = recovered.len(),
-                        "antigravity: the session's record predates the conversation travelling \
-                         with it; its files are taken from this run's HOME"
-                    );
+                    if !recovered.is_empty() {
+                        tracing::info!(
+                            conversation = %record.conversation_id,
+                            files = recovered.len(),
+                            "antigravity: the session's record predates the conversation \
+                             travelling with it; its files are taken from this run's HOME"
+                        );
+                    }
                     recovered
                 } else {
                     std::mem::take(&mut record.files)
                 };
-                if files.is_empty() {
-                    bail!(
-                        "antigravity: this session names conversation {} and carries none of its \
-                         files, and the CLI's store under this run's HOME has none either, so \
-                         there is nothing to resume. Restore the session's directory from a \
-                         copy that has the CLI's home, or run without --in-session to start a \
-                         new conversation.",
-                        record.conversation_id
-                    );
+                if !files.is_empty() {
+                    write_conversation_files(home, &files)?;
                 }
-                write_conversation_files(home, &files)?;
                 tracing::info!(
                     conversation = %record.conversation_id,
                     covers = record.covers,
@@ -3183,11 +3181,11 @@ warehouse:
         );
     }
 
-    /// A record whose conversation files are gone, and whose store has none either, is an
-    /// error, not a fresh conversation over the same history: the session says it continues
-    /// and cannot. This is the form a restored session without its directory arrives in.
+    /// A record that names files which cannot be written back — a path outside the CLI's
+    /// conversation store — is an error, not a silent partial restore: the session says
+    /// more than it can do, and the run stops before the first turn.
     #[tokio::test]
-    async fn a_record_without_its_files_is_an_error() {
+    async fn a_record_with_unwritable_files_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
         let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
         client
@@ -3198,19 +3196,64 @@ warehouse:
             messages: vec![Message::user("hi")],
             provider_session: Some(ProviderSession {
                 provider: NAME.to_string(),
+                state: record_state(SESSION, 1),
+            }),
+            ..Default::default()
+        };
+        // Point the record's file outside the store: the session file wrote it, so the
+        // refusal is the answer, not a repair.
+        session.provider_session.as_mut().unwrap().state[FILES_KEY][0][PATH_KEY] =
+            serde_json::json!("../../elsewhere/conv");
+        let error = client
+            .resume_session(&mut session)
+            .expect_err("a path out of the store is refused");
+        assert!(
+            error
+                .to_string()
+                .contains("not a path under the CLI's conversation store"),
+            "{error}"
+        );
+    }
+
+    /// A record whose store has no files either still resumes by id: the CLI looks the
+    /// conversation up itself, and a store elsewhere or a conversation it cannot find is
+    /// its answer, not a run that fails before its first turn.
+    #[tokio::test]
+    async fn a_record_without_files_resumes_by_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let session_dir = dir.path().join("sessions");
+        let client = stub(dir.path(), &says(&[&answered_with("Hi")]));
+        client.use_session_dir(&session_dir).unwrap();
+
+        let mut session = Session {
+            messages: vec![Message::user("hi")],
+            provider_session: Some(ProviderSession {
+                provider: NAME.to_string(),
                 state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 1 }),
             }),
             ..Default::default()
         };
-        let error = client
-            .resume_session(&mut session)
-            .expect_err("there is nothing to resume from");
-        assert!(error.to_string().contains("files"), "{error}");
+        client.resume_session(&mut session).unwrap();
+
+        let response = client
+            .chat_completion("m", &session.messages, None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        let args: Vec<String> = recorded(dir.path(), ARGS)
+            .split('\0')
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            flag_value(&args, "--conversation"),
+            Some(SESSION),
+            "the id-only record still resumes: {args:?}"
+        );
     }
 
     /// The CLI left no file for the conversation it answered in: the session keeps the
-    /// id-and-count record — the form written before #149 — so it still resumes while the
-    /// session directory's home stands, and says why it carries no files.
+    /// id-and-count record — the form written before #149 — and says why it carries no
+    /// files. The record still resumes by id, on the CLI's own answer.
     #[tokio::test]
     async fn a_conversation_the_cli_left_no_file_for_keeps_the_id_alone() {
         let dir = tempfile::tempdir().unwrap();
