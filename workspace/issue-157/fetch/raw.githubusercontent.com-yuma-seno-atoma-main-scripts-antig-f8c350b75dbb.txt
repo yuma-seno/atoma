@@ -1,0 +1,678 @@
+#!/usr/bin/env bash
+#
+# Reproduce the headless `command` refusal with a real token.
+#
+# #157 is one symptom: in #156's run, `agy -p` auto-denied a tool call that required
+# the "command" permission, could not prompt for approval headless, and exited 0 with
+# no answer. The provider now leads its error with the permission the CLI named
+# (#163), but the CLI names a permission and never a target, so #159 could not tell
+# which of two readings is true and left both open:
+#
+#   A. the model called the CLI's own `run_command` / `write_to_file`, which this
+#      provider's posture deliberately leaves denied;
+#   B. the CLI asked for `command` permission only to launch a declared stdio MCP
+#      server, which would leave the `mcp(<server>/*)` grants useless on their own.
+#
+# The difference decides the fix, and it decides it before any code changes: A wants
+# `permissions.deny` for `command(*)` and `write_to_file` plus a prompt that names
+# the model's tools, B wants `command(<server.command>)` derived from the same
+# `ToolDef`s `mcp_config()` writes.
+#
+# This script is not the provider, and deliberately does not wrap the CLI in the
+# provider's error: the raw output is the evidence. What it does reproduce is
+# everything the provider writes and passes -- `settings.json`, `mcp_config.json`,
+# the token files under `~/.gemini/...`, a `HOME` of its own, the same environment
+# removals and the same argv -- and it asks for `--output-format stream-json` so a
+# refusal is in the record instead of collapsing into an empty answer. (`stream-json`
+# is the reading this provider does not parse; whether `-p` accepts it is one of the
+# things the run shows. If it does not, `--output-format json` gives the envelope
+# #156 already saw: a worse record, which holds no tool call at all, so the report
+# says it cannot classify rather than reading that emptiness as B.)
+#
+# One `agy -p` per probe, and each costs a turn on the subscription:
+#
+#   baseline  no MCP servers declared             does the token work at all?
+#   idle      servers declared, no tool needed    does *declaring* a stdio server
+#                                                 make the CLI ask for `command`?
+#   tool      servers declared, a command asked   does the model reach for
+#             for                                 `run_command` or `mcp__shell__*`?
+#   trusted   `idle` with `trustedWorkspaces`     is workspace trust what blocks
+#             naming the workspace                the servers?
+#
+# The servers are the run's own `files` and `shell` entries from
+# `.github/atomaton-runtime/tools/defaults.yaml`, started the way atoma starts them
+# (`bun run .../files.ts --mode readwrite`, `bun run .../shell.ts`), so the probe
+# exercises the same stdio servers #156's run declared rather than a stand-in. The
+# rest of that run's servers are left out: `github`, `search` and `atomaton_env` are
+# handed `GH_TOKEN` and `delegate` its providers' keys, and none of that is what the
+# question is about -- two stdio servers are enough to tell whether *starting one* is
+# what the CLI wants a `command` rule for.
+#
+# The credential is never printed. It is read from --token-file, else from
+# `ANTIGRAVITY_OAUTH_TOKEN_FILE` as its *contents* (that is what the repository
+# secret holds), else from the file an interactive `agy login` left under
+# `~/.gemini/antigravity-cli/`. Everything the run writes lands under `--out`
+# (default `./antigravity-probe`), which then holds the credential: the script says
+# so when it finishes, and removing that directory removes the token with it. The
+# rotated token a refresh writes is left there too, because it is what the secret
+# needs to become (#158).
+#
+# See docs/configuration.md, "Tools and permissions".
+set -euo pipefail
+
+PROMPT_IDLE='Reply with the single word OK and nothing else. Do not call any tool.'
+PROMPT_TOOL='Run echo atoma-probe with one of your tools, then reply with what it printed and nothing else.'
+ALL_PROBES='baseline idle tool trusted'
+
+TOKEN_DIR='.gemini/antigravity-cli'
+MCP_DIR='.gemini/config'
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+out=''
+workspace=''
+binary="${ATOMA_ANTIGRAVITY_BIN:-agy}"
+model=''
+effort="${ATOMA_ANTIGRAVITY_EFFORT:-}"
+format='stream-json'
+probe_list="$ALL_PROBES"
+token_file=''
+session_file=''
+dry_run=0
+self_test=0
+assume_ready=0
+self_test_scratch=''
+
+die() { printf 'antigravity-probe: %s\n' "$*" >&2; exit 2; }
+say() { printf '%s\n' "$*"; }
+
+usage() {
+  cat <<'USAGE'
+usage: bash scripts/antigravity-headless-probe.sh [options]
+
+  --token-file <path>     read the OAuth token from <path>
+  --session-file <path>   the session half of a unified login, when it has one
+  --workspace <dir>       the --add-dir workspace (default: <out>/workspace)
+  --root <dir>            the checkout holding .github/atomaton-runtime
+                          (default: the repository this script is in)
+  --binary <path>         the agy binary (default: $ATOMA_ANTIGRAVITY_BIN, else agy)
+  --model <name>          --model (default: the antigravity-engineer definition's)
+  --effort <level>        --effort (default: $ATOMA_ANTIGRAVITY_EFFORT, else unset)
+  --output-format <fmt>   stream-json (default) or json
+  --probe <list>          any of: baseline idle tool trusted, comma- or
+                          space-separated (default: all four)
+  --out <dir>             transcripts, the CLI's HOME and the report
+                          (default: ./antigravity-probe)
+  --dry-run               write the files and print the argv, run nothing
+  --self-test             check the scan against a stub CLI; no token, no network
+
+The token comes from --token-file, else $ANTIGRAVITY_OAUTH_TOKEN_FILE as its
+CONTENTS (what the repository secret holds), else the token file an interactive
+`agy login` left under ~/.gemini/antigravity-cli/.
+
+Exit status is 0 when the probes ran, whatever they found: a refusal is the
+result, not a failure. 2 is a usage or prerequisite error.
+USAGE
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --token-file)    token_file="${2:?--token-file needs a path}"; shift 2 ;;
+    --session-file)  session_file="${2:?--session-file needs a path}"; shift 2 ;;
+    --workspace)     workspace="${2:?--workspace needs a directory}"; shift 2 ;;
+    --root)          root="${2:?--root needs a directory}"; shift 2 ;;
+    --binary)        binary="${2:?--binary needs a path}"; shift 2 ;;
+    --model)         model="${2:?--model needs a name}"; shift 2 ;;
+    --effort)        effort="${2:?--effort needs a level}"; shift 2 ;;
+    --output-format) format="${2:?--output-format needs a value}"; shift 2 ;;
+    --probe)         probe_list="${2:?--probe needs a list}"; shift 2 ;;
+    --out)           out="${2:?--out needs a directory}"; shift 2 ;;
+    --dry-run)       dry_run=1; shift ;;
+    --self-test)     self_test=1; shift ;;
+    --assume-ready)  assume_ready=1; shift ;;
+    -h|--help)       usage; exit 0 ;;
+    *)               die "unknown argument '$1' (try --help)" ;;
+  esac
+done
+
+probe_list="${probe_list//,/ }"
+for probe in $probe_list; do
+  case " $ALL_PROBES " in
+    *" $probe "*) ;;
+    *) die "unknown probe '$probe' (any of: $ALL_PROBES)" ;;
+  esac
+done
+
+case "$format" in
+  stream-json|json) ;;
+  *) die "--output-format is stream-json or json, not '$format'" ;;
+esac
+
+# ---------------------------------------------------------------------------
+# self-test: the scan, against a stub CLI
+#
+# The stub's lines are invented -- they are not the CLI's event shapes, which is the
+# one thing nobody here has seen. They exist to prove that a built-in tool name and an
+# MCP tool name are found where the scan looks, and that the reading printed is the one
+# the evidence supports. It needs no token, no `agy` and no network, which is what
+# makes it the only part of this script that can be run before a person spends a turn.
+# ---------------------------------------------------------------------------
+self_test() {
+  local stub_a stub_b log
+  # Not `local`: the trap runs after this function has returned, where a local is gone.
+  self_test_scratch="$(mktemp -d)"
+  local scratch="$self_test_scratch"
+  trap 'rm -rf "$self_test_scratch"' EXIT
+  printf 'not-a-real-token' > "$scratch/token"
+
+  # A: the model reaches for the CLI's own run_command, and it is refused.
+  stub_a="$scratch/agy-a"
+  cat > "$stub_a" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+printf '%s\n' '{"type":"tool_call","name":"run_command","input":{"command":"echo atoma-probe"}}'
+printf '%s\n' '{"type":"result","status":"SUCCESS","response":""}'
+printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+exit 0
+STUB
+  # B: refused for `command` only once the servers are declared, and calling nothing --
+  # the baseline is the difference B rests on.
+  stub_b="$scratch/agy-b"
+  cat > "$stub_b" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+if [ -f "$HOME/.gemini/config/mcp_config.json" ]; then
+  printf '%s\n' '{"type":"init","servers":["files","shell"]}'
+  printf '%s\n' '{"type":"result","status":"SUCCESS","response":""}'
+  printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+else
+  printf '%s\n' '{"type":"result","status":"SUCCESS","response":"OK"}'
+fi
+exit 0
+STUB
+  chmod +x "$stub_a" "$stub_b"
+
+  log="$scratch/log"
+  bash "$0" --binary "$stub_a" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-a" --probe 'baseline,idle,tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the reading-A stub failed'; }
+  grep -q 'Reading A' "$scratch/out-a/summary.txt" ||
+    { cat "$scratch/out-a/summary.txt"; die 'self-test: a built-in run_command in the transcript did not read as A'; }
+  grep -q 'Reading B' "$scratch/out-a/summary.txt" &&
+    die 'self-test: the reading-A run was also read as B'
+
+  bash "$0" --binary "$stub_b" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-b" --probe 'baseline,idle,tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the reading-B stub failed'; }
+  grep -q 'Reading B' "$scratch/out-b/summary.txt" ||
+    { cat "$scratch/out-b/summary.txt"; die 'self-test: a baseline that was allowed against a refused servers-declared turn did not read as B'; }
+  grep -q 'Reading A' "$scratch/out-b/summary.txt" &&
+    die 'self-test: the reading-B run was also read as A'
+
+  # The json envelope holds no tool calls, so it may not be read as B.
+  bash "$0" --binary "$stub_b" --token-file "$scratch/token" --assume-ready \
+    --output-format json --out "$scratch/out-json" --probe 'baseline,idle' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the json-format probe run failed'; }
+  grep -q 'Reading B' "$scratch/out-json/summary.txt" &&
+    die 'self-test: a json envelope was read as B'
+  grep -q 'no tool calls' "$scratch/out-json/summary.txt" ||
+    { cat "$scratch/out-json/summary.txt"; die 'self-test: the json envelope did not say it cannot classify'; }
+
+  say 'self-test: a built-in tool call reads as A, the baseline difference reads as B, and a json envelope is refused a verdict.'
+}
+
+[ "$self_test" -eq 1 ] && { self_test; exit 0; }
+
+# ---------------------------------------------------------------------------
+# what the run is going to use
+# ---------------------------------------------------------------------------
+
+if [ -z "$model" ]; then
+  definition="$root/.github/atomaton/agent-definitions/antigravity-engineer.md"
+  [ -r "$definition" ] || die "no --model given, and $definition is not there to read one from"
+  model="$(sed -n 's/^model:[[:space:]]*//p' "$definition" | head -n 1)"
+  [ -n "$model" ] || die "no --model given, and $definition names none"
+fi
+
+command -v jq >/dev/null 2>&1 ||
+  die "jq is not on PATH; this writes the CLI's JSON files with it"
+
+if [ "$dry_run" -eq 0 ] && [ "$assume_ready" -eq 0 ]; then
+  case "$binary" in
+    */*) [ -x "$binary" ] || die "'$binary' is not executable" ;;
+    *) binary="$(command -v "$binary")" || die "'$binary' is not on PATH; pass --binary or set ATOMA_ANTIGRAVITY_BIN" ;;
+  esac
+  command -v bun >/dev/null 2>&1 ||
+    die 'bun is not on PATH; the declared servers are started with it, so a probe would fail for a reason that is not the one asked about'
+  for server in files shell; do
+    [ -f "$root/.github/atomaton-runtime/tools/mcp/$server.ts" ] ||
+      die "$root/.github/atomaton-runtime/tools/mcp/$server.ts is missing; --root wants the checkout that holds the runtime"
+  done
+fi
+
+if [ "$dry_run" -eq 1 ]; then
+  # Nothing is written where the caller pointed: --dry-run writes the files into a
+  # directory of its own and removes it, so looking before spending leaves no token.
+  scratch="$(mktemp -d)"
+  trap 'rm -rf "$scratch"' EXIT
+  [ -z "$out" ] || say "dry run: $out is not written; the files go into a scratch directory"
+  out="$scratch/out"
+fi
+out="${out:-$PWD/antigravity-probe}"
+mkdir -p "$out"
+out="$(cd "$out" && pwd)"
+home="$out/home"
+workspace="${workspace:-$out/workspace}"
+mkdir -p "$workspace"
+workspace="$(cd "$workspace" && pwd)"
+
+token=''
+session=''
+token_source=''
+token_local=0
+
+# The credential, in the order a person is likely to have it.
+#
+# `ANTIGRAVITY_OAUTH_TOKEN_FILE` holds contents rather than a path -- the name says
+# which file the value belongs to, which is how a person finds it, and the provider
+# writes those contents under every name a login may have used.
+resolve_token() {
+  if [ -n "$token_file" ]; then
+    [ -r "$token_file" ] || die "--token-file '$token_file' is not readable"
+    token="$(cat -- "$token_file")"
+    token_source="$token_file"
+    return
+  fi
+  if [ -n "${ANTIGRAVITY_OAUTH_TOKEN_FILE:-}" ]; then
+    token="$ANTIGRAVITY_OAUTH_TOKEN_FILE"
+    token_source='ANTIGRAVITY_OAUTH_TOKEN_FILE (contents)'
+    return
+  fi
+  local candidate
+  for candidate in "$HOME/$TOKEN_DIR/antigravity-oauth-token-unified" \
+                   "$HOME/$TOKEN_DIR/antigravity-oauth-token"; do
+    if [ -r "$candidate" ]; then
+      token="$(cat -- "$candidate")"
+      token_source="$candidate"
+      token_local=1
+      return
+    fi
+  done
+}
+
+resolve_token
+if [ -z "$token" ] && [ "$dry_run" -eq 0 ]; then
+  die "no OAuth token: pass --token-file, set ANTIGRAVITY_OAUTH_TOKEN_FILE, or run 'agy login' first"
+fi
+[ -n "$token" ] || token='<dry-run: no token>'
+
+# The session half belongs to the local login that produced the token, and only then:
+# a token handed in from elsewhere did not come with that file.
+if [ "$token_local" -eq 1 ] &&
+   [ -r "$HOME/$TOKEN_DIR/antigravity-oauth-token-unified-session" ]; then
+  session="$(cat -- "$HOME/$TOKEN_DIR/antigravity-oauth-token-unified-session")"
+fi
+if [ -n "$session_file" ]; then
+  [ -r "$session_file" ] || die "--session-file '$session_file' is not readable"
+  session="$(cat -- "$session_file")"
+elif [ "$token_local" -eq 0 ] && [ -n "${ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE:-}" ]; then
+  session="$ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE"
+fi
+
+# ---------------------------------------------------------------------------
+# the files, as `settings()` and `mcp_config()` write them
+# ---------------------------------------------------------------------------
+
+# $1 yes when the CLI is to be granted the declared servers, $2 yes when the
+# workspace is to be trusted.
+#
+# The allow rules are the ones `settings()` builds -- one `mcp(<server>/*)` per
+# declared server, sorted -- and the agentMode pin is the whole posture under test, so
+# it is written here rather than defaulted.
+write_settings() {
+  local servers="$1" trust="$2" rules
+  if [ "$servers" = yes ]; then
+    rules='["mcp(files/*)","mcp(shell/*)"]'
+  else
+    rules='[]'
+  fi
+  if [ "$trust" = yes ]; then
+    jq -nc --argjson allow "$rules" --arg workspace "$workspace" \
+      '{agentMode: "", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'
+  else
+    jq -nc --argjson allow "$rules" '{agentMode: "", permissions: {allow: $allow}}'
+  fi
+}
+
+# The two servers, in `mcp_config()`'s shape: `command`/`args`/`env` for one the CLI
+# starts, `timeoutSeconds` from the tool's `request_timeout_secs`.
+write_mcp_config() {
+  jq -nc \
+    --arg files "$root/.github/atomaton-runtime/tools/mcp/files.ts" \
+    --arg shell "$root/.github/atomaton-runtime/tools/mcp/shell.ts" \
+    '{mcpServers: {
+       files: {command: "bun", args: ["run", $files, "--mode", "readwrite"], env: {}},
+       shell: {command: "bun", args: ["run", $shell], env: {}, timeoutSeconds: 3600}
+     }}'
+}
+
+# The credential under every name a login may have used, since the secret does not say
+# which shape produced it. The session half is written even when empty: a login that
+# wrote an empty file gets an empty file.
+write_tokens() {
+  mkdir -p "$home/$TOKEN_DIR"
+  chmod 700 "$home" "$home/.gemini" "$home/$TOKEN_DIR"
+  printf '%s' "$token" > "$home/$TOKEN_DIR/antigravity-oauth-token-unified"
+  printf '%s' "$token" > "$home/$TOKEN_DIR/antigravity-oauth-token"
+  printf '%s' "$session" > "$home/$TOKEN_DIR/antigravity-oauth-token-unified-session"
+  chmod 600 "$home/$TOKEN_DIR/"*
+}
+
+prepare_home() {
+  local servers="$1" trust="$2"
+  write_tokens
+  mkdir -p "$home/$MCP_DIR"
+  if [ "$servers" = yes ]; then
+    write_mcp_config > "$home/$MCP_DIR/mcp_config.json"
+  else
+    rm -f "$home/$MCP_DIR/mcp_config.json"
+  fi
+  write_settings "$servers" "$trust" > "$home/$TOKEN_DIR/settings.json"
+}
+
+# A probe's prompt, and whether it declares the servers and trusts the workspace.
+probe_setting() {
+  case "$1" in
+    baseline) prompt="$PROMPT_IDLE"; servers=no;  trust=no ;;
+    idle)     prompt="$PROMPT_IDLE"; servers=yes; trust=no ;;
+    tool)     prompt="$PROMPT_TOOL"; servers=yes; trust=no ;;
+    trusted)  prompt="$PROMPT_IDLE"; servers=yes; trust=yes ;;
+  esac
+}
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+# What the CLI left in the token files, so a refresh is visible.
+token_state() {
+  local name
+  for name in antigravity-oauth-token-unified antigravity-oauth-token \
+              antigravity-oauth-token-unified-session; do
+    if [ -f "$home/$TOKEN_DIR/$name" ]; then
+      hash_file "$home/$TOKEN_DIR/$name"
+    else
+      printf 'missing\n'
+    fi
+  done
+}
+
+# A refreshed token is this run's for the probes after it, exactly as the provider
+# adopts one mid-run. Which file it is in is not asked: they are the same bytes.
+adopt_rotated_token() {
+  if [ -s "$home/$TOKEN_DIR/antigravity-oauth-token-unified" ]; then
+    token="$(cat -- "$home/$TOKEN_DIR/antigravity-oauth-token-unified")"
+  elif [ -s "$home/$TOKEN_DIR/antigravity-oauth-token" ]; then
+    token="$(cat -- "$home/$TOKEN_DIR/antigravity-oauth-token")"
+  fi
+  if [ -s "$home/$TOKEN_DIR/antigravity-oauth-token-unified-session" ]; then
+    session="$(cat -- "$home/$TOKEN_DIR/antigravity-oauth-token-unified-session")"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# the scan
+# ---------------------------------------------------------------------------
+
+matching() {  # $1 probe directory, $2 extended regex -> unique matches, comma-joined
+  { grep -hoE "$2" "$1/stdout.txt" "$1/stderr.txt" 2>/dev/null || true; } |
+    sort -u | paste -sd, -
+}
+
+# The permission the CLI said a tool required, out of its own notice. It names the
+# permission and never the target, which is the whole reason this script exists.
+permission_named() {  # $1 probe directory
+  { grep -hoE 'required the \\?"[A-Za-z_]+\\?" permission' \
+      "$1/stdout.txt" "$1/stderr.txt" 2>/dev/null || true; } |
+    head -n 1 |
+    sed -E 's/.*\\?"([A-Za-z_]+)\\?" permission.*/\1/'
+}
+
+report() { printf '%s\n' "$*" >> "$out/summary.txt"; }
+
+# The probe names a line prints. They are accumulated space-separated so a `case`
+# can match one, and shown as a list.
+names() { printf '%s' "$1" | sed 's/^ //; s/ /, /g'; }
+
+# ---------------------------------------------------------------------------
+# the run
+# ---------------------------------------------------------------------------
+
+if [ "$dry_run" -eq 0 ]; then
+  : > "$out/summary.txt"
+  say "antigravity probe: binary=$binary model=$model format=$format"
+  say "  token: $token_source"
+  say "  workspace: $workspace"
+  if [ -f "$workspace/.agents/mcp_config.json" ]; then
+    say '  !! the workspace carries .agents/mcp_config.json, which the CLI loads as well;'
+    say '     the probe cannot turn that off, so it adds servers to every probe below'
+  fi
+  say "  out: $out"
+  { "$binary" --version 2>&1 || true; } > "$out/version.txt"
+  report "antigravity probe, $(date -u '+%Y-%m-%d %H:%M:%SZ')"
+  report "binary: $binary ($(tr -d '\n' < "$out/version.txt"))"
+  report "model: $model, output-format: $format"
+  report "token from: $token_source"
+  report "workspace: $workspace"
+  report ''
+fi
+
+if [ "$dry_run" -eq 1 ]; then
+  say 'dry run: nothing is executed; the files below are what each probe would write.'
+fi
+
+ran=''
+rotated=''
+
+for name in $probe_list; do
+  probe_setting "$name"
+  dir="$out/$name"
+
+  if [ "$dry_run" -eq 1 ]; then
+    prepare_home "$servers" "$trust"
+    say ''
+    say "== $name (servers=$servers trust=$trust)"
+    say "settings.json: $(cat "$home/$TOKEN_DIR/settings.json")"
+    if [ "$servers" = yes ]; then
+      say "mcp_config.json: $(cat "$home/$MCP_DIR/mcp_config.json")"
+    else
+      say 'mcp_config.json: none'
+    fi
+    say "argv: HOME=$home AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 $binary -p '$prompt' --output-format $format --model '$model' --disable-slash-commands --add-dir $workspace${effort:+ --effort $effort}"
+    say '  (with GEMINI_API_KEY, GOOGLE_API_KEY, AGY_ADC_AUTH, GOOGLE_APPLICATION_CREDENTIALS,'
+    say '   ANTIGRAVITY_OAUTH_TOKEN_FILE and ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE removed)'
+    ran="$ran $name"
+    continue
+  fi
+
+  mkdir -p "$dir"
+  prepare_home "$servers" "$trust"
+  cp "$home/$TOKEN_DIR/settings.json" "$dir/settings.json"
+  if [ "$servers" = yes ]; then
+    cp "$home/$MCP_DIR/mcp_config.json" "$dir/mcp_config.json"
+  fi
+
+  before="$(token_state)"
+
+  set -- env \
+    -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
+    -u ANTIGRAVITY_OAUTH_TOKEN_FILE -u ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE \
+    HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
+    "$binary" -p "$prompt" --output-format "$format" --model "$model" \
+    --disable-slash-commands --add-dir "$workspace"
+  if [ -n "$effort" ]; then set -- "$@" --effort "$effort"; fi
+
+  { printf 'cwd: %s\nHOME: %s\nargv:' "$workspace" "$home"; printf ' %q' "$@"; printf '\n'; } \
+    > "$dir/command.txt"
+
+  status=0
+  ( cd "$workspace" && exec "$@" ) > "$dir/stdout.txt" 2> "$dir/stderr.txt" || status=$?
+
+  if [ "$(token_state)" != "$before" ]; then
+    rotated="$rotated $name"
+    adopt_rotated_token
+  fi
+
+  permission="$(permission_named "$dir")"
+  builtin="$(matching "$dir" '(run_command|write_to_file)')"
+  mcp="$(matching "$dir" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')"
+  reply="$(matching "$dir" '"response"[[:space:]]*:[[:space:]]*"[^"]{1,80}"' | cut -c1-120)"
+
+  report "== $name (servers=$servers trust=$trust, exit $status)"
+  report "   permission named: ${permission:-none}"
+  report "   built-in tools in the record: ${builtin:-none}"
+  report "   MCP tools in the record: ${mcp:-none}"
+  report "   reply in the record: ${reply:-none}"
+  report ''
+
+  say "== $name: exit $status, permission ${permission:-none}, built-in ${builtin:-none}, mcp ${mcp:-none}"
+  ran="$ran $name"
+done
+
+if [ "$dry_run" -eq 1 ]; then
+  say ''
+  say 'dry run: nothing was executed, and the files above were removed with the scratch directory.'
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
+# what the record says
+# ---------------------------------------------------------------------------
+
+say ''
+say '== reading'
+report '== reading'
+
+denied_command=''
+reading_a=''
+reading_b=''
+used_mcp_and_denied=''
+other_permissions=''
+denied_any=''
+for name in $ran; do
+  dir="$out/$name"
+  permission="$(permission_named "$dir")"
+  [ -n "$permission" ] || continue
+  denied_any="$denied_any $name:$permission"
+  if [ "$permission" != command ]; then
+    other_permissions="$other_permissions $name:$permission"
+    continue
+  fi
+  denied_command="$denied_command $name"
+done
+
+# A is in the record whatever the outcome was: a built-in tool name anywhere means the
+# model reached for the CLI's own tool. The json envelope carries no tool calls at all,
+# so neither this nor B can be read out of it -- see the line below that says so, rather
+# than reading the envelope's silence as B.
+if [ "$format" = stream-json ]; then
+  for name in $ran; do
+    if [ -n "$(matching "$out/$name" '(run_command|write_to_file)')" ]; then
+      reading_a="$reading_a $name"
+    fi
+  done
+  for name in $denied_command; do
+    case " $reading_a " in
+      *" $name "*) continue ;;
+    esac
+    if [ -n "$(matching "$out/$name" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')" ]; then
+      used_mcp_and_denied="$used_mcp_and_denied $name"
+    else
+      reading_b="$reading_b $name"
+    fi
+  done
+fi
+
+# B is a difference, not an absence: a turn with no servers declared that was allowed,
+# against one with them declared that was refused for `command`. The baseline is what
+# takes that difference, so B is only claimed when one ran and was not refused itself.
+baseline_named=''
+case " $ran " in
+  *' baseline '*) baseline_named="$(permission_named "$out/baseline")" ;;
+esac
+
+# A multi-line string rather than an array: macOS ships bash 3.2, where an empty
+# array under `set -u` is an unbound variable.
+verdict=''
+if [ -z "$denied_any" ]; then
+  verdict="$verdict
+No probe named a refused permission, so #156 did not reproduce with this token, model and prompt. Read $out/baseline/stdout.txt first: a failure there is the probe, not the refusal."
+fi
+if [ -n "$reading_a" ]; then
+  verdict="$verdict
+Reading A fits $(names "$reading_a"): their record names run_command or write_to_file, so the model reached for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*)."
+fi
+if [ -n "$reading_b" ]; then
+  case " $ran " in
+    *' baseline '*)
+      if [ -z "$baseline_named" ]; then
+        verdict="$verdict
+Reading B fits $(names "$reading_b"): the baseline named no permission and these did, and their record holds no tool call at all, so declaring a stdio server was enough to make the CLI ask for the \"command\" permission. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes."
+      else
+        verdict="$verdict
+$(names "$reading_b") named the \"command\" permission with no tool call in the record, which is B's shape -- but the baseline named it too ($baseline_named), so the difference B rests on was not taken. Read $out/baseline/stderr.txt before concluding anything."
+      fi ;;
+    *)
+      verdict="$verdict
+$(names "$reading_b") named the \"command\" permission with no tool call in the record, which is B's shape, but this run took no baseline. B is a difference -- a turn with no servers declared that was allowed, against one with them declared that was refused -- so it is not claimed here. Re-run with --probe baseline,idle." ;;
+  esac
+fi
+if [ -n "$denied_command" ] && [ "$format" != stream-json ]; then
+  verdict="$verdict
+This run asked for --output-format json, whose record is one envelope and carries no tool calls, so A cannot be seen and B cannot be told from it. The permission named above still stands; re-run with --output-format stream-json to classify $(names "$denied_command")."
+fi
+if [ -n "$used_mcp_and_denied" ]; then
+  verdict="$verdict
+Neither reading, for $(names "$used_mcp_and_denied"): the model reached a declared server and the turn still named the \"command\" permission. That is a third thing, and the transcript is the place to see it."
+fi
+if [ -n "$other_permissions" ]; then
+  verdict="$verdict
+Another permission was named $(names "$other_permissions"), which is neither of the two #159 framed; start from that probe's stderr."
+fi
+case " $ran " in
+  *' trusted '*)
+    case " $denied_command " in
+      *' idle '*)
+        case " $denied_command " in
+          *' trusted '*)
+            verdict="$verdict
+Both idle and trusted named the command permission, so workspace trust is not what stands in the way; do not add trustedWorkspaces on this evidence." ;;
+          *)
+            if [ -z "$(permission_named "$out/trusted")" ]; then
+              verdict="$verdict
+The trusted probe named no permission and the idle one did, so workspace trust is what blocks the servers: add trustedWorkspaces: [<workspace>]. That key's shape comes from the hisho report on #157 and has not been measured here, and it removes the protection an untrusted workspace gets, so confirm it before it is written into settings()."
+            fi ;;
+        esac ;;
+    esac ;;
+esac
+if [ -n "$rotated" ]; then
+  verdict="$verdict
+The CLI rewrote the token files during $(names "$rotated"), which is the rotation #158 is about: the token registered as ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale. The new one is under $home/$TOKEN_DIR/."
+fi
+
+printf '%s\n' "$verdict" | while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  say "$line"
+  report "$line"
+done
+
+report ''
+report "transcripts: $out/<probe>/{stdout.txt,stderr.txt,command.txt}"
+
+say ''
+say "Every raw line is under $out/<probe>/. That directory also holds the credential:"
+say "  rm -rf $out"
+say 'when it has been read. What to do with the answer is #157.'
