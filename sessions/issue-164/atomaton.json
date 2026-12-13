@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #164: 外部CLIプロバイダでsession_endsが効かず、ツールがrunを止められない\n\natomatonのツールは、PR作成や子エージェント起動などでrunを終わらせるために、MCP応答の_meta.session_endsを宣言します。atoma本体の推論ループはこれを見て即座に止まりますが、Claude Codeなどの外部CLIプロバイダではこの宣言が効かず、モデルがその後も文章を返してしまいます。\n\n実例：MizuRyu/nota#6で、Claude CodeのengineerがPR #8を作成した後に文章を返し、元のIssueへ終了コメントが書かれました。通常のプロバイダでは起きません。\n\nPR作成時だけではなく、ツールがrunを止める処理すべてで同じ問題が起きそうです。\n\n各エージェントCLIのhooksに、atomaと挙動を合わせるための処理を注入するような修正を検討してください。AntigravityとCodexでも同様の現象が起きないか精査してください。",
+      "content": "Issue #164: 外部CLIプロバイダでsession_endsが効かず、ツールがrunを止められない\n**Labels:** atomaton/waiting-for-person\n\natomatonのツールは、PR作成や子エージェント起動などでrunを終わらせるために、MCP応答の_meta.session_endsを宣言します。atoma本体の推論ループはこれを見て即座に止まりますが、Claude Codeなどの外部CLIプロバイダではこの宣言が効かず、モデルがその後も文章を返してしまいます。\n\n実例：MizuRyu/nota#6で、Claude CodeのengineerがPR #8を作成した後に文章を返し、元のIssueへ終了コメントが書かれました。通常のプロバイダでは起きません。\n\nPR作成時だけではなく、ツールがrunを止める処理すべてで同じ問題が起きそうです。\n\n各エージェントCLIのhooksに、atomaと挙動を合わせるための処理を注入するような修正を検討してください。AntigravityとCodexでも同様の現象が起きないか精査してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-13T15:52:32Z",
@@ -193,22 +193,96 @@
     {
       "role": "assistant",
       "content": "調査が完了しました。結論を報告します。\n\n外部CLIプロバイダ3種(claude-code、antigravity、codex)はいずれも、ツールをCLI側のエージェントループが実行するため、`_meta.session_ends` がatomaに戻ってきません。atoma側にCLIプロバイダ向けの停止機構は現在存在せず、`session_ends` を読むのは内蔵ループのMCP結果だけです(src/infra/mcp.rs:482、src/application/runner/execution.rs:409)。したがってMizuRyu/nota#6と同じ現象は、PR作成に限らず `session_ends` を宣言する全ツールで3プロバイダ共通に起きます。\n\n修正案として、2層構成を推奨します。\n\n1. **検知層(CLIのフック)** — ツール結果に `session_ends` が現れたことをフックで検知し、マーカーファイルを書く。Claude Codeなら既存の claude_hooks.rs(src/infra/claude_hooks.rs)に `PostToolUse` を追加する形で、実装の見込みが高いです。\n2. **後処理層(atoma側)** — 各プロバイダのクライアントがサブプロセス終了後にマーカーを確認し、セットされていれば末尾のテキストを破棄して `SessionEnded` として扱う。内蔵ループと同じ終了状態に揃えられます。\n\n途中でCLIのターンを止める方向にはしません。Claude Codeのフックはターンを早期終了できず(`Stop` は応答完了後に呼ばれ、`block` は継続を強制するだけ)、マーカー+後処理のほうがどのCLIでも同じ形で実現できます。\n\nプロバイダごとの状況:\n\n- **claude-code**: フックの橋渡し(src/infra/claude_hooks.rs)が既にあるので、ここに `PostToolUse` を足すのが最小変更です。\n- **antigravity**: 独自のフック機構を持つが、このプロバイダはフックを書いていません(antigravity.rs:97-98)。フックでツール結果を観察できるか、調査が必要です。\n- **codex**: フックは現在運ばれておらず、toolsファイルが宣言していても警告だけ出します(codex.rs:479-493)。`notify` 機構での検知が可能か、調査が必要です。\n\n確かめられていないこと:MCP応答の `_meta` が各CLIのMCPクライアントを通過してフックに届くかどうかです。Claude Codeの `PostToolUse` に `tool_response` が渡されるのは既知ですが、`_meta` がその中に残るかは実機での確認が必要で、このrunでは検証していません。ここが潰せない場合、フォールバックとしてツール名リストをフックに渡し、「PR作成ツールなどの終了系ツールが呼ばれたら検知」という形が取れます。\n\n次の一手として、Claude Code分の実装と antigravity/codex のフック調査を分けて進めるのが自然です。実装を始めてよければ指示してください。",
-      "reasoning_content": "Write the report in Japanese. Key content:\n\n結論: 内蔵プロバイダではrun自身がMCP応答の_meta.session_endsを見て止まるが、外部CLI 3種はいずれもCLI側のエージェントループがツールを実行するため、このシグナルがatomaに戻らず、停止機構は現在どこにも存在しない。修正は「CLI側フックで検知 → atoma側で後処理して末尾テキストを捨てる」2層構成を推奨。Claude CodeはPostToolUseフックで実装可能; Antigravity/Codexはフック機構が現状運ばれておらず、要調査。\n\nDetails: 調査結果。Claude Code: PostToolUseでtool_responseが渡される → session_endsを検知してマーカーファイルを書く。ただし _meta が tool_response に渡るかは要検証。Stop hook では turn を早く終えられない（Stopは応答完了後に呼ばれ、blockは継続指示のみ）ので、途中で止めるのではなく「末尾テキストを破棄してSessionEndedとして扱う」方が確実。Codex: hooks は現在運ばれていない (codex.rs:479-493 で警告)。notify機構があるが調査必要。Antigravity: 独自フック機構はあるが書いていない (antigravity.rs:97-98)、要調査。\n\n確かめられなかったこと: _meta が各CLIのMCPクライアントを通過してフックに届くか。これは実機でのシェイプ確認が必要で、このrunでは検証していない。\n\n次の一手: 実装するなら engineer に渡せる形にするためには Antigravity/Codex のフック調査が必要。まず Claude Code だけ実装し、残り2つは調査Issue。\n\nLeave issue open (investigation ask). End without call — machinery notifies yuma-seno. Actually, hmm — should I create follow-up sub-issues and dispatch? The ask was \"検討してください\" (consider) — a design/investigation. The deliverable is the design. Implementing it is the person's decision. So report only.",
-      "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7675445640,
-        "agent": "atomaton"
+        "agent": "atomaton",
+        "github_comment_id": 7675550057
+      },
+      "reasoning_content": "Write the report in Japanese. Key content:\n\n結論: 内蔵プロバイダではrun自身がMCP応答の_meta.session_endsを見て止まるが、外部CLI 3種はいずれもCLI側のエージェントループがツールを実行するため、このシグナルがatomaに戻らず、停止機構は現在どこにも存在しない。修正は「CLI側フックで検知 → atoma側で後処理して末尾テキストを捨てる」2層構成を推奨。Claude CodeはPostToolUseフックで実装可能; Antigravity/Codexはフック機構が現状運ばれておらず、要調査。\n\nDetails: 調査結果。Claude Code: PostToolUseでtool_responseが渡される → session_endsを検知してマーカーファイルを書く。ただし _meta が tool_response に渡るかは要検証。Stop hook では turn を早く終えられない（Stopは応答完了後に呼ばれ、blockは継続指示のみ）ので、途中で止めるのではなく「末尾テキストを破棄してSessionEndedとして扱う」方が確実。Codex: hooks は現在運ばれていない (codex.rs:479-493 で警告)。notify機構があるが調査必要。Antigravity: 独自フック機構はあるが書いていない (antigravity.rs:97-98)、要調査。\n\n確かめられなかったこと: _meta が各CLIのMCPクライアントを通過してフックに届くか。これは実機でのシェイプ確認が必要で、このrunでは検証していない。\n\n次の一手: 実装するなら engineer に渡せる形にするためには Antigravity/Codex のフック調査が必要。まず Claude Code だけ実装し、残り2つは調査Issue。\n\nLeave issue open (investigation ask). End without call — machinery notifies yuma-seno. Actually, hmm — should I create follow-up sub-issues and dispatch? The ask was \"検討してください\" (consider) — a design/investigation. The deliverable is the design. Implementing it is the person's decision. So report only.",
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\nその方向で実装を進めてください。Claude Code分の実装と、Antigravity・Codexのフック調査を分けて進めてください。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-13T16:00:19Z",
+        "event_type": "issue_comment",
+        "id": 7675509302,
+        "layer": "github-context",
+        "source": "github"
       }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_ed1287619575485ca37ba9de",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"Issue #164 の修正のうち、Claude Code プロバイダ分を実装します。\\n\\n## 背景\\n\\n外部CLIプロバイダはCLI側のエージェントループがツールを実行するため、MCP応答の `_meta.session_ends` がatomaに戻らず、runがツールで止められない。推奨設計(決定済み): 「検知層+後処理層」の2層構成。\\n\\n- **検知層**: 既存の claude_hooks.rs(src/infra/claude_hooks.rs、`PreToolUse`/`PostToolUse` の橋渡しがある)に、`PostToolUse` フックでツール結果の `_meta.session_ends: true` を検知し、マーカーファイルを書く処理を追加する。\\n- **後処理層**: claude-code プロバイダ(src/infra/llm/claude_code.rs)がサブプロセス終了後にマーカーを確認し、セットされていれば末尾のアシスタントテキストを破棄して `SessionEnded` として扱う(内蔵ループの実行.rs:445-457と同じ終了状態)。\\n\\nターンを途中で止める方向にはしないこと(Claude Codeのフックはターン早期終了ができないため、マーカー+後処理が確実)。\\n\\n## 不確定点の扱い\\n\\n`_meta` が Claude Code の `PostToolUse` フックに渡る `tool_response` に残るかは未検証。フック側は `_meta.session_ends` と `structuredContent` の両方を見て実装し、それでも検知できない場合のフォールバックとして、終了系ツール名(例: PR作成など `session_ends` を宣言するツールのリスト)をフックに渡して「そのツールが呼ばれたら検知」とする形を許容する。どちらで検知したかはコードのコメントに残すこと。\\n\\n## 受け入れ基準\\n\\n1. Claude Codeプロバイダで `session_ends` を宣言するツールが呼ばれた後、モデルが末尾テキストを返しても、atomaのrunは `SessionEnded` として終了し、末尾テキストは終了コメント等に使われない。\\n2. 内蔵プロバイダの従来動作に影響しない(既存テスト全件がpass)。\\n3. マーカー検知の有無で、通常終了時の応答はそのまま返る。\\n4. 検知経路(`_meta` 経由かフォールバックか)がコードに記録されている。\\n\\n## 検証\\n\\n- マーカー検知→ `SessionEnded` の単体テストを新規追加し、通ること。\\n- `cargo test` 全件がpassすること。\\n\\n## 完了条件\\n\\nこのブランチ上のPRで、上記受け入れ基準が確認された時点でクローズ。\",\"title\":\"Claude Code: PostToolUseフックでsession_endsを検知し、末尾テキストを破棄してSessionEndedにする\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Decompose: two sub-issues — (1) Claude Code implementation, (2) Antigravity/Codex hook investigation. Both can be launched in parallel? Investigation (2) informs implementation of those providers but not claude-code one. Launch both together.\n\nThe investigation child is a leaf (engineer-ready? It's an investigation — engineer can do investigation and report). Assign claude-code implementation to engineer, investigation to engineer too (investigation can be handed over). Per policy: investigation is a leaf like any other.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":166,\"url\":\"https://github.com/yuma-seno/atoma/issues/166\",\"parent\":164}",
+      "tool_call_id": "call_ed1287619575485ca37ba9de"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_556cb9dc7e954a1fbdedd660",
+          "type": "function",
+          "function": {
+            "name": "create_sub_issue",
+            "arguments": "{\"body\":\"Issue #164 の修正のうち、Antigravity と Codex の2プロバイダについて、`_meta.session_ends` を検知できるフック機構があるかを調査し、実装方針を確定します。実装自体はこのIssueでは行いません(調査結果を受けて親Issueで次の子を作ります)。\\n\\n## 背景\\n\\n設計は決定済み:「検知層(CLIのフックでツール結果の `_meta.session_ends: true` を観察し、マーカーファイルを書く)+ 後処理層(atoma側でサブプロセス終了後にマーカーを確認し、末尾テキストを破棄して `SessionEnded` として扱う)」。Claude Code分は別Issue #166で実装中。\\n\\n既知の事実:\\n\\n- antigravity は独自のフック機構を持つが、現在のプロバイダはフックを書いていない(src/infra/llm/antigravity.rs:97-98)。\\n- codex のフックは現在運ばれておらず、toolsファイルが宣言していても警告だけ出す(src/infra/llm/codex.rs:479-493)。`notify` 機構が使える可能性がある。\\n- どちらもMCP応答の `_meta` がCLIのMCPクライアントを通過してフック/イベントから観察できるかは未検証。\\n\\n## 調査内容(各プロバイダ)\\n\\n1. CLIが提供するフック/イベント機構の一覧と、ツール実行後に結果を観察できるフックがあるか。CLIの公式ドキュメントを当たること(本リポジトリのコードだけでは答えにならない)。\\n2. そのフックに `_meta`(または `structuredContent`)が渡るか。渡らない場合、ツール名ベースのフォールバック(終了系ツール名リストをフックに渡す)で検知できるか。\\n3. 上記2の結果から、検知層の実装方針と後処理層の接続方法(claude_code.rs と同様のマーカーファイル方式で問題ないか)を1プロバイダ数行で確定させる。\\n\\n## 受け入れ基準\\n\\n- 各プロバイダについて、(a) 使用するフック/イベント名、(b) `_meta` が観察できるかとその根拠(ドキュメントのURLと引用)、(c) 観察できない場合はフォールバック方式とその根拠、(d) 後処理層の接続方法、が確定している。\\n- 「確かめられなかったこと」も明示して報告すること。\\n\\n## 完了条件\\n\\n調査報告が親Issue #164 に返り、2プロバイダの実装方針が次の子Issueを切れる形で確定した時点でクローズ。コード変更は不要。\",\"title\":\"Antigravity・Codex: session_ends検知に使えるフック機構を調査し、実装方針を確定する\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":167,\"url\":\"https://github.com/yuma-seno/atoma/issues/167\",\"parent\":164}",
+      "tool_call_id": "call_556cb9dc7e954a1fbdedd660"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_afc6c30957f444b9927f1e9f",
+          "type": "function",
+          "function": {
+            "name": "launch_sub_agent",
+            "arguments": "{\"tasks\":[{\"agent\": \"engineer\", \"issue\": 166}, {\"agent\": \"engineer\", \"issue\": 167}]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"dispatched\":[\"#166→engineer\",\"#167→engineer\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
+      "tool_call_id": "call_afc6c30957f444b9927f1e9f"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 2,
-      "snapshot_hash": "4e2f03dcd8a1ea93b012b992e07a351caaff98993aff3349a2584e230bf3da66",
-      "version": 1,
+      "event_count": 3,
+      "session_number": "164",
+      "snapshot_hash": "4ab2d25b231ead9391d9f3f72d1d47414f92f0e4ac3c0cc155cdaf45783690ee",
       "type": "issue",
-      "session_number": "164"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -235,6 +309,24 @@
         }
       },
       "started": "2026-12-13T15:53:41Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T16:02:55Z",
+      "ended_because": "completed",
+      "iterations": 3,
+      "loop_recoveries": 0,
+      "messages": 28,
+      "seconds": 70,
+      "server_calls": {
+        "atomaton": {
+          "launch_sub_agent": 1
+        },
+        "github": {
+          "create_sub_issue": 2
+        }
+      },
+      "started": "2026-12-13T16:01:45Z"
     }
   ]
 }
