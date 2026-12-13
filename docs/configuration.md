@@ -330,16 +330,40 @@ starting over. This provider's own next turn replaces the record with a newer on
 more of the conversation, and compaction's summary, which is an inference over part of the
 conversation rather than a turn of it, neither resumes the record nor replaces it.
 
-`antigravity` keeps a record of the same shape and nothing more: the CLI's own
-`conversation_id` and the `covers` count, with the transcript left where the CLI keeps it
-rather than copied into the session, because its format has no published guarantee. A
-resumed turn passes `--conversation <id>` and sends the messages the record does not
-cover, so the tail rule above is the same. The conversation itself is a file under the
-run's `HOME`, which is inside the session directory: a `session.json` moved somewhere
-without that directory names a conversation the CLI does not have, which is reported as
-the CLI answers it. An answer that arrives in a different conversation than the one
-resumed is logged and the record updated to the one the CLI used, so the session does not
-keep pointing at a conversation nobody continued.
+`antigravity` keeps a record of the same shape and the conversation itself: the CLI's own
+`conversation_id`, the `covers` count, and the conversation's files, byte for byte, in a
+session-level record:
+
+```json
+"provider_session": {
+  "provider": "antigravity",
+  "state": {
+    "conversation_id": "055a398f-…",
+    "covers": 42,
+    "conversation_files": [
+      { "path": ".gemini/antigravity-cli/conversations/055a398f-…", "contents": "…" }
+    ]
+  }
+}
+```
+
+The files are what make the id resumable: `--conversation` is answered by the CLI looking
+the id up in its own store under the run's `HOME`, which a later run builds again and a
+restored session does not carry, so an id alone would resume nothing (#107). They travel in
+the record and are written back under the home before the first turn, the same arrangement
+`codex` has for its thread files. They are found by name — a file under
+`.gemini/antigravity-cli/conversations` whose name carries the conversation id — and only
+there: the home's other tenants are the token files, `settings.json` and the global
+`mcp_config.json`, and a session record that carried the credential or a server's env into
+the data branch would be the worst thing this provider could do. The CLI's transcript
+format is read by nothing here, and `session.json`'s `messages` carries the answers as it
+does for every provider. A resumed turn passes `--conversation <id>` and sends the messages
+the record does not cover, so the tail rule above is the same. A record that cannot be
+read — no conversation id, nothing saying what it covers, or none of the conversation's
+files — is an error rather than a new conversation over the same history. An answer that
+arrives in a different conversation than the one resumed is logged and the record updated
+to the one the CLI used, so the session does not keep pointing at a conversation nobody
+continued.
 
 The CLI refreshes its OAuth token and rewrites the token file when it does. That is
 detected — every file the run wrote is compared with what it holds — and never treated as a
