@@ -220,17 +220,17 @@ impl LlmPort for MockLlmClient {
         });
     }
 
-    /// Recorded rather than ignored: which servers a run has is what a provider that
-    /// runs the tool calls itself writes out for its subprocess, and that they arrive
-    /// before the registry starts anything is the whole of the wiring a run contributes.
-    /// Recording the names, not the defs: which server is which is all the wiring can
-    /// say wrong — an absent name here is the run that passed no tools over at all.
     /// A name in the shape the CLIs here use, for the one tool atoma forms itself. Every CLI
     /// this stands in for namespaces an MCP tool under its server.
     fn carried_tool_name(&self, name: &str) -> Option<String> {
         self.runs_tool_calls.then(|| format!("mcp__{name}"))
     }
 
+    /// Recorded rather than ignored: which servers a run has is what a provider that
+    /// runs the tool calls itself writes out for its subprocess, and that they arrive
+    /// before the registry starts anything is the whole of the wiring a run contributes.
+    /// Recording the names, not the defs: which server is which is all the wiring can
+    /// say wrong — an absent name here is the run that passed no tools over at all.
     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
         self.tool_servers
             .lock()
