@@ -5984,6 +5984,84 @@
     ]
   },
   {
+    "path": "sessions/issue-183/archive/atomaton-1.json",
+    "agent": "atomaton",
+    "messages": 3,
+    "calls": 0,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {},
+    "acts": {},
+    "runs": []
+  },
+  {
+    "path": "sessions/issue-184/atomaton.json",
+    "agent": "atomaton",
+    "messages": 414,
+    "calls": 206,
+    "failed": 8,
+    "refused": 2,
+    "skills": [],
+    "reported": false,
+    "tools": {
+      "bash": 120,
+      "grep": 7,
+      "fetch": 6,
+      "get_issue": 1,
+      "get_issue_comments": 1,
+      "sync_branch": 1,
+      "get_branch": 2,
+      "merge_base_into_branch": 2,
+      "commit_and_push": 2,
+      "edit": 62,
+      "search_remote_code": 1,
+      "create_pr": 1
+    },
+    "acts": {
+      "other": 11,
+      "open": 43,
+      "search": 33,
+      "verify": 31,
+      "edit": 2
+    },
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-13T18:50:03Z",
+        "ended_because": "completed",
+        "iterations": 204,
+        "loop_recoveries": 0,
+        "messages": 414,
+        "seconds": 1350,
+        "server_calls": {
+          "files": {
+            "edit": 62,
+            "grep": 7
+          },
+          "github": {
+            "commit_and_push": 2,
+            "create_pr": 1,
+            "get_branch": 2,
+            "get_issue": 1,
+            "get_issue_comments": 1,
+            "merge_base_into_branch": 2,
+            "search_remote_code": 1,
+            "sync_branch": 1
+          },
+          "shell": {
+            "bash": 120
+          },
+          "web": {
+            "fetch": 6
+          }
+        },
+        "started": "2026-12-13T18:27:33Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-25/atomaton.json",
     "agent": "atomaton",
     "messages": 229,
