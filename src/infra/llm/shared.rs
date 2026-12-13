@@ -89,6 +89,120 @@ fn retry_backoff(attempt: u8) -> Duration {
     Duration::from_millis(RETRY_BASE_DELAY_MS.saturating_mul(factor))
 }
 
+/// A CLI turn that the process ended, rather than the model.
+///
+/// The providers that run an editor's agent as a subprocess have two ways to fail a turn,
+/// and only one of them is worth asking for again. A process that dies, overruns its
+/// ceiling, or stops printing output that reads has answered nothing: the messages this
+/// turn sent are still the ones it would send, and the request can be made again. A model
+/// that answered with an error, a CLI that reported the turn itself failed, and a delta
+/// handler that refused a token have decided the turn, and the same request reaches the
+/// same verdict.
+///
+/// What a re-ask costs is not what a re-read stream costs. There, a retry cannot duplicate
+/// a side effect: tool calls are executed from the assembled response, which never
+/// assembled. Here the CLI runs the tools inside its own turn, so an attempt that died
+/// after calling one can reach that tool again on the next attempt. It is still the better
+/// ending — the alternative is a failed run with everything the turn did already done —
+/// and it is why the bound is the one a lost stream gets and no more.
+///
+/// Its own type, wrapped into the error it was built from, for the reason
+/// [`StreamInterrupted`] is one: [`CliAttempts`] tells the two apart by downcasting rather
+/// than by reading a message. A failure that carries no `TurnLost` is a verdict, which is
+/// the direction to be wrong in — a needless re-ask costs a whole turn and a whole ceiling.
+#[derive(Debug)]
+pub(crate) struct TurnLost {
+    /// The failure as the provider built it, kept whole so the caller is handed the error
+    /// it would have had once the bound is reached.
+    cause: anyhow::Error,
+}
+
+impl TurnLost {
+    /// `cause`, marked as a turn the process ended.
+    pub(crate) fn of(cause: anyhow::Error) -> anyhow::Error {
+        anyhow::Error::new(Self { cause })
+    }
+}
+
+impl std::fmt::Display for TurnLost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.cause)
+    }
+}
+
+impl std::error::Error for TurnLost {}
+
+/// The attempts one CLI turn has had, bounded and paced like a re-asked stream.
+///
+/// [`MAX_STREAM_RETRIES`] rather than a count of its own: a CLI turn lost to its process is
+/// the same failure [`StreamInterrupted`] reports, seen from the other side — the answer
+/// stopped arriving, only here what stopped is the process producing it. Two counts would
+/// eventually disagree about how hard a run tries. The interval is [`retry_backoff`] for
+/// the same reason, so an operator who has read one of these delays in the log has read
+/// both.
+pub(crate) struct CliAttempts {
+    provider: &'static str,
+    /// How many times this turn has been asked for again; `0` is the attempt in hand.
+    attempt: u8,
+}
+
+impl CliAttempts {
+    /// The first attempt of a turn.
+    pub(crate) fn new(provider: &'static str) -> Self {
+        Self {
+            provider,
+            attempt: 0,
+        }
+    }
+
+    /// `Some(error)` when the turn is over, `None` when it should be asked for again —
+    /// which it is, after the backoff has been waited out.
+    ///
+    /// The error given up on is the one the last attempt failed with, so a run that never
+    /// answered reports what went wrong rather than how many times it was tried.
+    pub(crate) async fn failed(&mut self, error: anyhow::Error) -> Option<anyhow::Error> {
+        let cause = match error.downcast::<TurnLost>() {
+            Ok(lost) => lost.cause,
+            // The turn reached its own verdict: re-asking reaches it again.
+            Err(verdict) => return Some(verdict),
+        };
+        self.attempt = self.attempt.saturating_add(1);
+        if self.attempt > MAX_STREAM_RETRIES {
+            tracing::warn!(
+                "{}: the turn was lost {} times in a row; giving up on it.",
+                self.provider,
+                MAX_STREAM_RETRIES,
+            );
+            return Some(cause);
+        }
+        let delay = retry_backoff(self.attempt);
+        tracing::warn!(
+            "{}: {}. Asking this turn again in {:?} (attempt {}/{}), from the same messages.",
+            self.provider,
+            cause,
+            delay,
+            self.attempt,
+            MAX_STREAM_RETRIES,
+        );
+        wait_before_asking_again(delay).await;
+        None
+    }
+}
+
+/// The wait between two attempts at the same CLI turn.
+///
+/// Zero under `cfg(test)`: what the provider tests prove is that a lost turn is asked for
+/// again and where that stops, while the interval's numbers are [`retry_backoff`]'s own
+/// assertion. Three providers sleeping through 1s + 4s + 16s to reach their bound would
+/// only make the suite slower.
+#[cfg(not(test))]
+async fn wait_before_asking_again(delay: Duration) {
+    tokio::time::sleep(delay).await;
+}
+
+#[cfg(test)]
+async fn wait_before_asking_again(_: Duration) {}
+
 /// Request keys Atoma owns outright; `extra_body` may not set them.
 ///
 /// Every name any adapter assembles itself, not only the ones this dialect uses.

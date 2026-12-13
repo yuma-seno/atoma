@@ -176,7 +176,7 @@
 //! shown the rest once (#129): the CLI found the credential under those names, a completion
 //! answered, and a refresh rewrote one of the files.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use base64::engine::general_purpose::STANDARD as BASE64_ENGINE;
 use base64::Engine;
@@ -195,6 +195,7 @@ use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmRe
 use crate::domain::session::{Message, ProviderSession, Session};
 use crate::domain::tool::ToolDef;
 use crate::infra::credentials::Credentials;
+use crate::infra::llm::shared::{CliAttempts, TurnLost};
 
 /// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner this
 /// provider tags its `provider_session` record with.
@@ -1020,8 +1021,41 @@ impl AntigravityClient {
         }
     }
 
-    /// Ask once: spawn, write the prompt, read the envelope, wait.
+    /// Ask, and ask again when the process rather than the model ended the turn.
+    ///
+    /// Each attempt is a new process from the same messages: a lost turn decided nothing,
+    /// so the whole request goes again, and [`TurnLost`] says which failures those are.
+    ///
+    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
+    /// outside the session does neither. See [`Turn`].
     async fn ask(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        turn: Turn,
+    ) -> Result<LlmResponse> {
+        let mut attempts = CliAttempts::new(NAME);
+        loop {
+            let failure = match self
+                .ask_once(model, messages, tools, extra_body, turn)
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            if let Some(error) = attempts.failed(failure).await {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Ask once: spawn, write the prompt, read the envelope, wait.
+    ///
+    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
+    /// outside the session does neither. See [`Turn`].
+    async fn ask_once(
         &self,
         model: &str,
         messages: &[Message],
@@ -1144,17 +1178,23 @@ impl AntigravityClient {
         let (status, stdout, stderr) = finished?;
         let stderr = stderr.trim();
 
-        let envelope: Envelope = serde_json::from_str(stdout.trim()).with_context(|| {
-            with_stderr(
-                format!(
-                    "agy -p did not print the JSON envelope --output-format json asks for. It \
-                     printed: {}",
-                    clip(&one_line(&stdout))
-                ),
-                stderr,
-            )
-        })?;
+        let envelope: Envelope = serde_json::from_str(stdout.trim())
+            .with_context(|| {
+                with_stderr(
+                    format!(
+                        "agy -p did not print the JSON envelope --output-format json asks for. \
+                         It printed: {}",
+                        clip(&one_line(&stdout))
+                    ),
+                    stderr,
+                )
+            })
+            // A lost turn: an envelope this CLI was still writing when it died is JSON no
+            // parser accepts, and the next attempt prints it whole.
+            .map_err(TurnLost::of)?;
         if envelope.status != "SUCCESS" {
+            // The CLI's own account of a turn it did not finish successfully: a verdict
+            // about the request, so reported rather than re-asked.
             bail!(
                 "agy -p ended with {}: {}",
                 envelope.status,
@@ -1162,13 +1202,13 @@ impl AntigravityClient {
             );
         }
         if !status.success() {
-            bail!(
+            return Err(TurnLost::of(anyhow!(
                 "{}",
                 with_stderr(
                     format!("agy -p exited with {status} after reporting SUCCESS"),
                     stderr,
                 )
-            );
+            )));
         }
         if envelope
             .response
@@ -1181,6 +1221,9 @@ impl AntigravityClient {
             // continues, prints a notice on stderr and exits 0. An empty answer with a
             // `SUCCESS` status is what that looks like from here, so it is an error rather
             // than an answer nobody wrote.
+            //
+            // Not [`TurnLost`]: the CLI finished this turn and said what it came to, and a
+            // second process meets the same denial for the same reason.
             bail!("{}", no_answer(stderr));
         }
         if !stderr.is_empty() {
@@ -1242,14 +1285,16 @@ impl AntigravityClient {
         // A timed-out child is dropped with the future, and `kill_on_drop` is what makes
         // that a kill rather than a process left running with nobody reading it.
         let Ok(finished) = finished else {
-            bail!(
+            return Err(TurnLost::of(anyhow!(
                 "agy -p did not finish within {}s, the ceiling one completion has \
                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
                  legitimately takes longer per turn.",
                 ceiling.as_secs()
-            );
+            )));
         };
-        let (status, stdout) = finished?;
+        // The read and the wait are both the process's side of the call: a pipe that broke
+        // and a child that never reported an exit are a turn in which nothing was decided.
+        let (status, stdout) = finished.map_err(TurnLost::of)?;
         Ok((status, stdout, stderr.await.unwrap_or_default()))
     }
 
@@ -2075,6 +2120,7 @@ impl UsageMessage {
 #[cfg(unix)]
 mod tests {
     use super::*;
+    use crate::infra::llm::shared::MAX_STREAM_RETRIES;
 
     const ARGS: &str = "args";
     const STDIN: &str = "stdin";
@@ -2088,6 +2134,8 @@ mod tests {
     const SESSION_BEFORE: &str = "session-before";
     const MCP_CONFIG_RECORDED: &str = "mcp-config";
     const SETTINGS_RECORDED: &str = "settings";
+    /// Where a stub counts the attempts a turn was asked for: one process each, so a file.
+    const ATTEMPTS: &str = "attempts";
 
     /// What the stub answers `--version` with. Newer than [`MIN_VERSION`] and in the shape
     /// a CLI reports.
@@ -2236,6 +2284,8 @@ warehouse:
                  cp \"$HOME/{session}\" '{dir}/{SESSION_BEFORE}' 2>/dev/null\n\
                  cp \"$HOME/{mcp}\" '{dir}/{MCP_CONFIG_RECORDED}' 2>/dev/null\n\
                  cp \"$HOME/{settings}\" '{dir}/{SETTINGS_RECORDED}' 2>/dev/null\n\
+                 n=$(cat '{dir}/{ATTEMPTS}' 2>/dev/null || printf 0)\n\
+                 printf '%s' \"$((n + 1))\" > '{dir}/{ATTEMPTS}'\n\
                  {store}",
             version = version,
             dir = dir.display(),
@@ -2284,6 +2334,22 @@ warehouse:
     /// full of quotes, and the shell must see none of them as its own.
     fn says(lines: &[&str]) -> String {
         format!("cat <<'END'\n{}\nEND\n", lines.join("\n"))
+    }
+
+    /// How many times the stub was run.
+    fn attempts(dir: &Path) -> u32 {
+        recorded(dir, ATTEMPTS)
+            .trim()
+            .parse()
+            .expect("the stub counted its attempts")
+    }
+
+    /// A stub body that dies on its first `dies` attempts and says `then` on the one after.
+    ///
+    /// `$n` is what the stub counted before this run, so `n < dies` is "this is not the
+    /// attempt that answers".
+    fn dies_first(dies: u32, then: &str) -> String {
+        format!("if [ \"$n\" -lt {dies} ]; then exit 3; fi\n{then}")
     }
 
     /// The envelope a CLI that answered prints, with the counts its documentation shows.
@@ -2531,6 +2597,54 @@ warehouse:
         let error = error.to_string();
         assert!(error.contains("ERROR"), "{error}");
         assert!(error.contains("invalid model selection"), "{error}");
+        assert_eq!(
+            attempts(dir.path()),
+            1,
+            "the CLI answered with its own error, so the same request reaches it again"
+        );
+    }
+
+    /// A process that dies has decided nothing, so the same turn is asked for again and the
+    /// answer that stands is the second attempt's.
+    #[tokio::test]
+    async fn a_process_that_dies_is_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(
+            dir.path(),
+            &dies_first(1, &says(&[&answered_with("Hello")])),
+        );
+
+        let response = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the second attempt answered");
+
+        assert_eq!(attempts(dir.path()), 2);
+        assert_eq!(
+            response.choices[0].message.content,
+            Some(Value::from("Hello"))
+        );
+    }
+
+    /// The bound is the one a re-asked stream gets, and the error at the end of it is the
+    /// one the last attempt failed with rather than a note about how often it was tried.
+    #[tokio::test]
+    async fn a_process_that_always_dies_is_given_up_after_the_stream_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &dies_first(u32::MAX, ""));
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("no attempt answered");
+
+        assert_eq!(
+            attempts(dir.path()),
+            u32::from(MAX_STREAM_RETRIES) + 1,
+            "the initial attempt and the retries a stream would get"
+        );
+        let error = error.to_string();
+        assert!(error.contains("envelope"), "{error}");
     }
 
     /// What the CLI prints to stderr when headless mode auto-denies a tool call, as #156
