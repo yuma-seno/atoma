@@ -586,6 +586,20 @@ Not retried, because the outcome cannot change:
 
 Worst-case wall clock for one request is therefore roughly `3 × ATOMA_LLM_TIMEOUT`. Account for that when raising the timeout under a CI job limit.
 
+The providers that run a coding CLI — `claude-code`, `codex`, `antigravity` — get the same
+treatment for a *turn* rather than for a request, since a turn there is one process.
+Retried, with the same 3 re-asks and a 1s then 4s then 16s pause:
+
+- a process that dies without answering
+- a process killed at `ATOMA_LLM_TIMEOUT`
+- output that stops parsing, which is what a process dying mid-line leaves
+
+Not retried: a CLI that answered with its own error (`is_error`, `turn.failed`, a
+non-`SUCCESS` envelope), or that finished the turn by having a tool call denied — the same
+request reaches the same answer. Each attempt is a whole turn, so the worst case for one of
+these is roughly `4 × ATOMA_LLM_TIMEOUT` plus the pauses, and a retried turn can repeat a
+tool call the lost attempt had already made.
+
 ## Representative config
 
 ```toml
