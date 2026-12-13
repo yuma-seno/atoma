@@ -261,6 +261,19 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
     file.servers
         .into_iter()
         .map(|(name, cfg)| {
+            // The name atoma serves its own skills under. A run that has skills starts this
+            // server itself, so a tools file claiming the name would be two servers with one
+            // name in the list the model is given -- and the one atoma starts would be the
+            // one nobody declared. Refused here, where both `run` and `validate` see it,
+            // rather than in the runner: a tools file is a thing a person can be told about.
+            if name == crate::domain::skill::SKILL_SERVER {
+                anyhow::bail!(
+                    "tool server '{}': that name is reserved. atoma starts the server that \
+                     carries `load_skill` itself (see `atoma skill-server`), so a tools file \
+                     may not claim it. Rename the server.",
+                    name
+                );
+            }
             transport_of(&name, &cfg)?;
             // File-wide first, so a repository-wide rule cannot be skipped by a server
             // hook that refuses before it, and a repository-wide notice is read before
@@ -397,6 +410,21 @@ mod tests {
         let mut file = tempfile::NamedTempFile::new().expect("temp file");
         file.write_all(body.as_bytes()).expect("write");
         load(file.path(), &Credentials::from_environment()).expect("load")
+    }
+
+    /// The name atoma serves its own skills under is not a tools file's to claim.
+    ///
+    /// A run that has skills starts that server itself, so a tools file declaring the name
+    /// would put two servers of one name in the list the model is given. Refused at load,
+    /// which is where `atoma validate` sees it too.
+    #[test]
+    fn the_name_of_the_server_atoma_starts_for_its_skills_is_reserved() {
+        let mut file = tempfile::NamedTempFile::new().expect("temp file");
+        file.write_all(b"atoma_skills:\n  command: echo\n")
+            .expect("write");
+        let error = load(file.path(), &Credentials::from_environment())
+            .expect_err("a tools file may not claim the name atoma serves skills under");
+        assert!(error.to_string().contains("reserved"), "{error}");
     }
 
     /// A hook script file, and the path to it as YAML will carry it.

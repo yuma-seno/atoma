@@ -6,20 +6,15 @@ pub struct FileTemplateAdapter;
 
 impl crate::domain::ports::TemplatePort for FileTemplateAdapter {
     fn build_system_prompt(&self, context: &crate::domain::ports::PromptContext<'_>) -> String {
-        build_system_prompt(
-            context.agent,
-            context.custom_template,
-            context.working_dir,
-            context.colleagues,
-            context.skills,
-        )
+        build_system_prompt(context)
     }
 }
 
 #[cfg(test)]
-use crate::domain::agent::AgentDef;
-use crate::domain::agent::ParsedAgentDef;
-use crate::domain::skill::SkillMetadata;
+use crate::domain::agent::{AgentDef, ParsedAgentDef};
+use crate::domain::ports::PromptContext;
+#[cfg(test)]
+use crate::domain::skill::{SkillMetadata, LOAD_SKILL_TOOL};
 
 /// The system prompt a run gets when the caller passes no `--template`.
 ///
@@ -177,34 +172,30 @@ pub fn unknown_placeholders(template: &str) -> Vec<String> {
 
 /// Build the system prompt by substituting template variables.
 ///
-/// The vocabulary is `Placeholder`; see there for why it is not listed here too.
-///
-/// Pass `custom_template` to override the built-in template entirely.
-pub fn build_system_prompt(
-    agent: &ParsedAgentDef,
-    custom_template: Option<&str>,
-    working_dir: &str,
-    colleagues: &[(String, String)],
-    skills: &[SkillMetadata],
-) -> String {
-    let template = custom_template.unwrap_or(DEFAULT_TEMPLATE);
+/// The vocabulary is `Placeholder`; see there for why it is not listed here too. Everything
+/// a value comes from is in the [`PromptContext`], including the one that is not a constant:
+/// the name this run's provider knows the skill loader by.
+pub fn build_system_prompt(context: &PromptContext<'_>) -> String {
+    let template = context.custom_template.unwrap_or(DEFAULT_TEMPLATE);
     let mut prompt = template.to_string();
 
     for placeholder in Placeholder::ALL {
         // Exhaustive on purpose: a placeholder added to the enum does not compile
         // until it has a value here.
         let value: String = match placeholder {
-            Placeholder::AgentName => agent.frontmatter.name.clone(),
-            Placeholder::AgentRolePrompt => agent
+            Placeholder::AgentName => context.agent.frontmatter.name.clone(),
+            Placeholder::AgentRolePrompt => context
+                .agent
                 .body
                 .as_deref()
-                .unwrap_or(&agent.frontmatter.description)
+                .unwrap_or(&context.agent.frontmatter.description)
                 .to_string(),
             Placeholder::ColleaguesList => {
-                if colleagues.is_empty() {
+                if context.colleagues.is_empty() {
                     "No other agents were given to this run.".to_string()
                 } else {
-                    colleagues
+                    context
+                        .colleagues
                         .iter()
                         .map(|(name, desc)| format!("- `{}`: {}", name, desc))
                         .collect::<Vec<_>>()
@@ -212,21 +203,23 @@ pub fn build_system_prompt(
                 }
             }
             Placeholder::AvailableSkills => {
-                if skills.is_empty() {
+                if context.skills.is_empty() {
                     "No skills currently available.".to_string()
                 } else {
-                    skills
+                    context
+                        .skills
                         .iter()
                         .map(|skill| format!("- `{}`: {}", skill.name, skill.description))
                         .collect::<Vec<_>>()
                         .join("\n")
                 }
             }
-            // The one place the tool's name enters the prompt. A custom template written
-            // before this placeholder existed simply keeps whatever it says, which is the
-            // same tolerance every other placeholder here has.
-            Placeholder::LoadSkillTool => crate::domain::skill::LOAD_SKILL_TOOL.to_string(),
-            Placeholder::WorkingDirectory => working_dir.to_string(),
+            // The one place the tool's name enters the prompt, and the one value here that
+            // differs by provider: a CLI advertises the loader under its own spelling. A
+            // custom template written before this placeholder existed simply keeps whatever
+            // it says, which is the same tolerance every other placeholder here has.
+            Placeholder::LoadSkillTool => context.load_skill_tool.to_string(),
+            Placeholder::WorkingDirectory => context.working_dir.to_string(),
         };
         prompt = prompt.replace(placeholder.token(), &value);
     }
@@ -321,10 +314,28 @@ mod tests {
         )]
     }
 
+    /// The prompt these tests render: one agent, one working directory, and whatever the
+    /// case under test varies. The renamed name is the answer for a provider atoma drives,
+    /// which is what every test here but the carried-name one is about.
+    fn render(
+        agent: &ParsedAgentDef,
+        custom_template: Option<&str>,
+        skills: &[SkillMetadata],
+    ) -> String {
+        build_system_prompt(&PromptContext {
+            agent,
+            custom_template,
+            working_dir: "/repo",
+            colleagues: &default_colleagues(),
+            skills,
+            load_skill_tool: LOAD_SKILL_TOOL,
+        })
+    }
+
     #[test]
     fn test_custom_body_injected_into_template() {
         let agent = make_test_agent(Some("Custom role description".to_string()));
-        let result = build_system_prompt(&agent, None, "/repo", &default_colleagues(), &[]);
+        let result = render(&agent, None, &[]);
         assert!(result.contains("TestAgent"));
         assert!(result.contains("Custom role description"));
         assert!(result.contains("Strict Rules"));
@@ -364,14 +375,14 @@ mod tests {
     #[test]
     fn test_description_fallback_when_no_body() {
         let agent = make_test_agent(None);
-        let result = build_system_prompt(&agent, None, "/repo", &default_colleagues(), &[]);
+        let result = render(&agent, None, &[]);
         assert!(result.contains("A test agent for unit testing"));
     }
 
     #[test]
     fn test_template_substitution() {
         let agent = make_test_agent(None);
-        let result = build_system_prompt(&agent, None, "/repo", &default_colleagues(), &[]);
+        let result = render(&agent, None, &[]);
         assert!(result.contains("TestAgent"));
         assert!(result.contains("A test agent for unit testing"));
         assert!(result.contains("ReviewAgent"));
@@ -382,7 +393,7 @@ mod tests {
     fn test_custom_template() {
         let agent = make_test_agent(None);
         let custom = "Hello {{AGENT_NAME}}! Role: {{AGENT_ROLE_PROMPT}}";
-        let result = build_system_prompt(&agent, Some(custom), "/repo", &[], &[]);
+        let result = render(&agent, Some(custom), &[]);
         assert_eq!(
             result,
             "Hello TestAgent! Role: A test agent for unit testing"
@@ -392,13 +403,14 @@ mod tests {
     #[test]
     fn test_working_dir_substitution() {
         let agent = make_test_agent(None);
-        let result = build_system_prompt(
-            &agent,
-            None,
-            "/home/runner/work/myrepo",
-            &default_colleagues(),
-            &[],
-        );
+        let result = build_system_prompt(&PromptContext {
+            agent: &agent,
+            custom_template: None,
+            working_dir: "/home/runner/work/myrepo",
+            colleagues: &default_colleagues(),
+            skills: &[],
+            load_skill_tool: LOAD_SKILL_TOOL,
+        });
         assert!(result.contains("/home/runner/work/myrepo"));
     }
 
@@ -415,9 +427,43 @@ mod tests {
                 "Agent responsible for reviews".to_string(),
             ),
         ];
-        let result = build_system_prompt(&agent, None, "/repo", &colleagues, &[]);
+        let result = build_system_prompt(&PromptContext {
+            agent: &agent,
+            custom_template: None,
+            working_dir: "/repo",
+            colleagues: &colleagues,
+            skills: &[],
+            load_skill_tool: LOAD_SKILL_TOOL,
+        });
         assert!(result.contains("`engineer`: Agent responsible for implementation"));
         assert!(result.contains("`reviewer`: Agent responsible for reviews"));
+    }
+
+    /// The name in the prompt is the run's, not the constant.
+    ///
+    /// It is `load_skill` everywhere but on a CLI run, where the CLI advertises the loader
+    /// as one of its own MCP tools and `load_skill` names nothing at all. A prompt teaching
+    /// the wrong one costs a turn, so the value has to come from the context rather than
+    /// from the constant this module used to read.
+    #[test]
+    fn test_the_skill_loader_is_named_by_the_run() {
+        let agent = make_test_agent(None);
+        let result = build_system_prompt(&PromptContext {
+            agent: &agent,
+            custom_template: None,
+            working_dir: "/repo",
+            colleagues: &[],
+            skills: &[],
+            load_skill_tool: "mcp__atoma_skills__load_skill",
+        });
+        assert!(
+            result.contains("`mcp__atoma_skills__load_skill`"),
+            "{result}"
+        );
+        assert!(!result.contains("`load_skill`"), "{result}");
+
+        let result = render(&agent, None, &[]);
+        assert!(result.contains("`load_skill`"), "{result}");
     }
 
     #[test]
@@ -427,7 +473,7 @@ mod tests {
             name: "tdd".to_string(),
             description: "Test first.".to_string(),
         }];
-        let result = build_system_prompt(&agent, None, "/repo", &[], &skills);
+        let result = render(&agent, None, &skills);
         assert!(result.contains("`tdd`: Test first."));
         assert!(!result.contains("red-green-refactor"));
     }

@@ -81,7 +81,7 @@ pub struct Hooks {
 /// what lets a credential be routed to it -- and neither of those reaches a server
 /// somebody else is running. Whether the conversation then happens over a pipe or
 /// a socket is a separate question from who started it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ToolDef {
     pub name: String,
     /// The program to start. Empty when the server is already running.

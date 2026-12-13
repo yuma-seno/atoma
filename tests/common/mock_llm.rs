@@ -21,6 +21,12 @@ pub struct MockLlmClient {
     /// How many times a run asked for its record back with `keep_session_state`, and the
     /// session record kept at the last of them.
     keep_calls: Mutex<usize>,
+    /// Whether this stands in for a provider that runs the tool calls itself, and so has to be
+    /// served the built-in tools over MCP instead of being offered them.
+    runs_tool_calls: bool,
+    /// The prompt each completion was given: the first message, which is where a run puts the
+    /// system prompt.
+    prompts: Mutex<Vec<String>>,
 }
 
 impl MockLlmClient {
@@ -31,7 +37,22 @@ impl MockLlmClient {
             tool_servers: Mutex::new(Vec::new()),
             resume_calls: Mutex::new(Vec::new()),
             keep_calls: Mutex::new(0),
+            runs_tool_calls: false,
+            prompts: Mutex::new(Vec::new()),
         }
+    }
+
+    /// Stand in for a provider that runs the tool calls itself (`claude-code`, `codex`,
+    /// `antigravity`): it is told where the run's servers are, and it is the one that calls
+    /// their tools.
+    pub fn runs_the_tool_calls_itself(mut self) -> Self {
+        self.runs_tool_calls = true;
+        self
+    }
+
+    /// The prompts this run was given, in the order it asked for them.
+    pub fn prompts(&self) -> Vec<String> {
+        self.prompts.lock().unwrap().clone()
     }
 
     /// Enqueue a simple text response with finish_reason "stop".
@@ -149,10 +170,20 @@ impl LlmPort for MockLlmClient {
     async fn chat_completion(
         &self,
         _model: &str,
-        _messages: &[Message],
+        messages: &[Message],
         _tools: Option<&[Value]>,
         _extra_body: &HashMap<String, Value>,
     ) -> Result<LlmResponse> {
+        // The system prompt, which is what a run teaches its provider with. Recorded rather
+        // than ignored: the name a prompt gives a tool is the half of the arrangement a test
+        // cannot see in the tools that reach the provider.
+        let prompt = messages
+            .first()
+            .and_then(|message| message.content.as_ref())
+            .map(content_text)
+            .unwrap_or_default();
+        self.prompts.lock().unwrap().push(prompt);
+
         let mut queue = self.queue.lock().unwrap();
         queue
             .pop_front()
@@ -194,12 +225,31 @@ impl LlmPort for MockLlmClient {
     /// before the registry starts anything is the whole of the wiring a run contributes.
     /// Recording the names, not the defs: which server is which is all the wiring can
     /// say wrong — an absent name here is the run that passed no tools over at all.
+    /// A name in the shape the CLIs here use, for the one tool atoma forms itself. Every CLI
+    /// this stands in for namespaces an MCP tool under its server.
+    fn carried_tool_name(&self, name: &str) -> Option<String> {
+        self.runs_tool_calls.then(|| format!("mcp__{name}"))
+    }
+
     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
         self.tool_servers
             .lock()
             .unwrap()
             .extend(servers.iter().map(|def| def.name.clone()));
         Ok(())
+    }
+}
+
+/// A message's content as text: a plain string, or the `text` parts of a multi-part one.
+fn content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
     }
 }
 

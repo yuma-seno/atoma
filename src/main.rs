@@ -8,7 +8,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use crate::application::runner::{envelope, RunDeps, RunFacts, RunOutcome, RunSettings};
-use crate::cli::{ClaudeHookArgs, Cli, CodexHookArgs, Command, RunArgs};
+use crate::cli::{ClaudeHookArgs, Cli, CodexHookArgs, Command, RunArgs, SkillServerArgs};
 use crate::domain::ports::AgentDefPort;
 use crate::infra::config::{self as config_module, CliOverrides, OutputFormat};
 
@@ -35,6 +35,16 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
     shim.run().await
 }
 
+/// Serve `load_skill` to a CLI provider over stdio, and return the exit status.
+///
+/// A CLI runs its own agent loop and can only call tools a server offers, so atoma starts
+/// itself as one (`infra::skill_server`). Nothing is read from the environment and nothing is
+/// written: the skills directory on the command line is the whole of what this process is
+/// given.
+fn serve_skills(args: &SkillServerArgs) -> i32 {
+    infra::skill_server::serve(&args.skills_dir)
+}
+
 /// Answer one hook event the codex provider's generated `config.toml` registered, and return
 /// the exit status (always 0 — see `infra::codex_hooks`).
 async fn answer_codex_hook(args: &CodexHookArgs) -> i32 {
@@ -57,14 +67,16 @@ async fn main() -> Result<()> {
 
     let cli = Cli::parse();
 
-    // A hook event is answered before anything else this process does: no credential is
-    // read, no tool server is started, and nothing is written. The generated handler runs
-    // this binary in the middle of a tool call the CLI is making, so the only work it may
-    // do is the hook's own — see `infra::claude_hooks` and `infra::codex_hooks` for the
-    // contracts they answer in.
+    // A hook event or a skill request is answered before anything else this process does:
+    // no credential is read, no tool server is started, and nothing is written. A generated
+    // handler runs this binary in the middle of a tool call the CLI is making, and the skill
+    // server is started by the CLI as one of the run's MCP servers, so the only work either
+    // may do is its own — see `infra::claude_hooks`, `infra::codex_hooks` and
+    // `infra::skill_server` for the contracts they answer in.
     match &cli.command {
         Command::ClaudeHook(args) => std::process::exit(answer_hook(args).await),
         Command::CodexHook(args) => std::process::exit(answer_codex_hook(args).await),
+        Command::SkillServer(args) => std::process::exit(serve_skills(args)),
         _ => {}
     }
 
@@ -288,6 +300,7 @@ async fn main() -> Result<()> {
         // because `Command` gained variants and this match has to say what they mean.
         Command::ClaudeHook(args) => std::process::exit(answer_hook(&args).await),
         Command::CodexHook(args) => std::process::exit(answer_codex_hook(&args).await),
+        Command::SkillServer(args) => std::process::exit(serve_skills(&args)),
     }
 }
 

@@ -510,6 +510,131 @@ async fn test_a_run_without_a_tools_file_hands_no_servers_over() {
     assert!(llm.tool_servers().is_empty());
 }
 
+/// A provider that runs the tool calls itself is handed a server for the run's skills, and a
+/// prompt naming the tool the way that server's CLI will see it.
+///
+/// This is the whole of what the runner contributes to a CLI run: atoma cannot answer a tool
+/// the CLI calls, so the built-in has to arrive as an MCP server of the run (`atoma
+/// skill-server`), and the prompt — which teaches `load_skill` everywhere else — has to name
+/// the CLI's spelling of it instead. `skills_dir` is the whole of what the server reads, so a
+/// run without one is handed nothing extra.
+#[tokio::test]
+async fn a_cli_run_is_handed_a_skill_server_and_a_prompt_naming_its_tool() {
+    let llm = MockLlmClient::new()
+        .runs_the_tool_calls_itself()
+        .enqueue_text("answered");
+
+    let agent_port = StubAgentDefPort {
+        agent_def: minimal_agent("SkillsAgent"),
+    };
+
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    std::fs::write(&agent_path, "").unwrap();
+    let skills = dir.path().join("skills");
+    std::fs::create_dir_all(skills.join("tdd")).unwrap();
+    std::fs::write(
+        skills.join("tdd/SKILL.md"),
+        "---\nname: tdd\ndescription: Test first.\n---\n\nUse red-green-refactor.\n",
+    )
+    .unwrap();
+
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: None,
+            template_path: None,
+            tools_file: None,
+            skills_dir: Some(skills),
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &agent_port,
+            session: &StubSessionPort,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &StubMcpFactory::new(MockMcpRegistry::new()),
+        },
+        &mut atoma::application::runner::RunFacts::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
+
+    assert_eq!(
+        llm.tool_servers(),
+        vec!["atoma_skills".to_string()],
+        "the server atoma starts for its own skills is the one handed over"
+    );
+
+    let prompt = &llm.prompts()[0];
+    assert!(
+        prompt.contains("`mcp__atoma_skills__load_skill`"),
+        "the prompt names the tool the CLI advertises, not atoma's label for it"
+    );
+    assert!(
+        prompt.contains("`tdd`: Test first."),
+        "the catalog still reaches the prompt"
+    );
+}
+
+/// The same run without a skills directory is handed no server: there is no catalog for one to
+/// answer with, and a CLI would be given a tool whose every call fails.
+#[tokio::test]
+async fn a_cli_run_without_skills_is_handed_no_skill_server() {
+    let llm = MockLlmClient::new()
+        .runs_the_tool_calls_itself()
+        .enqueue_text("answered");
+
+    let agent_port = StubAgentDefPort {
+        agent_def: minimal_agent("NoSkillsAgent"),
+    };
+
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    std::fs::write(&agent_path, "").unwrap();
+
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: None,
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &agent_port,
+            session: &StubSessionPort,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &StubMcpFactory::new(MockMcpRegistry::new()),
+        },
+        &mut atoma::application::runner::RunFacts::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
+
+    assert!(llm.tool_servers().is_empty(), "{:?}", llm.tool_servers());
+    assert!(
+        llm.prompts()[0].contains("`load_skill`"),
+        "with nothing to serve, the prompt keeps the name atoma's own tool loop answers"
+    );
+}
+
 /// Tool call followed by final text response.
 #[tokio::test]
 async fn test_tool_call_then_text_response() {

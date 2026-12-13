@@ -18,8 +18,8 @@ use crate::domain::ports::{
 use crate::domain::session::{
     answer_unanswered_tool_calls, Message, Session, TOOL_CALL_UNANSWERED,
 };
-use crate::domain::skill::SkillCatalog;
-use crate::domain::tool::unknown_server_message;
+use crate::domain::skill::{carried_load_skill_tool, SkillCatalog, LOAD_SKILL_TOOL};
+use crate::domain::tool::{unknown_server_message, ToolDef};
 use crate::domain::tool_loop::LoopVerdict;
 
 // The sentinel types stay unexported on purpose. `is_soft_stop` is the whole
@@ -435,26 +435,16 @@ async fn run_inner(
     // a provider that keeps no such record.
     deps.llm.resume_session(&mut session)?;
 
-    // 3. Connect to MCP servers and discover tools
-    //
-    // The compaction hooks (#12) live in the tools file, so they are gathered here,
-    // where the file is read -- and the vec is declared OUTSIDE this block on
-    // purpose: a `let` inside the `else` would be discarded when the block closed,
-    // and the empty vec the no-servers path needs would shadow it. That is not a
-    // hypothetical shape: the first cut of this wiring collected the hooks inside
-    // the block and re-declared an empty vec below, and every real compaction
-    // after it ran hookless -- the archive silently never happened, and the first
-    // real compaction (atomaton #149's chain, run 40166780902) is what showed it.
-    let mut compaction_hooks: Vec<String> = Vec::new();
-    let external_tools: Option<Box<dyn ToolPort>> = if agent.mcp_servers.is_empty() {
-        None
+    // 3. Resolve this run's tool servers, its skills, and the server atoma starts for them
+    let external_defs: Vec<ToolDef> = if agent.mcp_servers.is_empty() {
+        Vec::new()
     } else {
         let tools_path = tools_file
             .as_ref()
             .context("Agent has mcp_servers configured but --tools-file was not specified")?;
         let tools_map = deps.tool_def.load(tools_path)?;
 
-        let tool_defs: Vec<_> = agent
+        agent
             .mcp_servers
             .iter()
             .map(|name| {
@@ -466,46 +456,78 @@ async fn run_inner(
                     )
                 })
             })
-            .collect::<Result<Vec<_>>>()?;
-
-        // Handed over before the registry starts anything: a provider that runs the
-        // tool calls itself (`claude-code`) writes these out for its subprocess, and
-        // one that does not has nothing to do -- the definitions in each request are
-        // its whole view of the tools. Here rather than at the first completion
-        // because a server the provider cannot represent is a configuration defect,
-        // and a run should say so before it spends a turn.
-        deps.llm.use_tool_servers(&tool_defs)?;
-
-        // The compaction hooks (#12): the tools file's file-wide
-        // `before_compaction` scripts. A session is the run's, not one server's,
-        // so the scripts are gathered once here and de-duplicated -- a delivery
-        // that ships a required archiver onto every server it declares would
-        // otherwise run the shared script once per server. Assigned to the vec
-        // declared above the block, not shadowed by a new `let`: the value has to
-        // outlive this block to reach the loop.
-        compaction_hooks = tool_defs
-            .iter()
-            .flat_map(|def| def.hooks.before_compaction.clone())
-            .collect();
-        compaction_hooks.sort();
-        compaction_hooks.dedup();
-
-        let reg = deps.mcp_factory.build(&tool_defs).await?;
-        tracing::info!(
-            "Connected to {} MCP server(s), discovered {} tool(s)",
-            tool_defs.len(),
-            reg.tool_definitions().len()
-        );
-        Some(reg)
+            .collect::<Result<Vec<_>>>()?
     };
+
+    // The compaction hooks (#12): the tools file's file-wide `before_compaction` scripts. A
+    // session is the run's, not one server's, so the scripts are gathered once here and
+    // de-duplicated -- a delivery that ships a required archiver onto every server it
+    // declares would otherwise run the shared script once per server.
+    let mut compaction_hooks: Vec<String> = external_defs
+        .iter()
+        .flat_map(|def| def.hooks.before_compaction.clone())
+        .collect();
+    compaction_hooks.sort();
+    compaction_hooks.dedup();
 
     let skill_catalog = match skills_dir.as_ref() {
         Some(path) => deps.skill.load(path)?,
         None => SkillCatalog::default(),
     };
     let skill_metadata = skill_catalog.metadata();
-    let runtime_tools: Box<dyn ToolPort> =
-        Box::new(RuntimeTools::new(skill_catalog, external_tools)?);
+
+    // The name the built-in `load_skill` is offered under, and the name the system prompt has
+    // to use. Both are `load_skill` unless this run's provider runs the tool calls itself: a
+    // CLI can only call a tool a server offers, so atoma starts itself as one
+    // (`infra::skill_server`) and offers the built-in under a label that provider's own name
+    // table turns into the spelling its CLI advertises.
+    //
+    // Where both have to hold -- a provider that cannot answer it, and a directory for the
+    // server to read -- because a server with no skills behind it is a tool whose every call
+    // fails. Everywhere else the built-in stays what it was, and a tool nothing can carry is
+    // named in the provider's own warning.
+    let carried_name = deps
+        .llm
+        .carried_tool_name(&carried_load_skill_tool())
+        .filter(|_| skills_dir.is_some());
+    let (offered_as, prompt_name) = match carried_name.as_ref() {
+        Some(name) => (carried_load_skill_tool(), name.clone()),
+        None => (LOAD_SKILL_TOOL.to_string(), LOAD_SKILL_TOOL.to_string()),
+    };
+
+    let mut handed_defs = external_defs.clone();
+    if let (true, Some(dir)) = (carried_name.is_some(), skills_dir.as_ref()) {
+        handed_defs.push(crate::infra::skill_server::tool_def(
+            &std::env::current_exe()
+                .context("Failed to resolve this binary's path for the skill server")?,
+            dir,
+        )?);
+    }
+
+    // Handed over before the registry starts anything: a provider that runs the tool calls
+    // itself (`claude-code`) writes these out for its subprocess, and one that does not has
+    // nothing to do -- the definitions in each request are its whole view of the tools. Here
+    // rather than at the first completion because a server the provider cannot represent is a
+    // configuration defect, and a run should say so before it spends a turn.
+    deps.llm.use_tool_servers(&handed_defs)?;
+
+    let external_tools: Option<Box<dyn ToolPort>> = if external_defs.is_empty() {
+        None
+    } else {
+        let reg = deps.mcp_factory.build(&external_defs).await?;
+        tracing::info!(
+            "Connected to {} MCP server(s), discovered {} tool(s)",
+            external_defs.len(),
+            reg.tool_definitions().len()
+        );
+        Some(reg)
+    };
+
+    let runtime_tools: Box<dyn ToolPort> = Box::new(RuntimeTools::new(
+        skill_catalog,
+        external_tools,
+        &offered_as,
+    )?);
 
     let tool_definitions = runtime_tools.tool_definitions();
 
@@ -545,6 +567,7 @@ async fn run_inner(
         working_dir: &working_dir,
         colleagues: &colleagues,
         skills: &skill_metadata,
+        load_skill_tool: &prompt_name,
     });
     tracing::debug!("System prompt:\n{}", system_prompt);
 

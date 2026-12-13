@@ -41,9 +41,12 @@
 //! What atoma offers as definitions is therefore not sent, and the two sides' names
 //! for the same tool differ: Claude Code calls an MCP tool `mcp__server__tool` and
 //! atoma labels a prefixed server's tools `server__tool`, which is what
-//! `claude_tool_name` holds together. Atoma's own in-process tools (`load_skill`) have
-//! no server behind them and cannot be given to the CLI at all — those are named once,
-//! in a warning, rather than dropped in silence.
+//! `claude_tool_name` holds together. Atoma's own in-process tool (`load_skill`) has no
+//! server behind it, so it reaches this provider the only way a tool can: atoma starts
+//! itself as one (`infra::skill_server`), the entry is written into `--mcp-config` with the
+//! rest, and the system prompt names the CLI's spelling of it. A tool with no server behind
+//! it *and* no such arrangement is still named once, in a warning, rather than dropped in
+//! silence.
 //!
 //! # The transcript travels inside `session.json`
 //!
@@ -473,9 +476,10 @@ impl ClaudeCodeClient {
         tracing::warn!(
             tools = %uncarried.join(", "),
             "claude-code reaches the model only through MCP servers, so these tools have \
-             no name on its side: atoma's own in-process tools have no server behind them \
-             and are unavailable to this provider, and a server with `unprefixed` is \
-             reached as mcp__<server>__<tool> instead of its bare name"
+             no name on its side: a tool no server of this run offers cannot be given to \
+             the CLI at all — atoma serves `load_skill` over MCP for exactly this reason \
+             (see `atoma skill-server`) — and a server with `unprefixed` is reached as \
+             mcp__<server>__<tool> instead of its bare name"
         );
     }
 
@@ -1268,6 +1272,15 @@ impl LlmPort for ClaudeCodeClient {
         self.remember_tool_servers(servers)
     }
 
+    /// What Claude Code calls a tool atoma offered as `name`.
+    ///
+    /// Asked about one tool: `load_skill`, which atoma serves itself
+    /// (`infra::skill_server`) and offers as `atoma_skills__load_skill`, so that Claude Code
+    /// advertises it as `mcp__atoma_skills__load_skill`.
+    fn carried_tool_name(&self, name: &str) -> Option<String> {
+        Some(crate::infra::llm::mcp_namespaced_tool_name(name))
+    }
+
     fn reset_loop_guard(&self) {
         self.loop_guard.lock().unwrap().reset_after_compaction();
     }
@@ -1511,15 +1524,15 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<Value> {
 /// correspondence is the `mcp__` in front — provided the server entry is keyed by the
 /// name atoma gave it, which [`mcp_config`] does.
 ///
-/// `None` for a name no server in the run accounts for. Two kinds arrive that way:
-/// atoma's in-process tools (`load_skill`), which have no server to be reached through
-/// and cannot be given to the CLI at all; and the tools of a server that sets
-/// `unprefixed`, whose atoma names carry no server, so which name the CLI offers them
-/// under is not derivable from a definition alone.
+/// `None` for a name no server in the run accounts for. Two kinds arrive that way: a tool
+/// no server offers, which cannot be given to the CLI at all — `load_skill` used to be one
+/// and is now served over MCP for exactly this reason (`infra::skill_server`) — and the tools
+/// of a server that sets `unprefixed`, whose atoma names carry no server, so which name the
+/// CLI offers them under is not derivable from a definition alone.
 pub fn claude_tool_name(name: &str, servers: &[ToolDef]) -> Option<String> {
     let (server, _) = name.split_once("__")?;
     servers.iter().find(|def| def.name == server)?;
-    Some(format!("mcp__{name}"))
+    Some(crate::infra::llm::mcp_namespaced_tool_name(name))
 }
 
 /// A tool definition's name, as atoma offered it to the model.
@@ -3060,6 +3073,41 @@ echo:
         assert_eq!(claude_tool_name("atoma_builtin__read", &servers), None);
         // A name whose server is not in the run: nothing would be listening for it.
         assert_eq!(claude_tool_name("elsewhere__echo", &servers), None);
+    }
+
+    /// The one tool atoma forms a name for itself: `load_skill`, served over MCP.
+    ///
+    /// A CLI can only call a tool a server of its own offers, so atoma starts itself as
+    /// `atoma_skills` and the built-in reaches Claude Code the way every other tool does. The
+    /// name the prompt must teach is the CLI's, and it follows the same rule as any other.
+    #[test]
+    fn the_skill_loader_is_served_and_carried_under_the_clis_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join("skills");
+        std::fs::create_dir_all(skills.join("tdd")).unwrap();
+        std::fs::write(
+            skills.join("tdd/SKILL.md"),
+            "---\nname: tdd\ndescription: Test first.\n---\n\nUse it.\n",
+        )
+        .unwrap();
+        let definition = crate::infra::skill_server::tool_def(
+            std::path::Path::new("/usr/local/bin/atoma"),
+            &skills,
+        )
+        .expect("a definition");
+        let servers = vec![definition];
+
+        let config = mcp_config(&servers).expect("a stdio server is representable");
+        let entry = &config["mcpServers"][crate::domain::skill::SKILL_SERVER];
+        assert_eq!(entry["command"], "/usr/local/bin/atoma");
+        assert_eq!(entry["args"][0], "skill-server");
+
+        let label = crate::domain::skill::carried_load_skill_tool();
+        assert_eq!(
+            claude_tool_name(&label, &servers),
+            Some("mcp__atoma_skills__load_skill".to_string()),
+            "no warning is owed for it either: a server of this run accounts for the name"
+        );
     }
 
     /// A server atoma starts and then speaks HTTP to has no Claude Code equivalent, and
