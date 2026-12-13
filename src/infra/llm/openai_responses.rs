@@ -286,6 +286,7 @@ impl ResponsesStreamAccumulator {
         };
 
         Ok(LlmResponse {
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: Message {
@@ -691,6 +692,7 @@ fn reply_to_llm_response(raw: ResponsesReply, request_id: Option<String>) -> Res
     };
 
     Ok(LlmResponse {
+        loop_verdict: None,
         session_ended: false,
         choices: vec![LlmChoice {
             message: Message {

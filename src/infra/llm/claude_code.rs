@@ -105,6 +105,8 @@ use crate::infra::claude_hooks;
 use crate::infra::credentials::Credentials;
 use crate::infra::llm::shared::{CliAttempts, TurnLost};
 
+use super::loop_guard::{text_of_content, CliCall, CliLoopGuard, CliOutcome};
+
 /// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner
 /// this provider tags its `provider_items` entries with.
 pub const NAME: &str = "claude-code";
@@ -207,6 +209,10 @@ pub struct ClaudeCodeClient {
     /// at the start and written back at the end is this value, and the file under
     /// `claude-code/transcripts/` exists only so `--resume` and the CLI have a path.
     record: Mutex<Option<Record>>,
+    /// What the CLI's own agent loop has repeated. One per run, not per completion: a run
+    /// told what it is repeating is judged on what it does next, so the count has to keep
+    /// climbing across turns (see `infra::llm::loop_guard`).
+    loop_guard: Mutex<CliLoopGuard>,
 }
 
 /// Whether a call is a turn of the session this run continues.
@@ -405,6 +411,7 @@ impl ClaudeCodeClient {
             warned_uncarried: AtomicBool::new(false),
             session: OnceLock::new(),
             record: Mutex::new(None),
+            loop_guard: Mutex::new(CliLoopGuard::default()),
         }
     }
 
@@ -723,6 +730,11 @@ impl ClaudeCodeClient {
         let finished = tokio::time::timeout(ceiling, async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut result: Option<ResultMessage> = None;
+            // The calls the CLI's own agent loop made this turn, and the ones whose
+            // result has not arrived yet. This is the only place a provider can see what
+            // its CLI repeated, so it is what the loop guard is fed (#181).
+            let mut calls: Vec<CliCall> = Vec::new();
+            let mut pending: HashMap<String, PendingCall> = HashMap::new();
             while let Some(line) = lines
                 .next_line()
                 .await
@@ -747,6 +759,22 @@ impl ClaudeCodeClient {
                             handler(text)?;
                         }
                     }
+                    Some("assistant") => {
+                        for call in tool_uses(&event) {
+                            pending.insert(call.id.clone(), call);
+                        }
+                    }
+                    Some("user") => {
+                        for answer in tool_results(&event) {
+                            // A result for a call this turn never made -- a subagent's, or
+                            // one from before the resumed transcript -- is not this run's
+                            // sequence and is left alone.
+                            let Some(call) = pending.remove(&answer.id) else {
+                                continue;
+                            };
+                            calls.push(CliCall::new(&call.name, &call.arguments, answer.outcome));
+                        }
+                    }
                     // The last one wins. A task notification can start another turn
                     // after a result, and the run ends on the answer to the final turn.
                     Some("result") => {
@@ -767,7 +795,7 @@ impl ClaudeCodeClient {
                 .await
                 .context("claude -p did not exit")
                 .map_err(TurnLost::of)?;
-            Ok::<_, anyhow::Error>((status, result))
+            Ok::<_, anyhow::Error>((status, result, calls))
         })
         .await;
 
@@ -781,7 +809,7 @@ impl ClaudeCodeClient {
                 ceiling.as_secs()
             )));
         };
-        let (status, result) = finished?;
+        let (status, result, calls) = finished?;
         let stderr = stderr.await.unwrap_or_default();
         let stderr = stderr.trim();
 
@@ -805,6 +833,15 @@ impl ClaudeCodeClient {
                 )));
             }
             let mut response = self.answered(result, messages, turn);
+            // The loop guard's input (#181): the calls this turn's own agent loop made,
+            // judged by the inference loop's tracker. Only a turn of this session has a
+            // sequence a run can be going round in -- a compaction's summary is a
+            // different request whose calls are not the conversation's.
+            if turn == Turn::Session {
+                let mut guard = self.loop_guard.lock().unwrap();
+                guard.observe(&calls);
+                response.loop_verdict = guard.take_verdict();
+            }
             // What the CLI did with the tools it ran: a `session_ends` declaration never
             // came back through `ToolPort`, so the ending is reported here or nowhere.
             // A turn outside the session cannot end it, so its marker is ignored.
@@ -1231,6 +1268,10 @@ impl LlmPort for ClaudeCodeClient {
         self.remember_tool_servers(servers)
     }
 
+    fn reset_loop_guard(&self) {
+        self.loop_guard.lock().unwrap().reset_after_compaction();
+    }
+
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
         let store = SessionStore::for_dir(dir)?;
         tracing::info!(
@@ -1626,6 +1667,93 @@ fn text_delta(event: &Value) -> Option<&str> {
     delta.get("text").and_then(Value::as_str)
 }
 
+/// One call of the CLI's own agent loop, as its progress report carries it: the call in
+/// the `assistant` event, the answer in the `user` event that follows it.
+///
+/// # Why these two events and not the incremental ones
+///
+/// `--include-partial-messages` also streams each call as `stream_event`s
+/// (`content_block_start` with a `tool_use`). Those describe the same calls, and reading
+/// both would count every call twice -- which for the loop guard is two calls to a file
+/// that was read once. The `assistant` event is one message, emitted once, so it is the
+/// event this reads. The pairing also makes a duplicate harmless: the call is counted when
+/// its *result* arrives, by the CLI's own id, and the second result for an id finds nothing
+/// to count.
+///
+/// # What it deliberately does not carry
+///
+/// A subagent's turn arrives tagged with the tool use that started it, the same marking
+/// [`text_delta`] skips. Its calls are not this run's sequence, so they are not the loop
+/// guard's input either.
+fn tool_uses(event: &Value) -> Vec<PendingCall> {
+    if !event.get("parent_tool_use_id").is_none_or(Value::is_null) {
+        return Vec::new();
+    }
+    message_blocks(event)
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter_map(|block| {
+            Some(PendingCall {
+                id: block.get("id")?.as_str()?.to_string(),
+                name: block.get("name")?.as_str()?.to_string(),
+                arguments: block.get("input").cloned().unwrap_or(Value::Null),
+            })
+        })
+        .collect()
+}
+
+/// The results this turn's `user` event reported, which are the answers to
+/// [`tool_uses`]' calls.
+///
+/// A result names its call by id and nothing else, so the name and arguments are the ones
+/// kept from the call. `is_error` is the CLI's own flag for a call that failed, and it is
+/// the same distinction the inference loop draws between an answered call and a failed
+/// one.
+fn tool_results(event: &Value) -> Vec<ToolResult> {
+    if !event.get("parent_tool_use_id").is_none_or(Value::is_null) {
+        return Vec::new();
+    }
+    message_blocks(event)
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))
+        .filter_map(|block| {
+            let id = block.get("tool_use_id")?.as_str()?.to_string();
+            let text = block.get("content").and_then(text_of_content);
+            let failed = block
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let outcome = if failed {
+                CliOutcome::failed(text.as_deref())
+            } else {
+                CliOutcome::from_content(block.get("content"))
+            };
+            Some(ToolResult { id, outcome })
+        })
+        .collect()
+}
+
+/// The content blocks of the message a stream event wraps.
+fn message_blocks(event: &Value) -> std::slice::Iter<'_, Value> {
+    const NONES: &[Value] = &[];
+    event
+        .pointer("/message/content")
+        .and_then(Value::as_array)
+        .map_or(NONES, |blocks| blocks.as_slice())
+        .iter()
+}
+
+/// A call the CLI reported, before its result arrived.
+struct PendingCall {
+    id: String,
+    name: String,
+    arguments: Value,
+}
+
+/// The answer to a [`PendingCall`], by the id that pairs them.
+struct ToolResult {
+    id: String,
+    outcome: CliOutcome,
+}
+
 /// The CLI's final `result` message.
 ///
 /// One shape with two variants on the wire: `success`, which carries the answer as
@@ -1684,6 +1812,7 @@ impl ResultMessage {
 
     fn into_response(self) -> LlmResponse {
         LlmResponse {
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(self.result.as_deref().unwrap_or_default()), None),
@@ -1718,6 +1847,7 @@ impl UsageMessage {
 mod tests {
     use super::*;
     use crate::domain::session::PROVIDER_ITEM_OWNER;
+    use crate::domain::tool_loop::{LoopRule, MAX_IDENTICAL_ANSWERS, MAX_IDENTICAL_TOOL_FAILURES};
     use crate::infra::llm::shared::MAX_STREAM_RETRIES;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
@@ -2554,6 +2684,229 @@ done
         assert_eq!(
             response.choices[0].message.content,
             Some(Value::from("Hello"))
+        );
+    }
+
+    /// [`says`] for events built up as owned strings.
+    fn prints(events: &[String]) -> String {
+        let lines: Vec<&str> = events.iter().map(String::as_str).collect();
+        says(&lines)
+    }
+
+    /// One turn's events: the calls the CLI made in its own agent loop (the `assistant`
+    /// event that announced each, the `user` event that carried its result), then the
+    /// answer -- the shape a real stream prints, so what the provider reads is what a run
+    /// prints.
+    fn a_turn_of(calls: &[(&str, &str)]) -> Vec<String> {
+        let mut events = vec![r#"{"type":"system","subtype":"init","session_id":"s"}"#.to_string()];
+        for (index, (arguments, answer)) in calls.iter().enumerate() {
+            events.push(
+                serde_json::json!({
+                    "type": "assistant",
+                    "parent_tool_use_id": null,
+                    "message": {"role": "assistant", "content": [{
+                        "type": "tool_use",
+                        "id": format!("toolu_{index}"),
+                        "name": "mcp__stub__echo",
+                        "input": serde_json::from_str::<Value>(arguments).unwrap(),
+                    }]},
+                })
+                .to_string(),
+            );
+            events.push(
+                serde_json::json!({
+                    "type": "user",
+                    "parent_tool_use_id": null,
+                    "message": {"role": "user", "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": format!("toolu_{index}"),
+                        "content": [{"type": "text", "text": answer}],
+                    }]},
+                })
+                .to_string(),
+            );
+        }
+        events.push(RESULT.to_string());
+        events
+    }
+
+    /// The CLI's own agent loop going round (#181): the same call and the same answer four
+    /// times is the verdict the inference loop reaches by dispatching its own calls. The
+    /// CLI is not in CI, so what is exercised is this provider's side of the contract --
+    /// the events a real stream prints in, one `LoopVerdict` out.
+    #[tokio::test]
+    async fn the_same_tool_call_and_answer_four_times_is_the_loop_guards_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = (r#"{"text":"hi"}"#, "echo: hi");
+        let turn = vec![call; MAX_IDENTICAL_ANSWERS as usize];
+        let client = stub(dir.path(), &prints(&a_turn_of(&turn)));
+
+        let response = client
+            .chat_completion(
+                "m",
+                &[Message::user("echo it again")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        let verdict = response
+            .loop_verdict
+            .expect("four identical calls is a loop the guard stops");
+        assert_eq!(verdict.rule, LoopRule::IdenticalAnswers);
+        assert_eq!(verdict.tool, "mcp__stub__echo");
+        assert_eq!(verdict.count, MAX_IDENTICAL_ANSWERS);
+        assert!(verdict.arguments.contains(r#""text":"hi""#), "{verdict:?}");
+    }
+
+    /// A repeat with a different answer is work, not a loop: the world moved between
+    /// the calls.
+    #[tokio::test]
+    async fn the_same_call_returning_something_new_is_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let answers: Vec<String> = (0..MAX_IDENTICAL_ANSWERS)
+            .map(|run| format!("run {run}"))
+            .collect();
+        let turn: Vec<(&str, &str)> = answers
+            .iter()
+            .map(|answer| (r#"{"text":"hi"}"#, answer.as_str()))
+            .collect();
+        let client = stub(dir.path(), &prints(&a_turn_of(&turn)));
+
+        let response = client
+            .chat_completion("m", &[Message::user("again")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            response.loop_verdict.is_none(),
+            "the same call answering differently is a run consulting the world"
+        );
+    }
+
+    /// A call the CLI reported as failed reaches the failure rule, and that rule is the
+    /// tracker's: three in a row, and never a recovery note.
+    #[tokio::test]
+    async fn the_same_call_failing_in_a_row_is_the_guards_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = vec![r#"{"type":"system","subtype":"init","session_id":"s"}"#.to_string()];
+        for index in 0..MAX_IDENTICAL_TOOL_FAILURES {
+            events.push(
+                serde_json::json!({
+                    "type": "assistant",
+                    "message": {"role": "assistant", "content": [{
+                        "type": "tool_use",
+                        "id": format!("toolu_{index}"),
+                        "name": "mcp__stub__echo",
+                        "input": {"text": "hi"},
+                    }]},
+                })
+                .to_string(),
+            );
+            events.push(
+                serde_json::json!({
+                    "type": "user",
+                    "message": {"role": "user", "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": format!("toolu_{index}"),
+                        "is_error": true,
+                        "content": "Error: it broke",
+                    }]},
+                })
+                .to_string(),
+            );
+        }
+        events.push(RESULT.to_string());
+        let client = stub(dir.path(), &prints(&events));
+
+        let response = client
+            .chat_completion("m", &[Message::user("again")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        let verdict = response.loop_verdict.expect("three identical failures");
+        assert_eq!(verdict.rule, LoopRule::IdenticalFailures);
+        assert_eq!(verdict.last_error.as_deref(), Some("Error: it broke"));
+    }
+
+    /// The one told attempt, from the CLI's side: the tracker belongs to the run, so the
+    /// turn after the recovery note reaches the next threshold rather than starting over.
+    /// The runner turns that into "one recovery note, then the stop".
+    #[tokio::test]
+    async fn a_repeat_after_the_first_verdict_is_the_next_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = (r#"{"text":"hi"}"#, "echo: hi");
+        let turn = vec![call; MAX_IDENTICAL_ANSWERS as usize];
+        let client = stub(dir.path(), &prints(&a_turn_of(&turn)));
+
+        let first = client
+            .chat_completion("m", &[Message::user("again")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            first.loop_verdict.expect("the first verdict").count,
+            MAX_IDENTICAL_ANSWERS
+        );
+
+        // The turn after the recovery note: the same call, once.
+        crate::infra::test_scripts::write(
+            &dir.path().join("claude"),
+            &stub_script(dir.path(), &prints(&a_turn_of(&[call]))),
+        );
+        let second = client
+            .chat_completion("m", &[Message::user("again")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            second.loop_verdict.expect("the next threshold").count,
+            MAX_IDENTICAL_ANSWERS + 1,
+            "the count keeps climbing, which is what makes the one recovery one"
+        );
+    }
+
+    /// A subagent's turn travels the same stream, tagged with the tool use that started
+    /// it. Its calls are not this run's sequence: counting them would stop a run for what
+    /// its helper did.
+    #[tokio::test]
+    async fn a_subagents_calls_are_not_this_runs_sequence() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = vec![r#"{"type":"system","subtype":"init","session_id":"s"}"#.to_string()];
+        for index in 0..MAX_IDENTICAL_ANSWERS {
+            let tagged = |event: Value| {
+                let mut event = event;
+                event["parent_tool_use_id"] = Value::from("toolu_parent");
+                event.to_string()
+            };
+            events.push(tagged(serde_json::json!({
+                "type": "assistant",
+                "message": {"role": "assistant", "content": [{
+                    "type": "tool_use",
+                    "id": format!("toolu_{index}"),
+                    "name": "mcp__stub__echo",
+                    "input": {"text": "hi"},
+                }]},
+            })));
+            events.push(tagged(serde_json::json!({
+                "type": "user",
+                "message": {"role": "user", "content": [{
+                    "type": "tool_result",
+                    "tool_use_id": format!("toolu_{index}"),
+                    "content": [{"type": "text", "text": "echo: hi"}],
+                }]},
+            })));
+        }
+        events.push(RESULT.to_string());
+        let client = stub(dir.path(), &prints(&events));
+
+        let response = client
+            .chat_completion("m", &[Message::user("again")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            response.loop_verdict.is_none(),
+            "a subagent repeating itself is not this run going round"
         );
     }
 

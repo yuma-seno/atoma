@@ -166,6 +166,39 @@
 //! not implement the flag is the worse of the two mistakes — while a version that *is* read
 //! and is older is refused before the first completion.
 //!
+//! # The loop guard has nothing to read here (#181)
+//!
+//! atoma's loop guard (#35) needs the sequence of tool calls a run made. claude-code and
+//! codex report that sequence in their progress output, so each feeds one `LoopTracker`
+//! from it (`infra::llm::loop_guard`). This provider reports none, and the three channels a
+//! run could be measured through are all unmeasured or unusable, so it is not implemented
+//! rather than guessed at:
+//!
+//! 1. **`--output-format json`**, the envelope this provider reads, is one object at the end
+//!    and "carries no tool calls at all" — `scripts/antigravity-headless-probe.sh` prints
+//!    that as a verdict, not as a suspicion.
+//! 2. **`--output-format stream-json`** would carry them, and the CLI accepts the flag. What
+//!    it *sends* has never been recorded here: the same script's self-test says outright
+//!    that its stub lines "are not the CLI's event shapes, which is the one thing nobody
+//!    here has seen". A parser written against a guessed shape would either miss every call
+//!    (the guard stays silent, exactly as today) or double-count one (two calls abort a run
+//!    that made one) — and the second is worse than the silence.
+//! 3. **The CLI's hooks** are documented as handing `PostToolUse` a `toolCall`, a `stepIdx`
+//!    and the result's text, and a probe measures what a real version actually sends
+//!    (`scripts/antigravity-hook-meta-probe.py`). No field of that payload carries the
+//!    call's *arguments*, so a signature built from it would be the tool's name alone — and
+//!    four different reads of four different files would then look exactly like four reads
+//!    of one. That is a false abort on a healthy run, which is the one thing the guard must
+//!    not do: reading the same file again after a compaction is recovery, not a loop.
+//!
+//! What would make it implementable is one recorded `agy -p --output-format stream-json`
+//! turn from a real token — the probe script already writes the argv that produces one. The
+//! shapes go into this module as an event reader, the shared loop guard
+//! (`infra::llm::loop_guard`) is fed from it, and the verdict leaves on
+//! [`LlmResponse::loop_verdict`] the same way the other two providers' does. Nothing in the
+//! runner is missing for it: the branch that consumes a verdict is the runner's, not a
+//! provider's (#181).
+//!
 //! # What a stub cannot show
 //!
 //! Everything above about the token files — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`, the names
@@ -2086,6 +2119,10 @@ impl Envelope {
 
     fn into_response(self) -> LlmResponse {
         LlmResponse {
+            // No calls to judge: this provider's answer is one envelope, and it carries no
+            // tool call at all. The module doc's section on the loop guard says what would
+            // have to be measured before one could arrive here.
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(

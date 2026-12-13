@@ -911,6 +911,7 @@ impl StreamAccumulator {
             .collect();
 
         LlmResponse {
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: Message {
@@ -1390,6 +1391,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
 /// deserialising one — has it in hand at the same point.
 pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> LlmResponse {
     LlmResponse {
+        loop_verdict: None,
         session_ended: false,
         choices: resp
             .choices

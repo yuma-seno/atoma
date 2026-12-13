@@ -150,6 +150,25 @@ so a verdict on the third of four calls does not stop the fourth from running �
 dispatched at the same moment. The verdict still stops the run, or buys it its one
 recovery note, before the model is asked anything else.
 
+## Where the loop guard sees the calls
+
+The loop guard (#35) judges a sequence of tool calls. On the providers atoma drives itself
+that sequence is atoma's: every call passes through `execute_tool_calls`. On a provider
+whose CLI owns the agent loop atoma never sees the call, so each CLI adapter reads the
+progress its CLI reports into the **same** tracker and the same signature — `claude-code`
+from the `assistant`/`user` event pairs that carry each call and its result, `codex` from
+the `item.completed` events that are calls (`mcp_tool_call`, `command_execution`,
+`file_change`, `web_search`). The thresholds, the recovery note and the stop are shared, so
+a CLI run caught going round is caught the same way and stopped by the same rules, and
+`loop_abort` and `loop_recoveries` mean the same thing on both.
+
+`antigravity` is not covered, because nothing it reports can be measured here: the envelope
+this provider reads (`--output-format json`) carries no tool calls at all, its stream format
+has never been recorded in this repository, and a `PostToolUse` payload has no field for a
+call's arguments — a signature built from it would be the tool's name alone, which four
+different reads of four different files would produce as well. The module doc in
+`src/infra/llm/antigravity.rs` says what would have to be measured before it can be.
+
 ## Session semantics
 
 `--in-session`:

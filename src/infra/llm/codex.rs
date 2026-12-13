@@ -126,6 +126,8 @@ use crate::infra::codex_hooks;
 use crate::infra::credentials::Credentials;
 use crate::infra::llm::shared::{CliAttempts, TurnLost};
 
+use super::loop_guard::{CliCall, CliLoopGuard, CliOutcome};
+
 /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
 pub const NAME: &str = "codex";
 
@@ -231,6 +233,10 @@ pub struct CodexClient {
     /// The thread this run continues: the record taken out of the session before the first
     /// turn, or the one this run's last completion kept.
     record: Mutex<Option<Record>>,
+    /// What the CLI's own agent loop has repeated. One per run, not per completion: a run
+    /// told what it is repeating is judged on what it does next, so the count has to keep
+    /// climbing across turns (see `super::loop_guard`).
+    loop_guard: Mutex<CliLoopGuard>,
 }
 
 /// Whether a call is a turn of the session this run continues.
@@ -469,6 +475,7 @@ impl CodexClient {
             warned_uncarried: AtomicBool::new(false),
             home: OnceLock::new(),
             record: Mutex::new(None),
+            loop_guard: Mutex::new(CliLoopGuard::default()),
         }
     }
 
@@ -904,13 +911,27 @@ impl CodexClient {
             );
         }
 
-        Ok(self.answered(
+        // The loop guard's input (#181): the calls this turn's own agent loop made, judged
+        // by the inference loop's tracker. Only a turn of this session has a sequence a run
+        // can be going round in -- a compaction's summary is a different request whose
+        // calls are not the conversation's.
+        let verdict = match turn {
+            Turn::Session => {
+                let mut guard = self.loop_guard.lock().unwrap();
+                guard.observe(&stream.calls);
+                guard.take_verdict()
+            }
+            Turn::Outside => None,
+        };
+        let mut response = self.answered(
             stream,
             messages,
             turn,
             resume.as_ref().map(|(thread, _)| thread.as_str()),
             ended,
-        ))
+        );
+        response.loop_verdict = verdict;
+        Ok(response)
     }
 
     /// The response for a run that answered, with the session's thread kept up to date.
@@ -1243,8 +1264,10 @@ fn child_environment(
 /// The events this provider has a use for are the ones the CLI's documentation lists:
 /// `thread.started` names the thread, `item.completed` with an `agent_message` item is the
 /// answer, `turn.completed` carries the token counts, and `turn.failed` and `error` say
-/// what went wrong. Everything else — a command execution, a reasoning item, a plan update —
-/// describes work inside the turn rather than the turn's answer, and is left unread.
+/// what went wrong. The rest describe work inside the turn rather than the turn's answer.
+/// Of those, the ones that are *acts* — a tool call the CLI made — are read for one thing
+/// only: the loop guard (#181), which needs the sequence of calls a run made. Every other
+/// item, a reasoning summary or a plan update, is left unread.
 #[derive(Default)]
 struct Stream {
     /// The CLI's own name for the thread it opened, which is what `resume` continues.
@@ -1261,6 +1284,9 @@ struct Stream {
     /// beside an answer is not a failed turn, and treating it as one would drop answers the
     /// CLI produced.
     complaint: Option<String>,
+    /// The tool calls the turn made, in the order it made them, from the `item.completed`
+    /// events that are calls. See [`item_call`].
+    calls: Vec<CliCall>,
 }
 
 impl Stream {
@@ -1276,18 +1302,17 @@ impl Stream {
                     self.thread_id = Some(thread.to_string());
                 }
             }
+            // One event per item reaching a terminal state, so this is where a call is
+            // recorded exactly once: `item.started` carries the same item while it is
+            // still running, and reading both would count every call twice.
             "item.completed" => {
-                let item = event.get("item");
-                let agent_message = item
-                    .and_then(|item| item.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("agent_message");
-                if agent_message {
-                    if let Some(text) = item
-                        .and_then(|item| item.get("text"))
-                        .and_then(Value::as_str)
-                    {
-                        self.answer = Some(text.to_string());
+                if let Some(item) = event.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("agent_message") {
+                        if let Some(text) = item.get("text").and_then(Value::as_str) {
+                            self.answer = Some(text.to_string());
+                        }
+                    } else if let Some(call) = item_call(item) {
+                        self.calls.push(call);
                     }
                 }
             }
@@ -1330,6 +1355,7 @@ impl Stream {
             false => self.answer.as_deref().unwrap_or_default(),
         };
         LlmResponse {
+            loop_verdict: None,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(answer), None),
                 finish_reason: Some(FinishReason::Stop),
@@ -1341,6 +1367,75 @@ impl Stream {
             session_ended,
         }
     }
+}
+
+/// One completed item that is a tool call, as the loop guard needs it (#181).
+///
+/// The shapes are the CLI's own `--json` schema, which is what this stream is read from:
+/// `mcp_tool_call` for a tool of this run's servers, `command_execution` for a command in
+/// the CLI's sandbox, `file_change` for a patch it applied, and `web_search` for its
+/// built-in search. Everything else is not an act -- a reasoning summary, a plan update,
+/// an error -- and is `None`.
+///
+/// The bare `tool_call` item is `None` too, and deliberately: it carries a tool's name and
+/// no arguments, so two calls to it cannot be told apart, and a rule counting repeats would
+/// be counting nothing the CLI actually repeated.
+fn item_call(item: &Value) -> Option<CliCall> {
+    let field = |name: &str| item.get(name).and_then(Value::as_str);
+    let status = field("status").unwrap_or_default();
+    Some(match field("type")? {
+        "mcp_tool_call" => {
+            // The CLI's own name for an MCP tool, which is what its hooks and its model
+            // both see: the server it came from, then the tool.
+            let name = format!("mcp__{}__{}", field("server")?, field("tool")?);
+            let arguments = item.get("arguments").cloned().unwrap_or(Value::Null);
+            let outcome = if status == "failed" {
+                CliOutcome::failed(item.pointer("/error/message").and_then(Value::as_str))
+            } else {
+                CliOutcome::from_content(item.pointer("/result/content"))
+            };
+            CliCall::new(&name, &arguments, outcome)
+        }
+        "command_execution" => {
+            let command = field("command")?;
+            let output = field("aggregated_output").unwrap_or_default();
+            let outcome = match status {
+                "failed" | "declined" => CliOutcome::failed(Some(output)),
+                _ => CliOutcome::Answered(output.to_string()),
+            };
+            CliCall::new("shell", &serde_json::json!({ "command": command }), outcome)
+        }
+        "file_change" => {
+            let changes = item
+                .get("changes")
+                .cloned()
+                .unwrap_or_else(|| Value::Array(Vec::new()));
+            // What the call answered with is what it changed: two identical patches come
+            // back as the same paths, and that is the repeat the guard is looking for.
+            let outcome = match status {
+                "failed" => CliOutcome::failed(None),
+                _ => CliOutcome::Answered(changes.to_string()),
+            };
+            CliCall::new(
+                "apply_patch",
+                &serde_json::json!({ "changes": changes }),
+                outcome,
+            )
+        }
+        "web_search" => {
+            let query = field("query")?;
+            let outcome = match item.get("results") {
+                Some(results) => CliOutcome::Answered(results.to_string()),
+                None => CliOutcome::Informative,
+            };
+            CliCall::new(
+                "web_search",
+                &serde_json::json!({ "query": query }),
+                outcome,
+            )
+        }
+        _ => return None,
+    })
 }
 
 /// The token counts `turn.completed` reports.
@@ -1405,6 +1500,10 @@ impl LlmPort for CodexClient {
         let _ = on_delta;
         self.ask(model, messages, tools, extra_body, Turn::Outside)
             .await
+    }
+
+    fn reset_loop_guard(&self) {
+        self.loop_guard.lock().unwrap().reset_after_compaction();
     }
 
     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
@@ -1732,6 +1831,7 @@ fn clip(text: &str) -> String {
 #[cfg(unix)]
 mod tests {
     use super::*;
+    use crate::domain::tool_loop::{LoopRule, MAX_IDENTICAL_ANSWERS};
     use crate::infra::llm::shared::MAX_STREAM_RETRIES;
 
     const ARGS: &str = "args";
@@ -1806,11 +1906,23 @@ warehouse:
 
     /// The same, with the ceiling a stalled-child test needs to be short.
     fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> CodexClient {
+        write_stub(dir, body);
+        CodexClient::new(
+            dir.join("codex-stub").to_string_lossy().into_owned(),
+            (API_KEY_VAR, "sk-test".to_string()),
+            ceiling,
+        )
+    }
+
+    /// Write the stub the client runs.
+    ///
+    /// A test that needs a *different* turn of the same run calls this again: the client
+    /// is the run, so it keeps its guard, and the turn is a new process.
+    fn write_stub(dir: &Path, body: &str) {
         // Not `codex`: [`SESSION_DIR_NAME`] is a directory of that name under the session
         // directory a test hands over.
-        let path = dir.join("codex-stub");
         crate::infra::test_scripts::write(
-            &path,
+            &dir.join("codex-stub"),
             &format!(
                 "#!/bin/sh\n\
                  printf '%s\\000' \"$@\" > '{dir}/{ARGS}'\n\
@@ -1825,11 +1937,6 @@ warehouse:
                 dir = dir.display(),
             ),
         );
-        CodexClient::new(
-            path.to_string_lossy().into_owned(),
-            (API_KEY_VAR, "sk-test".to_string()),
-            ceiling,
-        )
     }
 
     fn recorded(dir: &Path, name: &str) -> String {
@@ -2990,6 +3097,144 @@ warehouse:
                 .as_ref()
                 .and_then(Value::as_str),
             Some("Hi anyway")
+        );
+    }
+
+    /// One MCP tool call as the CLI's `--json` stream reports it, in the shape its schema
+    /// gives: the call and its result in one `item.completed`.
+    fn mcp_call(id: &str, arguments: Value, answer: &str) -> String {
+        serde_json::json!({
+            "type": "item.completed",
+            "item": {
+                "id": id,
+                "type": "mcp_tool_call",
+                "server": "stub",
+                "tool": "echo",
+                "arguments": arguments,
+                "result": {
+                    "content": [{"type": "text", "text": answer}],
+                    "_meta": null,
+                    "structured_content": null,
+                },
+                "error": null,
+                "status": "completed",
+            },
+        })
+        .to_string()
+    }
+
+    /// A stub that makes these calls and then answers: the thread, the calls, the agent
+    /// message, and the turn's counts.
+    fn a_turn_of(calls: &[String]) -> String {
+        let mut events = vec![thread_started()];
+        events.extend(calls.iter().cloned());
+        events.extend(answered_with("done"));
+        says(&events)
+    }
+
+    /// The CLI's own agent loop going round (#181): the same call and the same answer four
+    /// times is the verdict the inference loop reaches by dispatching its own calls. The
+    /// CLI cannot be run here, so what is exercised is this provider's side of the
+    /// contract -- the documented item shapes in, one `LoopVerdict` out.
+    #[tokio::test]
+    async fn the_same_mcp_call_and_answer_four_times_is_the_loop_guards_verdict() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = mcp_call("item_1", serde_json::json!({"text": "hi"}), "echo: hi");
+        let repeated = vec![call; MAX_IDENTICAL_ANSWERS as usize];
+        let client = stub(dir.path(), &a_turn_of(&repeated));
+        client.use_session_dir(dir.path()).unwrap();
+
+        let response = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("echo it again")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        let verdict = response
+            .loop_verdict
+            .expect("four identical calls is a loop the guard stops");
+        assert_eq!(verdict.rule, LoopRule::IdenticalAnswers);
+        assert_eq!(verdict.tool, "mcp__stub__echo");
+        assert_eq!(verdict.count, MAX_IDENTICAL_ANSWERS);
+        assert!(verdict.arguments.contains("\"text\":\"hi\""), "{verdict:?}");
+    }
+
+    /// A repeat with a different answer is work, not a loop: the world moved between
+    /// the calls, so nothing was learned twice and there is nothing to stop.
+    #[tokio::test]
+    async fn the_same_call_returning_something_new_is_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let calls: Vec<String> = (0..MAX_IDENTICAL_ANSWERS)
+            .map(|run| {
+                mcp_call(
+                    "item_1",
+                    serde_json::json!({"text": "hi"}),
+                    &format!("run {run}"),
+                )
+            })
+            .collect();
+        let client = stub(dir.path(), &a_turn_of(&calls));
+
+        let response = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("again")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            response.loop_verdict.is_none(),
+            "the same call answering differently is a run consulting the world"
+        );
+    }
+
+    /// The one told attempt, from the CLI's side: the tracker belongs to the run, so a
+    /// second turn's repeat reaches the next threshold rather than starting over. The
+    /// runner turns that into "one recovery note, then the stop".
+    #[tokio::test]
+    async fn a_repeat_after_the_first_verdict_is_the_next_threshold() {
+        let dir = tempfile::tempdir().unwrap();
+        let call = mcp_call("item_1", serde_json::json!({"text": "hi"}), "echo: hi");
+        let repeated = vec![call; MAX_IDENTICAL_ANSWERS as usize];
+        let client = stub(dir.path(), &a_turn_of(&repeated));
+
+        let first = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("again")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            first.loop_verdict.expect("the first verdict").count,
+            MAX_IDENTICAL_ANSWERS
+        );
+
+        // The turn after the recovery note: the same call, once.
+        let call = mcp_call("item_1", serde_json::json!({"text": "hi"}), "echo: hi");
+        write_stub(dir.path(), &a_turn_of(&[call]));
+        let second = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("again")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            second.loop_verdict.expect("the next threshold").count,
+            MAX_IDENTICAL_ANSWERS + 1,
+            "the count keeps climbing, which is what makes the one recovery one"
         );
     }
 }
