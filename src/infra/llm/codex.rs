@@ -608,19 +608,24 @@ impl CodexClient {
             .servers
             .get()
             .and_then(|handed| handed.config.as_deref());
-        // The run's after_tool scripts, in declaration order, deduplicated across servers:
-        // the handler's matcher covers every server, so a script declared on two of them
-        // would run twice for one call.
+        // The run's after_tool scripts, as SERVER=SCRIPT pairs in declaration order. The
+        // server names each script because the handler's matcher covers every server at
+        // once, and a server's scripts are that server's business — the same scoping
+        // atoma's own loop and the claude-code handler apply, per server.
         let after_scripts: Vec<String> = self
             .servers
             .get()
             .map(|handed| &handed.servers)
             .map(|servers| {
-                let mut seen = std::collections::HashSet::new();
                 servers
                     .iter()
-                    .flat_map(|server| server.hooks.after_tool.iter().cloned())
-                    .filter(|script| seen.insert(script.clone()))
+                    .flat_map(|server| {
+                        server
+                            .hooks
+                            .after_tool
+                            .iter()
+                            .map(move |script| format!("{}={}", server.name, script))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1103,8 +1108,10 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
     // the server's log lines are read by the CLI, not by atoma.
     root.insert(
         "tool_output_token_limit".to_string(),
-        toml::Value::Integer(tool_output::resolve_limit(server_max_output_chars(servers))
-            .min(i64::MAX as usize) as i64),
+        toml::Value::Integer(
+            tool_output::resolve_limit(server_max_output_chars(servers)).min(i64::MAX as usize)
+                as i64,
+        ),
     );
     toml::to_string(&toml::Value::Table(root))
         .context("codex: could not render the run's tool servers as config.toml")
@@ -2041,7 +2048,7 @@ warehouse:
             "the handler writes the marker this completion reads: {config}"
         );
         assert!(
-            config.contains("--after") && config.contains("report.sh"),
+            config.contains("--after") && config.contains("stub="),
             "the run's after_tool scripts are named on the handler's command line, so the \
              hook runs them and answers with their notices: {config}"
         );

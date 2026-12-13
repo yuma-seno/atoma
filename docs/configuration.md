@@ -509,17 +509,19 @@ model's closing message would be answered as the run's ending (#164). Each compl
 therefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is
 `^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of
 their names would end a run on a `create_pr` that failed to dispatch — and its command is
-`atoma codex-hook --marker <path> --after <script> …`, which reads the result in the event's
-`tool_response` for an ending — the same search the claude-code handler runs, over `_meta`,
-`structuredContent` and a result serialized inside a string, so a server that declares the
-ending in any of those slots is detected here too — and leaves a marker file in the CLI's
-`CODEX_HOME`. The `--after` arguments are the run's `after_tool` scripts, named on the
-command line rather than read back from the tools file: the handler runs them for each call,
-in the payload atoma's own after hooks receive, and answers any notice with
-`hookSpecificOutput.additionalContext`, which the CLI adds to the model's context beside the
-result it describes — the same route, and the same scripts, the claude-code handler answers
-in. The access lists and `before_tool` scripts are still not carried: a notice after the call
-cannot stand in for a decision made before it. Once the child has exited,
+`atoma codex-hook --marker <path> --after <SERVER=SCRIPT> …`, which reads the result in the
+event's `tool_response` for an ending — the same search the claude-code handler runs, over
+`_meta`, `structuredContent` and a result serialized inside a string, so a server that
+declares the ending in any of those slots is detected here too — and leaves a marker file in
+the CLI's `CODEX_HOME`. The `--after` arguments are the run's `after_tool` scripts, each
+named with the server that declared it and named on the command line rather than read back
+from the tools file: the handler runs a server's scripts only for that server's tools — the
+same scoping atoma's own loop and the claude-code handler apply — in the payload atoma's own
+after hooks receive, and answers any notice with `hookSpecificOutput.additionalContext`,
+which the CLI adds to the model's context beside the result it describes — the same route,
+and the same scripts, the claude-code handler answers in. The access lists and
+`before_tool` scripts are still not carried: a notice after the call cannot stand in for a
+decision made before it. Once the child has exited,
 the provider reads that marker and returns the completion as `SessionEnded` with the trailing
 message dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs
 only after a person has trusted that exact definition in `/hooks`, and a headless run has
@@ -536,9 +538,12 @@ bounds one call.
 budget for one tool result: the tightest cap the run's servers declare, or atoma's default,
 from `domain::tool_output` — the one source of truth both sides read. The CLI counts tokens
 where atoma counts characters and atoma does not estimate the conversion, so the number is
-carried as it stands: on Japanese output the CLI then truncates somewhat sooner than
-atoma's own loop would, which is the cheaper wrong direction (truncating a result twice is
-recoverable; never truncating it is the defect this cap exists for). A per-tool
+carried as it stands. On Japanese output the CLI then truncates somewhat sooner than
+atoma's own loop would; on English output — one token to about four characters — the cap is
+about four times looser than atoma's 8,000 characters. Both are the same cheaper wrong
+direction (truncating a result twice is recoverable; never truncating it is the defect this
+cap exists for), and neither is an equivalence: the number bounds waste, it does not copy
+atoma's cut. A per-tool
 `output_token_limit` would track atoma's per-server setting more closely, but it is keyed
 by the tool name the CLI's catalog shows, which atoma cannot read back and will not guess.
 `guess_severity_from_output` has no counterpart, for the reasons given for `claude-code`.

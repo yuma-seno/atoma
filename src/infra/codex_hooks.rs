@@ -72,20 +72,13 @@ const POST_TOOL_USE: &str = "PostToolUse";
 /// tool whose name merely contains the prefix.
 const MCP_TOOL_MATCHER: &str = "^mcp__.*$";
 
-/// The `[hooks]` section for the CLI's `config.toml`, as TOML.
+/// The `[hooks]` section for the CLI's `config.toml`, as TOML, with `after` naming the
+/// run's `after_tool` scripts as `SERVER=SCRIPT` pairs the handler runs for that server's
+/// calls.
 ///
 /// A section of its own rather than part of the servers' body because the two are decided
 /// at different times: the servers are the run's, rendered once, and this names the marker
 /// of one completion, which is known only in the home that completion gave the CLI.
-pub fn table(marker: &Path) -> Result<String> {
-    table_with_after(marker, &[])
-}
-
-/// The same, with `after` naming the `after_tool` scripts the handler runs for each call.
-///
-/// A separate entry point rather than a wider [`table`], because the after scripts are the
-/// run's decision and the marker is one completion's: the provider calls this one, and the
-/// no-scripts form is what a handler for detection alone needs.
 pub fn table_with_after(marker: &Path, after: &[String]) -> Result<String> {
     let shim = std::env::current_exe().context(
         "the codex provider writes a hook whose handler has to name this executable, and its \
@@ -160,12 +153,26 @@ fn quote(value: &str) -> String {
 pub struct Shim {
     /// Where to leave the marker when a tool ended the session.
     pub marker: PathBuf,
-    /// The run's `after_tool` scripts, in the order the tools file declared them.
+    /// The run's `after_tool` scripts, as `SERVER=SCRIPT` pairs, in the order the tools
+    /// file declared them.
     ///
     /// Carried on the generated command line rather than read from the tools file, so a
-    /// hook process cannot disagree with the run that generated it. Empty is the common
+    /// hook process cannot disagree with the run that generated it. The server is named
+    /// with the script because the handler's matcher covers every server at once — the
+    /// tools that declare `session_ends` declare it conditionally, so one handler is what
+    /// the config gets — and a script is its declaring server's business: atoma's own loop
+    /// and the claude-code handler both run a server's after hooks only for that server's
+    /// tools, and running one server's report script over another server's results would
+    /// put a notice about the wrong call into the model's context. Empty is the common
     /// case: a run whose tools file declares no after hook.
     pub after: Vec<String>,
+}
+
+/// One `SERVER=SCRIPT` argument, split at the first `=`. A script path holding an `=` is
+/// written with the server first, so the split is unambiguous — the same shape
+/// `child_environment`-style `NAME=VALUE` arguments have everywhere else.
+fn split_after(arg: &str) -> Option<(&str, &str)> {
+    arg.split_once('=')
 }
 
 impl Shim {
@@ -218,30 +225,39 @@ impl Shim {
     /// script that crashes or times out costs its notice — `run_after_hook` turns that
     /// into "nothing to say" — rather than the call or the run.
     ///
-    /// The payload is the one atoma's own after hooks receive, with `agent` empty: the
-    /// CLI's event does not say who called. The tool is named as atoma labels one —
-    /// `<server>__<tool>`, which is the CLI's `mcp__<server>__<tool>` without the prefix
-    /// — and the result travels whole, including a `tool_response` that arrived as JSON
-    /// text, which is how a payload that serializes the result a second time would
-    /// otherwise hide a declaration inside it.
+    /// Only the scripts of the server the event's tool came from run — see [`Shim::after`]
+    /// for why the server names each script. The payload is the one atoma's own after
+    /// hooks receive, with `agent` empty: the CLI's event does not say who called. The
+    /// tool is named as atoma labels one — `<server>__<tool>`, which is the CLI's
+    /// `mcp__<server>__<tool>` without the prefix — and the result travels as the string
+    /// atoma's own payload contract carries it in: an object `tool_response` is
+    /// serialized once, which is also how a payload that serializes the result a second
+    /// time would otherwise hide a declaration inside it.
     async fn after_notices(&self, event: &Value) -> Option<Value> {
         if self.after.is_empty() {
             return None;
         }
         let tool_name = event.get("tool_name").and_then(Value::as_str)?;
-        let tool = tool_name.strip_prefix("mcp__")?.to_string();
+        let (server, tool) = tool_name.strip_prefix("mcp__")?.split_once("__")?;
         let mut payload = serde_json::json!({
             "agent": "",
-            "tool": tool,
+            "tool": format!("{server}__{tool}"),
             "arguments": event.get("tool_input").cloned().unwrap_or(Value::Null),
         });
-        if let Some(result) = event.get("tool_response") {
-            payload["result"] = result.clone();
+        match event.get("tool_response") {
+            Some(Value::String(text)) => {
+                payload["result"] = Value::from(text.clone());
+            }
+            Some(other) => payload["result"] = Value::from(other.to_string()),
+            None => {}
         }
 
         let mut notices = Vec::new();
-        for script in &self.after {
-            if let Some(n) = run_after_hook(script, payload.clone()).await {
+        for script in self.after.iter().filter_map(|arg| split_after(arg)) {
+            if script.0 != server {
+                continue;
+            }
+            if let Some(n) = run_after_hook(script.1, payload.clone()).await {
                 notices.push(n);
             }
         }
@@ -327,7 +343,10 @@ mod tests {
         let rendered = table_with(
             Path::new("/usr/local/bin/atoma"),
             Path::new("/tmp/run/codex/home/session-ended"),
-            &["/opt/hooks/report.sh".to_string(), "/tmp/it's here.sh".to_string()],
+            &[
+                "files=/opt/hooks/report.sh".to_string(),
+                "db=/tmp/it's here.sh".to_string(),
+            ],
         );
         let command = {
             let parsed: toml::Value = toml::from_str(&rendered).expect("the section is valid TOML");
@@ -339,13 +358,15 @@ mod tests {
         assert_eq!(
             command,
             "'/usr/local/bin/atoma' codex-hook --marker '/tmp/run/codex/home/session-ended' \
-             --after '/opt/hooks/report.sh' --after '/tmp/it'\\''s here.sh'"
+             --after 'files=/opt/hooks/report.sh' --after 'db=/tmp/it'\\''s here.sh'"
         );
     }
 
     /// A run's after_tool scripts reach the model: a notice-producing script is answered
     /// with `additionalContext`, which the CLI adds beside the result it describes. This is
-    /// the route the claude-code handler answers in, and the parity #184 asks for.
+    /// the route the claude-code handler answers in, and the parity #184 asks for. The
+    /// result arrives as the MCP call result object the CLI documents, and the payload
+    /// carries it as the string atoma's own after-hook contract does.
     #[tokio::test]
     async fn an_after_notice_is_answered_as_additional_context() {
         let dir = tempfile::tempdir().unwrap();
@@ -361,7 +382,7 @@ cat > /dev/null; printf '{"notice": "the file changed underneath"}'
 
         let shim = Shim {
             marker: dir.path().join("marker"),
-            after: vec![script.to_string_lossy().into_owned()],
+            after: vec![format!("files={}", script.to_string_lossy())],
         };
         let answer = shim
             .after_notices(&serde_json::json!({
@@ -381,43 +402,82 @@ cat > /dev/null; printf '{"notice": "the file changed underneath"}'
         );
     }
 
-    /// A tool of a server whose event carries the result, in the payload atoma's own after
-    /// hooks receive: the tool keeps the server's own name, and the result travels whole.
+    /// The payload a script receives is the one atoma's own after hooks receive: the tool
+    /// keeps atoma's `<server>__<tool>` label, the result is the string of the MCP call
+    /// result — serialized when the event carried it as an object, as it normally does —
+    /// and the script is the declaring server's, matched against the event's server.
     #[tokio::test]
     async fn the_payload_names_the_tool_and_carries_the_result() {
         let dir = tempfile::tempdir().unwrap();
+        let payload_path = dir.path().join("hook_payload.json");
         let script = dir.path().join("echo.sh");
         std::fs::write(
             &script,
-            r#"#!/bin/sh
-cat > /tmp/atomaton-workspace/hook_payload.json; printf '{"notice":"n"}'
-"#,
+            format!(
+                "#!/bin/sh\ncat > \"{}\"; printf '{{\"notice\":\"n\"}}'\n",
+                payload_path.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let payload_path = "/tmp/atomaton-workspace/hook_payload.json";
-        let _ = std::fs::remove_file(payload_path);
+        let _ = std::fs::remove_file(&payload_path);
 
         let shim = Shim {
             marker: dir.path().join("marker"),
-            after: vec![script.to_string_lossy().into_owned()],
+            after: vec![format!("files={}", script.to_string_lossy())],
         };
         let answer = shim
             .after_notices(&serde_json::json!({
                 "tool_name": "mcp__files__read",
                 "tool_input": {"path": "a.txt"},
-                "tool_response": r#"{"content":[]}"#,
+                "tool_response": {"content": []},
             }))
             .await
             .expect("a notice is something to say");
-        assert!(answer.pointer("/hookSpecificOutput/additionalContext").is_some());
+        assert!(answer
+            .pointer("/hookSpecificOutput/additionalContext")
+            .is_some());
 
         let payload: Value =
-            serde_json::from_str(&std::fs::read_to_string(payload_path).unwrap()).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&payload_path).unwrap()).unwrap();
         assert_eq!(payload["agent"], "");
         assert_eq!(payload["tool"], "files__read");
         assert_eq!(payload["arguments"], serde_json::json!({"path": "a.txt"}));
         assert_eq!(payload["result"], r#"{"content":[]}"#);
+    }
+
+    /// A server's scripts are that server's business: a script declared on one server does
+    /// not run for another server's tool, however much the matcher covers.
+    #[tokio::test]
+    async fn a_servers_scripts_do_not_run_for_another_servers_tool() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload_path = dir.path().join("hook_payload.json");
+        let script = dir.path().join("echo.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\ncat > \"{}\"; printf '{{\"notice\":\"wrong server\"}}'\n",
+                payload_path.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let shim = Shim {
+            marker: dir.path().join("marker"),
+            after: vec![format!("db={}", script.to_string_lossy())],
+        };
+        let answer = shim
+            .after_notices(&serde_json::json!({
+                "tool_name": "mcp__files__read",
+                "tool_response": {"content": []},
+            }))
+            .await;
+        assert!(answer.is_none(), "files' tool, db's script: nothing runs");
+        assert!(
+            !payload_path.exists(),
+            "the script was never spawned, so nothing was written"
+        );
     }
 
     /// A run whose tools file declares no after hook answers nothing: no scripts, no

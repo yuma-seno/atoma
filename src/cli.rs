@@ -184,8 +184,9 @@ pub struct CodexHookArgs {
     #[arg(long, value_name = "PATH")]
     pub marker: PathBuf,
 
-    /// `after_tool` scripts, in the order the tools file declared them
-    #[arg(long = "after", value_name = "SCRIPT")]
+    /// `after_tool` scripts, as `SERVER=SCRIPT` pairs in the order the tools file
+    /// declared them: the handler runs a server's scripts only for that server's tools
+    #[arg(long = "after", value_name = "SERVER=SCRIPT")]
     pub after: Vec<String>,
 }
 
