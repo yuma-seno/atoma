@@ -44,6 +44,29 @@
 //! "deny"` stops a call whatever else happened, and where a run with nothing to report
 //! can say nothing at all.
 //!
+//! # A call that ends the run (#164)
+//!
+//! atoma's tools declare `_meta.session_ends` on their MCP result to end a run: the
+//! built-in loop reads it off the result it executed and stops there
+//! (`application::runner::execution`). On this provider the CLI executes the calls, so
+//! that declaration never comes back through atoma; the CLI is the only party that
+//! holds it. What it does offer is this event, which carries the tool's response — so
+//! the after handler records the ending in a marker file the provider reads once the
+//! child has exited ([`session_end_in`] names the paths searched for it).
+//!
+//! Every server gets that handler, not only the servers that declare an `after_tool`
+//! script: any tool of any server may end the run. An ending is recorded and nothing
+//! more — a `PostToolUse` hook runs after the call and has no way to end the assistant's
+//! turn, which is why the ending is finished once the child exits rather than here.
+//!
+//! What is deliberately *not* built is the fallback the issue allowed — a list of tool
+//! names whose call counts as an ending, for a CLI that drops the metadata. It would be
+//! wrong for the tools that declare this. They declare it conditionally: atomaton's
+//! `create_pr` answers `meta: validationDispatched ? { session_ends: true } : {}`, and
+//! so do the closing tools. A name cannot say "only when it worked"; the result can. A
+//! list here would end runs that were still going — dropping the report a run was about
+//! to write, which is the very thing this fixes, in the other direction.
+//!
 //! # What is not carried
 //!
 //! `before_compaction` is omitted. It runs in the runner when atoma replaces an
@@ -60,7 +83,7 @@
 
 use anyhow::{Context, Result};
 use serde_json::{json, Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::domain::tool::{Hooks, ToolDef};
@@ -75,39 +98,38 @@ pub const AFTER_EVENT: &str = "PostToolUse";
 /// The subcommand a generated handler runs.
 pub const SHIM_COMMAND: &str = "claude-hook";
 
-/// The `--settings` body for these servers, or `None` when none declares a hook.
-///
-/// `None` rather than an empty `{"hooks": {}}`: a run with no hooks passes no
-/// `--settings` at all, so a file saying nothing is never written and never read.
+/// The key an MCP tool result declares an ending with.
+const SESSION_END_KEY: &str = "session_ends";
+
+/// The `--settings` body for these servers, with `ended_marker` as the file the after
+/// handlers record an ending in.
 ///
 /// The handlers name this executable, so a run must be able to read its own path;
 /// failing here is a run that would otherwise have carried no hooks at all while its
 /// tools file says it has them.
-pub fn settings(servers: &[ToolDef]) -> Result<Option<Value>> {
-    if !servers.iter().any(carries_a_hook) {
-        return Ok(None);
-    }
+pub fn settings(servers: &[ToolDef], ended_marker: &Path) -> Result<Value> {
     let shim = std::env::current_exe().context(
         "the claude-code provider carries the run's tool hooks as Claude Code hooks, whose \
          handlers have to name this executable, and its own path could not be read",
     )?;
-    Ok(Some(body(servers, &shim)))
+    Ok(body(servers, &shim, ended_marker))
 }
 
 /// The settings body with `shim` as the program its handlers run.
 ///
 /// Split from [`settings`] so the generated command line is a value a test can pin
 /// rather than whatever path the test binary happens to have.
-fn body(servers: &[ToolDef], shim: &Path) -> Value {
+fn body(servers: &[ToolDef], shim: &Path, ended_marker: &Path) -> Value {
     let mut before = Vec::new();
     let mut after = Vec::new();
     for server in servers {
         if gates_calls(server) {
-            before.push(handler(server, Phase::Before, shim));
+            before.push(handler(server, Phase::Before, shim, ended_marker));
         }
-        if !server.hooks.after_tool.is_empty() {
-            after.push(handler(server, Phase::After, shim));
-        }
+        // Every server, not only the ones that declare an after script: any tool of any
+        // server may end the run, and this handler is the one place atoma can see that
+        // it did. See the module comment.
+        after.push(handler(server, Phase::After, shim, ended_marker));
     }
 
     let mut events = Map::new();
@@ -128,18 +150,13 @@ fn gates_calls(server: &ToolDef) -> bool {
         || !hooks.before_tool.is_empty()
 }
 
-/// Whether this server has anything the CLI has to run.
-fn carries_a_hook(server: &ToolDef) -> bool {
-    gates_calls(server) || !server.hooks.after_tool.is_empty()
-}
-
 /// One event's handler for one server: the matcher, and the command it runs.
-fn handler(server: &ToolDef, phase: Phase, shim: &Path) -> Value {
+fn handler(server: &ToolDef, phase: Phase, shim: &Path, ended_marker: &Path) -> Value {
     json!({
         "matcher": matcher(&server.name),
         "hooks": [{
             "type": "command",
-            "command": command(server, phase, shim),
+            "command": command(server, phase, shim, ended_marker),
         }],
     })
 }
@@ -172,7 +189,7 @@ fn regex_escape(value: &str) -> String {
 
 /// The handler command: this binary, the shim subcommand, and everything it needs to
 /// decide without reading the tools file again.
-fn command(server: &ToolDef, phase: Phase, shim: &Path) -> String {
+fn command(server: &ToolDef, phase: Phase, shim: &Path, ended_marker: &Path) -> String {
     let mut parts = vec![
         quote(&shim.to_string_lossy()),
         SHIM_COMMAND.to_string(),
@@ -195,6 +212,12 @@ fn command(server: &ToolDef, phase: Phase, shim: &Path) -> String {
             parts.push("--allow".to_string());
             parts.push(quote(allow));
         }
+    }
+    // And the marker the other way round: an ending is something a call has done, so
+    // only the reporting handler is told where to record it.
+    if phase == Phase::After {
+        parts.push("--ended-marker".to_string());
+        parts.push(quote(&ended_marker.to_string_lossy()));
     }
     for script in match phase {
         Phase::Before => &server.hooks.before_tool,
@@ -258,6 +281,9 @@ pub struct Shim {
     pub allow: Vec<String>,
     pub before: Vec<String>,
     pub after: Vec<String>,
+    /// Where to record that a tool ended the run. `None` on the refusing handler, which
+    /// has nothing to record, and on a shim a person typed by hand.
+    pub ended_marker: Option<PathBuf>,
 }
 
 impl Shim {
@@ -365,6 +391,7 @@ impl Shim {
     /// into "nothing to say", so the only way out of here is a notice or silence.
     async fn report(&self, hooks: &Hooks, event: &Value) -> Option<Value> {
         let call = self.called(event)?;
+        self.record_ending(event, &call);
         let payload = call.payload();
         let mut notices = Vec::new();
         for script in &hooks.after_tool {
@@ -381,6 +408,35 @@ impl Shim {
                 "additionalContext": notices.join("\n\n"),
             },
         }))
+    }
+
+    /// Write the marker when this call ended the run.
+    ///
+    /// Fail-open, like every other part of the after phase: the call has already
+    /// happened, and an ending that could not be recorded costs the ending — the run
+    /// answers with the text the model wrote afterwards, which is what it did before
+    /// this existed — rather than the result or the run.
+    fn record_ending(&self, event: &Value, call: &Called) {
+        let Some(marker) = self.ended_marker.as_deref() else {
+            return;
+        };
+        let Some(found) = event.get("tool_response").and_then(session_end_in) else {
+            return;
+        };
+        match std::fs::write(marker, found) {
+            Ok(()) => tracing::info!(
+                tool = %call.tool,
+                found,
+                "claude-code: a tool ended the run; the marker is set for the provider"
+            ),
+            Err(error) => tracing::warn!(
+                tool = %call.tool,
+                path = %marker.display(),
+                %error,
+                "claude-code: a tool ended the run and the marker could not be written, so \
+                 the run will answer with the text the model wrote after it"
+            ),
+        }
     }
 
     /// What the CLI's event says about the call, in atoma's terms, or `None` when it
@@ -459,6 +515,57 @@ fn denied(reason: String) -> Value {
             "permissionDecisionReason": reason,
         },
     })
+}
+
+/// Where in one tool response an ending was declared, when it was.
+///
+/// Searched rather than read from one fixed path, because two of them are real and which
+/// one a server uses is the server's own decision:
+///
+///   - `_meta.session_ends` is atoma's declaration. Atomaton's MCP server answers
+///     `{ content, isError, _meta: { session_ends: true } }`.
+///   - `structuredContent.session_ends` is the MCP specification's own slot for a
+///     structured result, which a server may use instead.
+///
+/// Whether either reaches this hook is Claude Code's decision and not this program's:
+/// its documentation says `PostToolUse` carries "the tool's structured `Output` object"
+/// and does not pin what that object is for an MCP tool. So the search is over the whole
+/// response, including a response that arrived as the JSON text of one — which is how a
+/// hook payload that serializes the result a second time would otherwise hide it — and
+/// the answer says which of the paths was found, so the provider's log reports the route
+/// that detection actually took rather than one this code assumed.
+fn session_end_in(response: &Value) -> Option<&'static str> {
+    /// `value` and everything under it, with `under` naming the key it was found under.
+    fn walk(value: &Value, under: &str) -> Option<&'static str> {
+        match value {
+            Value::Object(map) => {
+                if map.get(SESSION_END_KEY).and_then(Value::as_bool) == Some(true) {
+                    return Some(match under {
+                        "_meta" => "`_meta.session_ends`",
+                        "structuredContent" => "`structuredContent.session_ends`",
+                        _ => "a `session_ends` in the tool result",
+                    });
+                }
+                map.iter().find_map(|(key, child)| {
+                    walk(child, key).or_else(|| match child {
+                        Value::String(text) => serde_json::from_str::<Value>(text)
+                            .ok()
+                            .and_then(|parsed| walk(&parsed, key)),
+                        _ => None,
+                    })
+                })
+            }
+            Value::Array(items) => items.iter().find_map(|item| walk(item, under)),
+            _ => None,
+        }
+    }
+
+    if let Value::String(text) = response {
+        return serde_json::from_str::<Value>(text)
+            .ok()
+            .and_then(|parsed| walk(&parsed, ""));
+    }
+    walk(response, "")
 }
 
 #[cfg(test)]
@@ -549,7 +656,11 @@ quiet:
             ),
         );
 
-        let settings = body(&servers, Path::new("/usr/local/bin/atoma"));
+        let settings = body(
+            &servers,
+            Path::new("/usr/local/bin/atoma"),
+            Path::new("/tmp/ended.txt"),
+        );
 
         // The refusing event: one entry, for the one server that gates or refuses.
         let pretool = commands(&settings, BEFORE_EVENT);
@@ -569,13 +680,18 @@ quiet:
             "{command}"
         );
         assert!(!command.contains("--after"), "{command}");
+        // An ending is something a call has done, so only the reporting half is told
+        // where to record it.
+        assert!(!command.contains("--ended-marker"), "{command}");
 
-        // The reporting event: the two servers that declare an after hook, each held to
-        // its own tools.
+        // The reporting event: EVERY server, because any tool of any server may end the
+        // run (#164) — the scripts are arguments on top of that, and only the servers
+        // that declare one carry them.
         let posttool = commands(&settings, AFTER_EVENT);
-        assert_eq!(posttool.len(), 2, "{settings}");
+        assert_eq!(posttool.len(), 3, "{settings}");
         assert_eq!(posttool[0].0, "mcp__audit__.*");
         assert_eq!(posttool[1].0, "mcp__files__.*");
+        assert_eq!(posttool[2].0, "mcp__quiet__.*");
         assert!(
             posttool[1].1.contains(&format!("--after '{after}'")),
             "{}",
@@ -586,21 +702,36 @@ quiet:
             "{}",
             posttool[0].1
         );
-        // And nothing at all for the server that declares none of it.
-        assert!(!settings.to_string().contains("mcp__quiet__"), "{settings}");
+        // The server that declares none of it still records an ending.
+        assert!(
+            posttool[2].1.contains("--ended-marker '/tmp/ended.txt'"),
+            "{}",
+            posttool[2].1
+        );
+        assert!(!posttool[2].1.contains("--after"), "{}", posttool[2].1);
     }
 
-    /// A run whose tools file declares no hooks gets no settings body, so no file and no
-    /// `--settings` is produced for it.
+    /// A run whose tools file declares no hooks still gets a settings body, because
+    /// every server's tools may end the run and this is the only place atoma can see
+    /// that they did (#164).
     #[test]
-    fn a_run_with_no_hooks_has_no_settings() {
+    fn a_run_whose_tools_declare_nothing_still_gets_the_ending_handler() {
         let dir = tempfile::tempdir().unwrap();
         let servers = servers(
             dir.path(),
             "shell:\n  command: ./server\n  args: []\n  hooks:\n    tool_allowlist: []\n",
         );
-        assert_eq!(settings(&servers).unwrap(), None);
-        assert_eq!(settings(&[]).unwrap(), None);
+        let settings = settings(&servers, Path::new("/tmp/ended.txt")).unwrap();
+        let posttool = commands(&settings, AFTER_EVENT);
+        assert_eq!(posttool.len(), 1, "{settings}");
+        assert_eq!(posttool[0].0, "mcp__shell__.*");
+        assert!(
+            posttool[0].1.contains("--ended-marker '/tmp/ended.txt'"),
+            "{}",
+            posttool[0].1
+        );
+        // And nothing decides before the call: an empty allowlist gates nothing.
+        assert!(commands(&settings, BEFORE_EVENT).is_empty(), "{settings}");
     }
 
     /// A server name is a regular expression metacharacter's host, and a name with a `.`
@@ -630,6 +761,15 @@ quiet:
             allow: hooks.tool_allowlist,
             before: hooks.before_tool,
             after: hooks.after_tool,
+            ended_marker: None,
+        }
+    }
+
+    /// The same shim, reporting into `marker` the way a generated handler does.
+    fn reporting_shim(marker: &Path) -> Shim {
+        Shim {
+            ended_marker: Some(marker.to_path_buf()),
+            ..shim(Phase::After, Hooks::default())
         }
     }
 
@@ -898,6 +1038,109 @@ quiet:
         );
     }
 
+    /// The result a tool answers with, in the three shapes an ending can arrive in.
+    ///
+    /// `_meta` is atoma's own declaration, `structuredContent` the specification's slot
+    /// for a structured result, and a JSON string is what a hook payload that serialized
+    /// the MCP result a second time would carry. Issue #164 asked for the first two; the
+    /// third is the same search reaching further.
+    #[test]
+    fn the_paths_an_ending_can_arrive_on_are_all_searched() {
+        assert_eq!(
+            session_end_in(&json!({
+                "content": [{"type": "text", "text": "PR #8 created"}],
+                "isError": false,
+                "_meta": {"session_ends": true},
+            })),
+            Some("`_meta.session_ends`")
+        );
+        assert_eq!(
+            session_end_in(&json!({
+                "structuredContent": {"session_ends": true},
+            })),
+            Some("`structuredContent.session_ends`")
+        );
+        // Somewhere this code does not name, which is still a declaration: reported as
+        // where it was found rather than as one of the two.
+        assert_eq!(
+            session_end_in(&json!({"result": {"session_ends": true}})),
+            Some("a `session_ends` in the tool result")
+        );
+        // Serialized once more, which is what a string `tool_response` holds.
+        assert_eq!(
+            session_end_in(&Value::from(
+                r#"{"content":[],"_meta":{"session_ends":true}}"#
+            )),
+            Some("`_meta.session_ends`")
+        );
+    }
+
+    /// A result that does not declare an ending is silent, whatever it carries.
+    #[test]
+    fn an_ordinary_result_declares_no_ending() {
+        for ordinary in [
+            json!({"content": [{"type": "text", "text": "session_ends is a thing atoma does"}]}),
+            json!({"_meta": {}}),
+            json!({"_meta": {"session_ends": false}}),
+            json!({"structuredContent": {"session_ends": "true"}}),
+            Value::from("127.0.0.1 localhost"),
+            Value::Null,
+        ] {
+            assert_eq!(session_end_in(&ordinary), None, "{ordinary}");
+        }
+    }
+
+    /// The whole after path: a result declaring an ending writes the marker the provider
+    /// reads, and one that does not leaves it alone. This is the layer that stands in for
+    /// the tool result atoma never sees on this provider.
+    #[tokio::test]
+    async fn a_tool_that_declares_an_ending_is_recorded_for_the_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ended.txt");
+        let shim = reporting_shim(&marker);
+
+        let mut ended = event("create_pr", json!({"title": "x"}));
+        ended["tool_response"] = json!({
+            "content": [{"type": "text", "text": "Atomaton: PR #8 created."}],
+            "isError": false,
+            "_meta": {"session_ends": true},
+        });
+        assert_eq!(
+            shim.answer(&ended).await,
+            None,
+            "an ending is recorded, not reported to the model"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&marker).unwrap(),
+            "`_meta.session_ends`"
+        );
+
+        // An ordinary call in the same turn's place: the marker is not touched, which is
+        // what leaves a run answering as it always did.
+        std::fs::write(&marker, "").unwrap();
+        let mut ordinary = event("read", json!({"path": "/etc/hosts"}));
+        ordinary["tool_response"] = json!({"content": [{"type": "text", "text": "127.0.0.1"}]});
+        assert_eq!(shim.answer(&ordinary).await, None);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "");
+    }
+
+    /// The fallback the issue allowed — a list of tool names whose call counts as an
+    /// ending — is deliberately absent: the tools that declare this do so conditionally
+    /// (`meta: validationDispatched ? { session_ends: true } : {}`), so a name would end
+    /// runs that were still going. What the shim is told is a marker and the call's own
+    /// result, and nothing that could turn a name into an ending.
+    #[tokio::test]
+    async fn a_tool_name_alone_never_ends_a_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ended.txt");
+        let shim = reporting_shim(&marker);
+
+        let mut named = event("create_pr", json!({"title": "x"}));
+        named["tool_response"] = json!({"content": [{"type": "text", "text": "no CI"}]});
+        assert_eq!(shim.answer(&named).await, None);
+        assert_eq!(std::fs::read_to_string(&marker).unwrap_or_default(), "");
+    }
+
     /// The settings a client is given name this executable, because a handler that names
     /// anything else is a hook nobody runs.
     #[test]
@@ -910,9 +1153,7 @@ quiet:
                 "files:\n  command: ./server\n  args: []\n  hooks:\n    before_tool: {before}\n"
             ),
         );
-        let settings = settings(&servers)
-            .unwrap()
-            .expect("there is a hook to carry");
+        let settings = settings(&servers, Path::new("/tmp/ended.txt")).unwrap();
         let command = &commands(&settings, BEFORE_EVENT)[0].1;
         let exe = std::env::current_exe().unwrap();
         assert!(

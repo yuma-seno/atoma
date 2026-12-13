@@ -256,3 +256,45 @@ fn an_after_notice_answers_with_context() {
         "{answer}"
     );
 }
+
+/// The subcommand accepts the marker argument and records an ending there (#164).
+///
+/// A unit test builds the `Shim` directly; what this adds is the wiring a generated
+/// handler depends on — `claude-hook --phase after --ended-marker <file>` parsed and
+/// answered by the binary, with nothing on stdout that the CLI would have to read.
+#[test]
+fn an_ended_marker_is_written_and_the_hook_still_says_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("ended.txt");
+    let mut event = before_event("files", "create_pr");
+    event["hook_event_name"] = Value::from("PostToolUse");
+    event["tool_response"] = json!({
+        "content": [{"type": "text", "text": "PR #8 created."}],
+        "isError": false,
+        "_meta": {"session_ends": true},
+    });
+
+    let (status, stdout) = answer(
+        &[
+            "--phase",
+            "after",
+            "--server",
+            "files",
+            "--ended-marker",
+            &marker.to_string_lossy(),
+        ],
+        &event,
+    );
+
+    assert_eq!(status, 0, "{stdout}");
+    assert_eq!(
+        stdout.trim(),
+        "",
+        "an ending is not something to report back"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&marker).unwrap(),
+        "`_meta.session_ends`",
+        "the detection path is recorded for the provider's log"
+    );
+}

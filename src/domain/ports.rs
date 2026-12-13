@@ -16,6 +16,19 @@ use crate::domain::tool::ToolDef;
 #[derive(Debug)]
 pub struct LlmResponse {
     pub choices: Vec<LlmChoice>,
+    /// Whether a tool ended the run during this completion.
+    ///
+    /// atoma's own providers always leave this false: the inference loop reads
+    /// `_meta.session_ends` off every tool result it executes and ends there, so it never
+    /// has to ask. An external CLI provider is the other case — the tools run inside the
+    /// CLI's own agent loop, no result comes back through `ToolPort`, and the CLI is the
+    /// only party that saw the declaration. So it reports the ending on the completion
+    /// it happened in.
+    ///
+    /// `true` means the text in `choices` was written after the run's work was already
+    /// done, by a model that did not know the run was over. The runner discards it and
+    /// ends as `SessionEnded` rather than returning it as the run's answer.
+    pub session_ended: bool,
     pub usage: Option<LlmUsage>,
     /// The provider's own identifier for the request that produced this response.
     ///

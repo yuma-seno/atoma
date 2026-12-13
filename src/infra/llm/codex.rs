@@ -1137,6 +1137,7 @@ impl Stream {
 
     fn into_response(self) -> LlmResponse {
         LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(self.answer.as_deref().unwrap_or_default()), None),
                 finish_reason: Some(FinishReason::Stop),
