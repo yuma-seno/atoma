@@ -105,7 +105,7 @@
 //! read is an error: a session that says it continues elsewhere and cannot is somebody
 //! losing history rather than a session beginning.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
@@ -123,6 +123,7 @@ use crate::domain::session::{Message, ProviderSession, Session};
 use crate::domain::tool::ToolDef;
 use crate::infra::codex_hooks;
 use crate::infra::credentials::Credentials;
+use crate::infra::llm::shared::{CliAttempts, TurnLost};
 
 /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
 pub const NAME: &str = "codex";
@@ -563,11 +564,41 @@ impl CodexClient {
         })
     }
 
-    /// Ask once: spawn, read the event stream, and wait.
+    /// Ask, and ask again when the process rather than the model ended the turn.
+    ///
+    /// Each attempt is a new process from the same messages: a lost turn decided nothing,
+    /// so the whole request goes again, and [`TurnLost`] says which failures those are.
     ///
     /// `turn` decides what the record does: a turn resumes it and replaces it, a call
     /// outside the session does neither. See [`Turn`].
     async fn ask(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        turn: Turn,
+    ) -> Result<LlmResponse> {
+        let mut attempts = CliAttempts::new(NAME);
+        loop {
+            let failure = match self
+                .ask_once(model, messages, tools, extra_body, turn)
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            if let Some(error) = attempts.failed(failure).await {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Ask once: spawn, read the event stream, and wait.
+    ///
+    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
+    /// outside the session does neither. See [`Turn`].
+    async fn ask_once(
         &self,
         model: &str,
         messages: &[Message],
@@ -724,22 +755,31 @@ impl CodexClient {
             while let Some(line) = lines
                 .next_line()
                 .await
-                .context("failed to read codex exec's output")?
+                .context("failed to read codex exec's output")
+                .map_err(TurnLost::of)?
             {
                 let line = line.trim();
                 if line.is_empty() {
                     continue;
                 }
-                let event: Value = serde_json::from_str(line).with_context(|| {
-                    format!(
-                        "codex exec emitted a line that is not JSON: {}",
-                        clip(&one_line(line))
-                    )
-                })?;
+                // A lost turn: a line this CLI was still writing when it died is JSON no
+                // parser accepts, and the next attempt prints it whole.
+                let event: Value = serde_json::from_str(line)
+                    .with_context(|| {
+                        format!(
+                            "codex exec emitted a line that is not JSON: {}",
+                            clip(&one_line(line))
+                        )
+                    })
+                    .map_err(TurnLost::of)?;
                 stream.absorb(&event);
             }
 
-            let status = child.wait().await.context("codex exec did not exit")?;
+            let status = child
+                .wait()
+                .await
+                .context("codex exec did not exit")
+                .map_err(TurnLost::of)?;
             Ok::<_, anyhow::Error>((status, stream))
         })
         .await;
@@ -747,18 +787,21 @@ impl CodexClient {
         // A timed-out child is dropped with the future, and `kill_on_drop` is what makes
         // that a kill rather than a process left running with nobody reading it.
         let Ok(finished) = finished else {
-            bail!(
+            return Err(TurnLost::of(anyhow!(
                 "codex exec did not finish within {}s, the ceiling one completion has \
                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
                  legitimately takes longer per turn.",
                 ceiling.as_secs()
-            );
+            )));
         };
         let (status, stream) = finished?;
         let stderr = stderr.await.unwrap_or_default();
         let stderr = stderr.trim();
 
         if let Some(failure) = stream.failure.as_deref() {
+            // The CLI's own account of a turn it says failed — `turn.failed` — rather than
+            // a process that stopped: a verdict about the request, so reported, not
+            // re-asked.
             bail!(
                 "{}",
                 with_stderr(format!("codex exec failed: {failure}"), stderr)
@@ -776,10 +819,10 @@ impl CodexClient {
             );
         }
         if !status.success() {
-            bail!(
+            return Err(TurnLost::of(anyhow!(
                 "{}",
                 with_stderr(format!("codex exec exited with {status}"), stderr)
-            );
+            )));
         }
         // What the hook this completion wrote may have left: a tool in this turn said the
         // session ends. Read after the child is gone, because that is when the file is the
@@ -801,6 +844,9 @@ impl CodexClient {
             // Headless, a tool call it could not get approval for is denied and the run
             // continues, exiting 0 with no agent message. That is what a refusal looks like
             // from here, so it is an error rather than an answer nobody wrote.
+            //
+            // Not [`TurnLost`]: the CLI finished this turn and said what it came to, and a
+            // second process meets the same denial for the same reason.
             let complaint = match stream.complaint.as_deref() {
                 Some(complaint) => format!(", and reported: {complaint}"),
                 None => String::new(),
@@ -1618,6 +1664,7 @@ fn clip(text: &str) -> String {
 #[cfg(unix)]
 mod tests {
     use super::*;
+    use crate::infra::llm::shared::MAX_STREAM_RETRIES;
 
     const ARGS: &str = "args";
     const STDIN: &str = "stdin";
@@ -1626,6 +1673,8 @@ mod tests {
     const CONFIG_RECORDED: &str = "config";
     const KEY_RECORDED: &str = "key";
     const OPENAI_KEY_RECORDED: &str = "openai-key";
+    /// Where a stub counts the attempts a turn was asked for: one process each, so a file.
+    const ATTEMPTS: &str = "attempts";
 
     /// A thread id of the shape the CLI reports.
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
@@ -1695,6 +1744,8 @@ warehouse:
                  cp \"$CODEX_HOME/config.toml\" '{dir}/{CONFIG_RECORDED}' 2>/dev/null\n\
                  printf '%s' \"$CODEX_API_KEY\" > '{dir}/{KEY_RECORDED}'\n\
                  printf '%s' \"$(printenv OPENAI_API_KEY)\" > '{dir}/{OPENAI_KEY_RECORDED}'\n\
+                 n=$(cat '{dir}/{ATTEMPTS}' 2>/dev/null || printf 0)\n\
+                 printf '%s' \"$((n + 1))\" > '{dir}/{ATTEMPTS}'\n\
                  {body}\n",
                 dir = dir.display(),
             ),
@@ -1735,6 +1786,22 @@ warehouse:
     /// full of quotes, and the shell must see none of them as its own.
     fn says(events: &[String]) -> String {
         format!("cat <<'END'\n{}\nEND\n", events.join("\n"))
+    }
+
+    /// How many times the stub was run.
+    fn attempts(dir: &Path) -> u32 {
+        recorded(dir, ATTEMPTS)
+            .trim()
+            .parse()
+            .expect("the stub counted its attempts")
+    }
+
+    /// A stub body that dies on its first `dies` attempts and says `then` on the one after.
+    ///
+    /// `$n` is what the stub counted before this run, so `n < dies` is "this is not the
+    /// attempt that answers".
+    fn dies_first(dies: u32, then: &str) -> String {
+        format!("if [ \"$n\" -lt {dies} ]; then exit 3; fi\n{then}")
     }
 
     /// The event stream a run that answered prints, in the shape the CLI's documentation
@@ -2188,6 +2255,69 @@ warehouse:
             .await
             .expect_err("a failed turn is not an answer");
         assert!(error.to_string().contains("stream disconnected"), "{error}");
+        assert_eq!(
+            attempts(dir.path()),
+            1,
+            "the CLI said the turn failed, so the same request reaches the same failure"
+        );
+    }
+
+    /// A process that dies has decided nothing, so the same turn is asked for again and the
+    /// answer that stands is the second attempt's.
+    #[tokio::test]
+    async fn a_process_that_dies_is_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &dies_first(1, &answered("Hello")));
+
+        let response = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the second attempt answered");
+
+        assert_eq!(attempts(dir.path()), 2);
+        assert_eq!(
+            response.choices[0]
+                .message
+                .content
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("Hello")
+        );
+    }
+
+    /// The bound is the one a re-asked stream gets, and the error at the end of it is the
+    /// one the last attempt failed with rather than a note about how often it was tried.
+    #[tokio::test]
+    async fn a_process_that_always_dies_is_given_up_after_the_stream_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &dies_first(u32::MAX, ""));
+
+        let error = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect_err("no attempt answered");
+
+        assert_eq!(
+            attempts(dir.path()),
+            u32::from(MAX_STREAM_RETRIES) + 1,
+            "the initial attempt and the retries a stream would get"
+        );
+        let error = error.to_string();
+        assert!(error.contains("exited with"), "{error}");
+        assert!(
+            error.contains('3'),
+            "the exit status is what it says: {error}"
+        );
     }
 
     /// Headless, a tool call it could not get approval for is denied and the run carries

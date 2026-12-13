@@ -85,7 +85,7 @@
 //! beside the session — is migrated into the record when that file is there, and a pointer
 //! naming nothing is the same error it always was.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
@@ -103,6 +103,7 @@ use crate::domain::session::{provider_item_owner, Message, ProviderSession, Sess
 use crate::domain::tool::ToolDef;
 use crate::infra::claude_hooks;
 use crate::infra::credentials::Credentials;
+use crate::infra::llm::shared::{CliAttempts, TurnLost};
 
 /// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner
 /// this provider tags its `provider_items` entries with.
@@ -471,7 +472,14 @@ impl ClaudeCodeClient {
         );
     }
 
-    /// Ask once: spawn, stream, and wait.
+    /// Ask, and ask again when the process rather than the model ended the turn.
+    ///
+    /// Each attempt is a new process from the same messages. A lost turn has nothing to
+    /// continue — unlike a stream this repository read itself, whose partial answer is
+    /// carried into the re-ask — so the whole request is sent again, and text an earlier
+    /// attempt already handed to `on_delta` is not withdrawn: the response returned here is
+    /// the one that stands. What is not asked for again is a verdict, and [`TurnLost`] says
+    /// which failures those are.
     ///
     /// `on_delta` is `None` on the non-streaming path, and the same transport serves
     /// both. The flags that make the CLI emit partial messages are passed either way,
@@ -482,6 +490,41 @@ impl ClaudeCodeClient {
     /// `turn` decides what the record does: a turn resumes it and replaces it, a call
     /// outside the session does neither. See [`Turn`].
     async fn ask(
+        &self,
+        model: &str,
+        messages: &[Message],
+        tools: Option<&[Value]>,
+        extra_body: &HashMap<String, Value>,
+        mut on_delta: Option<&mut DeltaHandler<'_>>,
+        turn: Turn,
+    ) -> Result<LlmResponse> {
+        let mut attempts = CliAttempts::new(NAME);
+        loop {
+            let failure = match self
+                .ask_once(
+                    model,
+                    messages,
+                    tools,
+                    extra_body,
+                    on_delta.as_deref_mut(),
+                    turn,
+                )
+                .await
+            {
+                Ok(response) => return Ok(response),
+                Err(error) => error,
+            };
+            if let Some(error) = attempts.failed(failure).await {
+                return Err(error);
+            }
+        }
+    }
+
+    /// Ask once: spawn, stream, and wait.
+    ///
+    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
+    /// outside the session does neither. See [`Turn`].
+    async fn ask_once(
         &self,
         model: &str,
         messages: &[Message],
@@ -683,15 +726,19 @@ impl ClaudeCodeClient {
             while let Some(line) = lines
                 .next_line()
                 .await
-                .context("failed to read claude -p's output")?
+                .context("failed to read claude -p's output")
+                .map_err(TurnLost::of)?
             {
                 let line = line.trim();
                 if line.is_empty() {
                     continue;
                 }
-                let event: Value = serde_json::from_str(line).with_context(|| {
-                    format!("claude -p emitted a line that is not JSON: {line}")
-                })?;
+                // A lost turn: a line this CLI was still writing when it died is JSON no
+                // parser accepts, and the next attempt prints it whole. A line that parses
+                // and holds the wrong shape fails below instead, where it is not re-asked.
+                let event: Value = serde_json::from_str(line)
+                    .with_context(|| format!("claude -p emitted a line that is not JSON: {line}"))
+                    .map_err(TurnLost::of)?;
 
                 match event.get("type").and_then(Value::as_str) {
                     Some("stream_event") => {
@@ -703,6 +750,9 @@ impl ClaudeCodeClient {
                     // The last one wins. A task notification can start another turn
                     // after a result, and the run ends on the answer to the final turn.
                     Some("result") => {
+                        // Not [`TurnLost`]: this is a message that parsed, in a shape this
+                        // provider does not read, and a second process sends the same
+                        // request and prints the same shape.
                         result = Some(
                             serde_json::from_value(event)
                                 .context("failed to read claude -p's result message")?,
@@ -712,7 +762,11 @@ impl ClaudeCodeClient {
                 }
             }
 
-            let status = child.wait().await.context("claude -p did not exit")?;
+            let status = child
+                .wait()
+                .await
+                .context("claude -p did not exit")
+                .map_err(TurnLost::of)?;
             Ok::<_, anyhow::Error>((status, result))
         })
         .await;
@@ -720,12 +774,12 @@ impl ClaudeCodeClient {
         // A timed-out child is dropped with the future, and `kill_on_drop` is what
         // makes that a kill rather than a process left running with nobody reading it.
         let Ok(finished) = finished else {
-            bail!(
+            return Err(TurnLost::of(anyhow!(
                 "claude -p did not finish within {}s, the ceiling one completion has \
                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
                  legitimately takes longer per turn.",
                 ceiling.as_secs()
-            );
+            )));
         };
         let (status, result) = finished?;
         let stderr = stderr.await.unwrap_or_default();
@@ -733,6 +787,8 @@ impl ClaudeCodeClient {
 
         if let Some(result) = result {
             if result.is_error || result.subtype != "success" {
+                // The model's own error answer is a verdict about this request: the same
+                // request reaches it again, so it is reported rather than retried.
                 bail!(
                     "claude -p ended with {}: {}",
                     result.subtype,
@@ -740,13 +796,13 @@ impl ClaudeCodeClient {
                 );
             }
             if !status.success() {
-                bail!(
+                return Err(TurnLost::of(anyhow!(
                     "{}",
                     with_stderr(
                         format!("claude -p exited with {status} after reporting success"),
                         stderr,
                     )
-                );
+                )));
             }
             let mut response = self.answered(result, messages, turn);
             // What the CLI did with the tools it ran: a `session_ends` declaration never
@@ -771,13 +827,15 @@ impl ClaudeCodeClient {
             return Ok(response);
         }
 
-        bail!(
+        // The process died without ever saying it had answered: nothing of this turn
+        // reached the messages, so it is a turn the same request can ask for again.
+        Err(TurnLost::of(anyhow!(
             "{}",
             with_stderr(
                 format!("claude -p exited with {status} without a result message"),
                 stderr,
             )
-        )
+        )))
     }
 
     /// The response for a completion that answered, with the session's transcript record kept
@@ -1660,6 +1718,7 @@ impl UsageMessage {
 mod tests {
     use super::*;
     use crate::domain::session::PROVIDER_ITEM_OWNER;
+    use crate::infra::llm::shared::MAX_STREAM_RETRIES;
     use std::os::unix::fs::PermissionsExt;
     use std::path::Path;
 
@@ -1667,6 +1726,8 @@ mod tests {
     const STDIN: &str = "stdin";
     /// Where a stub records the `CLAUDE_CONFIG_DIR` the CLI was run with.
     const CONFIG_DIR: &str = "config-dir";
+    /// Where a stub counts the attempts a turn was asked for: one process each, so a file.
+    const ATTEMPTS: &str = "attempts";
 
     /// A tools file with both arrangements, and one server whose `env` routes a
     /// credential.
@@ -1729,8 +1790,8 @@ warehouse:
         )
     }
 
-    /// What the stub's script holds: it records the argv and stdin it was given, then
-    /// says what `body` says.
+    /// What the stub's script holds: it records the argv and stdin it was given, counts
+    /// the attempt, then says what `body` says.
     ///
     /// Split out so a test can rewrite it once it knows something the client only
     /// decides later — the marker path a hook is told to write, say.
@@ -1739,6 +1800,8 @@ warehouse:
             "#!/bin/sh\n\
              printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
              cat > '{dir}/{STDIN}'\n\
+             n=$(cat '{dir}/{ATTEMPTS}' 2>/dev/null || printf 0)\n\
+             printf '%s' \"$((n + 1))\" > '{dir}/{ATTEMPTS}'\n\
              {body}\n",
             dir = dir.display(),
         )
@@ -1754,6 +1817,22 @@ warehouse:
     /// JSON full of quotes, and the shell must see none of them as its own.
     fn says(lines: &[&str]) -> String {
         format!("cat <<'END'\n{}\nEND\n", lines.join("\n"))
+    }
+
+    /// How many times the stub was run.
+    fn attempts(dir: &Path) -> u32 {
+        recorded(dir, ATTEMPTS)
+            .trim()
+            .parse()
+            .expect("the stub counted its attempts")
+    }
+
+    /// A stub body that dies on its first `dies` attempts and says `then` on the one after.
+    ///
+    /// `$n` is what [`stub_script`] counted before this run, so `n < dies` is "this is not
+    /// the attempt that answers".
+    fn dies_first(dies: u32, then: &str) -> String {
+        format!("if [ \"$n\" -lt {dies} ]; then exit 3; fi\n{then}")
     }
 
     const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}"#;
@@ -2058,6 +2137,86 @@ warehouse:
         assert!(error.contains("the binary is broken"), "{error}");
     }
 
+    /// A process that dies has decided nothing, so the same turn is asked for again and the
+    /// answer that stands is the second attempt's.
+    #[tokio::test]
+    async fn a_process_that_dies_is_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &dies_first(1, &says(&[RESULT])));
+
+        let response = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the second attempt answered");
+
+        assert_eq!(attempts(dir.path()), 2);
+        assert_eq!(
+            response.choices[0].message.content,
+            Some(Value::from("Hello"))
+        );
+    }
+
+    /// The bound is the one a re-asked stream gets, and the error at the end of it is the
+    /// one the last attempt failed with rather than a note about how often it was tried.
+    #[tokio::test]
+    async fn a_process_that_always_dies_is_given_up_after_the_stream_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), &dies_first(u32::MAX, ""));
+
+        let error = client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect_err("no attempt answered");
+
+        assert_eq!(
+            attempts(dir.path()),
+            u32::from(MAX_STREAM_RETRIES) + 1,
+            "the initial attempt and the retries a stream would get"
+        );
+        let error = error.to_string();
+        assert!(error.contains("without a result message"), "{error}");
+        assert!(
+            error.contains('3'),
+            "the exit status is what it says: {error}"
+        );
+    }
+
+    /// A delta handler that refuses a token has made a verdict about the answer rather than
+    /// lost a process: the refusal travels out as itself and is not asked for again.
+    #[tokio::test]
+    async fn a_delta_handlers_refusal_is_not_asked_for_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(
+            dir.path(),
+            &says(&[
+                r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"again and again"}}}"#,
+                RESULT,
+            ]),
+        );
+
+        let mut on_delta = |_: &str| -> Result<()> { Err(anyhow!("this answer is a loop")) };
+        let error = client
+            .chat_completion_streaming(
+                "m",
+                &[Message::user("hi")],
+                None,
+                &HashMap::new(),
+                &mut on_delta,
+            )
+            .await
+            .expect_err("the handler refused the delta");
+
+        assert_eq!(
+            attempts(dir.path()),
+            1,
+            "the same answer produces the same refusal"
+        );
+        assert!(
+            error.to_string().contains("this answer is a loop"),
+            "{error}"
+        );
+    }
+
     /// The CLI's own account of a failed run is better than the exit status, and its
     /// error subtypes are the ones it documents.
     #[tokio::test]
@@ -2075,6 +2234,11 @@ warehouse:
             .await
             .expect_err("an error result is not an answer");
 
+        assert_eq!(
+            attempts(dir.path()),
+            1,
+            "the model answered with an error, so the same request reaches it again"
+        );
         let error = error.to_string();
         assert!(error.contains("error_during_execution"), "{error}");
         assert!(error.contains("missing authentication"), "{error}");
