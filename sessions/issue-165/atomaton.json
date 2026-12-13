@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #165: 外部CLIプロバイダでatomaのモデルにそろえ切れていない箇所を極限まで丁寧に調査する\n\n#164の完了後に起動してください。\n\n#164と同じように、外部CLIプロバイダ（Claude Code、Antigravity、Codexなど）の際に、atomaのモデルにそろえ切れていない箇所が残っていないかを、極限まで丁寧に調査してください。\n\nセッションの扱い、ツールの挙動、終了の仕方、権限、コンテキストの渡し方など、atoma本体の推論ループと外部CLIで差が出る箇所を洗い出してください。",
+      "content": "Issue #165: 外部CLIプロバイダでatomaのモデルにそろえ切れていない箇所を極限まで丁寧に調査する\n**Labels:** atomaton/in-progress\n\n#164の完了後に起動してください。\n\n#164と同じように、外部CLIプロバイダ（Claude Code、Antigravity、Codexなど）の際に、atomaのモデルにそろえ切れていない箇所が残っていないかを、極限まで丁寧に調査してください。\n\nセッションの扱い、ツールの挙動、終了の仕方、権限、コンテキストの渡し方など、atoma本体の推論ループと外部CLIで差が出る箇所を洗い出してください。",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-13T15:55:46Z",
@@ -216,12 +216,12 @@
           }
         }
       ],
-      "reasoning_content": "This is a large investigation. The right move: decompose into sub-issues for investigation per concern, or dispatch to a sub-agent (child atomaton) to do the investigation. Issue #165 asks for a thorough audit of behavioral differences between the native reasoning loop and external CLI providers across: session handling, tool behavior, ending, permissions, context passing.\n\nPer my role: this is a big investigation that decomposes into areas. Cut sub-issues per area, assign to atomaton (children investigate). Areas:\n1. セッションの扱い・コンテキストの渡し方 (session/context: history replay, system prompt, prior turns, compaction)\n2. ツールの挙動 (tool call dispatch, parallel calls, MCP server lifecycle, _meta passing)\n3. 終了の仕方 (already largely covered by #164/#166/#167 — but residual: antigravity nonce upstream, PostInvocation)\n4. 権限 (sandbox, approval modes, file/process protection)\n\nShould cut 3–4 sub-issues under #165 and launch. Dependencies: these are independent investigations. Each sub-issue must state close condition. The children's branch is parent's branch... investigations don't need code; they report back.\n\nLet me write the sub-issues. Each carries context: repo paths (src/infra/llm/{claude_code,codex,antigravity}.rs, shared.rs, hooks, src/application/runner/execution.rs), prior findings from #164 (session_ends implemented for claude-code/codex, antigravity pending upstream marker), and instruction to compare against native loop (mod.rs / execution.rs) and report divergences.\n\nCreate 4 sub-issues then launch_sub_agent with agent atomaton for each.",
-      "finish_reason": "tool_calls",
       "atoma_metadata": {
-        "github_comment_id": 7677108900,
-        "agent": "atomaton"
-      }
+        "agent": "atomaton",
+        "github_comment_id": 7677108900
+      },
+      "reasoning_content": "This is a large investigation. The right move: decompose into sub-issues for investigation per concern, or dispatch to a sub-agent (child atomaton) to do the investigation. Issue #165 asks for a thorough audit of behavioral differences between the native reasoning loop and external CLI providers across: session handling, tool behavior, ending, permissions, context passing.\n\nPer my role: this is a big investigation that decomposes into areas. Cut sub-issues per area, assign to atomaton (children investigate). Areas:\n1. セッションの扱い・コンテキストの渡し方 (session/context: history replay, system prompt, prior turns, compaction)\n2. ツールの挙動 (tool call dispatch, parallel calls, MCP server lifecycle, _meta passing)\n3. 終了の仕方 (already largely covered by #164/#166/#167 — but residual: antigravity nonce upstream, PostInvocation)\n4. 権限 (sandbox, approval modes, file/process protection)\n\nShould cut 3–4 sub-issues under #165 and launch. Dependencies: these are independent investigations. Each sub-issue must state close condition. The children's branch is parent's branch... investigations don't need code; they report back.\n\nLet me write the sub-issues. Each carries context: repo paths (src/infra/llm/{claude_code,codex,antigravity}.rs, shared.rs, hooks, src/application/runner/execution.rs), prior findings from #164 (session_ends implemented for claude-code/codex, antigravity pending upstream marker), and instruction to compare against native loop (mod.rs / execution.rs) and report divergences.\n\nCreate 4 sub-issues then launch_sub_agent with agent atomaton for each.",
+      "finish_reason": "tool_calls"
     },
     {
       "role": "tool",
@@ -284,16 +284,78 @@
       "role": "tool",
       "content": "{\"dispatched\":[\"#178→atomaton\",\"#179→atomaton\",\"#180→atomaton\"],\"failed\":[],\"complete\":true,\"note\":\"Every sub-agent is running. This session ends here, and resumes when all sub-issues are closed.\"}",
       "tool_call_id": "call_2869eb5588f242919bd06820"
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #179**\n\n## 調査報告: ツール挙動と終了経路の差分(本体ループ vs 外部CLIプロバイダ)\n\n`session_ends`(#164対応済み)以外の観点での差分リスト。各項目に本体の挙動・CLIの挙動・根拠・判定を付す。**コード変更はしていない。**\n\n### A. ツール結果がモデルに届く形\n\n| # | 項目 | 本体 | CLI | 根拠 | 判定 |\n|---|---|---|---|---|---|\n| A1 | 結果のテキスト上限 | `tool_output::cap` で `max_output_chars` に丸め(`mcp.rs:497-507`) | **適用されない**。CLIがサーバから結果を直接受け取るためatomaは結果を一切見ない | `mcp.rs:1633-1661` がCLI経由では呼ばれない(claude_code.rs:6-8 のdoc) | **不整合**(意図的だが副作用)。CLI実行では1結果がコンテキスト窗口を最大限消費し得る |\n| A2 | サーバ健康状態の注釈(`tool_health::annotation`) | 結果に付加(`mcp.rs:515-519, 531`) | 付かない。atomaが結果を見ないため構造的に不可能 | 同上 | 意図的(構造上不可避)。ただし「結果に健康注釈が付く」という暗黙の契約はCLIでは成立しない |\n| A3 | 画像結果 | `ToolCallResult.images` → `tool_result_message` でブロック化、`vision: false` なら `IMAGE_WITHHELD` に置換(`execution.rs:666-691`) | 置換されない。サーバ→CLIのモデルへ直接渡る | 同上 | **不整合**。`vision: false` エージェントでもCLI経由ではモデルに画像が届く(APIエラーになる可能性)。唯一のユーザー画像経路は `messages_for_provider` で共通に保護される(`execution.rs:686`) |\n| A4 | `structuredContent.session_ends` の検知 | `session_end_in` が `_meta`・`structuredContent`・埋め込み文字列まで全体を走査(`claude_hooks.rs:537-551`) | claude-code: 同じ走査をPostToolUseで実施。codex: **`_meta` のみ**(`codex_hooks.rs:182-189`)。antigravity: 検知自体なし | codex_hooks.rs:178 のdocは `_meta` をMCP定義箇所として根拠付け | **不整合(部分)**。codexで `structuredContent` で宣言するサーバは終了が検知されない。claude-codeと足並びを揃えるなら走査を共有すべき。低頻度と判断されている旨はdocに記載済み |\n| A5 | after_toolフックのnotice | 結果テキストに `\\n\\n` で追記(`mcp.rs:1615-1621`) | claude-code: `additionalContext` としてモデルに届く(`claude_hooks.rs:405-410`) — 同等。codex: PostToolUseハンドラはnotice機構を持たない(shimは `_meta` 読み取りのみ、`codex_hooks.rs:143-157`) | — | **不整合**。codexではafter_toolスクリプトが宣言されても成果がモデルに届かない(shimはatomaの `run_after_hook` を呼んでいない)。claude-codeとの対比で明確な落ち |\n\n### B. ツールエラー・拒否・タイムアウト\n\n| # | 項目 | 本体 | CLI | 根拠 | 判定 |\n|---|---|---|---|---|---|\n| B1 | 不正JSON引数 | dispatch前に拒否し、結果枠でエラーテキスト(`execution.rs:284-313, 372-380`) | N/A — CLIが引数を組み立てるため発生しない | — | 意図的(経路自体が存在しない) |\n| B2 | denylist/allowlist | 登録時に非対応ツールを隠す + 呼び出し時 `check_access` でfail-close(`hooks.rs:30-80`, `mcp.rs:1593`) | claude-code: PreToolUse shimが同一の `check_access` を実施し `permissionDecision: deny`。codex/antigravity: **`tools` 定義は送られず、リストも運ばれない**(`codex.rs:50-55`, antigravity.rs:97-98) | claude_hooks.rs:78-82 が「登録時は隠し、CLIは見せて拒む」との差を明記 | claude-code=同等、codex/antigravity=**不整合(意図的)**。codexはread-only sandboxでCLI内蔵ツールを封じる代替策あり(`codex.rs:44-48`)。antigravityは `mcp(server/*)` 権限ルールで代替(antigravity.rs:73-86) |\n| B3 | before_toolスクリプト失敗(クラッシュ・タイムアウト) | fail-close = ツール拒否(`hooks.rs:134-193`) | claude-code: shimが常にexit 0でJSON内でdeny → fail-close維持(`claude_hooks.rs:38-45`)。codex/antigravity: スクリプト運搬なし | — | claude-code=同等、他=意図的な省略 |\n| B4 | ツールタイムアウト | サーバごと `request_timeout` (`ATOMA_MCP_TIMEOUT`)、タイムアウト→エラーとしてモデルに通知(`mcp.rs:445-467`) | claude-code: `timeout` ms としてmcp-configへ(`claude_code.rs:1399-1400`)。codex: `tool_timeout_sec`(`codex.rs` テスト2315)。antigravity: `timeoutSeconds`(`antigravity.rs:1599-1600`)。タイムアウト後の表示形は各CLI次第でatomaは関与しない | — | ほぼ同等(値の受け渡しは統一済み)。エラーの**文言・形**がモデルに届く形はCLI次第で、本体の `Error: …` 形とは異なる。記録上の差として許容範囲 |\n| B5 | MCPレスポンスid取り違え防御 | `read_response` がexpected id照合し遅延応答を破棄(`mcp.rs:604-614`) | 適用外(CLI自身のMCPクライアントが処理) | — | 意図的。CLI側の同種防御はCLIの実装に依存し、atomaからは保証できない |\n\n### C. 並列呼び出し\n\n| # | 項目 | 本体 | CLI | 判定 |\n|---|---|---|---|---|\n| C1 | ターン内並列dispatch | `join_all` で全呼び出しを同時実行、同一サーバは接続単位で直列(`execution.rs:353-358`, `mcp.rs:1656-1660`) | CLIのエージェントループが独自に順序・並列性を決める。atomaは関与できない | 意図的(構造的)。ただしループガイド(#35)との相互作用に差がある→D1 |\n\n### D. run終了経路(session_ends以外)\n\n| # | 終了経路 | 本体 | CLIで同じ結果になるか | 判定 |\n|---|---|---|---|---|\n| D1 | **ループ上限(#35 LoopVerdict)** | `LoopTracker` が呼び出しシグネチャを記録しverdictで停止/1回回復(`execution.rs:342-455, 1140-1177`) | **適用されない**。ツール呼び出しがatomaを通らないため `loop_tracker.record` が一度も実行されない。CLIが同じツール呼び出しを繰り返してもガイドは沈黙し、iteration上限・タイム上限のみが止める | **不整合(未対応)**。session_ends以外で最も実害が大きい差。回復ノート機構(`--loop-retries`)もCLIでは発火しない |\n| D2 | iteration上限 / runtime上限 / stopファイル | 各イテレーション先頭で判定、soft stopとしてsession保存(`execution.rs:793-818`) | 同じ。CLIプロバイダも同一の `inference_loop` を通るため共通 | 同等 |\n| D3 | 繰り返し回路_breaker / 空応答再リクエスト / 導入文nudge | 共通(`execution.rs:61-94, 910-1023, 1205-1250`) | 同じ経路を通るため同等 | 同等 |\n| D4 | context budget / compaction | `compact_session` + `before_compaction` フック(`execution.rs:830-870`) | claude-code: compaction検知でCLIセッションを張り直し(`claude_code.rs:564-579`)。codex/antigravityも同様のcovers巻き戻し。ただし**`before_compaction` フックはCLIでは運ばれない**(claude_hooks.rs:72-76、#25で意図的省略) | 同等(本体部分)だが、アーカイブフックだけ欠落。意図的(doc記載済み) |\n| D5 | 1完了あたりのタイム上限 | HTTPタイムアウトはプロバイダ側 | CLI完了は `ATOMA_LLM_TIMEOUT` のceilingで打ち切り、`kill_on_drop` でkill(`claude_code.rs:679-729`, `codex.rs:721-756`, `antigravity.rs:1231-1249`) | 同等(設計意図通り)。ただし上限は「1完了」であり、runtime上限(`max_runtime`)は完了間でしか判定されないため、長いCLI完了の間runtime上限を超過して動作し続け得る — 本体も1回のHTTP呼び出しで同様。**同等の性質** |\n| D6 | CLIプロセス異常終了 | — | 非0終了・result無し・`is_error`・非JSON行はいずれもエラーに変換され、完了は破棄(`claude_code.rs:692-694, 734-780`; `codex.rs:761-783`; `antigravity.rs:1157-1185`)。streaming途中のプロセス死は読み取りエラー→エラー。**atoma本体の「答えが途切れた→同じターンを再リクエスト(StreamInterrupted)」機構はCLIには適用されない**: プロセス死はターン全体の失敗となり、iterationエラーとしてrunが終わり得る | **不整合**。本体は切断を回復するが、CLIのプロセス死・ceiling打ち切りは回復せずrunを落とす。`MAX_STREAM_RETRIES` 相当の再試行をCLIにも与えるかは設計判断 |\n| D7 | headless soft-deny | N/A | codex: 成功終了+agentメッセージ無し=エラー(`codex.rs:800-820`)。antigravity: SUCCESS+空応答=エラー(`antigravity.rs:1173-1185`)。claude-code: 空応答は本体のcontentless再リクエストに流れる | 同等( providers内で意図的に同等化済み) |\n| D8 | `session_ends` の残差 | `execute_tool_calls` がバッチ完答後に終了(`execution.rs:443-457`) | claude-code/codex: マーカ検知でtrailing textを捨て `SessionEnded`(`claude_code.rs:755-770`, `codex.rs:793-799`)。**antigravity: 検知機構なし** — `session_ends` を宣言するツール(`create_pr` 等)を呼んでもrunは継続し、モデルの後書きがそのままfinal answerになる | **不整合(既知の意図的省略、antigravity.rs:97-98)**。#164の前段で文書化されているが、親#165の差分表には明示すべき最大の未埋め差 |\n\n### 結論(親#165への取り込み用)\n\n実装を要する真の不整合は3件:\n\n1. **D1 ループガイドがCLIで機能しない** — ツール呼び出しがatomaを通らないため構造的だが、CLIの `tool_use` 進行イベントを数える等の緩和は可能。回復ノート機構も不能。\n2. **D8 antigravityの `session_ends` 未検知** — ドキュメント済みの省略だが、3プロバイダ中1つだけ挙動が違う状態。\n3. **D6 CLIプロセス死・ceiling打ち切りに再試行がない** — 本体のStreamInterrupted回復と非対称。\n\n小さめの不整合: A1(結果の文字数上限なし)、A3(vision gateを通らない画像)、A4(codexのstructuredContent非対応)、A5(codexのafter_tool notice不達)。\n\n意図的で文書化済みの差(対応不要と判断できる): B2/B3(codex・antigravityのフック/リスト非運搬とその代替策)、B5、D4のbefore_compaction省略(#25)、C1。\n\nNo pull requests are linked to it.\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:47:20Z",
+        "event_type": "issue_comment",
+        "id": 7677169648,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #180**\n\n調査完了。本体ループ vs 外部CLIプロバイダ(claude_code / codex / antigravity)の権限・シークレット・設定の受け渡し差分を、file:line 根拠付きで以下に整理した。コード変更はなし。\n\n## 1. サンドボックス / 承認(ツール実行権限)\n\n- **codex — CLI自前ツールを read-only サンドボックスで封じ、実行をMCP層に一元化**: `codex exec --sandbox read-only`(+`--skip-git-repo-check`)で起動(src/infra/llm/codex.rs:658, 663)。書き込みは「atoma自身のMCPツール経由」と明記(codex.rs:653-656)。終了検出マーカーは `$CODEX_HOME` のrun専用一時ディレクトリに置かれ、read-onlyサンドボックス内のワークスペースには書かない(codex.rs:64-67, 78-84, 598)。→ **#167で懸念されたサンドボックス内マーカー書き込みはこの設計で回避済み。意図的。**\n- **codex — フック信頼**: ヘッドレスでは信頼レビューを答える人がいないため `--dangerously-bypass-hook-trust` が必須(codex.rs:671-683)。システム層・プロジェクト層(`.codex/hooks.json`)は「構造的に空」であることで安全性を担保(codex.rs:677-682)。**意図的。**\n- **claude_code — bypass + ツールソース排除**: `--permission-mode bypassPermissions` で起動(claude_code.rs:525)しつつ、`--tools \"\"` で組み込みツールを無効化(claude_code.rs:34-39: bypass下の組み込みBash/Read/WebFetchが危険である理由を明記)、`--mcp-config` + `--strict-mcp-config` で .mcp.json・~/.claude.json・プラグイン等の他ソースを排除(claude_code.rs:28-32)。**意図的。ただし防護様式が codex=サンドボックス封じ / claude-code=ソース排除+bypass / antigravity=承認モード と3様式に分かれており、強度は揃っていない。**\n- **antigravity — agentMode ピン留め**: `settings.json` で `\"agentMode\": \"\"`(承認を求める既定)にピン留めし、`mcp(<server>/*)` 規則で宣言済みサーバのみ許可。CLI自前の `run_command`/`write_to_file` はヘッドレスでは承認不能→soft-deny、空応答はエラーとして可視化(antigravity.rs:74-83, 841, 858)。`toolPermission` は既定 `request-review` のまま(antigravity.rs:89-92)。**意図的。**\n\n## 2. シークレット\n\n- **読み込み(共通)**: credentials.rs はファイルモード(`--credentials-file`)が既定で環境へフォールバックしない(credentials.rs:5-7, 431)。環境ブロックは `/proc/<pid>/environ` で取り消せないため、本体は自身の環境へ秘密を置かない(credentials.rs:18-34)。\n- **CLI子プロセスへの受け渡し**: 3プロバイダとも「広告された1資格のみを渡し、他ベンダの資格変数は子から削除」で一貫。claude_codeは `ANTHROPIC_API_KEY`/`CLAUDE_CODE_OAUTH_TOKEN` を削除した上で広告トークンのみ載せる(claude_code.rs:117-123, 624-632)、codexは `OPENAI_API_KEY` を削除し `CODEX_API_KEY` のみ(codex.rs:138-147, 1117-1124)、`CODEX_HOME` をrun専用一時dirに向けてauth.json等をユーザホームに残さない(codex.rs:16, 78-84)、antigravityはトークンを「環境変数ではなくファイル」で渡し(`ANTIGRAVITY_OAUTH_TOKEN_FILE`)、`GEMINI_API_KEY` 等を削除、`HOME` をrun専用dirに向けてrun終了時に除去(antigravity.rs:17-29, 61, 209-237, 1639-1645)。**意図的。**\n- **process_protection**: `PR_SET_DUMPABLE(0)` により同一ユーザから atoma本体の environ/mem は読めない(process_protection.rs:35-48, 60-85)。保護対象はatoma本体のみでCLI子はdumpableのままだが、CLI側は「秘密の最小化+事後除去」で別Mechanismとして代偿しており、文書自身がその限界を明示(process_protection.rs:41-48)。**意図的(設計上限界の明示あり)。**\n\n## 3. config.yaml 由来設定(checks / merge.gates / skills / delegates)\n\n- checks / merge.gates / delegates は **atomaランタイムのRustコードからは読まれない**(src/配下で一致ゼロ。読むのはホスト側ランタイム `.github/atomaton-runtime/tools/defaults.yaml`)。atomaランタイムが読む設定は `atoma.toml`(skills_dir 等、config.rs:54, 230-241)。→ この点は本体・CLI両側で等しく非対象であり、**差分なし(一致)**。\n- **skills(唯一の不整合候補)**: ネイティブ側はスキル目録を `{{AVAILABLE_SKILLS}}` としてシステムプロンプトに埋め込み、`load_skill` を in-process ツールとして提供(template.rs:59-64)。CLI側は in-process ツールをCLIに渡す経路がなく、`load_skill` は警告を出して失われる(claude_code.rs:44-46。黙殺ではなく警告は意図的)。→ **CLIプロバイダでは skills が使用不能 = 不整合(短所側)。** codex/antigravity でも同様の制約が適用されるはずで、要確認。\n\n## 4. プロバイダ選択(getting-started.md vs mod.rs)\n\n- 優先度は「エージェント定義 `provider:` > `ATOMA_PROVIDER` > 自動検出」(mod.rs:1022-1039)。自動検出は2つ以上の資格があると優先順位ではなく**エラー**(mod.rs:1058-1103)。資格↔プロバイダ対応は mod.rs:804-839(OPENAI_API_KEY=openai/openai-responses 等、mod.rs:301/349/428/524/637-652 参照)。\n- docs/getting-started.md:8-22 はこの対応表・「2つ設定はエラー」・GITHUB_TOKEN/GH_TOKEN は明示選択時のみ、を実装と**一致**して記述。微差として docs:9-11 は `openai-responses` を「by name」候補として明記していない(実装では OPENAI_API_KEY で `openai-responses` を名指し可能、mod.rs:810)。\n\n## まとめ(親#165への所見)\n\n1. **不整合(要確認)**: `load_skill` を含む in-process ツールがCLIプロバイダ側で使用不能(claude_code.rs:44-46 が設計上の注記)。skills目録の注入の有無を含め、CLI側での skills 機能の等価性が親の主要な取り上げ候補。\n2. **意図的だが強度差**: サンドボックス/承認の方針が3プロバイダで3様式(codex=read-only封じ / claude-code=ソース排除+bypass / antigravity=承認モード)。設計上の注記は各所にあるが、強度を揃えるかは親の判断事項。\n3. **一致**: シークレット最小化(1資格のみ+他ベンダ変数削除+事後除去)、プロバイダ選択の文書と実装、プロセス保護の適用範囲。#167のサンドボックス内マーカー書き込み懸念は codex の設計で回避済み。\n\nNo pull requests are linked to it.\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:48:28Z",
+        "event_type": "issue_comment",
+        "id": 7677186462,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "<details><summary>Report</summary>\n\n**Sub-issue #178**\n\n調査完了: 6つの比較観点すべてをコードで確認し、本体ループと外部CLI(claude_code / codex / antigravity)の差分リストを前回コメントに報告済み。\n\n**結論: 不整合・バグは見つからず、差異はすべて外部CLIサブプロセスであることの設計上の帰結(意図的)。**\n\n軸ごとの要点:\n1. セッション履歴: 本体は毎ターン全メッセージ再送(execution.rs:758-824)。CLIは `Record`/`covers` で差分のみ送信、resumeは claude `--resume` / codex `exec resume` / agy `--conversation`。covers超過時は3者とも新セッション開始で統一。\n2. system prompt: claude_codeは `--system-prompt` フラグ、codex/antigravityは毎ターン `[system]` をプロンプト先頭に付与。CLIフラグ有無による差で意図的。\n3. 元Issue本文・親Issueコンテキスト: 組み立てコード自体がsrc/に存在しない(実装不在)。比較不能。\n4. compaction: 本体が主導(execution.rs:505-646)、CLI内蔵compactionはトリガーも無効化もしない。ずれはresume断念で安全側に倒れる。\n5. reasoning/tool_call: 本体は保存・再生(shared.rs:2024-2030)。CLIは保存せず、resume断念時の再構築では失われる(render_promptはtext/tool callのみ)。意図的。\n6. Turn::Session/Outside: 3者セマンティクス完全一致。claude_codeのみlegacyポインタの明示エラー(claude_code.rs:600-614)。\n\n親#165への取込候補: 観点3の組み立て箇所の確認(呼び出し側workflow)、antigravityの `-p` 128KiB上限(antigravity.rs:1086-1094)、CLI内蔵compaction発火の非検知。コード変更はなし。\n\nNo pull requests are linked to it.\n\n</details>",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:49:24Z",
+        "event_type": "issue_comment",
+        "id": 7677200551,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "Atomaton: All sub-tasks completed (last: #178). Re-invoking the parent's agent for aggregation.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T17:49:26Z",
+        "event_type": "issue_comment",
+        "id": 7677201075,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "content": "3件の子調査がそろったので、#165の統合報告を書きます。\n\n## 統合報告: 外部CLIプロバイダでatomaモデルにそろえ切れていない箇所\n\n3領域(セッション/コンテキスト、ツール挙動/終了経路、権限/設定)を子Issue #178/#179/#180で調査し、file:line根拠つきで全観点を比較しました。詳細は各Issueのスレッドにあります。統合結果は以下のとおりです。\n\n### 実装を要する真の不整合(優先度順)\n\n1. **ループガイド(#35)がCLIで機能しない** — 本体は `LoopTracker` で反復呼び出しを検知し停止・回復ノートを出すが、CLI経由ではツール呼び出しがatomaを通らず `loop_tracker.record` が一度も走らない。CLIが同じツールを繰り返してもガイドは沈黙し、iteration/タイム上限のみが止める(#179 D1)。\n2. **Antigravity の `session_ends` 未検知** — 既知の省略(#170で上流の目印機構の設計は確定済み)だが、3プロバイダ中1つだけ挙動が違う現状が続いている(#179 D8)。\n3. **CLIプロセス死・タイムアウト打ち切りに再試行がない** — 本体は切断を `StreamInterrupted` 再リクエストで回復するが、CLIのプロセス死はターン全体の失敗になり得る(#179 D6)。\n4. **skills / `load_skill` がCLIプロバイダで使用不能** — in-processツールをCLIに渡す経路がなく、claude-codeでは警告つきで失われる(codex/antigravityも同様とみられるが、明示確認はまだ)(#180)。\n5. **小さい不整合群** — CLI実行では結果の文字数上限・健康注釈が効かない(A1/A2)、`vision: false` でもCLI経由では画像がモデルに届く(A3)、codexは `structuredContent.session_ends` を検知しない(A4)、codexでafter_tool noticeがモデルに届かない(A5)。\n\n### 差はあるが意図的・文書化済み(対応不要と判断)\n\n- セッション履歴・resume・compaction・Turnセマンティクス: 3プロバイダで設計上統一されており、ずれは安全側に倒れる(#178、不整合なし)。\n- サンドボックス/承認の方針は3様式(codex=read-only封じ、claude-code=ソース排除+bypass、antigravity=承認モード)。安全性の担保機構は別だが強度は揃っていない(#180)。\n- シークレット最小化(1資格のみ+他ベンダ変数削除+事後除去)、プロセス保護、プロバイダ選択の文書/実装一致は確認済み(#180)。#167のサンドボックス内マーカー書き込み懸念はcodexの設計で回避済み。\n\n### 確認できなかったこと\n\n- 観点「元Issue本文・親Issueコンテキストの組み立て」はそのコードがsrc/に存在せず比較不能(#178)。呼び出し側のホストランタイム側にあるため、ここはリポジトリ外の確認が必要。\n- codex/antigravityでのskills目録注入の有無(#180、実装コードでの裏取りまで未実施)。\n\n調査の成果はこの報告で完成です。次の着手候補(1〜5のうちどこから直すか)は人の判断事項として、Issueは開いたままにします。@yuma-seno 上記のうち着手する項目があれば指示をください。特に1(ループガイド)は緩和策の設計判断が必要で、決まり次第 `/architect` か `/engineer` に回せます。",
+      "reasoning_content": "All three children done. Aggregate findings into a report on #165. This was an investigation — deliverable is the report, leave issue open (person decides). Write consolidated report, end with no call (or the person? The issue was opened by a person, deliverable is the judgement — investigation ends with report posted and issue stays open). Post report, no call, machinery notifies @yuma-seno.",
+      "finish_reason": "stop",
+      "atoma_metadata": {
+        "github_comment_id": 7677226844,
+        "agent": "atomaton"
+      }
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 2,
-      "snapshot_hash": "0537d9b093d5907f886f392d09c313ecd9be0fab56c3704511cc22eda7c62f13",
-      "version": 1,
+      "event_count": 6,
+      "session_number": "165",
+      "snapshot_hash": "d46d9493c2db612790b7a11d58e440bb97667fe55c494d97f32a2fdc8b124c4f",
       "type": "issue",
-      "session_number": "165"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -322,6 +384,17 @@
         }
       },
       "started": "2026-12-13T17:41:23Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-13T17:50:59Z",
+      "ended_because": "completed",
+      "iterations": 1,
+      "loop_recoveries": 0,
+      "messages": 34,
+      "seconds": 19,
+      "server_calls": {},
+      "started": "2026-12-13T17:50:40Z"
     }
   ]
 }
