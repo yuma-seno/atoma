@@ -1,0 +1,13 @@
+diff --git a/.github/atomaton/prompt-template.md b/.github/atomaton/prompt-template.md
+index e4eef70..14b3999 100644
+--- a/.github/atomaton/prompt-template.md
++++ b/.github/atomaton/prompt-template.md
+@@ -436,7 +436,7 @@ detail one click away. That line dispatches the agent it
+ names, so write it only when you are asking for work to be done; an outcome that
+ needs no further work carries no such line. Only that line is written this way: a
+ tool is called rather than written, so a tool name on a line of its own is text
+-and nothing runs, and a skill is an argument to `load_skill` rather
++and nothing runs, and a skill is an argument to `{{LOAD_SKILL_TOOL}}` rather
+ than a tool, so called as one it loads nothing and little about the reply says so.
+ 
+ **After a pull request you opened has merged**, you are started again on the issue,

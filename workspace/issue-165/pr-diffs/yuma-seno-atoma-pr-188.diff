@@ -1,5 +1,5 @@
 diff --git a/docs/configuration.md b/docs/configuration.md
-index ad45297..e4d8552 100644
+index ad45297d..e4d8552d 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
 @@ -158,11 +158,16 @@ without a permission prompt.
@@ -82,7 +82,7 @@ index ad45297..e4d8552 100644
  **A tool that ends the session.** atoma's tools declare `_meta.session_ends` on a result that
  ends the run — `create_pr` once it has started a validation, `request_close_issue` once the
 diff --git a/docs/tools-and-skills.md b/docs/tools-and-skills.md
-index ea83c7d..cb646a9 100644
+index ea83c7d3..cb646a95 100644
 --- a/docs/tools-and-skills.md
 +++ b/docs/tools-and-skills.md
 @@ -407,6 +407,44 @@ When an agent needs details, it calls:
@@ -142,7 +142,7 @@ index ea83c7d..cb646a9 100644
 +claiming the name is refused when the file is loaded — by `atoma validate` as well as by a
 +run — rather than putting two servers of one name in the list the model is given.
 diff --git a/src/application/runner/mod.rs b/src/application/runner/mod.rs
-index dd42149..3740beb 100644
+index dd421490..3740beb4 100644
 --- a/src/application/runner/mod.rs
 +++ b/src/application/runner/mod.rs
 @@ -18,8 +18,8 @@ use crate::domain::ports::{
@@ -307,7 +307,7 @@ index dd42149..3740beb 100644
      tracing::debug!("System prompt:\n{}", system_prompt);
  
 diff --git a/src/application/tools.rs b/src/application/tools.rs
-index 29ac6ae..b33ec30 100644
+index 29ac6ae2..b33ec307 100644
 --- a/src/application/tools.rs
 +++ b/src/application/tools.rs
 @@ -3,188 +3,71 @@ use async_trait::async_trait;
@@ -732,7 +732,7 @@ index 29ac6ae..b33ec30 100644
          .err()
          .expect("the built-in's own name is not redefinable by a server");
 diff --git a/src/cli.rs b/src/cli.rs
-index 3c5d97c..0a04edc 100644
+index 3c5d97c1..0a04edc8 100644
 --- a/src/cli.rs
 +++ b/src/cli.rs
 @@ -168,6 +168,24 @@ pub enum Command {
@@ -761,7 +761,7 @@ index 3c5d97c..0a04edc 100644
  
  /// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the
 diff --git a/src/domain/ports.rs b/src/domain/ports.rs
-index 5e3f89e..84fecc0 100644
+index 5e3f89ee..84fecc09 100644
 --- a/src/domain/ports.rs
 +++ b/src/domain/ports.rs
 @@ -205,6 +205,26 @@ pub trait LlmPort: Send + Sync {
@@ -806,7 +806,7 @@ index 5e3f89e..84fecc0 100644
  
  // ── MCP factory port ──────────────────────────────────────────────────────────
 diff --git a/src/domain/skill.rs b/src/domain/skill.rs
-index 0f6cb30..3e02f79 100644
+index 0f6cb307..3e02f79b 100644
 --- a/src/domain/skill.rs
 +++ b/src/domain/skill.rs
 @@ -1,4 +1,5 @@
@@ -1027,7 +1027,7 @@ index 0f6cb30..3e02f79 100644
  
  #[cfg(test)]
 diff --git a/src/domain/tool.rs b/src/domain/tool.rs
-index 0c2d6ca..a7cbb2d 100644
+index 0c2d6cae..a7cbb2da 100644
 --- a/src/domain/tool.rs
 +++ b/src/domain/tool.rs
 @@ -81,7 +81,7 @@ pub struct Hooks {
@@ -1040,7 +1040,7 @@ index 0c2d6ca..a7cbb2d 100644
      pub name: String,
      /// The program to start. Empty when the server is already running.
 diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
-index 094b892..908cd4d 100644
+index 094b892f..908cd4de 100644
 --- a/src/infra/llm/antigravity.rs
 +++ b/src/infra/llm/antigravity.rs
 @@ -92,10 +92,12 @@
@@ -1229,7 +1229,7 @@ index 094b892..908cd4d 100644
  
      /// The run's servers and its permission rules reach the CLI as files under the home it
 diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
-index 23acc56..b4924f8 100644
+index 23acc567..b4924f89 100644
 --- a/src/infra/llm/claude_code.rs
 +++ b/src/infra/llm/claude_code.rs
 @@ -41,9 +41,12 @@
@@ -1343,7 +1343,7 @@ index 23acc56..b4924f8 100644
      /// the run says so instead of silently writing one of the two halves.
      #[test]
 diff --git a/src/infra/llm/codex.rs b/src/infra/llm/codex.rs
-index d2fd02a..b3452db 100644
+index d2fd02ab..b3452dbc 100644
 --- a/src/infra/llm/codex.rs
 +++ b/src/infra/llm/codex.rs
 @@ -50,9 +50,11 @@
@@ -1460,7 +1460,7 @@ index d2fd02a..b3452db 100644
      /// from one whose servers all failed to load.
      #[tokio::test]
 diff --git a/src/infra/llm/mod.rs b/src/infra/llm/mod.rs
-index dd9b809..1a9acfb 100644
+index dd9b8091..1a9acfb0 100644
 --- a/src/infra/llm/mod.rs
 +++ b/src/infra/llm/mod.rs
 @@ -849,6 +849,20 @@ static PROVIDERS: &[&dyn Provider] = &[
@@ -1485,7 +1485,7 @@ index dd9b809..1a9acfb 100644
  ///
  /// Rendered from the list rather than written a second time. `cli.rs` used to carry
 diff --git a/src/infra/mod.rs b/src/infra/mod.rs
-index b4066d8..714f48f 100644
+index b4066d8f..714f48f6 100644
 --- a/src/infra/mod.rs
 +++ b/src/infra/mod.rs
 @@ -10,6 +10,7 @@ pub(crate) mod machine_line;
@@ -1497,7 +1497,7 @@ index b4066d8..714f48f 100644
  pub mod timeouts;
  
 diff --git a/src/infra/persistence/tool_def.rs b/src/infra/persistence/tool_def.rs
-index aedd90c..daed7d7 100644
+index aedd90c9..daed7d79 100644
 --- a/src/infra/persistence/tool_def.rs
 +++ b/src/infra/persistence/tool_def.rs
 @@ -261,6 +261,19 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
@@ -1544,7 +1544,7 @@ index aedd90c..daed7d7 100644
      /// Single-quoted, because a Windows path holds backslashes and a plain scalar
 diff --git a/src/infra/skill_server.rs b/src/infra/skill_server.rs
 new file mode 100644
-index 0000000..0d74962
+index 00000000..0d74962f
 --- /dev/null
 +++ b/src/infra/skill_server.rs
 @@ -0,0 +1,394 @@
@@ -1943,7 +1943,7 @@ index 0000000..0d74962
 +    }
 +}
 diff --git a/src/infra/template.rs b/src/infra/template.rs
-index bc317ab..9e7eb80 100644
+index bc317ab7..9e7eb80b 100644
 --- a/src/infra/template.rs
 +++ b/src/infra/template.rs
 @@ -6,20 +6,15 @@ pub struct FileTemplateAdapter;
@@ -2185,7 +2185,7 @@ index bc317ab..9e7eb80 100644
          assert!(!result.contains("red-green-refactor"));
      }
 diff --git a/src/main.rs b/src/main.rs
-index d60eb6f..aa3981e 100644
+index d60eb6fa..aa3981ea 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -8,7 +8,7 @@ use clap::Parser;
@@ -2245,7 +2245,7 @@ index d60eb6f..aa3981e 100644
  }
  
 diff --git a/tests/common/mock_llm.rs b/tests/common/mock_llm.rs
-index 4b06c72..abf3625 100644
+index 4b06c72c..0a9dc7bb 100644
 --- a/tests/common/mock_llm.rs
 +++ b/tests/common/mock_llm.rs
 @@ -21,6 +21,12 @@ pub struct MockLlmClient {
@@ -2308,19 +2308,19 @@ index 4b06c72..abf3625 100644
          let mut queue = self.queue.lock().unwrap();
          queue
              .pop_front()
-@@ -194,6 +225,12 @@ impl LlmPort for MockLlmClient {
-     /// before the registry starts anything is the whole of the wiring a run contributes.
-     /// Recording the names, not the defs: which server is which is all the wiring can
-     /// say wrong — an absent name here is the run that passed no tools over at all.
+@@ -189,6 +220,12 @@ impl LlmPort for MockLlmClient {
+         });
+     }
+ 
 +    /// A name in the shape the CLIs here use, for the one tool atoma forms itself. Every CLI
 +    /// this stands in for namespaces an MCP tool under its server.
 +    fn carried_tool_name(&self, name: &str) -> Option<String> {
 +        self.runs_tool_calls.then(|| format!("mcp__{name}"))
 +    }
 +
-     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
-         self.tool_servers
-             .lock()
+     /// Recorded rather than ignored: which servers a run has is what a provider that
+     /// runs the tool calls itself writes out for its subprocess, and that they arrive
+     /// before the registry starts anything is the whole of the wiring a run contributes.
 @@ -203,6 +240,19 @@ impl LlmPort for MockLlmClient {
      }
  }
@@ -2342,7 +2342,7 @@ index 4b06c72..abf3625 100644
  pub fn make_tool_call(id: &str, name: &str, args: &str) -> ToolCall {
      ToolCall {
 diff --git a/tests/integration_test.rs b/tests/integration_test.rs
-index 0b5be0e..2a916d7 100644
+index 0b5be0e8..2a916d78 100644
 --- a/tests/integration_test.rs
 +++ b/tests/integration_test.rs
 @@ -510,6 +510,131 @@ async fn test_a_run_without_a_tools_file_hands_no_servers_over() {
@@ -2479,7 +2479,7 @@ index 0b5be0e..2a916d7 100644
  async fn test_tool_call_then_text_response() {
 diff --git a/tests/skill_server_test.rs b/tests/skill_server_test.rs
 new file mode 100644
-index 0000000..ffb83d8
+index 00000000..ffb83d8c
 --- /dev/null
 +++ b/tests/skill_server_test.rs
 @@ -0,0 +1,147 @@
