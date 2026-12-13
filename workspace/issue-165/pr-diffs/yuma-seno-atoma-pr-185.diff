@@ -1,0 +1,1020 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 347c0b3..e75a990 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -586,6 +586,20 @@ Not retried, because the outcome cannot change:
+ 
+ Worst-case wall clock for one request is therefore roughly `3 × ATOMA_LLM_TIMEOUT`. Account for that when raising the timeout under a CI job limit.
+ 
++The providers that run a coding CLI — `claude-code`, `codex`, `antigravity` — get the same
++treatment for a *turn* rather than for a request, since a turn there is one process.
++Retried, with the same 3 re-asks and a 1s then 4s then 16s pause:
++
++- a process that dies without answering
++- a process killed at `ATOMA_LLM_TIMEOUT`
++- output that stops parsing, which is what a process dying mid-line leaves
++
++Not retried: a CLI that answered with its own error (`is_error`, `turn.failed`, a
++non-`SUCCESS` envelope), or that finished the turn by having a tool call denied — the same
++request reaches the same answer. Each attempt is a whole turn, so the worst case for one of
++these is roughly `4 × ATOMA_LLM_TIMEOUT` plus the pauses, and a retried turn can repeat a
++tool call the lost attempt had already made.
++
+ ## Representative config
+ 
+ ```toml
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index 7f72511..859e87e 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -176,7 +176,7 @@
+ //! shown the rest once (#129): the CLI found the credential under those names, a completion
+ //! answered, and a refresh rewrote one of the files.
+ 
+-use anyhow::{bail, Context, Result};
++use anyhow::{anyhow, bail, Context, Result};
+ use async_trait::async_trait;
+ use base64::engine::general_purpose::STANDARD as BASE64_ENGINE;
+ use base64::Engine;
+@@ -195,6 +195,7 @@ use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmRe
+ use crate::domain::session::{Message, ProviderSession, Session};
+ use crate::domain::tool::ToolDef;
+ use crate::infra::credentials::Credentials;
++use crate::infra::llm::shared::{CliAttempts, TurnLost};
+ 
+ /// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner this
+ /// provider tags its `provider_session` record with.
+@@ -1020,7 +1021,13 @@ impl AntigravityClient {
+         }
+     }
+ 
+-    /// Ask once: spawn, write the prompt, read the envelope, wait.
++    /// Ask, and ask again when the process rather than the model ended the turn.
++    ///
++    /// Each attempt is a new process from the same messages: a lost turn decided nothing,
++    /// so the whole request goes again, and [`TurnLost`] says which failures those are.
++    ///
++    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
++    /// outside the session does neither. See [`Turn`].
+     async fn ask(
+         &self,
+         model: &str,
+@@ -1028,6 +1035,33 @@ impl AntigravityClient {
+         tools: Option<&[Value]>,
+         extra_body: &HashMap<String, Value>,
+         turn: Turn,
++    ) -> Result<LlmResponse> {
++        let mut attempts = CliAttempts::new(NAME);
++        loop {
++            let failure = match self
++                .ask_once(model, messages, tools, extra_body, turn)
++                .await
++            {
++                Ok(response) => return Ok(response),
++                Err(error) => error,
++            };
++            if let Some(error) = attempts.failed(failure).await {
++                return Err(error);
++            }
++        }
++    }
++
++    /// Ask once: spawn, write the prompt, read the envelope, wait.
++    ///
++    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
++    /// outside the session does neither. See [`Turn`].
++    async fn ask_once(
++        &self,
++        model: &str,
++        messages: &[Message],
++        tools: Option<&[Value]>,
++        extra_body: &HashMap<String, Value>,
++        turn: Turn,
+     ) -> Result<LlmResponse> {
+         if !extra_body.is_empty() {
+             bail!(
+@@ -1144,17 +1178,23 @@ impl AntigravityClient {
+         let (status, stdout, stderr) = finished?;
+         let stderr = stderr.trim();
+ 
+-        let envelope: Envelope = serde_json::from_str(stdout.trim()).with_context(|| {
+-            with_stderr(
+-                format!(
+-                    "agy -p did not print the JSON envelope --output-format json asks for. It \
+-                     printed: {}",
+-                    clip(&one_line(&stdout))
+-                ),
+-                stderr,
+-            )
+-        })?;
++        let envelope: Envelope = serde_json::from_str(stdout.trim())
++            .with_context(|| {
++                with_stderr(
++                    format!(
++                        "agy -p did not print the JSON envelope --output-format json asks for. \
++                         It printed: {}",
++                        clip(&one_line(&stdout))
++                    ),
++                    stderr,
++                )
++            })
++            // A lost turn: an envelope this CLI was still writing when it died is JSON no
++            // parser accepts, and the next attempt prints it whole.
++            .map_err(TurnLost::of)?;
+         if envelope.status != "SUCCESS" {
++            // The CLI's own account of a turn it did not finish successfully: a verdict
++            // about the request, so reported rather than re-asked.
+             bail!(
+                 "agy -p ended with {}: {}",
+                 envelope.status,
+@@ -1162,13 +1202,13 @@ impl AntigravityClient {
+             );
+         }
+         if !status.success() {
+-            bail!(
++            return Err(TurnLost::of(anyhow!(
+                 "{}",
+                 with_stderr(
+                     format!("agy -p exited with {status} after reporting SUCCESS"),
+                     stderr,
+                 )
+-            );
++            )));
+         }
+         if envelope
+             .response
+@@ -1181,6 +1221,9 @@ impl AntigravityClient {
+             // continues, prints a notice on stderr and exits 0. An empty answer with a
+             // `SUCCESS` status is what that looks like from here, so it is an error rather
+             // than an answer nobody wrote.
++            //
++            // Not [`TurnLost`]: the CLI finished this turn and said what it came to, and a
++            // second process meets the same denial for the same reason.
+             bail!("{}", no_answer(stderr));
+         }
+         if !stderr.is_empty() {
+@@ -1242,14 +1285,16 @@ impl AntigravityClient {
+         // A timed-out child is dropped with the future, and `kill_on_drop` is what makes
+         // that a kill rather than a process left running with nobody reading it.
+         let Ok(finished) = finished else {
+-            bail!(
++            return Err(TurnLost::of(anyhow!(
+                 "agy -p did not finish within {}s, the ceiling one completion has \
+                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
+                  legitimately takes longer per turn.",
+                 ceiling.as_secs()
+-            );
++            )));
+         };
+-        let (status, stdout) = finished?;
++        // The read and the wait are both the process's side of the call: a pipe that broke
++        // and a child that never reported an exit are a turn in which nothing was decided.
++        let (status, stdout) = finished.map_err(TurnLost::of)?;
+         Ok((status, stdout, stderr.await.unwrap_or_default()))
+     }
+ 
+@@ -2075,6 +2120,7 @@ impl UsageMessage {
+ #[cfg(unix)]
+ mod tests {
+     use super::*;
++    use crate::infra::llm::shared::MAX_STREAM_RETRIES;
+ 
+     const ARGS: &str = "args";
+     const STDIN: &str = "stdin";
+@@ -2088,6 +2134,8 @@ mod tests {
+     const SESSION_BEFORE: &str = "session-before";
+     const MCP_CONFIG_RECORDED: &str = "mcp-config";
+     const SETTINGS_RECORDED: &str = "settings";
++    /// Where a stub counts the attempts a turn was asked for: one process each, so a file.
++    const ATTEMPTS: &str = "attempts";
+ 
+     /// What the stub answers `--version` with. Newer than [`MIN_VERSION`] and in the shape
+     /// a CLI reports.
+@@ -2236,6 +2284,8 @@ warehouse:
+                  cp \"$HOME/{session}\" '{dir}/{SESSION_BEFORE}' 2>/dev/null\n\
+                  cp \"$HOME/{mcp}\" '{dir}/{MCP_CONFIG_RECORDED}' 2>/dev/null\n\
+                  cp \"$HOME/{settings}\" '{dir}/{SETTINGS_RECORDED}' 2>/dev/null\n\
++                 n=$(cat '{dir}/{ATTEMPTS}' 2>/dev/null || printf 0)\n\
++                 printf '%s' \"$((n + 1))\" > '{dir}/{ATTEMPTS}'\n\
+                  {store}",
+             version = version,
+             dir = dir.display(),
+@@ -2286,6 +2336,22 @@ warehouse:
+         format!("cat <<'END'\n{}\nEND\n", lines.join("\n"))
+     }
+ 
++    /// How many times the stub was run.
++    fn attempts(dir: &Path) -> u32 {
++        recorded(dir, ATTEMPTS)
++            .trim()
++            .parse()
++            .expect("the stub counted its attempts")
++    }
++
++    /// A stub body that dies on its first `dies` attempts and says `then` on the one after.
++    ///
++    /// `$n` is what the stub counted before this run, so `n < dies` is "this is not the
++    /// attempt that answers".
++    fn dies_first(dies: u32, then: &str) -> String {
++        format!("if [ \"$n\" -lt {dies} ]; then exit 3; fi\n{then}")
++    }
++
+     /// The envelope a CLI that answered prints, with the counts its documentation shows.
+     fn answered_with(response: &str) -> String {
+         serde_json::json!({
+@@ -2531,6 +2597,54 @@ warehouse:
+         let error = error.to_string();
+         assert!(error.contains("ERROR"), "{error}");
+         assert!(error.contains("invalid model selection"), "{error}");
++        assert_eq!(
++            attempts(dir.path()),
++            1,
++            "the CLI answered with its own error, so the same request reaches it again"
++        );
++    }
++
++    /// A process that dies has decided nothing, so the same turn is asked for again and the
++    /// answer that stands is the second attempt's.
++    #[tokio::test]
++    async fn a_process_that_dies_is_asked_for_again() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(
++            dir.path(),
++            &dies_first(1, &says(&[&answered_with("Hello")])),
++        );
++
++        let response = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect("the second attempt answered");
++
++        assert_eq!(attempts(dir.path()), 2);
++        assert_eq!(
++            response.choices[0].message.content,
++            Some(Value::from("Hello"))
++        );
++    }
++
++    /// The bound is the one a re-asked stream gets, and the error at the end of it is the
++    /// one the last attempt failed with rather than a note about how often it was tried.
++    #[tokio::test]
++    async fn a_process_that_always_dies_is_given_up_after_the_stream_retries() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(dir.path(), &dies_first(u32::MAX, ""));
++
++        let error = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect_err("no attempt answered");
++
++        assert_eq!(
++            attempts(dir.path()),
++            u32::from(MAX_STREAM_RETRIES) + 1,
++            "the initial attempt and the retries a stream would get"
++        );
++        let error = error.to_string();
++        assert!(error.contains("envelope"), "{error}");
+     }
+ 
+     /// What the CLI prints to stderr when headless mode auto-denies a tool call, as #156
+diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
+index b109197..7d58d69 100644
+--- a/src/infra/llm/claude_code.rs
++++ b/src/infra/llm/claude_code.rs
+@@ -85,7 +85,7 @@
+ //! beside the session — is migrated into the record when that file is there, and a pointer
+ //! naming nothing is the same error it always was.
+ 
+-use anyhow::{bail, Context, Result};
++use anyhow::{anyhow, bail, Context, Result};
+ use async_trait::async_trait;
+ use serde::Deserialize;
+ use serde_json::Value;
+@@ -103,6 +103,7 @@ use crate::domain::session::{provider_item_owner, Message, ProviderSession, Sess
+ use crate::domain::tool::ToolDef;
+ use crate::infra::claude_hooks;
+ use crate::infra::credentials::Credentials;
++use crate::infra::llm::shared::{CliAttempts, TurnLost};
+ 
+ /// The name in `ATOMA_PROVIDER`, in an agent definition's `provider:`, and the owner
+ /// this provider tags its `provider_items` entries with.
+@@ -471,7 +472,14 @@ impl ClaudeCodeClient {
+         );
+     }
+ 
+-    /// Ask once: spawn, stream, and wait.
++    /// Ask, and ask again when the process rather than the model ended the turn.
++    ///
++    /// Each attempt is a new process from the same messages. A lost turn has nothing to
++    /// continue — unlike a stream this repository read itself, whose partial answer is
++    /// carried into the re-ask — so the whole request is sent again, and text an earlier
++    /// attempt already handed to `on_delta` is not withdrawn: the response returned here is
++    /// the one that stands. What is not asked for again is a verdict, and [`TurnLost`] says
++    /// which failures those are.
+     ///
+     /// `on_delta` is `None` on the non-streaming path, and the same transport serves
+     /// both. The flags that make the CLI emit partial messages are passed either way,
+@@ -489,6 +497,41 @@ impl ClaudeCodeClient {
+         extra_body: &HashMap<String, Value>,
+         mut on_delta: Option<&mut DeltaHandler<'_>>,
+         turn: Turn,
++    ) -> Result<LlmResponse> {
++        let mut attempts = CliAttempts::new(NAME);
++        loop {
++            let failure = match self
++                .ask_once(
++                    model,
++                    messages,
++                    tools,
++                    extra_body,
++                    on_delta.as_deref_mut(),
++                    turn,
++                )
++                .await
++            {
++                Ok(response) => return Ok(response),
++                Err(error) => error,
++            };
++            if let Some(error) = attempts.failed(failure).await {
++                return Err(error);
++            }
++        }
++    }
++
++    /// Ask once: spawn, stream, and wait.
++    ///
++    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
++    /// outside the session does neither. See [`Turn`].
++    async fn ask_once(
++        &self,
++        model: &str,
++        messages: &[Message],
++        tools: Option<&[Value]>,
++        extra_body: &HashMap<String, Value>,
++        mut on_delta: Option<&mut DeltaHandler<'_>>,
++        turn: Turn,
+     ) -> Result<LlmResponse> {
+         if !extra_body.is_empty() {
+             bail!(
+@@ -683,15 +726,19 @@ impl ClaudeCodeClient {
+             while let Some(line) = lines
+                 .next_line()
+                 .await
+-                .context("failed to read claude -p's output")?
++                .context("failed to read claude -p's output")
++                .map_err(TurnLost::of)?
+             {
+                 let line = line.trim();
+                 if line.is_empty() {
+                     continue;
+                 }
+-                let event: Value = serde_json::from_str(line).with_context(|| {
+-                    format!("claude -p emitted a line that is not JSON: {line}")
+-                })?;
++                // A lost turn: a line this CLI was still writing when it died is JSON no
++                // parser accepts, and the next attempt prints it whole. A line that parses
++                // and holds the wrong shape fails below instead, where it is not re-asked.
++                let event: Value = serde_json::from_str(line)
++                    .with_context(|| format!("claude -p emitted a line that is not JSON: {line}"))
++                    .map_err(TurnLost::of)?;
+ 
+                 match event.get("type").and_then(Value::as_str) {
+                     Some("stream_event") => {
+@@ -703,6 +750,9 @@ impl ClaudeCodeClient {
+                     // The last one wins. A task notification can start another turn
+                     // after a result, and the run ends on the answer to the final turn.
+                     Some("result") => {
++                        // Not [`TurnLost`]: this is a message that parsed, in a shape this
++                        // provider does not read, and a second process sends the same
++                        // request and prints the same shape.
+                         result = Some(
+                             serde_json::from_value(event)
+                                 .context("failed to read claude -p's result message")?,
+@@ -712,7 +762,11 @@ impl ClaudeCodeClient {
+                 }
+             }
+ 
+-            let status = child.wait().await.context("claude -p did not exit")?;
++            let status = child
++                .wait()
++                .await
++                .context("claude -p did not exit")
++                .map_err(TurnLost::of)?;
+             Ok::<_, anyhow::Error>((status, result))
+         })
+         .await;
+@@ -720,12 +774,12 @@ impl ClaudeCodeClient {
+         // A timed-out child is dropped with the future, and `kill_on_drop` is what
+         // makes that a kill rather than a process left running with nobody reading it.
+         let Ok(finished) = finished else {
+-            bail!(
++            return Err(TurnLost::of(anyhow!(
+                 "claude -p did not finish within {}s, the ceiling one completion has \
+                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
+                  legitimately takes longer per turn.",
+                 ceiling.as_secs()
+-            );
++            )));
+         };
+         let (status, result) = finished?;
+         let stderr = stderr.await.unwrap_or_default();
+@@ -733,6 +787,8 @@ impl ClaudeCodeClient {
+ 
+         if let Some(result) = result {
+             if result.is_error || result.subtype != "success" {
++                // The model's own error answer is a verdict about this request: the same
++                // request reaches it again, so it is reported rather than retried.
+                 bail!(
+                     "claude -p ended with {}: {}",
+                     result.subtype,
+@@ -740,13 +796,13 @@ impl ClaudeCodeClient {
+                 );
+             }
+             if !status.success() {
+-                bail!(
++                return Err(TurnLost::of(anyhow!(
+                     "{}",
+                     with_stderr(
+                         format!("claude -p exited with {status} after reporting success"),
+                         stderr,
+                     )
+-                );
++                )));
+             }
+             let mut response = self.answered(result, messages, turn);
+             // What the CLI did with the tools it ran: a `session_ends` declaration never
+@@ -771,13 +827,15 @@ impl ClaudeCodeClient {
+             return Ok(response);
+         }
+ 
+-        bail!(
++        // The process died without ever saying it had answered: nothing of this turn
++        // reached the messages, so it is a turn the same request can ask for again.
++        Err(TurnLost::of(anyhow!(
+             "{}",
+             with_stderr(
+                 format!("claude -p exited with {status} without a result message"),
+                 stderr,
+             )
+-        )
++        )))
+     }
+ 
+     /// The response for a completion that answered, with the session's transcript record kept
+@@ -1660,6 +1718,7 @@ impl UsageMessage {
+ mod tests {
+     use super::*;
+     use crate::domain::session::PROVIDER_ITEM_OWNER;
++    use crate::infra::llm::shared::MAX_STREAM_RETRIES;
+     use std::os::unix::fs::PermissionsExt;
+     use std::path::Path;
+ 
+@@ -1667,6 +1726,8 @@ mod tests {
+     const STDIN: &str = "stdin";
+     /// Where a stub records the `CLAUDE_CONFIG_DIR` the CLI was run with.
+     const CONFIG_DIR: &str = "config-dir";
++    /// Where a stub counts the attempts a turn was asked for: one process each, so a file.
++    const ATTEMPTS: &str = "attempts";
+ 
+     /// A tools file with both arrangements, and one server whose `env` routes a
+     /// credential.
+@@ -1729,8 +1790,8 @@ warehouse:
+         )
+     }
+ 
+-    /// What the stub's script holds: it records the argv and stdin it was given, then
+-    /// says what `body` says.
++    /// What the stub's script holds: it records the argv and stdin it was given, counts
++    /// the attempt, then says what `body` says.
+     ///
+     /// Split out so a test can rewrite it once it knows something the client only
+     /// decides later — the marker path a hook is told to write, say.
+@@ -1739,6 +1800,8 @@ warehouse:
+             "#!/bin/sh\n\
+              printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
+              cat > '{dir}/{STDIN}'\n\
++             n=$(cat '{dir}/{ATTEMPTS}' 2>/dev/null || printf 0)\n\
++             printf '%s' \"$((n + 1))\" > '{dir}/{ATTEMPTS}'\n\
+              {body}\n",
+             dir = dir.display(),
+         )
+@@ -1756,6 +1819,22 @@ warehouse:
+         format!("cat <<'END'\n{}\nEND\n", lines.join("\n"))
+     }
+ 
++    /// How many times the stub was run.
++    fn attempts(dir: &Path) -> u32 {
++        recorded(dir, ATTEMPTS)
++            .trim()
++            .parse()
++            .expect("the stub counted its attempts")
++    }
++
++    /// A stub body that dies on its first `dies` attempts and says `then` on the one after.
++    ///
++    /// `$n` is what [`stub_script`] counted before this run, so `n < dies` is "this is not
++    /// the attempt that answers".
++    fn dies_first(dies: u32, then: &str) -> String {
++        format!("if [ \"$n\" -lt {dies} ]; then exit 3; fi\n{then}")
++    }
++
+     const RESULT: &str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","usage":{"input_tokens":10,"output_tokens":4,"cache_read_input_tokens":100,"cache_creation_input_tokens":5}}"#;
+ 
+     /// A session id of the shape the CLI reports, and a result message that carries one.
+@@ -2058,6 +2137,86 @@ warehouse:
+         assert!(error.contains("the binary is broken"), "{error}");
+     }
+ 
++    /// A process that dies has decided nothing, so the same turn is asked for again and the
++    /// answer that stands is the second attempt's.
++    #[tokio::test]
++    async fn a_process_that_dies_is_asked_for_again() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(dir.path(), &dies_first(1, &says(&[RESULT])));
++
++        let response = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect("the second attempt answered");
++
++        assert_eq!(attempts(dir.path()), 2);
++        assert_eq!(
++            response.choices[0].message.content,
++            Some(Value::from("Hello"))
++        );
++    }
++
++    /// The bound is the one a re-asked stream gets, and the error at the end of it is the
++    /// one the last attempt failed with rather than a note about how often it was tried.
++    #[tokio::test]
++    async fn a_process_that_always_dies_is_given_up_after_the_stream_retries() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(dir.path(), &dies_first(u32::MAX, ""));
++
++        let error = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect_err("no attempt answered");
++
++        assert_eq!(
++            attempts(dir.path()),
++            u32::from(MAX_STREAM_RETRIES) + 1,
++            "the initial attempt and the retries a stream would get"
++        );
++        let error = error.to_string();
++        assert!(error.contains("without a result message"), "{error}");
++        assert!(
++            error.contains('3'),
++            "the exit status is what it says: {error}"
++        );
++    }
++
++    /// A delta handler that refuses a token has made a verdict about the answer rather than
++    /// lost a process: the refusal travels out as itself and is not asked for again.
++    #[tokio::test]
++    async fn a_delta_handlers_refusal_is_not_asked_for_again() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(
++            dir.path(),
++            &says(&[
++                r#"{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"again and again"}}}"#,
++                RESULT,
++            ]),
++        );
++
++        let mut on_delta = |_: &str| -> Result<()> { Err(anyhow!("this answer is a loop")) };
++        let error = client
++            .chat_completion_streaming(
++                "m",
++                &[Message::user("hi")],
++                None,
++                &HashMap::new(),
++                &mut on_delta,
++            )
++            .await
++            .expect_err("the handler refused the delta");
++
++        assert_eq!(
++            attempts(dir.path()),
++            1,
++            "the same answer produces the same refusal"
++        );
++        assert!(
++            error.to_string().contains("this answer is a loop"),
++            "{error}"
++        );
++    }
++
+     /// The CLI's own account of a failed run is better than the exit status, and its
+     /// error subtypes are the ones it documents.
+     #[tokio::test]
+@@ -2075,6 +2234,11 @@ warehouse:
+             .await
+             .expect_err("an error result is not an answer");
+ 
++        assert_eq!(
++            attempts(dir.path()),
++            1,
++            "the model answered with an error, so the same request reaches it again"
++        );
+         let error = error.to_string();
+         assert!(error.contains("error_during_execution"), "{error}");
+         assert!(error.contains("missing authentication"), "{error}");
+diff --git a/src/infra/llm/codex.rs b/src/infra/llm/codex.rs
+index e96124a..f3b7758 100644
+--- a/src/infra/llm/codex.rs
++++ b/src/infra/llm/codex.rs
+@@ -105,7 +105,7 @@
+ //! read is an error: a session that says it continues elsewhere and cannot is somebody
+ //! losing history rather than a session beginning.
+ 
+-use anyhow::{bail, Context, Result};
++use anyhow::{anyhow, bail, Context, Result};
+ use async_trait::async_trait;
+ use serde::Deserialize;
+ use serde_json::Value;
+@@ -123,6 +123,7 @@ use crate::domain::session::{Message, ProviderSession, Session};
+ use crate::domain::tool::ToolDef;
+ use crate::infra::codex_hooks;
+ use crate::infra::credentials::Credentials;
++use crate::infra::llm::shared::{CliAttempts, TurnLost};
+ 
+ /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
+ pub const NAME: &str = "codex";
+@@ -563,7 +564,10 @@ impl CodexClient {
+         })
+     }
+ 
+-    /// Ask once: spawn, read the event stream, and wait.
++    /// Ask, and ask again when the process rather than the model ended the turn.
++    ///
++    /// Each attempt is a new process from the same messages: a lost turn decided nothing,
++    /// so the whole request goes again, and [`TurnLost`] says which failures those are.
+     ///
+     /// `turn` decides what the record does: a turn resumes it and replaces it, a call
+     /// outside the session does neither. See [`Turn`].
+@@ -574,6 +578,33 @@ impl CodexClient {
+         tools: Option<&[Value]>,
+         extra_body: &HashMap<String, Value>,
+         turn: Turn,
++    ) -> Result<LlmResponse> {
++        let mut attempts = CliAttempts::new(NAME);
++        loop {
++            let failure = match self
++                .ask_once(model, messages, tools, extra_body, turn)
++                .await
++            {
++                Ok(response) => return Ok(response),
++                Err(error) => error,
++            };
++            if let Some(error) = attempts.failed(failure).await {
++                return Err(error);
++            }
++        }
++    }
++
++    /// Ask once: spawn, read the event stream, and wait.
++    ///
++    /// `turn` decides what the record does: a turn resumes it and replaces it, a call
++    /// outside the session does neither. See [`Turn`].
++    async fn ask_once(
++        &self,
++        model: &str,
++        messages: &[Message],
++        tools: Option<&[Value]>,
++        extra_body: &HashMap<String, Value>,
++        turn: Turn,
+     ) -> Result<LlmResponse> {
+         if !extra_body.is_empty() {
+             bail!(
+@@ -724,22 +755,31 @@ impl CodexClient {
+             while let Some(line) = lines
+                 .next_line()
+                 .await
+-                .context("failed to read codex exec's output")?
++                .context("failed to read codex exec's output")
++                .map_err(TurnLost::of)?
+             {
+                 let line = line.trim();
+                 if line.is_empty() {
+                     continue;
+                 }
+-                let event: Value = serde_json::from_str(line).with_context(|| {
+-                    format!(
+-                        "codex exec emitted a line that is not JSON: {}",
+-                        clip(&one_line(line))
+-                    )
+-                })?;
++                // A lost turn: a line this CLI was still writing when it died is JSON no
++                // parser accepts, and the next attempt prints it whole.
++                let event: Value = serde_json::from_str(line)
++                    .with_context(|| {
++                        format!(
++                            "codex exec emitted a line that is not JSON: {}",
++                            clip(&one_line(line))
++                        )
++                    })
++                    .map_err(TurnLost::of)?;
+                 stream.absorb(&event);
+             }
+ 
+-            let status = child.wait().await.context("codex exec did not exit")?;
++            let status = child
++                .wait()
++                .await
++                .context("codex exec did not exit")
++                .map_err(TurnLost::of)?;
+             Ok::<_, anyhow::Error>((status, stream))
+         })
+         .await;
+@@ -747,18 +787,21 @@ impl CodexClient {
+         // A timed-out child is dropped with the future, and `kill_on_drop` is what makes
+         // that a kill rather than a process left running with nobody reading it.
+         let Ok(finished) = finished else {
+-            bail!(
++            return Err(TurnLost::of(anyhow!(
+                 "codex exec did not finish within {}s, the ceiling one completion has \
+                  (ATOMA_LLM_TIMEOUT); the process was killed. Raise that if this provider \
+                  legitimately takes longer per turn.",
+                 ceiling.as_secs()
+-            );
++            )));
+         };
+         let (status, stream) = finished?;
+         let stderr = stderr.await.unwrap_or_default();
+         let stderr = stderr.trim();
+ 
+         if let Some(failure) = stream.failure.as_deref() {
++            // The CLI's own account of a turn it says failed — `turn.failed` — rather than
++            // a process that stopped: a verdict about the request, so reported, not
++            // re-asked.
+             bail!(
+                 "{}",
+                 with_stderr(format!("codex exec failed: {failure}"), stderr)
+@@ -776,10 +819,10 @@ impl CodexClient {
+             );
+         }
+         if !status.success() {
+-            bail!(
++            return Err(TurnLost::of(anyhow!(
+                 "{}",
+                 with_stderr(format!("codex exec exited with {status}"), stderr)
+-            );
++            )));
+         }
+         // What the hook this completion wrote may have left: a tool in this turn said the
+         // session ends. Read after the child is gone, because that is when the file is the
+@@ -801,6 +844,9 @@ impl CodexClient {
+             // Headless, a tool call it could not get approval for is denied and the run
+             // continues, exiting 0 with no agent message. That is what a refusal looks like
+             // from here, so it is an error rather than an answer nobody wrote.
++            //
++            // Not [`TurnLost`]: the CLI finished this turn and said what it came to, and a
++            // second process meets the same denial for the same reason.
+             let complaint = match stream.complaint.as_deref() {
+                 Some(complaint) => format!(", and reported: {complaint}"),
+                 None => String::new(),
+@@ -1618,6 +1664,7 @@ fn clip(text: &str) -> String {
+ #[cfg(unix)]
+ mod tests {
+     use super::*;
++    use crate::infra::llm::shared::MAX_STREAM_RETRIES;
+ 
+     const ARGS: &str = "args";
+     const STDIN: &str = "stdin";
+@@ -1626,6 +1673,8 @@ mod tests {
+     const CONFIG_RECORDED: &str = "config";
+     const KEY_RECORDED: &str = "key";
+     const OPENAI_KEY_RECORDED: &str = "openai-key";
++    /// Where a stub counts the attempts a turn was asked for: one process each, so a file.
++    const ATTEMPTS: &str = "attempts";
+ 
+     /// A thread id of the shape the CLI reports.
+     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
+@@ -1695,6 +1744,8 @@ warehouse:
+                  cp \"$CODEX_HOME/config.toml\" '{dir}/{CONFIG_RECORDED}' 2>/dev/null\n\
+                  printf '%s' \"$CODEX_API_KEY\" > '{dir}/{KEY_RECORDED}'\n\
+                  printf '%s' \"$(printenv OPENAI_API_KEY)\" > '{dir}/{OPENAI_KEY_RECORDED}'\n\
++                 n=$(cat '{dir}/{ATTEMPTS}' 2>/dev/null || printf 0)\n\
++                 printf '%s' \"$((n + 1))\" > '{dir}/{ATTEMPTS}'\n\
+                  {body}\n",
+                 dir = dir.display(),
+             ),
+@@ -1737,6 +1788,22 @@ warehouse:
+         format!("cat <<'END'\n{}\nEND\n", events.join("\n"))
+     }
+ 
++    /// How many times the stub was run.
++    fn attempts(dir: &Path) -> u32 {
++        recorded(dir, ATTEMPTS)
++            .trim()
++            .parse()
++            .expect("the stub counted its attempts")
++    }
++
++    /// A stub body that dies on its first `dies` attempts and says `then` on the one after.
++    ///
++    /// `$n` is what the stub counted before this run, so `n < dies` is "this is not the
++    /// attempt that answers".
++    fn dies_first(dies: u32, then: &str) -> String {
++        format!("if [ \"$n\" -lt {dies} ]; then exit 3; fi\n{then}")
++    }
++
+     /// The event stream a run that answered prints, in the shape the CLI's documentation
+     /// shows: the thread it opened, the work inside the turn, its agent message, and the
+     /// turn's token counts.
+@@ -2188,6 +2255,69 @@ warehouse:
+             .await
+             .expect_err("a failed turn is not an answer");
+         assert!(error.to_string().contains("stream disconnected"), "{error}");
++        assert_eq!(
++            attempts(dir.path()),
++            1,
++            "the CLI said the turn failed, so the same request reaches the same failure"
++        );
++    }
++
++    /// A process that dies has decided nothing, so the same turn is asked for again and the
++    /// answer that stands is the second attempt's.
++    #[tokio::test]
++    async fn a_process_that_dies_is_asked_for_again() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(dir.path(), &dies_first(1, &answered("Hello")));
++
++        let response = client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("hello")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect("the second attempt answered");
++
++        assert_eq!(attempts(dir.path()), 2);
++        assert_eq!(
++            response.choices[0]
++                .message
++                .content
++                .as_ref()
++                .and_then(Value::as_str),
++            Some("Hello")
++        );
++    }
++
++    /// The bound is the one a re-asked stream gets, and the error at the end of it is the
++    /// one the last attempt failed with rather than a note about how often it was tried.
++    #[tokio::test]
++    async fn a_process_that_always_dies_is_given_up_after_the_stream_retries() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(dir.path(), &dies_first(u32::MAX, ""));
++
++        let error = client
++            .chat_completion(
++                "gpt-5-codex",
++                &[Message::user("hello")],
++                None,
++                &HashMap::new(),
++            )
++            .await
++            .expect_err("no attempt answered");
++
++        assert_eq!(
++            attempts(dir.path()),
++            u32::from(MAX_STREAM_RETRIES) + 1,
++            "the initial attempt and the retries a stream would get"
++        );
++        let error = error.to_string();
++        assert!(error.contains("exited with"), "{error}");
++        assert!(
++            error.contains('3'),
++            "the exit status is what it says: {error}"
++        );
+     }
+ 
+     /// Headless, a tool call it could not get approval for is denied and the run carries
+diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
+index 4bb03d8..f075513 100644
+--- a/src/infra/llm/shared.rs
++++ b/src/infra/llm/shared.rs
+@@ -89,6 +89,120 @@ fn retry_backoff(attempt: u8) -> Duration {
+     Duration::from_millis(RETRY_BASE_DELAY_MS.saturating_mul(factor))
+ }
+ 
++/// A CLI turn that the process ended, rather than the model.
++///
++/// The providers that run an editor's agent as a subprocess have two ways to fail a turn,
++/// and only one of them is worth asking for again. A process that dies, overruns its
++/// ceiling, or stops printing output that reads has answered nothing: the messages this
++/// turn sent are still the ones it would send, and the request can be made again. A model
++/// that answered with an error, a CLI that reported the turn itself failed, and a delta
++/// handler that refused a token have decided the turn, and the same request reaches the
++/// same verdict.
++///
++/// What a re-ask costs is not what a re-read stream costs. There, a retry cannot duplicate
++/// a side effect: tool calls are executed from the assembled response, which never
++/// assembled. Here the CLI runs the tools inside its own turn, so an attempt that died
++/// after calling one can reach that tool again on the next attempt. It is still the better
++/// ending — the alternative is a failed run with everything the turn did already done —
++/// and it is why the bound is the one a lost stream gets and no more.
++///
++/// Its own type, wrapped into the error it was built from, for the reason
++/// [`StreamInterrupted`] is one: [`CliAttempts`] tells the two apart by downcasting rather
++/// than by reading a message. A failure that carries no `TurnLost` is a verdict, which is
++/// the direction to be wrong in — a needless re-ask costs a whole turn and a whole ceiling.
++#[derive(Debug)]
++pub(crate) struct TurnLost {
++    /// The failure as the provider built it, kept whole so the caller is handed the error
++    /// it would have had once the bound is reached.
++    cause: anyhow::Error,
++}
++
++impl TurnLost {
++    /// `cause`, marked as a turn the process ended.
++    pub(crate) fn of(cause: anyhow::Error) -> anyhow::Error {
++        anyhow::Error::new(Self { cause })
++    }
++}
++
++impl std::fmt::Display for TurnLost {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(f, "{}", self.cause)
++    }
++}
++
++impl std::error::Error for TurnLost {}
++
++/// The attempts one CLI turn has had, bounded and paced like a re-asked stream.
++///
++/// [`MAX_STREAM_RETRIES`] rather than a count of its own: a CLI turn lost to its process is
++/// the same failure [`StreamInterrupted`] reports, seen from the other side — the answer
++/// stopped arriving, only here what stopped is the process producing it. Two counts would
++/// eventually disagree about how hard a run tries. The interval is [`retry_backoff`] for
++/// the same reason, so an operator who has read one of these delays in the log has read
++/// both.
++pub(crate) struct CliAttempts {
++    provider: &'static str,
++    /// How many times this turn has been asked for again; `0` is the attempt in hand.
++    attempt: u8,
++}
++
++impl CliAttempts {
++    /// The first attempt of a turn.
++    pub(crate) fn new(provider: &'static str) -> Self {
++        Self {
++            provider,
++            attempt: 0,
++        }
++    }
++
++    /// `Some(error)` when the turn is over, `None` when it should be asked for again —
++    /// which it is, after the backoff has been waited out.
++    ///
++    /// The error given up on is the one the last attempt failed with, so a run that never
++    /// answered reports what went wrong rather than how many times it was tried.
++    pub(crate) async fn failed(&mut self, error: anyhow::Error) -> Option<anyhow::Error> {
++        let cause = match error.downcast::<TurnLost>() {
++            Ok(lost) => lost.cause,
++            // The turn reached its own verdict: re-asking reaches it again.
++            Err(verdict) => return Some(verdict),
++        };
++        self.attempt = self.attempt.saturating_add(1);
++        if self.attempt > MAX_STREAM_RETRIES {
++            tracing::warn!(
++                "{}: the turn was lost {} times in a row; giving up on it.",
++                self.provider,
++                MAX_STREAM_RETRIES,
++            );
++            return Some(cause);
++        }
++        let delay = retry_backoff(self.attempt);
++        tracing::warn!(
++            "{}: {}. Asking this turn again in {:?} (attempt {}/{}), from the same messages.",
++            self.provider,
++            cause,
++            delay,
++            self.attempt,
++            MAX_STREAM_RETRIES,
++        );
++        wait_before_asking_again(delay).await;
++        None
++    }
++}
++
++/// The wait between two attempts at the same CLI turn.
++///
++/// Zero under `cfg(test)`: what the provider tests prove is that a lost turn is asked for
++/// again and where that stops, while the interval's numbers are [`retry_backoff`]'s own
++/// assertion. Three providers sleeping through 1s + 4s + 16s to reach their bound would
++/// only make the suite slower.
++#[cfg(not(test))]
++async fn wait_before_asking_again(delay: Duration) {
++    tokio::time::sleep(delay).await;
++}
++
++#[cfg(test)]
++async fn wait_before_asking_again(_: Duration) {}
++
+ /// Request keys Atoma owns outright; `extra_body` may not set them.
+ ///
+ /// Every name any adapter assembles itself, not only the ones this dialect uses.
