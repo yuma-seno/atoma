@@ -3370,6 +3370,31 @@
     ]
   },
   {
+    "path": "sessions/issue-156/antigravity-engineer.json",
+    "agent": "antigravity-engineer",
+    "messages": 4,
+    "calls": 0,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {},
+    "acts": {},
+    "runs": [
+      {
+        "compactions": 0,
+        "ended": "2026-12-13T14:21:28Z",
+        "ended_because": "failed",
+        "iterations": 0,
+        "loop_recoveries": 0,
+        "messages": 4,
+        "seconds": 9,
+        "server_calls": {},
+        "started": "2026-12-13T14:21:19Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-16/atomaton.json",
     "agent": "atomaton",
     "messages": 56,
