@@ -317,12 +317,81 @@ struct HandedServers {
     /// in one for the run. See [`WrittenFile`] for why that lifetime is the only one
     /// that holds.
     config: Value,
-    /// The `{"hooks": …}` body carrying the run's tool hooks as Claude Code hooks, or
-    /// `None` when no server declares any. See [`crate::infra::claude_hooks`].
-    settings: Option<Value>,
+    /// The `{"hooks": …}` body carrying the run's tool hooks as Claude Code hooks, and
+    /// the one that records a tool ending the run. See [`crate::infra::claude_hooks`].
+    settings: Value,
+    /// Where that hook records the ending, and what this provider reads after the child
+    /// exits.
+    ended: Marker,
     /// The same servers, kept for the one thing that cannot be read back out of the
     /// body: telling atoma's tool names from Claude Code's.
     servers: Vec<ToolDef>,
+}
+
+/// The file the tool hook writes when a call ended the run.
+///
+/// A file rather than a value in this process's memory, because the two sides that need
+/// it are different programs: `atoma claude-hook` is spawned by the CLI, inside the
+/// child, and this provider reads the answer after the child has exited. See
+/// [`crate::infra::claude_hooks::session_end_in`] for how the hook decides.
+///
+/// Cleared before every completion, so it can only ever describe the turn that just ran:
+/// a marker left standing would end the next turn of a run that was still working. That
+/// is also why it is not consulted for [`Turn::Outside`] — an inference outside the
+/// session cannot end it.
+struct Marker {
+    path: PathBuf,
+}
+
+impl Marker {
+    /// A path nothing else holds, created when the run's servers are first handed over.
+    fn new() -> Result<Self> {
+        Ok(Self {
+            path: unique_path("session-ended", "txt")?,
+        })
+    }
+
+    /// Empty the file, so what is read afterwards belongs to this completion.
+    ///
+    /// A failure here is not swallowed: a marker that could not be cleared would report
+    /// the PREVIOUS turn's ending as this one's, and a run that ends early on that loses
+    /// the report it was about to write. The temp directory being unwritable is also
+    /// what makes the two `WrittenFile`s fail, before any turn is paid for.
+    fn clear(&self) -> Result<()> {
+        std::fs::write(&self.path, "").with_context(|| {
+            format!(
+                "failed to clear the file the claude-code provider records a tool ending \
+                 the run in, at {}",
+                self.path.display()
+            )
+        })
+    }
+
+    /// How the last completion's tools said the run was over, when one did.
+    ///
+    /// An unreadable or empty file both mean "nothing was recorded", which is the answer
+    /// that leaves the run as it was.
+    fn found(&self) -> Option<String> {
+        std::fs::read_to_string(&self.path)
+            .ok()
+            .map(|found| found.trim().to_string())
+            .filter(|found| !found.is_empty())
+    }
+}
+
+impl Drop for Marker {
+    fn drop(&mut self) {
+        // Best effort, for the reason `WrittenFile` gives: an ending is not allowed to
+        // become an error because a file in the temp directory could not be removed.
+        if let Err(error) = std::fs::remove_file(&self.path) {
+            tracing::warn!(
+                path = %self.path.display(),
+                %error,
+                "could not remove the file the claude-code provider recorded a tool ending \
+                 the run in"
+            );
+        }
+    }
 }
 
 impl ClaudeCodeClient {
@@ -354,21 +423,18 @@ impl ClaudeCodeClient {
             return Ok(());
         }
         let config = mcp_config(servers)?;
-        let settings = claude_hooks::settings(servers)?;
+        let ended = Marker::new()?;
+        let settings = claude_hooks::settings(servers, &ended.path)?;
         tracing::info!(
             "claude-code: {} tool server(s) will be given to the CLI with --mcp-config",
             servers.len()
         );
-        if settings.is_some() {
-            tracing::info!(
-                "claude-code: the run's tool hooks are given to the CLI with --settings"
-            );
-        }
         // The guard above is the only other writer, so this cannot lose; a loser would
         // simply drop the body it generated.
         let _ = self.servers.set(HandedServers {
             config,
             settings,
+            ended,
             servers: servers.to_vec(),
         });
         Ok(())
@@ -442,9 +508,13 @@ impl ClaudeCodeClient {
             .map(|handed| WrittenFile::write("mcp-config", &handed.config))
             .transpose()?;
         let settings = handed
-            .and_then(|handed| handed.settings.as_ref())
-            .map(|body| WrittenFile::write("settings", body))
+            .map(|handed| WrittenFile::write("settings", &handed.settings))
             .transpose()?;
+        // Cleared before the child starts, so what is read after it exits describes this
+        // completion and not one before it: see [`Marker`].
+        if let Some(handed) = handed {
+            handed.ended.clear()?;
+        }
 
         let mut command = tokio::process::Command::new(&self.binary);
         command
@@ -470,8 +540,12 @@ impl ClaudeCodeClient {
             command.arg("--mcp-config").arg(config.path());
         }
         // The run's hooks, in the CLI's own mechanism: see `infra::claude_hooks` for the
-        // mapping and for the shim the handlers run. Absent when the tools file declares
-        // no hook, in which case nothing is written and nothing is passed.
+        // mapping and for the shim the handlers run. Written whenever the run has any tool
+        // server, whether or not its file declares hooks: every server's section also
+        // carries the `PostToolUse` handler that sees a tool ending the run. Restoring the
+        // earlier optimization — skipping `--settings` when no hook is declared — would
+        // remove that handler from servers that declare nothing, and an ending such a
+        // server declares would then go unseen.
         if let Some(settings) = settings.as_ref() {
             command.arg("--settings").arg(settings.path());
         }
@@ -674,7 +748,27 @@ impl ClaudeCodeClient {
                     )
                 );
             }
-            return Ok(self.answered(result, messages, turn));
+            let mut response = self.answered(result, messages, turn);
+            // What the CLI did with the tools it ran: a `session_ends` declaration never
+            // came back through `ToolPort`, so the ending is reported here or nowhere.
+            // A turn outside the session cannot end it, so its marker is ignored.
+            if turn == Turn::Session {
+                if let Some(found) = handed.and_then(|handed| handed.ended.found()) {
+                    tracing::info!(
+                        found,
+                        "claude-code: a tool ended the run; the assistant's trailing text is \
+                         dropped and the run ends as SessionEnded"
+                    );
+                    response.session_ended = true;
+                    // Dropped rather than returned: the model wrote it after the run's
+                    // work was done, not knowing a tool had ended the run, and a
+                    // completed response is what would make it the run's answer.
+                    for choice in &mut response.choices {
+                        choice.message.content = None;
+                    }
+                }
+            }
+            return Ok(response);
         }
 
         bail!(
@@ -1230,7 +1324,7 @@ impl WrittenFile {
     /// Write `body` to a new file named for `kind`, so a leftover says which flag it was
     /// for.
     fn write(kind: &str, body: &Value) -> Result<Self> {
-        let path = unique_path(kind)?;
+        let path = unique_path(kind, "json")?;
         write_private(&path, &body.to_string())?;
         Ok(Self { path })
     }
@@ -1340,13 +1434,13 @@ fn definition_name(definition: &Value) -> Option<&str> {
 /// that wrote there — so the nanosecond clock is in the name as well and the file is
 /// created with `create_new`, which is also what refuses a symlink planted at a
 /// predictable path.
-fn unique_path(kind: &str) -> Result<PathBuf> {
+fn unique_path(kind: &str, extension: &str) -> Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_nanos())
         .unwrap_or_default();
     Ok(std::env::temp_dir().join(format!(
-        "atoma-claude-{kind}-{}-{nanos}.json",
+        "atoma-claude-{kind}-{}-{nanos}.{extension}",
         std::process::id()
     )))
 }
@@ -1532,6 +1626,7 @@ impl ResultMessage {
 
     fn into_response(self) -> LlmResponse {
         LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(self.result.as_deref().unwrap_or_default()), None),
                 finish_reason: Some(FinishReason::Stop),
@@ -1626,20 +1721,26 @@ warehouse:
     /// The same, with the ceiling a stalled-child test needs to be short.
     fn stub_with_ceiling(dir: &Path, body: &str, ceiling: Duration) -> ClaudeCodeClient {
         let path = dir.join("claude");
-        crate::infra::test_scripts::write(
-            &path,
-            &format!(
-                "#!/bin/sh\n\
-                 printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
-                 cat > '{dir}/{STDIN}'\n\
-                 {body}\n",
-                dir = dir.display(),
-            ),
-        );
+        crate::infra::test_scripts::write(&path, &stub_script(dir, body));
         ClaudeCodeClient::new(
             path.to_string_lossy().into_owned(),
             (OAUTH_VAR, "oauth-test".to_string()),
             ceiling,
+        )
+    }
+
+    /// What the stub's script holds: it records the argv and stdin it was given, then
+    /// says what `body` says.
+    ///
+    /// Split out so a test can rewrite it once it knows something the client only
+    /// decides later — the marker path a hook is told to write, say.
+    fn stub_script(dir: &Path, body: &str) -> String {
+        format!(
+            "#!/bin/sh\n\
+             printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
+             cat > '{dir}/{STDIN}'\n\
+             {body}\n",
+            dir = dir.display(),
         )
     }
 
@@ -2224,6 +2325,72 @@ done
         );
         // The built-ins are still off: a hook is not a permission for the CLI's own tools.
         assert!(args.windows(2).any(|w| w == ["--tools", ""]), "{args:?}");
+    }
+
+    /// A tool that ended the run, seen from this provider's side (#164).
+    ///
+    /// The CLI executes the run's tools in its own loop, so a `session_ends` declaration
+    /// never comes back through `ToolPort`; what comes back is the marker the tool hook
+    /// wrote, and the text the model wrote afterwards because it did not know the run was
+    /// over. Both are asserted here: the ending is reported, and the text is not.
+    #[tokio::test]
+    async fn a_marker_from_the_tool_hook_ends_the_completion() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(dir.path(), "");
+        client
+            .use_tool_servers(&servers(dir.path(), TOOLS_FILE))
+            .expect("the servers are representable");
+        let marker = client
+            .servers
+            .get()
+            .expect("the servers were handed over")
+            .ended
+            .path
+            .clone();
+        // The hook runs during the turn and the CLI answers after it; a stub that writes
+        // the marker and then answers says the same thing from this side.
+        let writing = format!(
+            "printf '%s' '`_meta.session_ends`' > '{}'\n{}",
+            marker.display(),
+            says(&[RESULT]),
+        );
+        crate::infra::test_scripts::write(
+            &dir.path().join("claude"),
+            &stub_script(dir.path(), &writing),
+        );
+
+        let response = client
+            .chat_completion(
+                "m",
+                &[Message::user("open the pull request")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        assert!(response.session_ended, "the ending reaches the runner");
+        assert_eq!(
+            response.choices[0].message.content, None,
+            "the text the model wrote after the run's work was done is dropped"
+        );
+
+        // And an ordinary completion after it answers exactly as before, which is what
+        // makes this a detection rather than a change to every turn: the marker is
+        // cleared before the child starts.
+        crate::infra::test_scripts::write(
+            &dir.path().join("claude"),
+            &stub_script(dir.path(), &says(&[RESULT])),
+        );
+        let response = client
+            .chat_completion("m", &[Message::user("and again")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        assert!(!response.session_ended);
+        assert_eq!(
+            response.choices[0].message.content,
+            Some(Value::from("Hello"))
+        );
     }
 
     /// A warm turn: the model called a tool through the MCP server and answered from

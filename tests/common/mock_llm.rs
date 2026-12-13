@@ -38,6 +38,7 @@ impl MockLlmClient {
     pub fn enqueue_text(self, text: &str) -> Self {
         let msg = Message::assistant(Some(text), None);
         let response = LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: msg,
                 finish_reason: Some(FinishReason::Stop),
@@ -61,6 +62,7 @@ impl MockLlmClient {
     /// (a partial answer) and one that carried none.
     pub fn enqueue_text_with_reason(self, text: &str, reason: FinishReason) -> Self {
         let response = LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(text), None),
                 finish_reason: Some(reason),
@@ -92,6 +94,23 @@ impl MockLlmClient {
         *self.keep_calls.lock().unwrap()
     }
 
+    /// Enqueue a response from a provider that ran the tools itself and reports that one
+    /// of them ended the run (#164): the trailing text is what the model wrote after the
+    /// work was done, and the flag is what says so.
+    pub fn enqueue_ending(self, trailing_text: &str) -> Self {
+        let response = LlmResponse {
+            session_ended: true,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some(trailing_text), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        };
+        self.queue.lock().unwrap().push_back(response);
+        self
+    }
+
     /// Enqueue a tool_calls response.
     pub fn enqueue_tool_calls(self, tool_calls: Vec<ToolCall>) -> Self {
         let msg = Message {
@@ -108,6 +127,7 @@ impl MockLlmClient {
             finish_reason: None,
         };
         let response = LlmResponse {
+            session_ended: false,
             choices: vec![LlmChoice {
                 message: msg,
                 finish_reason: Some(FinishReason::ToolCalls),

@@ -163,6 +163,23 @@ pub enum Command {
     /// provider's generated settings and not meant to be typed)
     #[command(hide = true)]
     ClaudeHook(ClaudeHookArgs),
+
+    /// Answer one hook event from the codex CLI (internal; written by the codex provider's
+    /// generated config.toml and not meant to be typed)
+    #[command(hide = true)]
+    CodexHook(CodexHookArgs),
+}
+
+/// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the
+/// session.
+///
+/// One argument, because one thing is decided: the codex provider knows after its child
+/// exits whether this file is there, and the hook that writes it has nothing else to say.
+#[derive(clap::Args)]
+pub struct CodexHookArgs {
+    /// The marker file the codex provider checks once its child has exited
+    #[arg(long, value_name = "PATH")]
+    pub marker: PathBuf,
 }
 
 /// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which
@@ -202,6 +219,10 @@ pub struct ClaudeHookArgs {
     /// `after_tool` scripts, in the order the tools file declared them
     #[arg(long = "after", value_name = "SCRIPT")]
     pub after: Vec<String>,
+
+    /// The file to record in when this call ends the run
+    #[arg(long = "ended-marker", value_name = "FILE")]
+    pub ended_marker: Option<PathBuf>,
 }
 
 /// `atoma run`'s arguments.

@@ -102,6 +102,11 @@ Tool calls are persisted as ordinary conversation history:
 
 If any tool returns `_meta.session_ends: true`, runtime ends the loop cleanly and returns `SessionEnded`.
 
+On an external CLI provider (`claude-code`) the tools run in the CLI's own loop instead,
+so the declaration is detected there and reported on the completion; the run still ends the
+same way, and the text the model wrote afterwards is not its answer. See
+[configuration.md](configuration.md#provider-selection).
+
 In this path:
 
 - session can still be saved
@@ -110,6 +115,28 @@ In this path:
 - with `--output json`, the envelope is printed like any other ending, with `response`
   and `finish_reason` as `null` and `ended_because` as `completed` — this is how a run
   that finished by opening a pull request ends, and it is a success
+
+### Who can see `_meta`
+
+`_meta` rides on the tool server's MCP response, so a loop has it only if it reads that
+response. Atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigravity` and
+`codex` the CLI owns the loop and calls the server itself, so what reaches atoma is whatever
+that CLI hands its hook — and one of them already carries the result: `codex`'s `PostToolUse`
+event has the MCP call response as `tool_response`, and `src/infra/codex_hooks.rs` reads
+`_meta.session_ends` out of it ("A tool that ends the session" in
+[Configuration](configuration.md)). `antigravity` has no such reader today: its `PostToolUse`
+gives the hook only the text output of the call, so there is nothing in the payload a reader
+could hold.
+
+For `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is "the text
+output of the tool call" and no field for the response's `_meta`, so nothing in that contract
+lets a server end an `agy` run. Whether a CLI version sends more than its documentation says
+is measured rather than assumed: `scripts/antigravity-hook-meta-probe.py` starts a stub MCP
+server whose result carries `_meta` with `session_ends` next to a random marker, captures the
+`PostToolUse` payload, and reports which marker arrived and where — nowhere, inside `result`'s
+text, or at a path of its own, which is the same field `codex` delivers as `tool_response`. It
+writes only into a throwaway workspace below `$TMPDIR` and needs a machine with a signed-in
+`agy`; `setup`, `report` and `selftest` are the commands a person runs.
 
 ## A turn's calls run together
 

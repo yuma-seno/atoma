@@ -2120,6 +2120,7 @@ async fn test_provider_items_reach_the_next_request() {
             self.seen.lock().unwrap().push(messages.to_vec());
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(LlmResponse {
+                    session_ended: false,
                     choices: vec![LlmChoice {
                         message: Message {
                             reasoning_content: Some("Let me look.".to_string()),
@@ -2138,6 +2139,7 @@ async fn test_provider_items_reach_the_next_request() {
                 })
             } else {
                 Ok(LlmResponse {
+                    session_ended: false,
                     choices: vec![LlmChoice {
                         message: Message::assistant(Some("Done!"), None),
                         finish_reason: Some(FinishReason::Stop),
@@ -2359,6 +2361,7 @@ async fn test_a_loop_is_retried_when_asked_for() {
             }
             on_delta("Here is the answer.")?;
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("Here is the answer."), None),
                     finish_reason: Some(FinishReason::Stop),
@@ -2571,6 +2574,7 @@ async fn test_ordinary_reasoning_is_not_cut_short() {
                 on_delta(word)?;
             }
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some(REASONING), None),
                     finish_reason: Some(FinishReason::Stop),
@@ -2643,6 +2647,7 @@ async fn test_content_filter_returns_error() {
             _extra_body: &HashMap<String, serde_json::Value>,
         ) -> Result<LlmResponse> {
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("filtered"), None),
                     finish_reason: Some(FinishReason::ContentFilter),
@@ -2714,6 +2719,7 @@ async fn test_truncated_response_reports_length_reason() {
             _extra_body: &HashMap<String, serde_json::Value>,
         ) -> Result<LlmResponse> {
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("partial"), None),
                     finish_reason: Some(FinishReason::Length),
@@ -2789,6 +2795,7 @@ async fn test_prompt_file_is_appended_and_persisted() {
             *self.seen_messages.lock().unwrap() = messages.to_vec();
 
             Ok(LlmResponse {
+                session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("Done!"), None),
                     finish_reason: Some(FinishReason::Stop),
@@ -2955,5 +2962,25 @@ async fn test_session_record_is_handed_over_and_saved() {
         saved.provider_state("mock"),
         Some(&serde_json::json!({ "kept": true })),
         "the record the provider kept did not reach the saved session"
+    );
+}
+
+/// A provider that ran the tools itself reports the ending on the completion (#164).
+///
+/// An external CLI provider executes the run's tools in its own agent loop, so
+/// `_meta.session_ends` never comes back through `ToolPort` and the loop cannot see it.
+/// What it can see is the provider's own report — and the run ends exactly as it does
+/// when a tool atoma executed asked for the session to end: `SessionEnded`, with the text
+/// the model wrote afterwards not used as the run's answer.
+#[tokio::test]
+async fn a_provider_that_reports_an_ending_ends_the_run_as_session_ended() {
+    let llm = MockLlmClient::new().enqueue_ending("Nothing else is yours to do here.");
+    let dir = tempdir().unwrap();
+
+    let (outcome, _session) = run_and_save_session(&llm, MockMcpRegistry::new(), dir.path()).await;
+
+    assert!(
+        matches!(outcome, Ok(RunOutcome::SessionEnded)),
+        "the provider's ending is the run's ending, not an answer: {outcome:?}"
     );
 }

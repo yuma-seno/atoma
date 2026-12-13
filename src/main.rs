@@ -8,7 +8,7 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use crate::application::runner::{envelope, RunDeps, RunFacts, RunOutcome, RunSettings};
-use crate::cli::{ClaudeHookArgs, Cli, Command, RunArgs};
+use crate::cli::{ClaudeHookArgs, Cli, CodexHookArgs, Command, RunArgs};
 use crate::domain::ports::AgentDefPort;
 use crate::infra::config::{self as config_module, CliOverrides, OutputFormat};
 
@@ -30,8 +30,19 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
         allow: args.allow.clone(),
         before: args.before.clone(),
         after: args.after.clone(),
+        ended_marker: args.ended_marker.clone(),
     };
     shim.run().await
+}
+
+/// Answer one hook event the codex provider's generated `config.toml` registered, and return
+/// the exit status (always 0 — see `infra::codex_hooks`).
+async fn answer_codex_hook(args: &CodexHookArgs) -> i32 {
+    infra::codex_hooks::Shim {
+        marker: args.marker.clone(),
+    }
+    .run()
+    .await
 }
 
 #[tokio::main]
@@ -48,9 +59,12 @@ async fn main() -> Result<()> {
     // A hook event is answered before anything else this process does: no credential is
     // read, no tool server is started, and nothing is written. The generated handler runs
     // this binary in the middle of a tool call the CLI is making, so the only work it may
-    // do is the hook's own — see `infra::claude_hooks` for the contract it answers in.
-    if let Command::ClaudeHook(args) = &cli.command {
-        std::process::exit(answer_hook(args).await);
+    // do is the hook's own — see `infra::claude_hooks` and `infra::codex_hooks` for the
+    // contracts they answer in.
+    match &cli.command {
+        Command::ClaudeHook(args) => std::process::exit(answer_hook(args).await),
+        Command::CodexHook(args) => std::process::exit(answer_codex_hook(args).await),
+        _ => {}
     }
 
     // Before anything reads a credential, and before any tool server exists to
@@ -269,9 +283,10 @@ async fn main() -> Result<()> {
             println!("{}", template);
             Ok(())
         }
-        // Answered before any credential was read, so this arm cannot run; it is here
-        // because `Command` gained a variant and this match has to say what it means.
+        // Answered before any credential was read, so these arms cannot run; they are here
+        // because `Command` gained variants and this match has to say what they mean.
         Command::ClaudeHook(args) => std::process::exit(answer_hook(&args).await),
+        Command::CodexHook(args) => std::process::exit(answer_codex_hook(&args).await),
     }
 }
 
