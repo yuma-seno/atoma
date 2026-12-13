@@ -245,6 +245,18 @@ the run continues, prints a notice to stderr and exits 0, so a `SUCCESS` answer 
 text is treated as an error here rather than as an empty answer, and a good answer that
 came with stderr output is logged.
 
+**Reproducing a refusal.** The CLI names the permission it refused and never the call
+that was refused, so a turn spent on a soft deny leaves only stderr, which is why the
+error carries the whole of it. What actually asked for the permission is a check a
+person makes: `scripts/antigravity-headless-probe.sh` writes those same
+`settings.json`, `mcp_config.json` and token files into a `HOME` of its own, runs
+`agy -p` for a baseline, a servers-declared, a tool-using and a workspace-trusted probe
+with `--output-format stream-json`, and prints the permission the CLI named beside the
+built-in and MCP tool calls in the record. It needs a real subscription token and spends
+a turn per probe, so it is a person's check rather than a check CI can make: `--dry-run`
+writes the files and prints the argv without spending one, and `--self-test` checks the
+scan against a stub CLI.
+
 Three things follow from who does the work, as they do for `claude-code`:
 
 1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so
