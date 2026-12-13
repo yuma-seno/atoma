@@ -54,6 +54,18 @@
 //! CLI can reach, and every other name — atoma's own in-process tools have no server behind
 //! them — is named once, in a warning, rather than dropped in silence.
 //!
+//! # A tool that ends the session
+//!
+//! `_meta.session_ends` never reaches this adapter: the CLI runs the tool call itself, so the
+//! result goes to the model rather than through `McpRegistry::call_tool_with_hooks`, and the
+//! run would carry on into the closing message the model writes after it (#164). What the
+//! CLI offers is its own hook events, so every completion writes one `PostToolUse` handler
+//! into the same `config.toml` — see `infra::codex_hooks` for its shape and its matcher —
+//! which leaves a marker file in the CLI's home when a result says the run is over. Once the
+//! child has exited, that marker is what makes this adapter return the completion as
+//! `session_ended`, which the runner turns into `SessionEnded` with the closing message
+//! dropped: the ending a tool reaches on a provider atoma drives itself.
+//!
 //! # The thread travels inside `session.json`
 //!
 //! The CLI's first event names the thread it opened (`thread.started`,
@@ -109,6 +121,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
 use crate::domain::session::{Message, ProviderSession, Session};
 use crate::domain::tool::ToolDef;
+use crate::infra::codex_hooks;
 use crate::infra::credentials::Credentials;
 
 /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
@@ -479,7 +492,7 @@ impl CodexClient {
         // `codex` has a hook mechanism of its own and its shape is not this run's, so the
         // lists and scripts a tools file may declare do not reach it. Named rather than
         // dropped: a run whose allowlist was the point of the file is a run somebody has to
-        // hear about.
+        // hear about. The one hook this provider writes is its own, in `infra::codex_hooks`.
         if servers.iter().any(|server| {
             !server.hooks.tool_allowlist.is_empty()
                 || !server.hooks.tool_denylist.is_empty()
@@ -488,8 +501,8 @@ impl CodexClient {
         }) {
             tracing::warn!(
                 "codex: the tools file declares tool hooks, and they are not carried to the \
-                 codex CLI: this provider writes no hook configuration for it. The lists and \
-                 scripts do not apply to this run."
+                 codex CLI: the only hook this provider writes is its own, for a tool that \
+                 ends the session. The lists and scripts do not apply to this run."
             );
         }
         // The guard above is the only other writer, so this cannot lose; a loser would
@@ -577,11 +590,24 @@ impl CodexClient {
         // they wrote. Declared in this order so the file is removed before the directory it
         // lives in.
         let home = self.home()?;
+        // Where a hook the CLI runs leaves the one thing this adapter cannot be told
+        // directly: that a tool ended the session. See `infra::codex_hooks`.
+        let marker = home.path.join(codex_hooks::MARKER_FILE);
+        // A marker an earlier completion left is not this turn's answer, and this home is
+        // one directory for the whole run.
+        let _ = std::fs::remove_file(&marker);
+        // The hook goes into the same file, and only where there is one: a run with no tool
+        // servers has no MCP tool behind it, so no result can say `session_ends` and there
+        // is nothing for a hook to observe.
+        let servers_config = self
+            .servers
+            .get()
+            .and_then(|handed| handed.config.as_deref());
         // Bound, not used: the guard removes the file when this call ends, and dropping it
         // early would leave the servers' environment — credentials, as often as not — on
         // disk for the rest of the run.
-        let _config = match self.servers.get().and_then(|handed| handed.config.as_ref()) {
-            Some(body) => Some(ConfigFile::write(&home.path, body)?),
+        let _config = match servers_config {
+            Some(body) => Some(ConfigFile::write(&home.path, &with_hook(body, &marker)?)?),
             None => None,
         };
 
@@ -642,6 +668,20 @@ impl CodexClient {
             // caller dropping the future -- and neither may leave a process running with
             // nobody reading its pipes.
             .kill_on_drop(true);
+        if servers_config.is_some() {
+            // The hook above is a non-managed one, and the CLI runs it only after a person
+            // has trusted that exact definition in `/hooks` -- a review a headless run has
+            // nobody to give, so without this flag the hook is skipped on every turn and
+            // nothing is ever detected.
+            //
+            // The flag is per invocation and covers every hook source the CLI reads for it,
+            // not only the file written here: the system `/etc/codex/hooks.json`, this
+            // completion's `$CODEX_HOME`, and a trusted project's `.codex/hooks.json`. The
+            // other two hold nothing by construction rather than by trust in atoma: a fresh
+            // home carries no persisted trust, so a project layer is never loaded, and a
+            // system file is the host image's rather than this run's.
+            command.arg("--dangerously-bypass-hook-trust");
+        }
         if let Some((thread, _)) = resume.as_ref() {
             // Last, because it is a subcommand: the options above are `codex exec`'s.
             command.arg("resume").arg(thread);
@@ -741,7 +781,23 @@ impl CodexClient {
                 with_stderr(format!("codex exec exited with {status}"), stderr)
             );
         }
-        if stream.answer.is_none() {
+        // What the hook this completion wrote may have left: a tool in this turn said the
+        // session ends. Read after the child is gone, because that is when the file is the
+        // turn's complete answer rather than a partial one.
+        //
+        // Only a session turn's marker is this adapter's answer. The hook is written, and
+        // the marker cleared, for every completion including the summarising one
+        // (`Turn::Outside`), and a tool called there that declares `session_ends` would
+        // otherwise empty a summary the runner refuses to accept -- a compaction turned
+        // into a failed run by a tool doing what it was told.
+        let ended = turn == Turn::Session && marker.exists();
+        if ended {
+            tracing::info!(
+                "codex: a tool ended the session in this turn; the CLI's closing message is \
+                 dropped and the run ends here"
+            );
+        }
+        if stream.answer.is_none() && !ended {
             // Headless, a tool call it could not get approval for is denied and the run
             // continues, exiting 0 with no agent message. That is what a refusal looks like
             // from here, so it is an error rather than an answer nobody wrote.
@@ -778,6 +834,7 @@ impl CodexClient {
             messages,
             turn,
             resume.as_ref().map(|(thread, _)| thread.as_str()),
+            ended,
         ))
     }
 
@@ -791,9 +848,10 @@ impl CodexClient {
         messages: &[Message],
         turn: Turn,
         resumed: Option<&str>,
+        session_ended: bool,
     ) -> LlmResponse {
         let answered = stream.thread_id.clone().filter(|id| !id.is_empty());
-        let response = stream.into_response();
+        let response = stream.into_response(session_ended);
         if turn == Turn::Outside || self.home.get().is_none() {
             // Not this session's turn, or a run with no session file: nothing here is
             // carried forward.
@@ -1008,6 +1066,17 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
         .context("codex: could not render the run's tool servers as config.toml")
 }
 
+/// The `config.toml` body one completion hands the CLI: the run's servers, and the hook
+/// that says a tool ended the session.
+///
+/// The hook is appended rather than merged into the servers' body because the two are
+/// decided at different times: the servers are the run's, rendered once, and the hook names
+/// the marker of one completion — the home that completion was given. Both are top-level
+/// tables, so the two sections concatenate into one valid file.
+fn with_hook(servers: &str, marker: &Path) -> Result<String> {
+    Ok(format!("{servers}\n{}", codex_hooks::table(marker)?))
+}
+
 /// Whether a server in this run accounts for the tool atoma offered as `name`.
 ///
 /// atoma labels a prefixed server's tools `<server>__<tool>`, and a `[mcp_servers.<server>]`
@@ -1135,17 +1204,27 @@ impl Stream {
         }
     }
 
-    fn into_response(self) -> LlmResponse {
+    /// The response for this stream, with `session_ended` saying a tool ended the session.
+    ///
+    /// The closing message is dropped when it did: the CLI let the model write one after the
+    /// tool it had just been told ends the run, and answering it would be the trailing text
+    /// #164 is about. Kept as an empty message rather than removed, because the choices are
+    /// the completion's shape and the runner reads the flag, not the text.
+    fn into_response(self, session_ended: bool) -> LlmResponse {
+        let answer = match session_ended {
+            true => "",
+            false => self.answer.as_deref().unwrap_or_default(),
+        };
         LlmResponse {
-            session_ended: false,
             choices: vec![LlmChoice {
-                message: Message::assistant(Some(self.answer.as_deref().unwrap_or_default()), None),
+                message: Message::assistant(Some(answer), None),
                 finish_reason: Some(FinishReason::Stop),
             }],
             usage: self.usage.map(UsageMessage::into_usage),
             // The CLI names a thread rather than a request, and a thread id in this field
             // would point a support conversation at the wrong thing.
             request_id: None,
+            session_ended,
         }
     }
 }
@@ -1844,6 +1923,241 @@ warehouse:
         assert_eq!(
             usage.written_prompt_tokens, None,
             "a figure this provider did not measure is not a zero"
+        );
+        assert!(
+            !response.session_ended,
+            "nothing in this turn said the session ends"
+        );
+    }
+
+    /// The hook that reads a tool result reaches the CLI's config, and the flag that makes
+    /// the CLI run it without an interactive review reaches its argv.
+    ///
+    /// The handler names this provider's own marker, inside the home this completion gave
+    /// the CLI — the file [`codex_hooks::MARKER_FILE`] that the post-processing below reads
+    /// back.
+    #[tokio::test]
+    async fn the_session_end_hook_reaches_the_config_and_the_trust_flag_the_argv() {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = servers(dir.path(), TOOLS_FILE);
+        let client = stub(dir.path(), &answered("Hi"));
+        client.use_session_dir(dir.path()).unwrap();
+        client
+            .use_tool_servers(&servers)
+            .expect("both are expressible");
+
+        client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        let config = recorded(dir.path(), CONFIG_RECORDED);
+        assert!(config.contains("[[hooks.PostToolUse]]"), "{config}");
+        assert!(
+            config.contains("matcher = \"^mcp__.*$\""),
+            "the matcher covers every MCP tool, not the tools that name themselves as \
+             ending a run: {config}"
+        );
+        assert!(config.contains("type = \"command\""), "{config}");
+        let home = recorded(dir.path(), HOME_RECORDED);
+        assert!(
+            config.contains(&format!(
+                "codex-hook --marker '{}'",
+                Path::new(&home).join(codex_hooks::MARKER_FILE).display()
+            )),
+            "the handler writes the marker this completion reads: {config}"
+        );
+        assert!(
+            config.contains("[mcp_servers.stub]"),
+            "the hook is written into the same file, not instead of the servers: {config}"
+        );
+
+        let args = args_of(dir.path());
+        assert!(
+            args.iter()
+                .any(|arg| arg == "--dangerously-bypass-hook-trust"),
+            "a headless run cannot trust the hook by review, so without this it never runs: \
+             {args:?}"
+        );
+    }
+
+    /// A tool that ended the session: the marker is there when the child exits, so the run
+    /// ends and the closing message the CLI let the model write is dropped.
+    ///
+    /// The stub leaves the marker at the path the generated hook command names, read back
+    /// out of the `config.toml` the CLI was given, so a marker written anywhere else fails
+    /// here rather than in a run.
+    #[tokio::test]
+    async fn a_marker_left_by_the_hook_ends_the_session_and_drops_the_closing_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let servers = servers(dir.path(), TOOLS_FILE);
+        let client = stub(
+            dir.path(),
+            &format!(
+                "MARKER=$(sed -n \"s/.*codex-hook --marker '\\([^']*\\)'.*/\\1/p\" \
+                 \"$CODEX_HOME/{CONFIG_FILE}\")\n\
+                 printf '' > \"$MARKER\"\n{}",
+                answered("trailing text the run has no use for")
+            ),
+        );
+        client.use_session_dir(dir.path()).unwrap();
+        client
+            .use_tool_servers(&servers)
+            .expect("both are expressible");
+
+        let response = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            response.session_ended,
+            "a tool said the session ends: {:?}",
+            response.choices
+        );
+        assert_eq!(
+            response.choices[0]
+                .message
+                .content
+                .as_ref()
+                .and_then(Value::as_str),
+            Some(""),
+            "the CLI's closing message is what #164 is about and is not answered"
+        );
+    }
+
+    /// A turn a tool ended need leave no agent message at all, and that is an ending rather
+    /// than the refusal a successful exit with no message otherwise means.
+    #[tokio::test]
+    async fn a_session_ended_without_an_agent_message_is_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(
+            dir.path(),
+            &format!(
+                "printf '' > \"$CODEX_HOME/{}\"\n{}",
+                codex_hooks::MARKER_FILE,
+                says(&[
+                    thread_started(),
+                    serde_json::json!({"type": "turn.completed", "usage": {}}).to_string(),
+                ])
+            ),
+        );
+
+        let response = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("a tool ended the session, which is an ending and not a refusal");
+
+        assert!(response.session_ended);
+    }
+
+    /// A marker is one completion's own answer: one an earlier turn of the same run left
+    /// behind does not end the next turn of a conversation that is still going.
+    #[tokio::test]
+    async fn a_marker_an_earlier_turn_left_does_not_end_the_next_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let ran = dir.path().join("ran");
+        let client = stub(
+            dir.path(),
+            &format!(
+                "if [ ! -f '{ran}' ]; then touch '{ran}'; printf '' > \
+                 \"$CODEX_HOME/{marker}\"; fi\n{answered}",
+                ran = ran.display(),
+                marker = codex_hooks::MARKER_FILE,
+                answered = answered("the second answer"),
+            ),
+        );
+        client.use_session_dir(dir.path()).unwrap();
+
+        let first = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+        assert!(first.session_ended);
+
+        let second = client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("again")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            !second.session_ended,
+            "the marker an earlier completion left is not this turn's answer"
+        );
+        assert_eq!(
+            second.choices[0]
+                .message
+                .content
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("the second answer")
+        );
+    }
+
+    /// A summarising completion is not a turn of the session, so a marker left during one
+    /// ends nothing and the summary it answered is still the answer.
+    #[tokio::test]
+    async fn a_marker_in_a_summarising_completion_ends_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = stub(
+            dir.path(),
+            &format!(
+                "printf '' > \"$CODEX_HOME/{}\"\n{}",
+                codex_hooks::MARKER_FILE,
+                answered("the summary of the prefix")
+            ),
+        );
+
+        let mut on_delta = |_: &str| -> Result<()> { Ok(()) };
+        let response = client
+            .chat_completion_outside_session(
+                "gpt-5-codex",
+                &[Message::user("summarise the prefix")],
+                None,
+                &HashMap::new(),
+                &mut on_delta,
+            )
+            .await
+            .expect("the stub answered");
+
+        assert!(
+            !response.session_ended,
+            "a compaction is not a turn a tool can end: {:?}",
+            response.choices
+        );
+        assert_eq!(
+            response.choices[0]
+                .message
+                .content
+                .as_ref()
+                .and_then(Value::as_str),
+            Some("the summary of the prefix"),
+            "the summary the run compacts with is still its answer"
         );
     }
 
