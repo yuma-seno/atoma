@@ -31,15 +31,21 @@ repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 assets="atoma-linux-x86_64 atoma-macos-x86_64 atoma-macos-arm64 atoma-windows-x86_64.exe"
 
 # The tag this deployment ships. Every step below but `tag` runs for a tag, so one
-# started for a branch says so rather than publishing a draft named after it.
+# started for a branch says so rather than publishing a draft named after it. The
+# deploy runs on the default branch with the tag's tree checked out, so the tag is
+# asked of the tree (`git describe`) rather than of GITHUB_REF, which stays at
+# refs/heads/<default> here. `--exact-match` errors when HEAD carries no tag.
 release() {
-  case "${GITHUB_REF:-}" in
-    refs/tags/*) printf '%s' "${GITHUB_REF_NAME}" ;;
-    *)
-      echo "::error::release.sh $1 ships a tag, but this run is for ${GITHUB_REF:-no ref}." >&2
-      exit 1
-      ;;
-  esac
+  tag="$(git describe --tags --exact-match 2>/dev/null)" || {
+    echo "::error::release.sh $1 ships a tag, but the checked-out tree has none (GITHUB_REF is ${GITHUB_REF:-unset}, as Atomaton's deploy runs on the default branch)." >&2
+    exit 1
+  }
+  version="v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')"
+  if [ "${tag}" != "${version}" ]; then
+    echo "::error::the checked-out tag ${tag} does not match Cargo.toml's version ${version}." >&2
+    exit 1
+  fi
+  printf '%s' "${tag}"
 }
 
 # One field of the release for a tag: $1 the tag, $2 the jq path. The list endpoint
