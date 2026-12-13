@@ -1,0 +1,182 @@
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index 0a55b46..8ad5cf9 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -80,8 +80,10 @@
+ //! `write_to_file` cannot: headless, an action that needs an approval it cannot get is
+ //! soft-denied, the run continues, and it exits 0. That is the failure this provider has
+ //! to make audible rather than mistake for an empty answer: a `SUCCESS` envelope with no
+-//! response is an error here, and a run that answered while writing to stderr is logged,
+-//! because a soft-deny notice is printed there.
++//! response is an error here, carrying the whole of stderr and leading with the permission
++//! the refusal's notice names, because that notice is printed there and is the only account
++//! of the refusal a headless run gets. A run that answered while writing to stderr is logged
++//! for the same reason.
+ //!
+ //! There is no `--settings` flag — the CLI's own flag table has none — so `settings.json`
+ //! in the home this run owns is where those rules go. Its `toolPermission` key is left at
+@@ -1179,17 +1181,7 @@ impl AntigravityClient {
+             // continues, prints a notice on stderr and exits 0. An empty answer with a
+             // `SUCCESS` status is what that looks like from here, so it is an error rather
+             // than an answer nobody wrote.
+-            bail!(
+-                "{}",
+-                with_stderr(
+-                    "agy -p reported SUCCESS and produced no answer. Headless, a tool call it \
+-                     could not get approval for is soft-denied and the run continues, so this \
+-                     is what a refusal looks like from here; the notice naming the tool is on \
+-                     stderr"
+-                        .to_string(),
+-                    stderr,
+-                )
+-            );
++            bail!("{}", no_answer(stderr));
+         }
+         if !stderr.is_empty() {
+             // Diagnostics, progress and permission notices go to stderr by the CLI's own
+@@ -1768,6 +1760,45 @@ fn with_stderr(message: String, stderr: &str) -> String {
+     }
+ }
+ 
++/// A `SUCCESS` with no answer: the shape of a headless soft-deny.
++///
++/// stderr is carried whole rather than through [`clip`]: the notice this error exists for is
++/// the one thing that says what was refused, and a diagnostic printed ahead of it is all it
++/// would take to cut it off. The permission the notice names is pulled into the first
++/// sentence, so the failure says what was refused before the CLI's own text.
++fn no_answer(stderr: &str) -> String {
++    let mut message = String::from("agy -p reported SUCCESS and produced no answer");
++    match denied_permission(stderr) {
++        Some(permission) => message.push_str(&format!(
++            ": the CLI auto-denied an action that required the \"{permission}\" permission, \
++             which headless mode cannot prompt for"
++        )),
++        None => message.push_str(
++            ". Headless, a tool call it could not get approval for is soft-denied and the run \
++             continues, so this is what a refusal looks like from here",
++        ),
++    }
++    if stderr.is_empty() {
++        message.push_str("; it wrote nothing to stderr, so it named nothing as refused");
++    } else {
++        message.push_str(&format!("; stderr: {}", one_line(stderr)));
++    }
++    message
++}
++
++/// The permission a headless refusal names, out of the CLI's own notice.
++///
++/// `agy` prints `a tool required the "command" permission that headless mode cannot prompt
++/// for, so it was auto-denied` — the permission, never the target — and that sentence is the
++/// only account of the refusal a headless run gets. Matching the phrase rather than the whole
++/// sentence is what survives the wording around it changing.
++fn denied_permission(stderr: &str) -> Option<String> {
++    const MARKER: &str = "required the \"";
++    let rest = &stderr[stderr.find(MARKER)? + MARKER.len()..];
++    let permission = &rest[..rest.find('"')?];
++    (!permission.is_empty()).then(|| permission.to_string())
++}
++
+ /// `text` as one line, for an error or a log field that would otherwise carry a page.
+ fn one_line(text: &str) -> String {
+     let trimmed = text.trim();
+@@ -2501,14 +2532,24 @@ warehouse:
+         assert!(error.contains("invalid model selection"), "{error}");
+     }
+ 
++    /// What the CLI prints to stderr when headless mode auto-denies a tool call, as #156
++    /// captured it: the notice names the permission, and it is the only account of the
++    /// refusal there is.
++    const REFUSAL: &str = "jetski: no output produced — a tool required the \"command\" \
++                           permission that headless mode cannot prompt for, so it was \
++                           auto-denied. Add an allow-rule under permissions.allow in \
++                           settings.json (e.g. command(<target>)). Alternatively, re-run with \
++                           --dangerously-skip-permissions to auto-approve all tools.";
++
+     /// A `SUCCESS` with no answer is the shape of a headless soft-deny: the CLI could not
+     /// get approval for a tool, continued anyway, and exited 0. Reading that as an empty
+-    /// answer would hand the run a turn nobody wrote.
++    /// answer would hand the run a turn nobody wrote, and the failure has to name what was
++    /// refused: the CLI's notice names the permission, so the error leads with it.
+     #[tokio::test]
+-    async fn a_success_without_an_answer_is_an_error_about_a_soft_denied_tool() {
++    async fn a_success_without_an_answer_names_the_permission_the_cli_refused() {
+         let dir = tempfile::tempdir().unwrap();
+         let body = format!(
+-            "printf '%s\\n' 'notice: the tool write_to_file was soft-denied' >&2\n{}",
++            "printf '%s\\n' '{REFUSAL}' >&2\n{}",
+             says(&[&answered_with("   ")])
+         );
+         let client = stub(dir.path(), &body);
+@@ -2520,9 +2561,70 @@ warehouse:
+         let error = error.to_string();
+         assert!(error.contains("no answer"), "{error}");
+         assert!(
+-            error.contains("soft-denied"),
++            error.contains(r#"the "command" permission"#),
++            "the refusal is named in the first sentence: {error}"
++        );
++        assert!(
++            error.contains(REFUSAL),
++            "the CLI's own notice is carried whole: {error}"
++        );
++    }
++
++    /// The notice can sit behind any amount of diagnostics, and the error exists for it:
++    /// the whole of stderr travels rather than the first few hundred characters of it.
++    #[tokio::test]
++    async fn a_refusal_behind_a_long_diagnostic_prefix_is_still_named() {
++        let dir = tempfile::tempdir().unwrap();
++        let diagnostics = "diagnostic line that is not the refusal ".repeat(40);
++        let body = format!(
++            "printf '%s\\n' '{diagnostics}' >&2\nprintf '%s\\n' '{REFUSAL}' >&2\n{}",
++            says(&[&answered_with("")])
++        );
++        let client = stub(dir.path(), &body);
++
++        let error = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect_err("no answer is not an answer");
++        let error = error.to_string();
++        assert!(
++            error.contains(r#"the "command" permission"#),
++            "a refusal past the clipped prefix still names the permission: {error}"
++        );
++        assert!(
++            !error.contains("characters cut"),
++            "nothing of stderr was cut: {error}"
++        );
++    }
++
++    /// stderr that names no refused permission is still carried: it is the only account of
++    /// what went wrong, and the error must not invent a permission it did not read.
++    #[tokio::test]
++    async fn a_success_without_an_answer_carries_stderr_that_names_no_permission() {
++        let dir = tempfile::tempdir().unwrap();
++        let body = format!(
++            "printf '%s\\n' 'notice: the tool write_to_file was soft-denied' >&2\n{}",
++            says(&[&answered_with("   ")])
++        );
++        let client = stub(dir.path(), &body);
++
++        let error = client
++            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
++            .await
++            .expect_err("no answer is not an answer");
++        let error = error.to_string();
++        assert!(
++            error.contains("the tool write_to_file was soft-denied"),
+             "the notice is carried: {error}"
+         );
++        assert!(
++            error.contains("soft-denied"),
++            "the failure is described as a refusal: {error}"
++        );
++        assert!(
++            !error.contains("permission"),
++            "no permission was named, so none is claimed: {error}"
++        );
+     }
+ 
+     /// Output that is not the envelope is reported with what arrived, rather than parsed
