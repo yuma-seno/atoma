@@ -50,9 +50,11 @@
 //! What atoma offers as definitions is therefore not sent, and the two sides' names for the
 //! same tool need not line up: atoma labels a prefixed server's tools `<server>__<tool>`,
 //! and which name Codex shows the model for the same tool is not derivable from a
-//! definition. Nothing here renames anything; a tool whose server is in the run is one the
-//! CLI can reach, and every other name — atoma's own in-process tools have no server behind
-//! them — is named once, in a warning, rather than dropped in silence.
+//! definition. Nothing from a tools file is renamed; a tool whose server is in the run is one
+//! the CLI can reach, and every other name is named once, in a warning, rather than dropped
+//! in silence. The one name derived here is atoma's own loader's, in
+//! `carried_tool_name` — its server is one atoma starts (`infra::skill_server`), so the
+//! prompt can be taught the spelling this CLI advertises.
 //!
 //! # A tool that ends the session
 //!
@@ -549,9 +551,10 @@ impl CodexClient {
         tracing::warn!(
             tools = %uncarried.join(", "),
             "codex reaches the model only through MCP servers, so these tools have no server \
-             behind them on its side: atoma's own in-process tools are unavailable to this \
-             provider, and a server with `unprefixed` gives its tools bare names atoma cannot \
-             map back to it"
+             behind them on its side: a tool no server of this run offers cannot be given to \
+             the CLI at all — atoma serves `load_skill` over MCP for exactly this reason (see \
+             `atoma skill-server`) — and a server with `unprefixed` gives its tools bare names \
+             atoma cannot map back to it"
         );
     }
 
@@ -1220,10 +1223,10 @@ fn with_hook(servers: &str, marker: &Path, after: &[String]) -> Result<String> {
 /// renamed: this answers "is there a server behind this name", which is all the warning
 /// below needs.
 ///
-/// `false` for a name no server in the run accounts for. Two kinds arrive that way: atoma's
-/// in-process tools (`load_skill`), which have no server to be reached through and cannot be
-/// given to the CLI at all; and the tools of a server that sets `unprefixed`, whose atoma
-/// names carry no server.
+/// `false` for a name no server in the run accounts for. Two kinds arrive that way: a tool
+/// no server of this run offers, which cannot be given to the CLI at all -- `load_skill` used
+/// to be one and is now served over MCP for exactly this reason (`infra::skill_server`) --
+/// and the tools of a server that sets `unprefixed`, whose atoma names carry no server.
 fn served_by(name: &str, servers: &[ToolDef]) -> bool {
     let Some((server, _)) = name.split_once("__") else {
         return false;
@@ -1508,6 +1511,15 @@ impl LlmPort for CodexClient {
 
     fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
         self.remember_tool_servers(servers)
+    }
+
+    /// What the codex CLI calls a tool atoma offered as `name`.
+    ///
+    /// Asked about one tool: `load_skill`, which atoma serves itself
+    /// (`infra::skill_server`) and offers as `atoma_skills__load_skill`, so that codex
+    /// advertises it as `mcp__atoma_skills__load_skill`.
+    fn carried_tool_name(&self, name: &str) -> Option<String> {
+        Some(crate::infra::llm::mcp_namespaced_tool_name(name))
     }
 
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
@@ -2696,6 +2708,52 @@ warehouse:
         assert!(
             config.contains("tool_output_token_limit = 8000"),
             "zero reads as unset, as it does in atoma's own loop: {config}"
+        );
+    }
+
+    /// The skill server reaches this CLI as an ordinary entry in `config.toml`, and the one
+    /// name atoma forms itself is carried under codex's spelling.
+    ///
+    /// codex has no way to call a tool no server offers, which is why atoma starts itself as
+    /// `atoma_skills` for a run with skills. `tool_timeout_sec` states the number this run
+    /// chose instead of leaving the CLI's own default unspoken in the file an operator reads.
+    #[test]
+    fn the_skill_loader_is_served_and_carried_under_the_clis_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join("skills");
+        std::fs::create_dir_all(skills.join("tdd")).unwrap();
+        std::fs::write(
+            skills.join("tdd/SKILL.md"),
+            "---\nname: tdd\ndescription: Test first.\n---\n\nUse it.\n",
+        )
+        .unwrap();
+        let definition = crate::infra::skill_server::tool_def(
+            std::path::Path::new("/usr/local/bin/atoma"),
+            &skills,
+        )
+        .expect("a definition");
+        let servers = vec![definition];
+
+        let config = mcp_config(&servers).expect("a stdio server is representable");
+        assert!(
+            config.contains("[mcp_servers.atoma_skills]"),
+            "the entry the CLI starts the server from: {config}"
+        );
+        assert!(
+            config.contains("command = \"/usr/local/bin/atoma\""),
+            "{config}"
+        );
+        assert!(config.contains("\"skill-server\""), "{config}");
+        assert!(config.contains("tool_timeout_sec = 60"), "{config}");
+
+        let label = crate::domain::skill::carried_load_skill_tool();
+        assert!(
+            served_by(&label, &servers),
+            "a server of this run accounts for the name, so no warning is owed"
+        );
+        assert!(
+            !served_by("load_skill", &servers),
+            "the bare name still has none"
         );
     }
 

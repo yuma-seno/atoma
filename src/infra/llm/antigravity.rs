@@ -92,10 +92,12 @@
 //! (`always-proceed`) or grant sandboxed commands nobody declared — which is the same
 //! mistake as `--dangerously-skip-permissions` in a different spelling.
 //!
-//! Atoma's in-process tools (`load_skill`) have no server behind them and cannot be given
-//! to the CLI at all; those are named once, in a warning, rather than dropped in silence,
-//! as `claude-code` does. The run's tool *hooks* are not carried either: `agy` has its own
-//! hook mechanism, and this provider does not write one.
+//! Atoma's own tool, `load_skill`, reaches this CLI as a server of atoma's own — see
+//! `infra::skill_server` — marked `"eager": true` in the entry so it is registered in the
+//! model's declarations rather than found a turn later through `call_mcp_tool`; a tool no
+//! server of the run offers is named once, in a warning, rather than dropped in silence, as
+//! `claude-code` does. The run's tool *hooks* are not carried either: `agy` has its own hook
+//! mechanism, and this provider does not write one.
 //!
 //! # The conversation is the CLI's, and the session carries it
 //!
@@ -856,7 +858,7 @@ impl AntigravityClient {
         let uncarried: Vec<&str> = definitions
             .iter()
             .filter_map(definition_name)
-            .filter(|name| mcp_tool_name(name, servers).is_none())
+            .filter(|name| !served_by(name, servers))
             .collect();
         if uncarried.is_empty() || self.warned_uncarried.swap(true, Ordering::Relaxed) {
             return;
@@ -864,9 +866,10 @@ impl AntigravityClient {
         tracing::warn!(
             tools = %uncarried.join(", "),
             "antigravity reaches the model only through MCP servers, so these tools have no \
-             name on its side: atoma's own in-process tools have no server behind them and \
-             are unavailable to this provider, and a server with `unprefixed` is reached as \
-             mcp__<server>__<tool> instead of its bare name"
+             name on its side: a tool no server of this run offers cannot be given to the CLI \
+             at all — atoma serves `load_skill` over MCP for exactly this reason (see `atoma \
+             skill-server`) — and a server with `unprefixed` gives its tools bare names atoma \
+             cannot map back to it"
         );
     }
 
@@ -1510,6 +1513,17 @@ impl LlmPort for AntigravityClient {
         self.remember_tool_servers(servers)
     }
 
+    /// What `agy` calls a tool atoma offered as `name`.
+    ///
+    /// Asked about one tool: `load_skill`, which atoma serves itself
+    /// (`infra::skill_server`) and offers as `atoma_skills__load_skill`. That server is the
+    /// one [`mcp_config`] marks `"eager": true`, so this CLI registers it in the model's own
+    /// declarations as `mcp_atoma_skills_load_skill` instead of leaving it to be reached a
+    /// turn later through the CLI's `call_mcp_tool`.
+    fn carried_tool_name(&self, name: &str) -> Option<String> {
+        eager_tool_name(name)
+    }
+
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
         let root = absolute(dir)?.join(SESSION_DIR_NAME);
         private_dir(&root)?;
@@ -1677,27 +1691,52 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<Value> {
         if let Some(secs) = server.request_timeout_secs {
             entry["timeoutSeconds"] = Value::from(secs);
         }
+        // The skill server's one tool is registered in the model's declarations upfront.
+        //
+        // This CLI lazy-loads every tool by default: the model reads the cached schema off
+        // disk and calls the CLI's own `call_mcp_tool` with the server and tool names. For a
+        // tool the system prompt names and the model is expected to use as it works, that is
+        // a second turn and a second name to get right; `eager` is the setting that removes
+        // both, and the name it then advertises is `eager_tool_name`'s.
+        if server.name == crate::domain::skill::SKILL_SERVER {
+            entry["tools"] = serde_json::json!({
+                crate::domain::skill::LOAD_SKILL_TOOL: { "eager": true },
+            });
+        }
         entries.insert(server.name.clone(), entry);
     }
     Ok(serde_json::json!({ "mcpServers": entries }))
 }
 
-/// What the CLI calls a tool atoma offered as `name`, when the run's servers are `servers`.
+/// Whether a server in this run accounts for a tool atoma labels `name`.
 ///
-/// The CLI announces an MCP tool with the server it came from in front of it
-/// (`mcp__server__tool`), and atoma's own label for the same tool is already
-/// `server__tool`, so the correspondence is the `mcp__` in front — provided the server
-/// entry is keyed by the name atoma gave it, which [`mcp_config`] does.
+/// The label carries the server, and [`mcp_config`] keys each entry by that same name, so the
+/// question is answered by the split. It is a question rather than a name because this CLI
+/// gives a tool of a lazily loaded server no name the model types at all: the model reads the
+/// cached schema and calls the CLI's own `call_mcp_tool` instead. See [`eager_tool_name`] for
+/// the one server this run loads eagerly, and [`crate::domain::skill::SKILL_SERVER`] for why.
 ///
-/// `None` for a name no server in the run accounts for. Two kinds arrive that way: atoma's
-/// in-process tools (`load_skill`), which have no server to be reached through and cannot
-/// be given to the CLI at all; and the tools of a server that sets `unprefixed`, whose
-/// atoma names carry no server, so which name the CLI offers them under is not derivable
-/// from a definition alone.
-pub fn mcp_tool_name(name: &str, servers: &[ToolDef]) -> Option<String> {
-    let (server, _) = name.split_once("__")?;
-    servers.iter().find(|def| def.name == server)?;
-    Some(format!("mcp__{name}"))
+/// `false` for a name no server in the run accounts for. Two kinds arrive that way: a tool
+/// no server of this run offers, and the tools of a server that sets `unprefixed`, whose
+/// atoma names carry no server — which name the CLI offers them under is not derivable from
+/// a definition alone.
+pub fn served_by(name: &str, servers: &[ToolDef]) -> bool {
+    let Some((server, _)) = name.split_once("__") else {
+        return false;
+    };
+    servers.iter().any(|def| def.name == server)
+}
+
+/// What `agy` calls an eagerly loaded tool atoma labels `name`: `mcp_<server>_<tool>`.
+///
+/// One underscore on each side, not atoma's `__`: this is the CLI's spelling of a tool it
+/// registers in the model's own declarations, which is what an `"eager": true` entry in
+/// [`mcp_config`] buys. `None` for anything but the server this run marks eager — a lazily
+/// loaded tool has no such name, and saying it had one would be the prompt teaching a name
+/// the CLI does not advertise.
+fn eager_tool_name(name: &str) -> Option<String> {
+    let (server, tool) = name.split_once("__")?;
+    (server == crate::domain::skill::SKILL_SERVER).then(|| format!("mcp_{server}_{tool}"))
 }
 
 /// A tool definition's name, as atoma offered it to the model.
@@ -2946,17 +2985,53 @@ warehouse:
         assert!(error.to_string().contains("warehouse"), "{error}");
     }
 
-    /// The property the run depends on: what a server's tools are called on the CLI's side
-    /// follows the name the config keys the entry by.
+    /// The property the run depends on: whether a server accounts for a tool follows the
+    /// name the config keys the entry by.
     #[test]
-    fn a_tool_the_cli_offers_is_named_by_the_server_the_config_wrote() {
+    fn a_tool_a_server_accounts_for_is_named_by_the_server_the_config_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let servers = servers(dir.path(), TOOLS_FILE);
+        assert!(served_by("stub__echo", &servers));
+        assert!(!served_by("load_skill", &servers));
+    }
+
+    /// The one server this run loads eagerly, and the name its tool is then advertised under.
+    ///
+    /// `eager` is what puts the schema in the model's declarations instead of leaving it to
+    /// be read off disk and called through `call_mcp_tool`, and the CLI's name for a tool
+    /// registered that way is `mcp_<server>_<tool>`. Nothing else is eager: a lazily loaded
+    /// tool has no name the model types, so this answers `None` rather than inventing one.
+    #[test]
+    fn the_skill_server_is_the_one_that_is_loaded_eagerly() {
         assert_eq!(
-            mcp_tool_name("stub__echo", &servers),
-            Some("mcp__stub__echo".to_string())
+            eager_tool_name("atoma_skills__load_skill"),
+            Some("mcp_atoma_skills_load_skill".to_string())
         );
-        assert_eq!(mcp_tool_name("load_skill", &servers), None);
+        assert_eq!(eager_tool_name("files__read"), None);
+        assert_eq!(eager_tool_name("load_skill"), None);
+
+        let dir = tempfile::tempdir().unwrap();
+        let skills = dir.path().join("skills");
+        std::fs::create_dir_all(skills.join("tdd")).unwrap();
+        std::fs::write(
+            skills.join("tdd/SKILL.md"),
+            "---\nname: tdd\ndescription: Test first.\n---\n\nUse it.\n",
+        )
+        .unwrap();
+        let definition = crate::infra::skill_server::tool_def(
+            std::path::Path::new("/usr/local/bin/atoma"),
+            &skills,
+        )
+        .expect("a definition");
+
+        let entries = mcp_config(&[definition]).expect("a stdio server is representable");
+        let skill = &entries["mcpServers"][crate::domain::skill::SKILL_SERVER];
+        assert_eq!(skill["command"], "/usr/local/bin/atoma");
+        assert_eq!(
+            skill["tools"][crate::domain::skill::LOAD_SKILL_TOOL]["eager"],
+            true,
+            "{entries}"
+        );
     }
 
     /// The run's servers and its permission rules reach the CLI as files under the home it

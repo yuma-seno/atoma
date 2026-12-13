@@ -158,11 +158,16 @@ without a permission prompt.
 Three things follow from who does the work, and they are worth knowing before an agent
 definition relies on this provider:
 
-1. **Atoma's in-process tools do not arrive.** `load_skill` is answered by atoma itself
-   and no MCP server offers it, so a `claude-code` run cannot call it. The run names the
-   tools it could not carry in one warning and continues — the system prompt still lists
-   the skills, so an agent whose instructions say to load one will spend a turn finding
-   out.
+1. **The skill loader arrives as a server of atoma's own.** `load_skill` used to be the
+   one tool a `claude-code` run could not have: atoma answered it in-process and the CLI
+   can only call a tool a server offers. A run given a skills directory now has atoma
+   start itself — `atoma skill-server --skills-dir <dir>`, written into `--mcp-config`
+   beside the run's other servers — so Claude Code advertises it as
+   `mcp__atoma_skills__load_skill`, and the system prompt names that spelling instead of
+   `load_skill`. The server reads the same directory the run loaded and holds no
+   credential. A run given no skills directory has nothing to serve, so no entry is
+   written and the loader is named in the provider's one warning about tools the CLI cannot
+   be given.
 2. **A tool server is started by the CLI, not by atoma.** What it inherits is decided
    there, and atoma's rule that a server receives only the credentials its entry names
    (above) is a property of atoma's own `spawn_process`, which is not on this path.
@@ -297,13 +302,24 @@ scan against a stub CLI.
 
 Three things follow from who does the work, as they do for `claude-code`:
 
-1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so
-   the run names the tools it could not carry in one warning and continues.
+1. **The skill loader arrives as a server of atoma's own.** A run given a skills directory
+   has atoma start itself — `atoma skill-server --skills-dir <dir>` — in the generated
+   `mcp_config.json`, and the entry carries `"tools": {"load_skill": {"eager": true}}` so
+   the tool is registered in the model's own declarations rather than left to be read off
+   disk and called through `call_mcp_tool` a turn later. That makes its name
+   `mcp_atoma_skills_load_skill`, and the system prompt names that spelling instead of
+   `load_skill`. A run given no skills directory has nothing to serve, so no entry is
+   written and the loader is named in the provider's one warning about tools the CLI cannot
+   be given.
 2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
    `agy` has its own hook mechanism and this provider does not write one: the tools file's
    lists and scripts do not apply to a run of this provider.
-3. **A server with `unprefixed` is reached as `mcp__<server>__<tool>`**, because the CLI
-   names every MCP tool after the server it came from.
+3. **A server's tools are lazy unless the entry says otherwise.** `agy` caches each tool's
+   schema under `<app-data-dir>/mcp/<server>/` and the model calls its own `call_mcp_tool`
+   with the server and tool names, so `unprefixed` buys nothing here — there is no bare
+   name in the model's declarations either way. A tool marked `"eager": true` is registered
+   as `mcp_<server>_<tool>` instead. Atoma writes that flag for its skill server and no
+   other entry.
 
 A server atoma starts and then speaks HTTP to is refused, as for `claude-code`: the CLI's
 config takes one transport per entry. `request_timeout_secs` becomes the entry's
@@ -492,14 +508,22 @@ passed as well, because the sandbox has already made that check's protection unn
 a run refused before it starts would be the worse answer. Three things follow from who does
 the work, as they do for `claude-code`:
 
-1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the
-   run names the tools it could not carry in one warning and continues.
+1. **The skill loader arrives as a server of atoma's own.** A run given a skills directory
+   writes one more `[mcp_servers.atoma_skills]` table — `atoma skill-server --skills-dir
+   <dir>`, with `tool_timeout_sec = 60` — beside the servers the tools file declared. codex
+   advertises its tool as `mcp__atoma_skills__load_skill`, and the system prompt names that
+   spelling instead of `load_skill`. The server reads the same directory the run loaded and
+   holds no credential. A run given no skills directory has nothing to serve, so no table is
+   written and the loader is named in the provider's one warning about tools the CLI cannot
+   be given.
 2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
    The tools file's lists and scripts do not apply to a run of this provider. The one hook
    the CLI is given is atoma's own, described under "A tool that ends the session" below.
-3. **Nothing is renamed.** Which name the CLI shows the model for a server's tool is its
-   own and cannot be derived from a definition, so the entry is keyed by the name atoma gave
-   the server and no name table is built.
+3. **Nothing from a tools file is renamed.** Which name the CLI shows the model for a
+   server's tool is its own and cannot be derived from a definition, so the entry is keyed by
+   the name atoma gave the server and no name table is built for it. The one name atoma does
+   derive is its own loader's — `mcp__atoma_skills__load_skill`, above — because that server
+   is atoma's and the prompt has to teach the name codex advertises.
 
 **A tool that ends the session.** atoma's tools declare `_meta.session_ends` on a result that
 ends the run — `create_pr` once it has started a validation, `request_close_issue` once the

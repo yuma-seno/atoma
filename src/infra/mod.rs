@@ -10,6 +10,7 @@ pub(crate) mod machine_line;
 pub mod mcp;
 pub mod persistence;
 pub mod process_protection;
+pub mod skill_server;
 pub mod template;
 pub mod timeouts;
 

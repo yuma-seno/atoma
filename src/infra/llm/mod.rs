@@ -849,6 +849,20 @@ static PROVIDERS: &[&dyn Provider] = &[
     &GitHubCopilot,
 ];
 
+/// What `claude-code` and `codex` call an MCP tool atoma labels `<server>__<tool>`.
+///
+/// Both CLIs namespace a server's tool under `mcp__` and separate the two halves with `__`,
+/// which is the shape atoma's own label already has, so one function is the whole
+/// correspondence. `antigravity` is deliberately not this one: an eagerly loaded tool there
+/// is `mcp_<server>_<tool>`, which is `antigravity::eager_tool_name`'s business.
+///
+/// Needed for exactly one tool — `load_skill`, which a CLI can only reach through a server
+/// (see `infra::skill_server`) — because it is the one name atoma forms itself rather than
+/// assembling from a tools file.
+pub fn mcp_namespaced_tool_name(name: &str) -> String {
+    format!("mcp__{name}")
+}
+
 /// The providers, as the CLI's help text describes them.
 ///
 /// Rendered from the list rather than written a second time. `cli.rs` used to carry

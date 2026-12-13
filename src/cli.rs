@@ -168,6 +168,24 @@ pub enum Command {
     /// generated config.toml and not meant to be typed)
     #[command(hide = true)]
     CodexHook(CodexHookArgs),
+
+    /// Serve the built-in `load_skill` tool over stdio MCP (internal; started by a CLI
+    /// provider from the entry atoma writes into its config, and not meant to be typed)
+    #[command(hide = true)]
+    SkillServer(SkillServerArgs),
+}
+
+/// `atoma skill-server`'s arguments: the directory whose skills this server answers for.
+///
+/// One argument, because the server is one thing: it holds no state, reads nothing else, and
+/// the catalog it serves is the directory the run already loaded. The path is absolute by
+/// the time it arrives — `infra::skill_server::tool_def` resolves it — because the CLI that
+/// starts this process has its own working directory.
+#[derive(clap::Args)]
+pub struct SkillServerArgs {
+    /// The directory holding the skills, one `SKILL.md` per skill directory
+    #[arg(long, value_name = "DIR")]
+    pub skills_dir: PathBuf,
 }
 
 /// `atoma codex-hook`'s arguments: where to leave the marker that says a tool ended the

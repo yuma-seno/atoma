@@ -407,6 +407,44 @@ When an agent needs details, it calls:
 
 Tool result returns full skill instructions as normal tool output, which is persisted in session history like any other tool call.
 
+### How the loader reaches the model
+
+There are two ways, and which one a run gets depends on who executes the tool calls.
+
+On a provider Atoma reaches over HTTP, Atoma executes them: `load_skill` is declared in
+each request as `load_skill`, and Atoma answers it in-process. Nothing is started.
+
+On a CLI provider (`claude-code`, `codex`, `antigravity`), the CLI runs its own agent loop
+and can only call a tool an MCP server of its own offers. So Atoma starts itself as one:
+
+```
+atoma skill-server --skills-dir <absolute path>
+```
+
+That entry is written into the CLI's own server config beside the run's other servers —
+`--mcp-config`, `config.toml`, or `mcp_config.json` — and the CLI starts the process, asks
+it for `tools/list`, and calls `tools/call`. The server is read-only and stateless: it reads
+the same skill directory the run already loaded, answers for the lifetime of the CLI's turn,
+and holds no credential. `atoma skill-server` is an internal subcommand and does not appear
+in `atoma --help`.
+
+Because Atoma labels it as a server of its own (`atoma_skills`), the CLI advertises it under
+its own spelling, and the system prompt names that spelling rather than `load_skill`:
+
+| Provider | Name the model is given |
+| --- | --- |
+| Anything reached over HTTP | `load_skill` |
+| `claude-code` | `mcp__atoma_skills__load_skill` |
+| `codex` | `mcp__atoma_skills__load_skill` |
+| `antigravity` | `mcp_atoma_skills_load_skill` (the entry is marked `"eager": true`) |
+
+The prompt substitution is `{{LOAD_SKILL_TOOL}}` in the built-in template, so a custom
+template gets the same value.
+
+A CLI run given no skills directory has nothing for a server to answer with, so no entry is
+written: the loader stays `load_skill`, and the provider names it in its one warning about
+tools the CLI cannot be given.
+
 ## Built-in loader is not configurable via `tools.yaml`
 
 `tools.yaml` can only define external MCP servers.
@@ -416,5 +454,9 @@ You cannot:
 - remove `load_skill`
 - rename it
 - add custom parameters to it
+- declare a server named `atoma_skills`
 
-Those behaviors are implemented directly in runtime code.
+Those behaviors are implemented directly in runtime code. The last one is a reservation
+rather than a setting: a run with skills starts that server itself, so a `tools.yaml`
+claiming the name is refused when the file is loaded — by `atoma validate` as well as by a
+run — rather than putting two servers of one name in the list the model is given.

@@ -205,6 +205,26 @@ pub trait LlmPort: Send + Sync {
         Ok(())
     }
 
+    /// The name this provider gives the model for a tool atoma labels `name`, when this
+    /// provider runs the tool calls itself.
+    ///
+    /// `None` is the default, and the answer for every provider reached over HTTP: the tool
+    /// definitions are in each request and atoma executes the calls, so atoma's own label is
+    /// the name the model sees. The CLI providers are the ones it is not. Each offers tools
+    /// from its own MCP clients, and advertises them under a spelling only that CLI knows —
+    /// `mcp__<server>__<tool>` for two of them, `mcp_<server>_<tool>` for an eagerly loaded
+    /// tool of the third.
+    ///
+    /// The runner reads two things off the answer, and they are why this is on the port
+    /// rather than inside each adapter: a built-in tool has to be *served* over MCP instead
+    /// of answered in-process (see `infra::skill_server`), and the system prompt has to name
+    /// the CLI's spelling, because a prompt teaching `load_skill` on a run where the CLI
+    /// calls it `mcp__atoma_skills__load_skill` costs a turn to discover.
+    fn carried_tool_name(&self, name: &str) -> Option<String> {
+        let _ = name;
+        None
+    }
+
     /// Hand this run's session directory to a provider that keeps state beside it.
     ///
     /// A provider reached over HTTP keeps nothing here: its history is the `messages` it
@@ -454,6 +474,13 @@ pub struct PromptContext<'a> {
     pub working_dir: &'a str,
     pub colleagues: &'a [(String, String)],
     pub skills: &'a [SkillMetadata],
+    /// The name the prompt tells the model to call to load a skill.
+    ///
+    /// Not the constant, because it is not the same name on every run: a provider that runs
+    /// the tool calls itself advertises it under its own spelling (see
+    /// [`LlmPort::carried_tool_name`]), and a prompt naming a tool the provider does not
+    /// have is a turn spent finding that out.
+    pub load_skill_tool: &'a str,
 }
 
 // ── MCP factory port ──────────────────────────────────────────────────────────
