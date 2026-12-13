@@ -10,10 +10,10 @@ A session appears in a dated window only if it recorded when its runs ended. Ses
 
 | window | runs | gave up | median seconds | longest | median round trips | median seconds each |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Last 7 days | 169 | 3% | 132 | 1,714 | 17 | 8.6 |
-| Last 30 days | 227 | 4.8% | 126 | 1,714 | 13 | 8.9 |
-| Last year | 227 | 4.8% | 126 | 1,714 | 13 | 8.9 |
-| All time | 227 | 4.8% | 126 | 1,714 | 13 | 8.9 |
+| Last 7 days | 170 | 3.5% | 132 | 1,714 | 17 | 8.6 |
+| Last 30 days | 228 | 5.3% | 126 | 1,714 | 13 | 8.9 |
+| Last year | 228 | 5.3% | 126 | 1,714 | 13 | 8.9 |
+| All time | 228 | 5.3% | 126 | 1,714 | 13 | 8.9 |
 
 **Gave up** is every ending that is not `completed` — a ceiling reached, a person asking, a provider hanging up, a loop cut short. Each one is a mechanism deciding the run should not continue, which is worth watching whether or not it was right.
 
@@ -22,12 +22,12 @@ What is left over is not the same as work delivered. `completed` is the core say
 | ended because | runs |
 | --- | ---: |
 | `completed` | 216 |
-| `failed` | 10 |
+| `failed` | 11 |
 | `stopped` | 1 |
 
 ## Last 7 days
 
-71 sessions.
+72 sessions.
 
 **Ran to an end without a report:** 22 of 70 sessions whose last run the core recorded as `completed` — 31.4%. These are not runs that gave up: nothing stopped them, they simply ended without writing a closing line, so the work is in a saved session and nowhere a person or the next agent reads.
 
@@ -38,14 +38,15 @@ What is left over is not the same as work delivered. `completed` is the core say
 | | p50 | p90 | p99 | max | total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | tokens per run | 1,318,883 | 5,382,247 | 18,554,626 | 18,554,626 | 163,495,602 |
-| messages per session | 113 | 256 | 632 | 632 | 9,818 |
+| messages per session | 113 | 256 | 632 | 632 | 9,822 |
 
 | agent | sessions | share |
 | --- | ---: | ---: |
-| `reviewer` | 26 | 36.6% |
-| `engineer` | 23 | 32.4% |
-| `atomaton` | 20 | 28.2% |
+| `reviewer` | 26 | 36.1% |
+| `engineer` | 23 | 31.9% |
+| `atomaton` | 20 | 27.8% |
 | `antigravity-test` | 2 | 2.8% |
+| `antigravity-engineer` | 1 | 1.4% |
 
 **Refused** is the machinery saying no — a denylist, an allowlist, a hook. A guard working is not a tool breaking, and a reader cannot act on the two the same way, so they are counted apart. **Failed** is everything else that came back as an error, by string match, so it is an estimate.
 
@@ -106,7 +107,7 @@ What the agents do when they reach for a shell. `search` without a matching `ope
 
 ## Last 30 days
 
-104 sessions.
+105 sessions.
 
 **Ran to an end without a report:** 29 of 102 sessions whose last run the core recorded as `completed` — 28.4%. These are not runs that gave up: nothing stopped them, they simply ended without writing a closing line, so the work is in a saved session and nowhere a person or the next agent reads.
 
@@ -117,14 +118,15 @@ What the agents do when they reach for a shell. `search` without a matching `ope
 | | p50 | p90 | p99 | max | total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | tokens per run | 1,143,984 | 4,257,681 | 11,157,973 | 18,554,626 | 187,831,168 |
-| messages per session | 90 | 244 | 519 | 632 | 12,664 |
+| messages per session | 90 | 244 | 519 | 632 | 12,668 |
 
 | agent | sessions | share |
 | --- | ---: | ---: |
-| `reviewer` | 41 | 39.4% |
-| `engineer` | 33 | 31.7% |
-| `atomaton` | 28 | 26.9% |
+| `reviewer` | 41 | 39% |
+| `engineer` | 33 | 31.4% |
+| `atomaton` | 28 | 26.7% |
 | `antigravity-test` | 2 | 1.9% |
+| `antigravity-engineer` | 1 | 1% |
 
 **Refused** is the machinery saying no — a denylist, an allowlist, a hook. A guard working is not a tool breaking, and a reader cannot act on the two the same way, so they are counted apart. **Failed** is everything else that came back as an error, by string match, so it is an estimate.
 
@@ -188,7 +190,7 @@ What the agents do when they reach for a shell. `search` without a matching `ope
 
 ## Last year
 
-104 sessions.
+105 sessions.
 
 **Ran to an end without a report:** 29 of 102 sessions whose last run the core recorded as `completed` — 28.4%. These are not runs that gave up: nothing stopped them, they simply ended without writing a closing line, so the work is in a saved session and nowhere a person or the next agent reads.
 
@@ -199,14 +201,15 @@ What the agents do when they reach for a shell. `search` without a matching `ope
 | | p50 | p90 | p99 | max | total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | tokens per run | 1,143,984 | 4,257,681 | 11,157,973 | 18,554,626 | 187,831,168 |
-| messages per session | 90 | 244 | 519 | 632 | 12,664 |
+| messages per session | 90 | 244 | 519 | 632 | 12,668 |
 
 | agent | sessions | share |
 | --- | ---: | ---: |
-| `reviewer` | 41 | 39.4% |
-| `engineer` | 33 | 31.7% |
-| `atomaton` | 28 | 26.9% |
+| `reviewer` | 41 | 39% |
+| `engineer` | 33 | 31.4% |
+| `atomaton` | 28 | 26.7% |
 | `antigravity-test` | 2 | 1.9% |
+| `antigravity-engineer` | 1 | 1% |
 
 **Refused** is the machinery saying no — a denylist, an allowlist, a hook. A guard working is not a tool breaking, and a reader cannot act on the two the same way, so they are counted apart. **Failed** is everything else that came back as an error, by string match, so it is an estimate.
 
@@ -270,7 +273,7 @@ What the agents do when they reach for a shell. `search` without a matching `ope
 
 ## All time
 
-109 sessions.
+110 sessions.
 
 **Ran to an end without a report:** 29 of 102 sessions whose last run the core recorded as `completed` — 28.4%. These are not runs that gave up: nothing stopped them, they simply ended without writing a closing line, so the work is in a saved session and nowhere a person or the next agent reads.
 
@@ -283,14 +286,15 @@ Neither figure covers 5 sessions with no run record at all — without one, neit
 | | p50 | p90 | p99 | max | total |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | tokens per run | 1,143,984 | 4,257,681 | 11,157,973 | 18,554,626 | 187,831,168 |
-| messages per session | 87 | 244 | 519 | 632 | 12,681 |
+| messages per session | 87 | 244 | 519 | 632 | 12,685 |
 
 | agent | sessions | share |
 | --- | ---: | ---: |
-| `reviewer` | 41 | 37.6% |
-| `engineer` | 38 | 34.9% |
-| `atomaton` | 28 | 25.7% |
+| `reviewer` | 41 | 37.3% |
+| `engineer` | 38 | 34.5% |
+| `atomaton` | 28 | 25.5% |
 | `antigravity-test` | 2 | 1.8% |
+| `antigravity-engineer` | 1 | 0.9% |
 
 **Refused** is the machinery saying no — a denylist, an allowlist, a hook. A guard working is not a tool breaking, and a reader cannot act on the two the same way, so they are counted apart. **Failed** is everything else that came back as an error, by string match, so it is an estimate.
 
