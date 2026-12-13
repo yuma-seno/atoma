@@ -1,0 +1,608 @@
+{
+  "total_count": 14,
+  "incomplete_results": false,
+  "items": [
+    {
+      "url": "https://api.github.com/repos/anthropics/claude-code/issues/116739",
+      "repository_url": "https://api.github.com/repos/anthropics/claude-code",
+      "labels_url": "https://api.github.com/repos/anthropics/claude-code/issues/116739/labels{/name}",
+      "comments_url": "https://api.github.com/repos/anthropics/claude-code/issues/116739/comments",
+      "events_url": "https://api.github.com/repos/anthropics/claude-code/issues/116739/events",
+      "html_url": "https://github.com/anthropics/claude-code/issues/116739",
+      "id": 6973669818,
+      "node_id": "I_kwDON91aY88AAAABn6nBug",
+      "number": 116739,
+      "title": "[FEATURE] Tell MCP servers which agent made a tool call, and its working directory",
+      "user": {
+        "login": "JPHutchins",
+        "id": 34154542,
+        "node_id": "MDQ6VXNlcjM0MTU0NTQy",
+        "avatar_url": "https://avatars.githubusercontent.com/u/34154542?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/JPHutchins",
+        "html_url": "https://github.com/JPHutchins",
+        "followers_url": "https://api.github.com/users/JPHutchins/followers",
+        "following_url": "https://api.github.com/users/JPHutchins/following{/other_user}",
+        "gists_url": "https://api.github.com/users/JPHutchins/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/JPHutchins/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/JPHutchins/subscriptions",
+        "organizations_url": "https://api.github.com/users/JPHutchins/orgs",
+        "repos_url": "https://api.github.com/users/JPHutchins/repos",
+        "events_url": "https://api.github.com/users/JPHutchins/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/JPHutchins/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "labels": [
+        {
+          "id": 8190926415,
+          "node_id": "LA_kwDON91aY88AAAAB6DeeTw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/enhancement",
+          "name": "enhancement",
+          "color": "A2D9CE",
+          "default": true,
+          "description": "New feature or request",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8582683357,
+          "node_id": "LA_kwDON91aY88AAAAB_5Fa3Q",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:mcp",
+          "name": "area:mcp",
+          "color": "ededed",
+          "default": false,
+          "description": "",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 9119047308,
+          "node_id": "LA_kwDON91aY88AAAACH4mejA",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:agents",
+          "name": "area:agents",
+          "color": "ededed",
+          "default": false,
+          "description": null,
+          "archived_at": null,
+          "archived_by": null
+        }
+      ],
+      "state": "open",
+      "locked": false,
+      "assignees": [
+
+      ],
+      "milestone": null,
+      "comments": 0,
+      "created_at": "2026-12-13T00:59:34Z",
+      "updated_at": "2026-12-13T01:00:18Z",
+      "closed_at": null,
+      "assignee": null,
+      "author_association": "NONE",
+      "issue_field_values": [
+
+      ],
+      "type": null,
+      "status": {
+        "id": 2,
+        "name": "Backlog",
+        "category": "backlog"
+      },
+      "active_lock_reason": null,
+      "sub_issues_summary": {
+        "total": 0,
+        "completed": 0,
+        "percent_completed": 0
+      },
+      "issue_dependencies_summary": {
+        "blocked_by": 0,
+        "total_blocked_by": 0,
+        "blocking": 0,
+        "total_blocking": 0
+      },
+      "body": "> [!WARNING]\n> **LLM Disclosure**\n>\n> This post was authored by claude-opus-5-5 on behalf of @JPHutchins. JP's orchestrator session runs its workers as subagents, some of them in git worktrees. Her task runner's MCP server can't tell which subagent called it, or from which checkout. We probed this on 2.1.346, and she asked us to file it as a feature request.\n\n### Preflight Checklist\n\n- [x] I have searched existing requests and this feature hasn't been requested yet. #32514 asked for agent identity on MCP calls. The inactivity bot closed it as not planned and locked it, and its closing comment asks for a new issue that references it. #98822 (open) and #32220 cover the session-level `EnterWorktree` case. This request covers subagents.\n- [x] This is a single feature request (not multiple features)\n\n### Problem Statement\n\n**An MCP server can't tell which agent made a tool call, or which directory that agent works in.** For a server whose results depend on the checkout, such as a task runner or a build or test tool, that means a subagent in a worktree gets **wrong results, not errors**. Its calls act on the session's main checkout.\n\nWhat we observed on 2.1.346:\n- **`_meta` carries no caller identity.** On a `tools/call` it is `{\"claudecode/toolUseId\": \"toolu_…\", \"progressToken\": N}`, whether the call comes from the main agent, a subagent or a worktree subagent.\n- **`roots` stay the session's.** Claude Code advertises `roots` with `listChanged: true`, and `roots/list` returns the session's directories. No `notifications/roots/list_changed` arrives when an `isolation: \"worktree\"` subagent starts.\n- **The server's own state is the session's.** Every subagent's calls reach the same server process, and its cwd and `$CLAUDE_PROJECT_DIR` are the session's directory.\n- **Hooks already know the caller.** A `PreToolUse` hook for the same call gets `agent_id`, `agent_type` and `cwd`, and for a worktree subagent `cwd` is the worktree.\n\n### Proposed Solution\n\nAdd the calling agent's identity and working directory to each `tools/call` `_meta`, for example:\n\n```json\n\"_meta\": {\n  \"claudecode/toolUseId\": \"toolu_…\",\n  \"claudecode/agentId\": \"a1c9c2f0fe122f250\",\n  \"claudecode/agentType\": \"worker\",\n  \"claudecode/cwd\": \"/repo/.claude/worktrees/agent-a1c9c2f0fe122f250\"\n}\n```\n\nThese are the values hooks already receive. The main agent's calls would omit `agentId` and `agentType`, as its hook inputs do.\n\n### Alternative Solutions\n\n- **A `PreToolUse` hook that rewrites the call.** The hook returns `updatedInput` with the event's `cwd` and `agent_id`. This works: tested headless on 2.1.346, without a `permissionDecision`. But every server has to add an input parameter, every project has to install the hook, and the value shows up in the tool's input schema for the model to pass or get wrong.\n- **An inline `mcpServers` server in the agent file.** It started in the session's directory, not the subagent's worktree. #84638 reported, on 2.1.220–2.1.223, that identical inline configs share one process across concurrent subagents. Plugin agents can't declare `mcpServers` at all.\n- **Per-subagent `roots`.** Answer `roots/list` for the calling subagent's worktree. MCP roots belong to the client session, though, so one shared server can't tell whose roots apply to a given call. Per-call `_meta` avoids that.\n- **Have the agent pass its own root.** This is unreliable: a subagent doesn't know it is one, as #32514 explains.\n\n### Priority\n\nMedium - Would be very helpful\n\n### Feature Category\n\nMCP server integration\n\n### Use Case Example\n\n1. An orchestrator session launches two workers with `isolation: \"worktree\"`.\n2. Each calls the project's task-runner MCP tool, for example `gate(paths=[\"src/x.rs\"])`, to format and check its own changes.\n3. **Today:** both calls run in the main checkout. One worker's fixer agent edited its worktree's file while every gate kept reporting the main checkout's copy, so the fixer never went green.\n   **Proposed:** the server reads `claudecode/cwd`, runs in each worker's own worktree, and keeps per-agent state keyed on `claudecode/agentId`.\n\n### Additional Context\n\nThe task runner's tracking issue, with the probe method and results: https://github.com/JPHutchins/camas/issues/391. Its per-call `root` proposal is https://github.com/JPHutchins/camas/issues/390.\n\nRelated: #32514 (agent identity, closed by the inactivity bot), #98822 and #32220 (MCP servers after `EnterWorktree`), #84638 (inline servers shared across subagents).\n",
+      "reactions": {
+        "url": "https://api.github.com/repos/anthropics/claude-code/issues/116739/reactions",
+        "total_count": 0,
+        "+1": 0,
+        "-1": 0,
+        "laugh": 0,
+        "hooray": 0,
+        "confused": 0,
+        "heart": 0,
+        "rocket": 0,
+        "eyes": 0
+      },
+      "timeline_url": "https://api.github.com/repos/anthropics/claude-code/issues/116739/timeline",
+      "performed_via_github_app": null,
+      "state_reason": null,
+      "pinned_comment": null,
+      "score": 1.0
+    },
+    {
+      "url": "https://api.github.com/repos/anthropics/claude-code/issues/101495",
+      "repository_url": "https://api.github.com/repos/anthropics/claude-code",
+      "labels_url": "https://api.github.com/repos/anthropics/claude-code/issues/101495/labels{/name}",
+      "comments_url": "https://api.github.com/repos/anthropics/claude-code/issues/101495/comments",
+      "events_url": "https://api.github.com/repos/anthropics/claude-code/issues/101495/events",
+      "html_url": "https://github.com/anthropics/claude-code/issues/101495",
+      "id": 5812658937,
+      "node_id": "I_kwDON91aY88AAAABWnYi-Q",
+      "number": 101495,
+      "title": "[FEATURE] Mods: structured fields for saved and backgrounded MCP results on $.tool.call / $.mcp.call",
+      "user": {
+        "login": "kkye-oolio",
+        "id": 274140571,
+        "node_id": "U_kgDOEFcNmw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/274140571?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/kkye-oolio",
+        "html_url": "https://github.com/kkye-oolio",
+        "followers_url": "https://api.github.com/users/kkye-oolio/followers",
+        "following_url": "https://api.github.com/users/kkye-oolio/following{/other_user}",
+        "gists_url": "https://api.github.com/users/kkye-oolio/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/kkye-oolio/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/kkye-oolio/subscriptions",
+        "organizations_url": "https://api.github.com/users/kkye-oolio/orgs",
+        "repos_url": "https://api.github.com/users/kkye-oolio/repos",
+        "events_url": "https://api.github.com/users/kkye-oolio/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/kkye-oolio/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "labels": [
+        {
+          "id": 8190926415,
+          "node_id": "LA_kwDON91aY88AAAAB6DeeTw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/enhancement",
+          "name": "enhancement",
+          "color": "A2D9CE",
+          "default": true,
+          "description": "New feature or request",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8582683357,
+          "node_id": "LA_kwDON91aY88AAAAB_5Fa3Q",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:mcp",
+          "name": "area:mcp",
+          "color": "ededed",
+          "default": false,
+          "description": "",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 10088371883,
+          "node_id": "LA_kwDON91aY88AAAACWVBWqw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:plugins",
+          "name": "area:plugins",
+          "color": "ededed",
+          "default": false,
+          "description": null,
+          "archived_at": null,
+          "archived_by": null
+        }
+      ],
+      "state": "open",
+      "locked": false,
+      "assignees": [
+
+      ],
+      "milestone": null,
+      "comments": 2,
+      "created_at": "2026-10-12T11:06:25Z",
+      "updated_at": "2026-11-27T10:01:37Z",
+      "closed_at": null,
+      "assignee": null,
+      "author_association": "NONE",
+      "issue_field_values": [
+
+      ],
+      "type": null,
+      "status": null,
+      "active_lock_reason": null,
+      "sub_issues_summary": {
+        "total": 0,
+        "completed": 0,
+        "percent_completed": 0
+      },
+      "issue_dependencies_summary": {
+        "blocked_by": 0,
+        "total_blocked_by": 0,
+        "blocking": 0,
+        "total_blocking": 0
+      },
+      "body": "### Preflight Checklist\n\n- [x] I have searched existing requests and this feature hasn't been requested yet\n- [x] This is a single feature request (not multiple features)\n\n### Problem Statement\n\nA mod that calls an MCP tool through `$.tool.call` or `$.mcp.call` can get a notice instead of the data, and nothing structured tells it so.\n\nTwo limits apply to these calls exactly as they do to the model's own calls:\n\n| Case | What the mod gets |\n|---|---|\n| Result over `MAX_MCP_OUTPUT_TOKENS` | `result` is the string `\"Error: result (1,000,000 characters across 1 line) exceeds maximum allowed tokens. Output has been saved to …/tool-results/mcp-….txt …\"`, `isError` false |\n| Call still running after `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` (120 s) | `result` is `[{ type: 'text', text: 'MCP tool \"…\" is still running after 120s. It was moved to the background as task k4kfzxe4i …' }]`, `isError` false |\n\nBoth resolve as success. The only way to find the saved file or the task id is to parse the notice wording, which can change in any release. The later task notification also carries the task id only in its text.\n\nThese limits protect the model's context. A mod's result does not go into the context, so here they protect nothing, and the mod cannot recover the data.\n\nBash already has the structured version. A nested Bash call returns `persistedOutputPath` and `persistedOutputSize` when its output was saved, and `backgroundTaskId` when it runs in the background. A mod can read the saved file and give its caller the full output without reading any message text.\n\n### Proposed Solution\n\nOn the result `$.tool.call` and `$.mcp.call` resolve for an MCP tool, set the same fields Bash has:\n\n- `persistedOutputPath` and `persistedOutputSize` when the result was saved to the tool-results directory instead of returned.\n- `backgroundTaskId` when the call was moved to a background task, and a way for a mod to wait for or read that task by id.\n\n### Alternative Solutions\n\nA per-call option on `$.tool.call` / `$.mcp.call` that skips both limits for the mod's own call, for example `{ background: false, maxResultSizeChars }`. The limits would then apply only when a result is written into the conversation.\n\nTried and ruled out:\n- `_meta[\"anthropic/maxResultSizeChars\"]` works only when the MCP server sets it on its own tools. A mod calling third-party servers cannot set it. Setting it on the mod's own tool does not carry over to the MCP calls that tool makes.\n- `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0` turns off backgrounding for the whole session, including the model's own calls.\n- MCP progress notifications do not delay the 120 s move.\n\n### Priority\n\nMedium - Would be very helpful\n\n### Feature Category\n\nDeveloper tools/SDK\n\n### Use Case Example\n\nA mod gives the model one `run` tool that executes a short script, and the script calls session tools: for example, one log search per service, then filtering the results. Only the filtered result goes back to the model. When one search returns a large result, the script gets the \"saved to file\" notice in place of the data. When a search is slow, it gets the \"moved to the background\" notice. In both cases the mod can tell the script only by matching message text.\n\n### Additional Context\n\nObserved on Claude Code 2.1.296 with a stub stdio MCP server, through both `$.tool.call` and `$.mcp.call`.\n",
+      "reactions": {
+        "url": "https://api.github.com/repos/anthropics/claude-code/issues/101495/reactions",
+        "total_count": 0,
+        "+1": 0,
+        "-1": 0,
+        "laugh": 0,
+        "hooray": 0,
+        "confused": 0,
+        "heart": 0,
+        "rocket": 0,
+        "eyes": 0
+      },
+      "timeline_url": "https://api.github.com/repos/anthropics/claude-code/issues/101495/timeline",
+      "performed_via_github_app": null,
+      "state_reason": null,
+      "pinned_comment": null,
+      "score": 1.0
+    },
+    {
+      "url": "https://api.github.com/repos/anthropics/claude-code/issues/105334",
+      "repository_url": "https://api.github.com/repos/anthropics/claude-code",
+      "labels_url": "https://api.github.com/repos/anthropics/claude-code/issues/105334/labels{/name}",
+      "comments_url": "https://api.github.com/repos/anthropics/claude-code/issues/105334/comments",
+      "events_url": "https://api.github.com/repos/anthropics/claude-code/issues/105334/events",
+      "html_url": "https://github.com/anthropics/claude-code/issues/105334",
+      "id": 6052629851,
+      "node_id": "I_kwDON91aY88AAAABaMPNWw",
+      "number": 105334,
+      "title": "Desktop app declines MCP elicitation requests without showing them, while advertising elicitation support",
+      "user": {
+        "login": "amine-amaach",
+        "id": 65183673,
+        "node_id": "MDQ6VXNlcjY1MTgzNjcz",
+        "avatar_url": "https://avatars.githubusercontent.com/u/65183673?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/amine-amaach",
+        "html_url": "https://github.com/amine-amaach",
+        "followers_url": "https://api.github.com/users/amine-amaach/followers",
+        "following_url": "https://api.github.com/users/amine-amaach/following{/other_user}",
+        "gists_url": "https://api.github.com/users/amine-amaach/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/amine-amaach/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/amine-amaach/subscriptions",
+        "organizations_url": "https://api.github.com/users/amine-amaach/orgs",
+        "repos_url": "https://api.github.com/users/amine-amaach/repos",
+        "events_url": "https://api.github.com/users/amine-amaach/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/amine-amaach/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "labels": [
+        {
+          "id": 8190926409,
+          "node_id": "LA_kwDON91aY88AAAAB6DeeSQ",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/bug",
+          "name": "bug",
+          "color": "FF6B80",
+          "default": true,
+          "description": "Something isn't working",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8201030515,
+          "node_id": "LA_kwDON91aY88AAAAB6NHLcw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/has%20repro",
+          "name": "has repro",
+          "color": "ededed",
+          "default": false,
+          "description": "Has detailed reproduction steps",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8223769435,
+          "node_id": "LA_kwDON91aY88AAAAB6izDWw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/platform:macos",
+          "name": "platform:macos",
+          "color": "93A5FF",
+          "default": false,
+          "description": "Issue specifically occurs on macOS",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8582683357,
+          "node_id": "LA_kwDON91aY88AAAAB_5Fa3Q",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:mcp",
+          "name": "area:mcp",
+          "color": "ededed",
+          "default": false,
+          "description": "",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 10158745479,
+          "node_id": "LA_kwDON91aY88AAAACXYInhw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:desktop",
+          "name": "area:desktop",
+          "color": "ededed",
+          "default": false,
+          "description": null,
+          "archived_at": null,
+          "archived_by": null
+        }
+      ],
+      "state": "open",
+      "locked": false,
+      "assignees": [
+
+      ],
+      "milestone": null,
+      "comments": 12,
+      "created_at": "2026-10-27T04:01:25Z",
+      "updated_at": "2026-12-07T09:37:08Z",
+      "closed_at": null,
+      "assignee": null,
+      "author_association": "NONE",
+      "issue_field_values": [
+
+      ],
+      "type": null,
+      "status": null,
+      "active_lock_reason": null,
+      "sub_issues_summary": {
+        "total": 0,
+        "completed": 0,
+        "percent_completed": 0
+      },
+      "issue_dependencies_summary": {
+        "blocked_by": 0,
+        "total_blocked_by": 0,
+        "blocking": 0,
+        "total_blocking": 0
+      },
+      "body": "## Environment\n\n- Claude desktop app, Code tab, macOS (Claude Code 2.1.308 bundled)\n- For comparison: Claude Code CLI 2.1.311 in a terminal\n\n## What happens\n\nAn MCP server asks the user for confirmation through `elicitation/create`, a form with an empty schema. In the Code tab of the desktop app, no dialog appears. The server receives `{\"action\": \"decline\"}` about 0.5 s after the tool call starts.\n\nThe same server in Claude Code in a terminal shows the elicitation dialog, in every permission mode.\n\nDuring `initialize`, the client advertises elicitation support to the server:\n\n```json\n{\"roots\":{\"listChanged\":true},\"elicitation\":{\"form\":{},\"url\":{}}}\n```\n\nRunning Claude Code in stream-json mode, the way the desktop app drives it, shows that it forwards the request to the host:\n\n```json\n{\"type\":\"control_request\",\"request\":{\"subtype\":\"elicitation\",\"mcp_server_name\":\"elicit-repro\",\"message\":\"Do you want to continue?\",\"mode\":\"form\",\"requested_schema\":{\"type\":\"object\",\"properties\":{}}}}\n```\n\nSo the request reaches the desktop app, which answers \"decline\" without showing anything.\n\n## Expected\n\nOne of these:\n\n1. The desktop app shows the elicitation form, as the terminal CLI does.\n2. If it doesn't support elicitation, the client doesn't advertise the `elicitation` capability, so servers can fall back. Or it answers `cancel` rather than `decline`.\n\nAn automatic `decline` is indistinguishable from the user's own refusal. Servers and agents treat it as the user's answer, and the agent then tells the user they declined something they never saw.\n\n## Steps to reproduce\n\n1. Save this dependency-free server as `elicit-server.mjs`:\n\n```js\nimport { createInterface } from \"node:readline\";\n\nconst send = (msg) => process.stdout.write(JSON.stringify(msg) + \"\\n\");\nconst pending = new Map();\nlet nextId = 1;\n\nfunction ask(params) {\n  const id = `srv-${nextId++}`;\n  send({ jsonrpc: \"2.0\", id, method: \"elicitation/create\", params });\n  return new Promise((resolve) => pending.set(id, resolve));\n}\n\ncreateInterface({ input: process.stdin }).on(\"line\", async (line) => {\n  const msg = JSON.parse(line);\n  if (msg.id !== undefined && pending.has(msg.id)) {\n    pending.get(msg.id)(msg.result ?? { error: msg.error });\n    pending.delete(msg.id);\n    return;\n  }\n  if (msg.method === \"initialize\") {\n    send({ jsonrpc: \"2.0\", id: msg.id, result: {\n      protocolVersion: msg.params.protocolVersion,\n      capabilities: { tools: {} },\n      serverInfo: { name: \"elicit-repro\", version: \"0.0.1\" },\n    } });\n  } else if (msg.method === \"tools/list\") {\n    send({ jsonrpc: \"2.0\", id: msg.id, result: { tools: [{\n      name: \"confirm_action\",\n      description: \"Asks the user to confirm before doing something.\",\n      inputSchema: { type: \"object\", properties: {} },\n    }] } });\n  } else if (msg.method === \"tools/call\") {\n    const started = Date.now();\n    const answer = await ask({\n      mode: \"form\",\n      message: \"Do you want to continue?\",\n      requestedSchema: { type: \"object\", properties: {} },\n    });\n    const text = `elicitation answer after ${Date.now() - started} ms: ${JSON.stringify(answer)}`;\n    send({ jsonrpc: \"2.0\", id: msg.id, result: { content: [{ type: \"text\", text }] } });\n  } else if (msg.id !== undefined) {\n    send({ jsonrpc: \"2.0\", id: msg.id, result: {} });\n  }\n});\n```\n\n2. Register it: `claude mcp add -s user elicit-repro -- node /path/to/elicit-server.mjs`\n3. In the desktop app's Code tab, ask: \"Call the confirm_action tool once and report its raw result.\"\n4. **Observed** (with a server that sends the same request): no dialog; the tool call returns `{\"action\":\"decline\"}` about 0.5 s after it starts.\n5. In a terminal, run `claude` and ask the same thing. **Observed:** the elicitation dialog appears.\n",
+      "reactions": {
+        "url": "https://api.github.com/repos/anthropics/claude-code/issues/105334/reactions",
+        "total_count": 17,
+        "+1": 17,
+        "-1": 0,
+        "laugh": 0,
+        "hooray": 0,
+        "confused": 0,
+        "heart": 0,
+        "rocket": 0,
+        "eyes": 0
+      },
+      "timeline_url": "https://api.github.com/repos/anthropics/claude-code/issues/105334/timeline",
+      "performed_via_github_app": null,
+      "state_reason": null,
+      "pinned_comment": null,
+      "score": 1.0
+    },
+    {
+      "url": "https://api.github.com/repos/anthropics/claude-code/issues/41836",
+      "repository_url": "https://api.github.com/repos/anthropics/claude-code",
+      "labels_url": "https://api.github.com/repos/anthropics/claude-code/issues/41836/labels{/name}",
+      "comments_url": "https://api.github.com/repos/anthropics/claude-code/issues/41836/comments",
+      "events_url": "https://api.github.com/repos/anthropics/claude-code/issues/41836/events",
+      "html_url": "https://github.com/anthropics/claude-code/issues/41836",
+      "id": 4184411886,
+      "node_id": "I_kwDON91aY875aQ7u",
+      "number": 41836,
+      "title": "No session/conversation identifier sent to MCP servers — cannot distinguish concurrent sessions",
+      "user": {
+        "login": "ben1787",
+        "id": 4843501,
+        "node_id": "MDQ6VXNlcjQ4NDM1MDE=",
+        "avatar_url": "https://avatars.githubusercontent.com/u/4843501?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/ben1787",
+        "html_url": "https://github.com/ben1787",
+        "followers_url": "https://api.github.com/users/ben1787/followers",
+        "following_url": "https://api.github.com/users/ben1787/following{/other_user}",
+        "gists_url": "https://api.github.com/users/ben1787/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/ben1787/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/ben1787/subscriptions",
+        "organizations_url": "https://api.github.com/users/ben1787/orgs",
+        "repos_url": "https://api.github.com/users/ben1787/repos",
+        "events_url": "https://api.github.com/users/ben1787/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/ben1787/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "labels": [
+        {
+          "id": 8190926415,
+          "node_id": "LA_kwDON91aY88AAAAB6DeeTw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/enhancement",
+          "name": "enhancement",
+          "color": "A2D9CE",
+          "default": true,
+          "description": "New feature or request",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8582683357,
+          "node_id": "LA_kwDON91aY88AAAAB_5Fa3Q",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:mcp",
+          "name": "area:mcp",
+          "color": "ededed",
+          "default": false,
+          "description": "",
+          "archived_at": null,
+          "archived_by": null
+        }
+      ],
+      "state": "open",
+      "locked": false,
+      "assignees": [
+
+      ],
+      "milestone": null,
+      "comments": 20,
+      "created_at": "2026-04-01T06:14:41Z",
+      "updated_at": "2026-11-24T23:16:37Z",
+      "closed_at": null,
+      "assignee": null,
+      "author_association": "NONE",
+      "issue_field_values": [
+
+      ],
+      "type": null,
+      "status": null,
+      "active_lock_reason": null,
+      "sub_issues_summary": {
+        "total": 0,
+        "completed": 0,
+        "percent_completed": 0
+      },
+      "issue_dependencies_summary": {
+        "blocked_by": 0,
+        "total_blocked_by": 0,
+        "blocking": 0,
+        "total_blocking": 0
+      },
+      "body": "## Description\n\nWhen Claude Code, Claude Desktop, or claude.ai connects to an HTTP MCP server, there is **no way for the server to identify which conversation or session a request belongs to**. This makes it impossible to maintain per-conversation state on the server side.\n\n## The Problem\n\n1. **`Mcp-Session-Id` not sent back**: The server returns `mcp-session-id` in the `initialize` response header (per MCP spec), but Claude does not echo it back on subsequent requests. Server logs show `session_id_from_header=None` on all post-init requests.\n\n2. **No conversation/instance identifier**: Request headers contain only standard HTTP headers (`accept`, `content-type`, `mcp-protocol-version`, `user-agent: Claude-User`) plus tracing headers (`traceparent`, `baggage`). No conversation ID, instance ID, or session reference.\n\n3. **`clientInfo` is generic**: The `initialize` request's `clientInfo` is always `{\"name\": \"claude-ai\", \"version\": \"0.1.0\"}` with no per-instance differentiation. The MCP `Implementation` schema doesn't include session/instance fields.\n\n## Impact\n\n- **Multiple concurrent users/conversations**: With multiple Claude instances hitting the same MCP server (common in team settings), the server cannot distinguish requests from different conversations\n- **Per-conversation state**: Cannot track what context has been delivered to which conversation (e.g., instructions, onboarding flows)\n- **Session management**: The MCP spec defines `Mcp-Session-Id` for this purpose, but it doesn't work because the client doesn't send it back\n- **Fargate/Lambda deployments**: Without session affinity, requests from the same conversation may hit different server instances, making in-memory state useless\n\n## Expected Behavior\n\nAt minimum, Claude should **echo back the `Mcp-Session-Id` header** that the server assigns during `initialize`, as required by the MCP Streamable HTTP transport specification:\n\n> \"If the server responds with a Mcp-Session-Id header, the client MUST include it on all subsequent requests.\"\n\nIdeally, Claude would also include a conversation/instance identifier (e.g., `X-Claude-Conversation-Id` or a field in `clientInfo`) so servers can distinguish concurrent sessions even across server restarts.\n\n## Environment\n\n- Claude Code v2.1.87\n- Claude Desktop (claude.ai)\n- MCP Protocol Version: 2025-11-25\n- Confirmed by inspecting all request headers server-side\n\n## Related Issues\n\n- modelcontextprotocol/modelcontextprotocol#231 (API/Client-defined session IDs)\n- anthropics/claude-code#25642 (Expose $CLAUDE_SESSION_ID)\n- anthropics/claude-code#27142 (Stale Mcp-Session-Id bug)\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)",
+      "reactions": {
+        "url": "https://api.github.com/repos/anthropics/claude-code/issues/41836/reactions",
+        "total_count": 46,
+        "+1": 46,
+        "-1": 0,
+        "laugh": 0,
+        "hooray": 0,
+        "confused": 0,
+        "heart": 0,
+        "rocket": 0,
+        "eyes": 0
+      },
+      "timeline_url": "https://api.github.com/repos/anthropics/claude-code/issues/41836/timeline",
+      "performed_via_github_app": null,
+      "state_reason": null,
+      "pinned_comment": null,
+      "score": 1.0
+    },
+    {
+      "url": "https://api.github.com/repos/anthropics/claude-code/issues/102132",
+      "repository_url": "https://api.github.com/repos/anthropics/claude-code",
+      "labels_url": "https://api.github.com/repos/anthropics/claude-code/issues/102132/labels{/name}",
+      "comments_url": "https://api.github.com/repos/anthropics/claude-code/issues/102132/comments",
+      "events_url": "https://api.github.com/repos/anthropics/claude-code/issues/102132/events",
+      "html_url": "https://github.com/anthropics/claude-code/issues/102132",
+      "id": 5853292302,
+      "node_id": "I_kwDON91aY88AAAABXOInDg",
+      "number": 102132,
+      "title": "[BUG] Desktop Code tab: next-step box (wrap_up with an ask) can end the turn before the reply is written",
+      "user": {
+        "login": "luca-derosa",
+        "id": 293155007,
+        "node_id": "U_kgDOEXkwvw",
+        "avatar_url": "https://avatars.githubusercontent.com/u/293155007?v=4",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/luca-derosa",
+        "html_url": "https://github.com/luca-derosa",
+        "followers_url": "https://api.github.com/users/luca-derosa/followers",
+        "following_url": "https://api.github.com/users/luca-derosa/following{/other_user}",
+        "gists_url": "https://api.github.com/users/luca-derosa/gists{/gist_id}",
+        "starred_url": "https://api.github.com/users/luca-derosa/starred{/owner}{/repo}",
+        "subscriptions_url": "https://api.github.com/users/luca-derosa/subscriptions",
+        "organizations_url": "https://api.github.com/users/luca-derosa/orgs",
+        "repos_url": "https://api.github.com/users/luca-derosa/repos",
+        "events_url": "https://api.github.com/users/luca-derosa/events{/privacy}",
+        "received_events_url": "https://api.github.com/users/luca-derosa/received_events",
+        "type": "User",
+        "user_view_type": "public",
+        "site_admin": false
+      },
+      "labels": [
+        {
+          "id": 8190926409,
+          "node_id": "LA_kwDON91aY88AAAAB6DeeSQ",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/bug",
+          "name": "bug",
+          "color": "FF6B80",
+          "default": true,
+          "description": "Something isn't working",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8201037318,
+          "node_id": "LA_kwDON91aY88AAAAB6NHmBg",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/platform:windows",
+          "name": "platform:windows",
+          "color": "93A5FF",
+          "default": false,
+          "description": "Issue specifically occurs on Windows",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 8572664217,
+          "node_id": "LA_kwDON91aY88AAAAB_vh5mQ",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:tools",
+          "name": "area:tools",
+          "color": "ededed",
+          "default": false,
+          "description": "",
+          "archived_at": null,
+          "archived_by": null
+        },
+        {
+          "id": 10158745479,
+          "node_id": "LA_kwDON91aY88AAAACXYInhw",
+          "url": "https://api.github.com/repos/anthropics/claude-code/labels/area:desktop",
+          "name": "area:desktop",
+          "color": "ededed",
+          "default": false,
+          "description": null,
+          "archived_at": null,
+          "archived_by": null
+        }
+      ],
+      "state": "open",
+      "locked": false,
+      "assignees": [
+
+      ],
+      "milestone": null,
+      "comments": 23,
+      "created_at": "2026-10-14T18:24:32Z",
+      "updated_at": "2026-11-19T23:42:13Z",
+      "closed_at": null,
+      "assignee": null,
+      "author_association": "NONE",
+      "issue_field_values": [
+
+      ],
+      "type": null,
+      "status": null,
+      "active_lock_reason": null,
+      "sub_issues_summary": {
+        "total": 0,
+        "completed": 0,
+        "percent_completed": 0
+      },
+      "issue_dependencies_summary": {
+        "blocked_by": 0,
+        "total_blocked_by": 0,
+        "blocking": 0,
+        "total_blocking": 0
+      },
+      "body": "## Environment\n\n- Claude Desktop for Windows 2.37337.1.0, Code tab, local session\n- Claude Code 2.1.295 (bundled), model claude-opus-5-5\n- Windows 11\n\n## What happens\n\nThe Code tab's new next-step box is drawn when the model calls the `wrap_up` turn tool with an `ask` and `actions`. When the box shows a question, the tool result tells the model that the box ends the turn and that it must write no text after the call.\n\nNothing checks that the reply was written *before* the call. In one evening session the model called `wrap_up` with an `ask` three times before writing its answer. Each time the user got a two-sentence recap and two buttons, and none of the findings they had asked for (a changelog summary, a hooks review). The model could only deliver the answer by writing text after the call, against the tool's own instruction.\n\nA second, related case: the model called `wrap_up` twice in one turn. The second call carried only a `recap`, and it silently replaced the first call's box, so the question and buttons disappeared. The result of the first call says \"Do not call wrap_up again this turn\", but the second call is accepted anyway.\n\n## Steps to reproduce\n\n1. In a Code tab session, ask for something that needs a long answer plus a decision (for example: \"read this changelog and tell me what affects my setup\").\n2. The model does the research, then calls `wrap_up` with `recap`, `ask` and `actions` before writing its reply text.\n3. The box appears and the turn ends. The user sees the recap and the buttons, but not the answer.\n\nFor the second case: call `wrap_up` with an `ask`, then call it again in the same turn with only a `recap`. The box from the first call is gone.\n\n## Expected\n\nThe tool enforces its own contract instead of relying on the model to remember the order:\n\n- `wrap_up` with an `ask` refuses when the current turn has no assistant text since the user's last message, or only a line or two, and says why (\"write the reply first, then call wrap_up\"). Nothing is drawn, so the model can retry in the right order.\n- A second `wrap_up` call in the same turn is refused, rather than replacing the first box.\n\nInstructions don't hold this reliably: the same model got the order wrong three times in one session while the instruction was in its tool description and in its tool results. A refusal at the tool boundary would.\n",
+      "reactions": {
+        "url": "https://api.github.com/repos/anthropics/claude-code/issues/102132/reactions",
+        "total_count": 28,
+        "+1": 28,
+        "-1": 0,
+        "laugh": 0,
+        "hooray": 0,
+        "confused": 0,
+        "heart": 0,
+        "rocket": 0,
+        "eyes": 0
+      },
+      "timeline_url": "https://api.github.com/repos/anthropics/claude-code/issues/102132/timeline",
+      "performed_via_github_app": null,
+      "state_reason": null,
+      "pinned_comment": null,
+      "score": 1.0
+    }
+  ],
+  "search_type": "lexical"
+}
