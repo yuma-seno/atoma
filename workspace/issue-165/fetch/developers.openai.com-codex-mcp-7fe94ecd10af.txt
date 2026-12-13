@@ -1,0 +1,2060 @@
+For the complete documentation index, see [llms.txt](/llms.txt). Markdown versions of documentation pages are available by appending
+`.md` to the page URL.
+
+ [ChatGPT](/) [API Dashboard](https://platform.openai.com/login)
+
+ [Try ChatGPT](https://chatgpt.com/)
+
+ Language
+
+Loading languages…
+
+ThemeTheme
+
+## Search the docs
+
+ Search docs
+
+### Suggested
+
+ Primary navigation
+
+ Search docs
+
+### Suggested
+
+ DocsOverview
+
+- [Home](/api/docs)
+
+### Get started
+
+- [Quickstart](/api/docs/quickstart)
+
+- [Using GPT-6.3](/api/docs/guides/latest-model)
+
+- [Key concepts](/api/docs/concepts)
+
+- [API credits for ChatGPT subscribers](/api/docs/guides/chatgpt-api-credits)
+
+### Core concepts
+
+- [Responses API](/api/docs/guides/migrate-to-responses)
+
+- [Decisions API](/api/docs/guides/decisions)
+
+- [Conversation state](/api/docs/guides/conversation-state)
+
+- [Background mode](/api/docs/guides/background)
+
+- [Streaming](/api/docs/guides/streaming-responses)
+
+- [WebSocket mode](/api/docs/guides/websocket-mode)
+
+- [Mid-turn steering](/api/docs/guides/steering)
+
+- [Persistent reasoning](/api/docs/guides/persistent-reasoning)
+
+- [Multi-agent](/api/docs/guides/responses-multi-agent)
+
+- [Webhooks](/api/docs/guides/webhooks)
+
+- [File inputs](/api/docs/guides/file-inputs)
+
+- [Audio understanding](/api/docs/guides/audio-understanding)
+
+- [Video understanding](/api/docs/guides/tools-video-understanding)
+
+- [Compaction](/api/docs/guides/compaction)
+
+- [Counting tokens](/api/docs/guides/token-counting)
+
+### SDKs and CLI
+
+- [OpenAI SDK](/api/docs/libraries)
+
+- [OpenAI CLI](/api/docs/libraries/openai-cli)
+
+### Cloud providers
+
+- [Amazon Bedrock](/api/docs/guides/amazon-bedrock)
+
+- [Google Cloud](/api/docs/guides/google-cloud)
+
+### Resources
+
+- [Changelog](/api/docs/changelog)
+
+- [Deprecations](/api/docs/deprecations)
+
+- [Supported countries](/api/docs/supported-countries)
+
+- [OpenAI Crawlers](/api/docs/bots)
+
+- [Terms and policies](https://openai.com/policies)
+
+### Legacy APIs
+
+- [Migrate from Agent Builder](/api/docs/guides/agent-builder/migrate-from-agent-builder)
+
+- [Migrate from Evals](/api/docs/guides/evals)
+
+- Fine-tuning
+- [Optimization cycle](/api/docs/guides/model-optimization)
+
+- [Supervised fine-tuning](/api/docs/guides/supervised-fine-tuning)
+
+- [Vision fine-tuning](/api/docs/guides/vision-fine-tuning)
+
+- [Best practices](/api/docs/guides/fine-tuning-best-practices)
+
+- [Graders](/api/docs/guides/graders)
+
+- Assistants API
+- [Migration guide](/api/docs/assistants/migration)
+
+- [Model catalog](/api/docs/models)
+
+### Choose a model
+
+- [Pricing](/api/docs/pricing)
+
+- [Model selection](/api/docs/guides/model-selection)
+
+### Text and code
+
+- [Text generation](/api/docs/guides/text)
+
+- [Code generation](/api/docs/guides/code-generation)
+
+- [Structured output](/api/docs/guides/structured-outputs)
+
+### Prompting
+
+- [Overview](/api/docs/guides/prompting)
+
+- [Prompt engineering](/api/docs/guides/prompt-engineering)
+
+- [Citation formatting](/api/docs/guides/citation-formatting)
+
+- [Migration guide](/api/docs/guides/prompting/migrate-from-prompt-object)
+
+- [Prompt generation](/api/docs/guides/prompt-generation)
+
+- [Frontend prompting](/api/docs/guides/frontend-prompt)
+
+### Reasoning
+
+- [Reasoning models](/api/docs/guides/reasoning)
+
+- [Reasoning best practices](/api/docs/guides/reasoning-best-practices)
+
+### Images
+
+- [Images and vision](/api/docs/guides/images-vision)
+- [Image input cost calculator](/api/docs/guides/image-cost-calculator)
+
+- [Image generation](/api/docs/guides/image-generation)
+- [Overview](/api/docs/guides/image-generation)
+
+- [Image prompting](/api/docs/guides/image-prompting)
+
+### Realtime and audio
+
+- [Audio and speech](/api/docs/guides/audio)
+
+- [Getting started](/api/docs/guides/realtime)
+
+- [Voice agents](/api/docs/guides/voice-agents)
+
+### Specialized models
+
+- [Embeddings](/api/docs/guides/embeddings)
+
+- [Moderation](/api/docs/guides/moderation)
+
+- [CSAM classifier](/api/docs/guides/csam-classifier)
+
+- [Overview](/api/docs/guides/agents)
+
+### Agents API
+
+- [Overview](/api/docs/guides/agents-api/overview)
+
+- [Quickstart](/api/docs/guides/agents-api/quickstart)
+
+- [Architecture](/api/docs/guides/agents-api/architecture)
+
+- [Configuring Agents](/api/docs/guides/agents-api/configuration)
+
+- Sessions
+- [Run and continue sessions](/api/docs/guides/agents-api/sessions)
+
+- [Events and items](/api/docs/guides/agents-api/sessions/events)
+
+- [Memory and history](/api/docs/guides/agents-api/sessions/memory-and-history)
+
+- [Manage sessions](/api/docs/guides/agents-api/sessions/manage)
+
+- [Scheduled automations](/api/docs/guides/agents-api/sessions/automations)
+
+- [Automatic review](/api/docs/guides/agents-api/sessions/approvals)
+
+- [Webhooks](/api/docs/guides/agents-api/sessions/webhooks)
+
+- Environments and sandboxes
+- [OpenAI-hosted sandboxes](/api/docs/guides/agents-api/environments/openai-hosted)
+
+- [Self-hosted sandboxes](/api/docs/guides/agents-api/environments/self-hosted)
+
+- [Sandbox lifecycle](/api/docs/guides/agents-api/environments/lifecycle)
+
+- [Pre-warm sandboxes](/api/docs/guides/agents-api/environments/prewarmed)
+
+- [Sandbox security](/api/docs/guides/agents-api/environments/security)
+
+- [Files and artifacts](/api/docs/guides/agents-api/environments/files)
+
+- Tools and integrations
+- [Web search](/api/docs/guides/agents-api/tools/web-search)
+
+- [Computer use](/api/docs/guides/agents-api/tools/computer-use)
+
+- [Functions](/api/docs/guides/agents-api/tools/functions)
+
+- [MCP connections](/api/docs/guides/agents-api/tools/mcp)
+
+- [Plugins](/api/docs/guides/agents-api/tools/plugins)
+
+- [Vaults](/api/docs/guides/agents-api/tools/vaults)
+
+- [Multi-agent](/api/docs/guides/agents-api/multi-agent)
+
+- [Observability and usage](/api/docs/guides/agents-api/observability)
+
+- [Tracing](/api/docs/guides/agents-api/tracing)
+
+- [Errors and recovery](/api/docs/guides/agents-api/errors)
+
+- [API reference](/api/reference/resources/beta/subresources/agents)
+
+- [Bedrock Managed Agents](/api/docs/guides/agents-api/bedrock-managed-agents)
+
+### Agents SDK
+
+- [Overview](/api/docs/guides/agents/sdk)
+
+- [Quickstart](/api/docs/guides/agents/quickstart)
+
+- [Agent definitions](/api/docs/guides/agents/define-agents)
+
+- [Models and providers](/api/docs/guides/agents/models)
+
+- [Running agents](/api/docs/guides/agents/running-agents)
+
+- [Sandbox agents](/api/docs/guides/agents/sandboxes)
+
+- [Orchestration](/api/docs/guides/agents/orchestration)
+
+- [Guardrails](/api/docs/guides/agents/guardrails-approvals)
+
+- [Results and state](/api/docs/guides/agents/results)
+
+- [Integrations and observability](/api/docs/guides/agents/integrations-observability)
+
+- [Evaluate agent workflows](/api/docs/guides/agent-evals)
+
+### ChatKit
+
+- [Overview](/api/docs/guides/chatkit)
+
+- [Server setup](/api/docs/guides/custom-chatkit)
+
+- [Customize](/api/docs/guides/chatkit-themes)
+
+- [Widgets](/api/docs/guides/chatkit-widgets)
+
+- [Actions](/api/docs/guides/chatkit-actions)
+
+- [Overview](/api/docs/guides/tools)
+
+- [Function calling](/api/docs/guides/function-calling)
+
+### Search and retrieval
+
+- [Web search](/api/docs/guides/tools-web-search)
+
+- [File search](/api/docs/guides/tools-file-search)
+
+- [Retrieval](/api/docs/guides/retrieval)
+
+### Connect tools and data
+
+- [MCP servers](/api/docs/guides/tools-connectors-mcp)
+
+- [Secure MCP Tunnel](/api/docs/guides/secure-mcp-tunnels)
+
+### Build tool workflows
+
+- [Skills](/api/docs/guides/tools-skills)
+
+- [Tool search](/api/docs/guides/tools-tool-search)
+
+- [Programmatic tool calling](/api/docs/guides/tools-programmatic-tool-calling)
+
+- [Async tool calling](/api/docs/guides/async-tool-calling)
+
+### Computer and code
+
+- [Shell](/api/docs/guides/tools-shell)
+
+- [Computer use](/api/docs/guides/tools-computer-use)
+- [Integration recipes](/api/docs/guides/tools-computer-use-integration)
+
+- [Driver reference](/api/docs/guides/tools-computer-use-sdk-drivers)
+
+- [Apply Patch](/api/docs/guides/tools-apply-patch)
+
+- [Code interpreter](/api/docs/guides/tools-code-interpreter)
+
+### Media
+
+- [Image generation](/api/docs/guides/tools-image-generation)
+
+- [Video understanding](/api/docs/guides/tools-video-understanding)
+
+- [Overview](/api/docs/guides/audio)
+
+### GPT-Live
+
+- [Getting started](/api/docs/guides/live)
+
+- [Prompting](/api/docs/guides/live-prompting)
+
+- [Managing sessions](/api/docs/guides/live-conversations)
+
+- [Delegation and tools](/api/docs/guides/live-delegation)
+
+- [Migrate to GPT-Live](/api/docs/guides/live-migration)
+
+- [Partner integrations](/api/docs/guides/live-partner-integrations)
+
+### Realtime API
+
+- [Getting started](/api/docs/guides/realtime)
+
+- [Prompting](/api/docs/guides/voice-prompting)
+
+- [Managing conversations](/api/docs/guides/realtime-conversations)
+
+- [Voice activity detection](/api/docs/guides/realtime-vad)
+
+- [Tools and MCP](/api/docs/guides/realtime-mcp)
+
+### Build with voice
+
+- [Voice agents](/api/docs/guides/voice-agents)
+
+- [Connect voice to Decisions](/api/docs/guides/decisions-voice)
+
+- [Custom voices](/api/docs/guides/custom-voices)
+
+- [Cost optimization](/api/docs/guides/voice-latency-cost)
+
+### Connections
+
+- [WebRTC](/api/docs/guides/voice-webrtc)
+
+- [WebRTC with WARP](/api/docs/guides/realtime-webrtc-warp)
+
+- [WebSockets](/api/docs/guides/voice-websockets)
+
+- [Telephony and SIP](/api/docs/guides/voice-sip)
+
+- [Server-side controls](/api/docs/guides/voice-server-controls)
+
+### Audio processing
+
+- [Audio understanding](/api/docs/guides/audio-understanding)
+
+- [File transcription](/api/docs/guides/speech-to-text)
+
+- [Live transcription](/api/docs/guides/realtime-transcription)
+
+- [Live translation](/api/docs/guides/realtime-translation)
+
+- [Text to speech](/api/docs/guides/text-to-speech)
+
+- [Audio in Chat Completions](/api/docs/guides/audio-chat-completions)
+
+### Go live
+
+- [Production best practices](/api/docs/guides/production-best-practices)
+
+- [API keys and service accounts](/api/docs/guides/api-keys)
+
+- [Deployment checklist](/api/docs/guides/deployment-checklist)
+
+### Performance and quality
+
+- [Keep the prefix unchanged](/api/docs/guides/keep-prefix-unchanged)
+
+- [Fast mode](/api/docs/guides/fast-mode)
+
+- [Ultrafast mode](/api/docs/guides/ultrafast-mode)
+
+- [Latency optimization](/api/docs/guides/latency-optimization)
+
+- [Predicted Outputs](/api/docs/guides/predicted-outputs)
+
+- [Accuracy optimization](/api/docs/guides/optimizing-llm-accuracy)
+
+### Evaluation
+
+- [Evaluation best practices](/api/docs/guides/evaluation-best-practices)
+
+- [Promptfoo](/api/docs/guides/promptfoo-codex)
+
+### Cost and throughput
+
+- [Cost optimization](/api/docs/guides/cost-optimization)
+
+- [Prompt caching](/api/docs/guides/prompt-caching)
+- [Prompt cache diagnostics](/api/docs/guides/prompt-caching/diagnostics)
+
+- [Batch](/api/docs/guides/batch)
+
+- [Flex processing](/api/docs/guides/flex-processing)
+
+- [Reserved Tier](/api/docs/guides/reserved-tier)
+
+### Safety and governance
+
+- [Safety best practices](/api/docs/guides/safety-best-practices)
+
+- [Red teaming](/api/docs/guides/red-teaming)
+
+- [Daybreak](/api/docs/guides/daybreak)
+
+- Safety checks
+- [Safety classifiers](/api/docs/guides/safety-checks)
+
+- [Cybersecurity checks](/api/docs/guides/safety-checks/cybersecurity)
+
+- [Misalignment monitoring](/api/docs/guides/safety-checks/misalignment-monitoring)
+
+- [Enforcement notifications](/api/docs/guides/safety-enforcement)
+
+- [Under-18 guidance](/api/docs/guides/safety-checks/under-18-api-guidance)
+
+- [CSAM guidance](/api/docs/guides/csam-guidance)
+
+- [Content provenance](/api/docs/guides/content-provenance)
+
+- [Your data](/api/docs/guides/your-data)
+
+- [Data residency](/api/docs/guides/data-residency)
+
+- [Private Safety Processing](/api/docs/guides/private-safety-processing)
+
+- [Permissions](/api/docs/guides/rbac)
+
+### Infrastructure and access
+
+- [Terraform provider](/api/docs/guides/terraform)
+- [Overview](/api/docs/guides/terraform)
+
+- [Projects and access](/api/docs/guides/terraform/projects-and-access)
+
+- [Service accounts](/api/docs/guides/terraform/service-accounts)
+
+- [Rate limits and spend](/api/docs/guides/terraform/rate-limits-and-spend)
+
+- [Model, tool, and data controls](/api/docs/guides/terraform/project-controls)
+
+- [Import and reconciliation](/api/docs/guides/terraform/import-and-reconcile)
+
+- [Private Link](/api/docs/guides/private-link)
+
+- [IP allowlist](/api/docs/guides/ip-allowlist)
+
+- [Organization blocking](/api/docs/guides/organization-blocking)
+
+- [Mutual TLS](/api/docs/guides/mutual-tls)
+
+- [Workload identity federation](/api/docs/guides/workload-identity-federation)
+- [Federation rules](/api/docs/guides/workload-identity-federation/federation-rules)
+
+- [X.509 certificates](/api/docs/guides/workload-identity-federation/x509)
+
+- [Kubernetes](/api/docs/guides/workload-identity-federation/kubernetes)
+
+- [AWS](/api/docs/guides/workload-identity-federation/aws)
+
+- [Microsoft Azure](/api/docs/guides/workload-identity-federation/microsoft-azure)
+
+- [Google Cloud](/api/docs/guides/workload-identity-federation/google-cloud)
+
+- [Oracle Cloud Infrastructure](/api/docs/guides/workload-identity-federation/oracle-cloud)
+
+- [GitHub Actions](/api/docs/guides/workload-identity-federation/github-actions)
+
+- [SPIFFE](/api/docs/guides/workload-identity-federation/spiffe)
+
+- [Idira](/api/docs/guides/workload-identity-federation/idira)
+
+- [IP egress ranges](/api/docs/guides/ip-addresses)
+
+### Operations
+
+- [Health alerts](/api/docs/guides/health-alerts)
+
+- [Rate limits](/api/docs/guides/rate-limits)
+
+- [Spend limits](/api/docs/guides/spend-limits)
+
+- [Admin APIs](/api/docs/guides/admin-apis)
+
+- [Error codes](/api/docs/guides/error-codes)
+
+- [Home](/api/training)
+
+### Training
+
+- [Agents API](/api/training/agents-api)
+
+- [GPT-Live](/api/training/gpt-live)
+
+- [Decisions API](/api/training/decisions-api)
+
+- [Security and Guardrails](/api/training/security-and-guardrails)
+
+ [Overview](/chatgpt)[Agent Access](/commerce/agent-access)[Ads](/ads)[ChatGPT + Codex user docs](https://learn.chatgpt.com/docs)[Use cases](https://learn.chatgpt.com/use-cases)
+
+ DocsOverview
+
+- [Home](/plugins)
+
+- [Quickstart](/plugins/quickstart)
+
+### Core concepts
+
+- [Plugin architecture](/plugins/concepts/plugins)
+
+- [Skills](/plugins/concepts/skills)
+
+- [MCP server](/plugins/concepts/mcp-server)
+
+### Plan
+
+- [Brainstorm use cases](/plugins/plan/use-case)
+
+- [Define tools](/plugins/plan/tools)
+
+### Build
+
+- [Build an MCP server](/plugins/build/mcp-server)
+
+- [Add UI to your MCP server (optional)](/plugins/build/chatgpt-ui)
+
+- [Add events to your MCP server (optional)](/plugins/build/mcp-events)
+
+- [Extensions](/plugins/build/extensions)
+
+- [Authenticate users](/plugins/build/auth)
+
+- [Build skills](/plugins/build/skills)
+
+- [Package your plugin](/plugins/build/plugins)
+
+- [Examples](/plugins/build/examples)
+
+### Test and publish
+
+- [Connect and test your plugin](/plugins/deploy/connect-chatgpt)
+
+- [Submit and publish](/plugins/deploy/submission)
+
+- [Submit desktop-only plugins](/plugins/deploy/desktop-only)
+
+- [Submission error reference](/plugins/deploy/submission-errors)
+
+### Conversion specs
+
+- [Restaurant reservation spec](/plugins/guides/restaurant-reservation-conversion-spec)
+
+- [Get Quote spec](/plugins/guides/local-services-request-quote-conversion-spec)
+
+- [Product checkout spec](/plugins/guides/product-checkout-conversion-spec)
+
+### Guides
+
+- [UI guidelines](/plugins/concepts/ui-guidelines)
+
+- [Optimize Metadata](/plugins/guides/optimize-metadata)
+
+- [Submit a Claude Code plugin](/plugins/guides/submit-claude-plugin)
+
+- [Widget origin migration](/plugins/guides/widget-origin-migration)
+
+- [Security & Privacy](/plugins/guides/security-privacy)
+
+- [Troubleshooting](/plugins/deploy/troubleshooting)
+
+### Resources
+
+- [Changelog](/plugins/changelog)
+
+- [Plugin guidelines](/plugins/plugin-guidelines)
+
+- [MCP server review requirements](/plugins/deploy/app-review)
+
+- [Plugin UI reference](/plugins/reference)
+
+- [Checkout API reference](/plugins/build/monetization)
+
+- [Home](/siwc)
+
+- [Quickstart](/siwc/quickstart)
+
+- [Request a client ID](/siwc/request-client-id)
+
+### Identity
+
+- [On your website](/siwc/website)
+
+- [In your iOS or Android app](/siwc/native-mobile)
+
+- [In your ChatGPT plugin](/siwc/chatgpt-plugin)
+
+- [Account security notification](/siwc/account-security-notification)
+
+### ChatGPT plan usage
+
+- [Overview](/siwc/token-sharing-open-source)
+
+- [UI/UX guidelines](/siwc/ui-ux-guidelines)
+
+- [Registration and sign-in](/siwc/token-sharing-open-source/sign-in)
+
+- [Accounts and sessions](/siwc/token-sharing-open-source/profiles-and-sessions)
+
+- [Models and inference](/siwc/token-sharing-open-source/models-and-inference)
+
+- [Codex app-server](/siwc/token-sharing-open-source/codex-app-server)
+
+- [Self-hosted VMs](/siwc/token-sharing-open-source/self-hosted-vms)
+
+- [Token reference](/siwc/token-sharing-open-source/token-reference)
+
+- [Errors and recovery](/siwc/token-sharing-open-source/errors-and-recovery)
+
+- [Preview limitations](/siwc/token-sharing-open-source/preview-limitations)
+
+- [Home](/commerce)
+
+- [Partner Playbook Overview](/commerce/guides/overview)
+
+### Commerce Partner Playbook
+
+- [Submit product feeds](/commerce/guides/submit-product-feeds)
+
+- [Help ensure cloud browser access](/commerce/guides/enable-browser-access)
+
+- [Accept payments](/commerce/guides/accept-payments)
+
+- [Build a plugin](/commerce/guides/build-a-plugin)
+
+- [Integrate Sign in with ChatGPT](/commerce/guides/integrate-sign-in-with-chatgpt)
+
+- [Claim your business](/commerce/guides/create-business-profile)
+
+### Product feeds · Reference
+
+- [Product feed schema](/commerce/specs/file-upload/products)
+
+- [Ads Overview](/ads)
+
+### Measurement
+
+- [Measurement Pixel](/ads/measurement-pixel)
+
+- [Multiple Pixels (Advanced)](/ads/multiple-pixels)
+
+- [Image Tag](/ads/image-tag)
+
+- [Conversions API](/ads/conversions-api)
+
+- [Supported Events](/ads/supported-events)
+
+### Advertiser API
+
+- [Overview](/ads/api-overview)
+
+- [API Partner Setup](/ads/api-partner-setup)
+
+- [Campaign Management](/ads/campaign-management)
+
+- [Bidding & Budgets](/ads/bidding-and-budgets)
+
+- [Targeting](/ads/campaign-targeting)
+
+- [Product Feeds](/ads/product-feeds)
+
+- [Upload creative assets](/ads/creative-assets)
+
+- [Hotel Feeds (limited beta)](/ads/hotel-feeds)
+
+- [Conversion Tracking](/ads/conversion-tracking)
+
+- [Reporting](/ads/reporting)
+
+- [Insights queries](/ads/api-reference/insights)
+
+- [Troubleshooting](/ads/troubleshooting)
+
+- [Account Management](/ads/account-management)
+
+### API Reference
+
+- [Introduction](/ads/reference/overview)
+
+- [Authentication](/ads/api-reference/authentication)
+
+- [Home](/workspace-agents)
+
+### Get started
+
+- [Trigger workspace agent runs](/workspace-agents/trigger-runs)
+
+- [Authenticate with Workspace Agent access tokens](/workspace-agents/authentication)
+
+ DocsConfiguration
+
+- [Home](/codex)
+
+### Get started
+
+- [Quickstart](/codex/quickstart)
+
+- [Use ChatGPT](/codex/use-chatgpt)
+
+- [Get started with Work](/codex/get-started-with-work)
+
+- [Meet dots](/codex/dots?nav=overview)
+
+- [Import from another agent](/codex/import)
+
+### Foundations
+
+- [Prompting](/codex/prompting)
+
+- [Working with agents](/codex/working-with-agents)
+
+- [Model selection](/codex/model-selection)
+
+- [Personalize ChatGPT](/codex/personalize)
+
+- [Skills & Plugins](/codex/skills-and-plugins)
+
+- [Permissions](/codex/permission-modes)
+
+### Explore
+
+- [What's new](/codex/whats-new)
+
+- [Models](/codex/models)
+
+- [Pricing](/codex/pricing)
+
+- [Glossary](/codex/glossary)
+
+### Available on
+
+- [ChatGPT desktop app](/codex/app)
+
+- [ChatGPT mobile app](/codex/mobile)
+
+- [ChatGPT on the web](/codex/web)
+
+- [Codex CLI](/codex/cli)
+
+- [Codex IDE extension](/codex/ide)
+
+- [Codex Cloud](/codex/cloud)
+
+### Releases
+
+- [Changelog](/codex/changelog)
+
+- [Feature Maturity](/codex/feature-maturity)
+
+- [Open Source](/codex/open-source)
+
+- [Overview](/codex/features)
+
+### Workflows
+
+- [Projects and chats](/codex/projects)
+
+- [Build plugins](/codex/build-plugins)
+
+- [Visualizations](/codex/visualizations)
+
+- [Scheduled tasks](/codex/automations)
+
+- [Long-running work](/codex/long-running-work)
+
+- [Notifications](/codex/notifications)
+
+- [Pets](/codex/pets)
+
+- [Codex Micro](/codex/features/codex-micro)
+
+### Capabilities
+
+- [Browser](/codex/browser)
+
+- [Computer use](/codex/computer-use)
+
+- [Voice](/codex/features/voice)
+
+- [Composer Predictions](/codex/features/composer-predictions)
+
+- [Plugins](/codex/plugins)
+
+- [Sign in with ChatGPT](/codex/sign-in-with-chatgpt)
+
+- [Web search](/codex/web-search)
+
+- [Image generation](/codex/image-generation)
+
+- [Image inputs](/codex/image-inputs)
+
+- [Appshots](/codex/appshots)
+
+- [Browser extension](/codex/chrome-extension)
+
+- [Work with files](/codex/artifacts-viewer)
+
+### Sites
+
+- [Overview](/codex/sites)
+
+- [Create a site](/codex/sites/creating-a-site)
+
+- [Data and connections](/codex/sites/data-and-connections)
+
+- [Publish and share](/codex/sites/publishing-and-sharing)
+
+- [Manage a site](/codex/sites/managing-a-site)
+
+- [Usage and cost](/codex/sites/usage-and-cost)
+
+### dots
+
+- [Meet dots](/codex/dots?nav=features)
+
+- [Getting started](/codex/dots/getting-started)
+
+- [Messaging](/codex/dots/channels)
+
+- [Tasks and memory](/codex/dots/tasks-and-memory)
+
+- [Computers and apps](/codex/dots/computers-and-apps)
+
+- [Controls](/codex/dots/controls)
+
+### ChatGPT Space
+
+- [Overview](/codex/space)
+
+- [Getting started](/codex/space/getting-started)
+
+- [Pages](/codex/space/pages)
+
+- [Work with agents](/codex/space/agents)
+
+- [Collaboration](/codex/space/collaboration)
+
+### Reference
+
+- [Commands](/codex/reference/commands)
+
+- [Slash commands](/codex/reference/slash-commands)
+
+- [Settings](/codex/reference/settings)
+
+- [Troubleshooting](/codex/reference/troubleshooting)
+
+- [Overview](/codex/configuration)
+
+### Customization
+
+- [Overview](/codex/customization/overview)
+
+- [Memories](/codex/customization/memories)
+
+- [Computer History](/codex/customization/computer-history)
+
+### Config file
+
+- [Config Basics](/codex/config-file/config-basic)
+
+- [Advanced Config](/codex/config-file/config-advanced)
+
+- [Config Reference](/codex/config-file/config-reference)
+
+- [Environment Variables](/codex/config-file/environment-variables)
+
+- [Sample Config](/codex/config-file/config-sample)
+
+### Agent configuration
+
+- [AGENTS.md](/codex/agent-configuration/agents-md)
+
+- [Subagents](/codex/agent-configuration/subagents)
+
+- [Speed](/codex/agent-configuration/speed)
+
+- [Rules](/codex/agent-configuration/rules)
+
+### Extend ChatGPT and Codex
+
+- [Record & Replay](/codex/extend/record-and-replay)
+
+- [MCP](/codex/extend/mcp)
+
+### Linux
+
+- [Desktop app](/codex/linux/linux-app)
+
+### Windows
+
+- [Desktop app](/codex/windows/windows-app)
+
+- [Windows sandbox](/codex/windows/windows-sandbox)
+
+- [WSL](/codex/windows/wsl)
+
+- [Overview](/codex/developers)
+
+### Development workflows
+
+- [Code review](/codex/code-review)
+
+- [Integrated terminal](/codex/integrated-terminal)
+
+### Extend and automate
+
+- [Build skills](/codex/build-skills)
+
+- [Site tools (WebMCP)](/codex/webmcp)
+
+- [Annotations Extensibility](/codex/annotations-extensibility)
+
+- [Hooks](/codex/hooks)
+
+### Environments
+
+- [Modes](/codex/environments/modes)
+
+- [Local environments](/codex/environments/local-environment)
+
+- [Git worktrees](/codex/environments/git-worktrees)
+
+- [Dev box](/codex/environments/dev-box)
+
+### Codex Cloud
+
+- [Cloud environments](/codex/environments/cloud-environments)
+
+### Build with Codex
+
+- [Codex SDK](/codex/codex-sdk)
+
+- [App Server](/codex/app-server)
+
+- [GitHub Action](/codex/github-action)
+
+- [Non-interactive mode](/codex/non-interactive-mode)
+
+### Third-party integrations
+
+- [GitHub](/codex/third-party/github)
+
+- [GitLab (Beta)](/codex/third-party/gitlab)
+
+- [Slack](/codex/third-party/slack)
+
+- [Linear](/codex/third-party/linear)
+
+### Reference
+
+- [CLI customization](/codex/cli-customization)
+
+- [Developer commands](/codex/developer-commands)
+
+- [Developer settings](/codex/developer-settings)
+
+- [Overview](/codex/security-administration)
+
+### Permissions
+
+- [Profiles](/codex/permissions)
+
+- [Sandboxing](/codex/sandboxing)
+
+- [Auto-review](/codex/sandboxing/auto-review)
+
+- [Agent approvals & security](/codex/agent-approvals-security)
+
+### Codex Security
+
+- [Overview](/codex/security)
+
+- Daybreak Defense Factory
+- [Setup](/codex/security/setup)
+
+- [Findings and fixes](/codex/security/findings-and-fixes)
+
+- [Import scanner findings](/codex/security/scanner-imports)
+
+- [Security Review](/codex/security/security-review)
+
+- [Improving the threat model](/codex/security/threat-model)
+
+- [Notifications](/codex/security/notifications)
+
+- [FAQ](/codex/security/faq)
+
+- Codex Security plugin
+- [Quickstart](/codex/security/plugin)
+
+- [Run a security scan](/codex/security/plugin/scans)
+
+- [Run a deep scan](/codex/security/plugin/deep-scans)
+
+- [Review code changes](/codex/security/plugin/code-changes)
+
+- [Use the Security workbench](/codex/security/plugin/workbench)
+
+- [Triage a backlog](/codex/security/plugin/triage-backlog)
+
+- [Fix findings](/codex/security/plugin/fix-findings)
+
+- [Propose security hardening](/codex/security/plugin/security-hardening)
+
+- [Write vulnerability reports](/codex/security/plugin/vulnerability-reports)
+
+- [Export and track findings](/codex/security/plugin/export-findings)
+
+- [Changelog](/codex/security/plugin/changelog)
+
+- Codex Security CLI
+- [Quickstart](/codex/security/cli)
+
+- [Run bulk scans](/codex/security/cli/bulk-scans)
+
+- CI/CD
+- [Overview](/codex/security/cli/ci)
+
+- [GitHub Actions](/codex/security/cli/ci/github)
+
+- [GitLab CI/CD](/codex/security/cli/ci/gitlab)
+
+- [Reference](/codex/security/cli/reference)
+
+- [FAQ](/codex/security/cli/faq)
+
+- [Codex Security SDK](/codex/security/sdk)
+
+### Cyber safety
+
+- [Models & Trusted Access](/codex/cyber-safety)
+
+- [Recommended configuration](/codex/cyber-safety/recommended-configuration)
+
+- [Overview](/codex/administration)
+
+### Getting started
+
+- [Admin rollout guide](/codex/enterprise/admin-setup)
+
+- [Admin plugin](/codex/enterprise/admin-plugin)
+
+### Feature Configuration
+
+- [Dots](/codex/enterprise/dots-admin-guide)
+
+- [Space](/codex/space/collaboration#for-workspace-admins)
+
+- [Sites](/codex/enterprise/sites)
+
+- [Teams and Team Tasks](/codex/enterprise/teams#for-workspace-admins)
+
+- [ChatGPT in Slack and Teams](/codex/enterprise/chatgpt-slack-and-teams)
+
+- [Workspace connections](/codex/enterprise/shared-connections)
+
+- [Local computer access for Work Cloud and dots](/codex/enterprise/cloud-local-access)
+
+### Identity and access
+
+- [Authentication overview](/codex/auth)
+
+- [Groups and provisioning](/codex/enterprise/groups-and-provisioning)
+
+- [Dynamic groups](/codex/enterprise/dynamic-groups)
+
+- [User lifecycle management](/codex/enterprise/user-lifecycle)
+
+- [Roles and workspace permissions](/codex/enterprise/roles-and-workspace-permissions)
+
+- [Personal access tokens](/codex/enterprise/access-tokens)
+
+- [Service accounts](/codex/enterprise/service-accounts)
+
+### Configuration
+
+- [Windows app and CLI deployment](/codex/enterprise/windows-deployment)
+
+- [NFS home directories](/codex/environments/network-file-systems)
+
+- [Manage app updates](/codex/enterprise/manage-app-updates)
+
+- [Managed configuration](/codex/enterprise/managed-configuration)
+- [Desktop browser policies](/codex/enterprise/desktop-browser-policies)
+
+- [Self-host configuration](/codex/enterprise/configuration-server)
+
+- [Codex security cookbook](/codex/enterprise/security-cookbook)
+
+- [Remote connections](/codex/remote-connections)
+
+- [Workspace model availability](/codex/enterprise/workspace-model-availability)
+
+### Advanced deployment
+
+- [Overview](/codex/enterprise/self-managed-overview)
+
+- [Amazon Bedrock](/codex/amazon-bedrock)
+
+- [Google Cloud](/codex/enterprise/connect-to-vertex-ai)
+
+- [GovCloud deployment](/codex/enterprise/govcloud-configuration)
+
+- [Connect to a gateway](/codex/enterprise/connect-to-a-gateway)
+
+- [Roll out a gateway](/codex/enterprise/roll-out-a-gateway)
+
+### ChatGPT EDU
+
+- [Education plans](/codex/enterprise/education-plans)
+
+- [Higher education setup](/codex/enterprise/higher-education-roles-and-permissions)
+
+### ChatGPT Work
+
+- [Overview](/codex/enterprise/chatgpt-work-overview)
+
+- [Cloud security](/codex/enterprise/chatgpt-work-cloud-security)
+
+- [Local security](/codex/enterprise/chatgpt-work-local-security)
+
+- [Usage and cost](/codex/enterprise/chatgpt-work-usage-and-cost)
+
+- [Admin FAQ](/codex/enterprise/work-admin-faq)
+
+### Collaboration and sharing
+
+- [GPTs and sharing](/codex/enterprise/gpts-and-sharing)
+
+### Plugins and connections
+
+- [Plugin controls](/codex/enterprise/apps-and-connectors)
+
+- [Import and sync plugins from GitHub](/codex/enterprise/plugin-management)
+
+- [Skill controls](/codex/enterprise/skills)
+
+- [Migrate custom GPTs to plugins](/codex/migrate-custom-gpts)
+
+### Usage and analytics
+
+- [Workspace analytics](/codex/enterprise/workspace-analytics)
+
+- [Usage Insights](/codex/enterprise/usage-insights)
+
+- [Analytics API](/codex/enterprise/analytics-api)
+
+### Security and compliance
+
+- [Governance](/codex/enterprise/governance)
+
+- [Agent security](/codex/enterprise/agent-security)
+
+- [Safety and security in dots](/codex/enterprise/dots-security)
+
+- [Prisma AIRS](/codex/enterprise/prisma-airs)
+
+- [HIPAA configuration](/codex/hipaa-configuration)
+
+- [Compliance API and audit events](/codex/enterprise/compliance-api)
+
+- [Home](/codex/use-cases)
+
+- [All use cases](/codex/use-cases/all)
+
+- [Home](/codex/resources)
+
+- [Videos](/codex/videos)
+
+- [Showcase](https://developers.openai.com/showcase)
+
+- [OpenAI Academy](https://openai.com/academy/)
+
+- [Online trainings](https://academy.openai.com/home/events)
+
+### Community
+
+- [Codex Ambassadors](https://developers.openai.com/community/codex-ambassadors)
+
+- [Codex for Students](https://developers.openai.com/community/students)
+
+- [Codex for Open Source](https://developers.openai.com/community/codex-for-oss)
+
+- [Events](https://luma.com/codex-community?utm_source=oaidevs)
+
+### Blog
+
+- [Company blog](https://openai.com/news/)
+
+- [Developer blog](https://developers.openai.com/blog)
+
+- [Home](/codex/use-cases)
+
+- [All use cases](/codex/use-cases/all)
+
+### Collections
+
+- [Productivity & Collaboration](/codex/use-cases/collections/productivity-and-collaboration)
+
+- [Business Operations](/codex/use-cases/collections/business-operations)
+
+- [Data Science](/codex/use-cases/collections/data-science)
+
+- [Web development](/codex/use-cases/collections/web-development)
+
+- [Game development](/codex/use-cases/collections/game-development)
+
+- [Native development](/codex/use-cases/collections/native-development)
+
+- [Production systems](/codex/use-cases/collections/production-systems)
+
+- [Security](/codex/use-cases/collections/security)
+
+- [Finance](/codex/use-cases/collections/finance)
+
+- [Sales](/codex/use-cases/collections/sales)
+
+- [Life Sciences](/codex/use-cases/collections/life-sciences)
+
+- [Education](/codex/use-cases/collections/education)
+
+- [Home](/codex/resources)
+
+- [Videos](/codex/videos)
+
+- [Showcase](https://developers.openai.com/showcase)
+
+- [OpenAI Academy](https://openai.com/academy/)
+
+- [Online trainings](https://academy.openai.com/home/events)
+
+### Community
+
+- [Codex Ambassadors](https://developers.openai.com/community/codex-ambassadors)
+
+- [Codex for Students](https://developers.openai.com/community/students)
+
+- [Codex for Open Source](https://developers.openai.com/community/codex-for-oss)
+
+- [Events](https://luma.com/codex-community?utm_source=oaidevs)
+
+### Blog
+
+- [Company blog](https://openai.com/news/)
+
+- [Developer blog](https://developers.openai.com/blog)
+
+ [Showcase](/showcase)[API playground](/resources/playground)
+
+ DocsShowcase
+
+- [All posts](/blog)
+
+### Recent
+
+- [Evaluating and tuning GPT-Live conversations with Audio Understanding](/blog/evaluating-gpt-live-with-audio-understanding)
+
+- [Production monitoring with Codex](/blog/production-monitoring-with-codex)
+
+- [Building security review into your SDLC with Codex Security](/blog/building-security-review-into-your-sdlc-with-codex-security)
+
+- [How I stay in the flow with Ultrafast](/blog/how-i-stay-in-the-flow-with-ultrafast)
+
+- [Time awareness and async input for personal agents](/blog/time-awareness-and-async-input-for-personal-agents)
+
+### Topics
+
+- [General](/blog/topic/general)
+
+- [API](/blog/topic/api)
+
+- [Apps SDK](/blog/topic/apps-sdk)
+
+- [Audio](/blog/topic/audio)
+
+- [Codex](/blog/topic/codex)
+
+- [Life sciences](/blog/topic/life-sciences)
+
+- [Home](/cookbook)
+
+### Topics
+
+- [Sign-in with ChatGPT](/cookbook/topic/sign-in-with-chatgpt)
+
+- [Agents](/cookbook/topic/agents)
+
+- [Evals](/cookbook/topic/evals)
+
+- [Multimodal](/cookbook/topic/multimodal)
+
+- [Text](/cookbook/topic/text)
+
+- [Guardrails](/cookbook/topic/guardrails)
+
+- [Optimization](/cookbook/topic/optimization)
+
+- [ChatGPT](/cookbook/topic/chatgpt)
+
+- [Codex](/cookbook/topic/codex)
+
+- [gpt-oss](/cookbook/topic/gpt-oss)
+
+### Contribute
+
+- [Cookbook on GitHub](https://github.com/openai/openai-cookbook)
+
+- [Home](/learn)
+
+- [OpenAI Developers plugin](/learn/developers-codex-plugin)
+
+- [Docs MCP](/learn/docs-mcp)
+
+### Categories
+
+- [Demo apps](/learn/code)
+
+- [Videos](/learn/videos)
+
+### Topics
+
+- [Agents](/learn/agents)
+
+- [Audio & Voice](/learn/audio)
+
+- [Computer Use](/learn/cua)
+
+- [Codex](/learn/codex)
+
+- [Evals](/learn/evals)
+
+- [gpt-oss](/learn/gpt-oss)
+
+- [Fine-tuning](/learn/fine-tuning)
+
+- [Image generation](/learn/imagegen)
+
+- [Scaling](/learn/scaling)
+
+- [Tools](/learn/tools)
+
+- [Video generation](/learn/videogen)
+
+- [Community](/community)
+
+### Programs
+
+- [Codex Ambassadors](/community/codex-ambassadors)
+- [Meet the ambassadors](/community/codex-ambassadors/directory)
+
+- [Codex for Students](/community/students)
+
+- [Student Collective](https://openai.com/student-collective/)
+
+- [Codex for Open Source](/community/codex-for-oss)
+
+- [OpenAI for Startups](https://openai.com/business/why-openai/startups/)
+
+### Spaces
+
+- [Events](https://luma.com/codex-community?utm_source=oaidevs)
+
+- [Developer Forum](https://community.openai.com/)
+
+- [Discord](https://discord.com/invite/openai)
+
+- [Reddit](https://www.reddit.com/r/OpenAI/)
+
+- [X](https://x.com/OpenAIDevs)
+
+ [API Dashboard](https://platform.openai.com/login)
+
+ [Try ChatGPT](https://chatgpt.com/)
+
+ ChatGPT desktop app
+
+# Model Context Protocol
+
+ Connect ChatGPT and Codex to your tools and information.
+
+ ChatGPT desktop app
+
+ Model Context Protocol (MCP) lets ChatGPT and Codex use tools and information from other systems. An MCP server describes the available tools and handles their requests—for example, looking up a ticket or retrieving documentation.
+
+Choose the path that fits your task:
+
+- **Build a connection:** Use [Plugin Creator and Sites](#build-an-mcp-plugin) to create a plugin for your team’s system.
+
+- **Use an existing server:** [Connect it to ChatGPT or Codex](#connect-an-existing-mcp-server), with setup options for web, desktop, CLI, and IDE.
+
+ [image: A question about ticket 123 passes from ChatGPT through the MCP server to the ticketing system. The result returns through the server, and ChatGPT reports that the ticket is open.] [image: A question about ticket 123 passes from ChatGPT through the MCP server to the ticketing system. The result returns through the server, and ChatGPT reports that the ticket is open.]
+
+ Scroll or swipe to explore. Select Fit image to see the whole screenshot.
+
+*Example: checking a ticket in your team’s support system.*
+
+A plugin packages an MCP connection for use in ChatGPT. Plugins can also contain skills with reusable instructions. If you only need instructions, see [Build plugins](/codex/build-plugins).
+
+## Build an MCP plugin with Plugin Creator and Sites
+
+Use Plugin Creator to create and edit your plugin, and [Sites](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites) to host its MCP server.
+
+### Before you start
+
+Check the [Plugins directory](https://chatgpt.com/plugins) first. If you need a new connection, gather your system’s API documentation and an approved way to connect. Ask the system owner if you need help.
+
+The example below creates a **Support Ticket Lookup** plugin. Replace **[ticketing system]** with your system’s name.
+
+Using ChatGPT Enterprise?
+
+Ask your workspace owner or admin to check **Workspace settings → Permissions & roles**:
+
+- **Use plugins** to create, edit, and use plugins. Editing also requires edit access to the plugin.
+
+- **Sites** access to create and publish your Site.
+
+- **Upload plugins** and **Create plugins with MCPs** for the Site owner who publishes the MCP-backed plugin.
+
+**Use plugins** is on by default; the two MCP publishing permissions are off by default. See [Sites access](https://help.openai.com/en/articles/20001338-managing-chatgpt-sites-for-your-workspace) and [plugin permissions](https://help.openai.com/en/articles/20001547-hosting-a-plugin-with-chatgpt-sites).
+
+### 1. Create your plugin
+
+Start a new Work task, select **@Plugin Creator**, and attach your API documentation. Describe the task:
+
+ Create your plugin
+
+ Create a Support Ticket Lookup plugin with an MCP server hosted on Sites, using the attached [ticketing system] API docs. Let me look up a ticket's status, owner, and latest update by ticket number. Make it read-only and tell me what's needed to connect it.
+
+Still arranging API access? Ask Plugin Creator to use sample data for now.
+
+### 2. Connect your system
+
+In the same conversation, ask Plugin Creator to connect the server to your system’s API and walk you through sign-in. Use your organization’s approved authentication method, and keep passwords, API keys, and other secrets out of chat.
+
+Need help? Send the Plugin Creator conversation and API documentation to your system owner or developer so they can help set up access.
+
+Connection and hosting details
+
+Sites handles sign-in between ChatGPT and your MCP server. Your server still needs an approved connection to your system’s API, which controls the records and actions it can access.
+
+For another host, follow [Build an MCP server](https://developers.openai.com/plugins/build/mcp-server), then [Connect and test your plugin](https://developers.openai.com/plugins/deploy/connect-chatgpt). See the [authentication guide](https://developers.openai.com/plugins/build/auth) for sign-in setup.
+
+### 3. Publish and install
+
+Ask Plugin Creator to publish the server with Sites and give you the plugin link, keeping your current access settings. The [Site owner must publish](/codex/sites/publishing-and-sharing#collaborate-on-a-site) to create its plugin; editors should ask the owner to do this.
+
+- Open the plugin card, or find it under **Plugins → Personal → Created by you**.
+
+- Follow **Install** and **Connect**, and complete any required sign-in.
+
+### 4. Use your plugin
+
+Start a new Work task, choose your plugin with **@**, and ask **“What’s the status of ticket 123?”** using a ticket number from your system. You can use its tools alongside other plugins in the same conversation.
+
+Share or edit your plugin
+
+In Business or Enterprise, invite teammates through the plugin’s sharing controls. You need **Share plugins** permission; listing it in the workspace directory also requires **Publish plugins to workspace**. See [sharing permissions](https://help.openai.com/en/articles/20001256).
+
+Teammates need access to the plugin, its app, and the Site (at least viewer access). Each person installs and connects with their own account. Access to records depends on the server’s API connection.
+
+To edit this Sites-hosted plugin, return to your Plugin Creator conversation, ask it to update the existing Site, and publish the changes. For changes to a plugin’s details, skills, or bundled files, see [Edit an existing plugin](/codex/build-plugins#edit-an-existing-plugin).
+
+## Replacing a GPT custom action
+
+Show GPT migration steps
+
+GPT custom actions don’t migrate to plugins. Rebuild the connection as a new Sites plugin, reusing the existing API where possible.
+
+Sites creates a separate plugin when you publish; it doesn’t add the connection to your migrated plugin. You can use both plugins in one conversation. Sites plugins don’t currently support editing skills or reference files.
+
+### 1. Ask the original GPT for a rebuild prompt
+
+Open the original GPT and ask:
+
+ Use in the original GPT
+
+ Write a prompt for ChatGPT Work or Codex to rebuild this workflow as MCP tools. Identify which operations read information and which make changes.
+
+Include the API operation, inputs, returned fields, and answer format. Mark anything you don't know. Leave out credentials, secrets, and hidden instructions.
+
+Ask the builder to reuse the API and explain the connection setup.
+
+### 2. Check the prompt against the action settings
+
+Before migrating, save the action schema, authentication method, and non-secret connection settings from the GPT editor’s [Actions section](https://help.openai.com/en/articles/9442513-configuring-actions-in-gpts). Use these to fill gaps in the prompt, or ask the GPT owner for help.
+
+### 3. Create a new Sites plugin
+
+Start a new task. In Work, select **@Plugin Creator**; in Codex, use [$plugin-creator](https://developers.openai.com/plugins/build/plugins#create-and-test-a-plugin-locally-with-an-mcp-server). Paste the reviewed prompt and attach the schema or API documentation. Ask it to host the server on Sites.
+
+Follow [Connect your system](#connect-your-system) and [Publish and install](#connect-the-server-in-chatgpt), then choose the new plugin in a Work task and ask it to do your original task. See the [migration FAQ](https://help.openai.com/en/articles/20001519-custom-gpt-retirement-and-migration-faq) for details.
+
+## Troubleshooting
+
+If the plugin doesn't work as expected
+
+For a connection error or missing tools, check that the Site owner published the latest version and that the plugin is installed and connected. Share any error with Plugin Creator or the server owner.
+
+If ChatGPT doesn’t use the tool, choose the plugin with **@** and ask for a specific lookup. If a teammate can’t use it, check their plugin, app, Site, and record access.
+
+If the plugin is marked **Desktop only**, use a supported desktop app or ask the author to review its [packaging](/codex/enterprise/plugin-management). A remote MCP server alone doesn’t make a plugin web-compatible.
+
+## Connect an existing MCP server
+
+ChatGPT web uses remote MCP tools through plugins. If you already have a server, follow [Connect and test your plugin](https://developers.openai.com/plugins/deploy/connect-chatgpt). Local Codex clients can also connect directly to MCP servers and share their configuration.
+
+Choose your surface to see its setup and configuration options.
+
+ The ChatGPT desktop app, Codex CLI, and IDE extension support MCP servers and
+share MCP configuration for the same Codex host.
+
+The supported server features below apply to MCP servers configured on a Codex
+host. Hosted plugin tools can have different capabilities.
+
+## Supported MCP features
+
+- **STDIO servers**: Servers that run as a local process (started by a command).
+
+- Environment variables
+
+- **Streamable HTTP servers**: Servers that you access at an address.
+
+- Bearer token authentication
+
+- OAuth authentication, including Client ID Metadata Documents (CIMD) and
+Dynamic Client Registration (DCR)
+
+- ChatGPT session authentication for trusted first-party servers
+
+- **Server instructions**: Codex reads the MCP `instructions` field returned during initialization and uses it as server-wide guidance alongside the server’s tools.
+
+If you build or maintain an MCP server for Codex, use `instructions` for cross-tool workflows, constraints, and rate limits that apply across the server. Keep the first 512 characters self-contained so the most important guidance is available when Codex is deciding how to use the server.
+
+## Connect Codex to an MCP server
+
+Codex stores MCP configuration in `config.toml` alongside other Codex configuration settings. By default this is `~/.codex/config.toml`, but you can also scope MCP servers to a project with `.codex/config.toml` (trusted projects only).
+
+The ChatGPT desktop app, Codex CLI, and IDE extension share this configuration.
+Once you configure your MCP servers, you can switch among those clients without
+redoing setup.
+
+### Configure in the ChatGPT desktop app
+
+- Open **Settings**, then select **MCP servers**.
+
+- Select **Add server**.
+
+- Enter a name, choose **STDIO** or **Streamable HTTP**, and provide the
+server’s command or URL.
+
+- Save the server, then select **Restart**.
+
+The server list shows which servers are enabled and which require OAuth. Select
+**Authenticate** when an OAuth server requires sign-in. In the composer, type `/mcp`
+to view connected servers.
+
+## Use MCP-backed tools in ChatGPT web
+
+Continuing a conversation using Local computer access with Work Cloud on another device doesn’t install plugins or grant access to connected accounts.
+
+In Local computer access with Work Cloud, the enterprise `mcp_servers` TOML requirement in Agent Security applies to local executors. Cloud containers retain Work Cloud policies. Local MCP servers and transports may not be available in the cloud; check connectivity and authentication separately.
+
+For enterprise hooks in Local computer access with Work Cloud:
+
+- **Enterprise hooks.** Where enabled for your workspace, Local computer access with Work Cloud supports admin-defined MCP hooks that run on the cloud coordinator (orchestrator) for supported lifecycle and tool events. Command hooks and hooks from local configuration or plugins are not supported with cloud orchestration, even when tools execute locally.
+
+- **Auditing.** Before relying on these hooks, test the callback connection, confirm the events it receives, and check how failures affect the task. MCP hooks do not provide a complete Compliance API audit trail.
+
+- **Limitations:** Command hooks and hooks from local configuration or plugins are not supported with cloud orchestration, even when tools execute locally. Consumers do not have hooks support in this feature. When both orchestration and execution are local, existing supported hooks continue to work in local-only Work and Codex threads. Admins can still configure supported managed hooks in Agent Security for those workflows.
+
+See [Hooks](/codex/hooks) and the [Configuration Reference](/codex/config-file/config-reference) for support scope.
+
+In a hosted ChatGPT Work chat, install a [plugin](/codex/plugins) to use its
+bundled connectors and remote MCP tools. After installation, Chat and Work can
+use those tools. Workspace administrators can control which plugins and tools
+are available.
+
+ChatGPT web doesn’t read local Codex configuration files or expose the local
+Codex command menu. Open the **Plugins** tab to browse and manage available
+tools.
+
+### Configure with the CLI
+
+#### Add an MCP server
+
+```
+codex mcp add <server-name> --env VAR1=VALUE1 --env VAR2=VALUE2 -- <stdio server-command>
+```
+
+For example, to add Context7 (a free MCP server for developer documentation), you can run the following command:
+
+```
+codex mcp add context7 -- npx -y @upstash/context7-mcp
+```
+
+#### Other CLI commands
+
+Run `codex mcp list` to see configured servers. To see all available MCP
+commands, run `codex mcp --help`. For a server that supports OAuth, run
+`codex mcp login <server-name>`. If you’re using a terminal without a local
+browser, run `codex mcp login <server-name> --no-browser`. Open the printed
+authorization URL in a browser and sign in. Paste the full redirect URL back
+into the terminal, even if the browser can’t load the callback page.
+
+#### Terminal UI (TUI)
+
+In the `codex` TUI, use `/mcp` to see your active MCP servers.
+
+### Configure in the IDE extension
+
+- Open the gear menu, then select **MCP servers**.
+
+- Select **Add server**.
+
+- Enter a name, choose **STDIO** or **Streamable HTTP**, and provide the
+server’s command or URL.
+
+- Save the server, then select **Restart extension**.
+
+The MCP server list shows which servers are enabled and which require OAuth.
+Select **Authenticate** when an OAuth server requires sign-in.
+
+### Configure with config.toml
+
+For more fine-grained control, edit `~/.codex/config.toml` or a project-scoped
+`.codex/config.toml`. See the [configuration reference](/codex/config-file/config-reference)
+for a searchable list of every supported MCP option.
+
+Configure each MCP server with a `[mcp_servers.<server-name>]` table in the configuration file.
+
+#### STDIO servers
+
+- `command` (required): The command that starts the server.
+
+- `args` (optional): Arguments to pass to the server.
+
+- `env` (optional): Environment variables to set for the server.
+
+- `env_vars` (optional): Environment variables to allow and forward.
+
+- `cwd` (optional): Working directory to start the server from.
+
+`env_vars` can contain plain variable names or objects with a source:
+
+```
+env_vars = ["LOCAL_TOKEN", { name = "REMOTE_TOKEN", source = "remote" }]
+```
+
+String entries and `source = "local"` read from Codex’s local environment.
+`source = "remote"` reads from the remote executor environment and requires
+remote MCP stdio.
+
+#### Streamable HTTP servers
+
+- `url` (required): The server address.
+
+- `auth` (optional): Authentication to try after configured bearer tokens and
+authorization headers. Use `oauth` (the default) for stored MCP OAuth
+credentials. Use `chatgpt` to use the current ChatGPT session for the trusted
+first-party ChatGPT origin, with stored OAuth as a fallback.
+
+- `bearer_token_env_var` (optional): Environment variable name for a bearer token to send in `Authorization`.
+
+- `http_headers` (optional): Map of header names to static values.
+
+- `env_http_headers` (optional): Map of header names to environment variable names (values pulled from the environment).
+
+- `http_headers_helper` (optional): Local command that prints a JSON object of
+header names and string values, such as `{"X-Auth": "temporary-token"}`.
+Supported for HTTP MCP connections made from the local environment; not for
+stdio servers or connections made through a remote execution environment.
+
+Codex caches helper headers for the connection. After a same-origin POST
+returns `401` or `403`, it refreshes the headers once and retries only if the
+helper returns changed values. Explicit bearer tokens and OAuth credentials
+take precedence over a helper-provided `Authorization` header.
+An OAuth `403` response that reports insufficient scope doesn’t trigger a
+helper refresh.
+
+If no credential source resolves, Codex can connect to the server without
+authentication. Run `codex mcp login <server-name>` separately to start an MCP
+OAuth login.
+
+#### Other configuration options
+
+- `environment_id` selects the environment for a stdio or Streamable HTTP
+server. It defaults to `local`. To connect through a remote executor, use
+its registered environment ID.
+
+- `startup_timeout_sec` (optional): Timeout (seconds) for the server to start. Default: `10`.
+
+- `tool_timeout_sec` (optional): Timeout (seconds) for the server to run a tool. Default: `60`.
+
+- `enabled` (optional): Set `false` to disable a server without deleting it.
+
+- Set `required = true` to make startup fail if this enabled server isn’t
+ready. By default, `startup_readiness = "connection"` requires a live connection.
+Set `startup_readiness = "catalog"` to let a valid cached tool catalog
+satisfy that requirement. Tool calls still need a live connection.
+
+- `enabled_tools` (optional): Tool allow list.
+
+- `disabled_tools` (optional): Tool deny list (applied after `enabled_tools`).
+
+- `default_tools_approval_mode` (optional): Default approval behavior for
+tools from this server. Supported values are `auto`, `prompt`, `writes`, and
+`approve`. The `writes` mode prompts for tools that aren’t marked read-only.
+
+- `tools.<tool>.approval_mode` (optional): Per-tool approval behavior override.
+
+- `tools.<tool>.output_token_limit` (optional): Positive token budget for one
+tool’s output, before the standard 20% serialization allowance. Overrides the
+model’s default output truncation budget for that tool.
+
+By default, Codex can wait until the first tool call to start an optional
+stdio server if it already has a usable tool list for that server. A required
+stdio server can also start on first use if you set `startup_readiness = "catalog"`.
+Without a cached tool list, Codex starts the server when the thread starts.
+Set `features.mcp_lazy_stdio_startup = false` to start these servers with the thread.
+
+The top-level `mcp_optional_startup_grace_ms` setting controls how long Codex
+waits for optional MCP servers when building the initial tool catalog. It
+defaults to `1000` milliseconds. Set it to `0` to wait for each server’s
+`startup_timeout_sec` instead. Required servers still use their startup
+timeouts.
+
+#### OAuth client registration and callbacks
+
+When your authorization server requires a pre-registered OAuth client, provide
+its client ID when adding the MCP server:
+
+```
+codex mcp add example --url https://mcp.example.com --oauth-client-id my-client
+```
+
+For a confidential client, also pass `--oauth-client-secret`. Read the secret
+from an environment variable:
+
+```
+codex mcp add example --url https://mcp.example.com --oauth-client-id my-client --oauth-client-secret "$MCP_CLIENT_SECRET"
+```
+
+This option requires a nonempty client ID and secret. Codex saves the secret as
+`mcp_servers.example.oauth.client_secret` in `config.toml`. Keep that file
+private and out of version control.
+
+Register the exact callback URL that `codex mcp add` prints. When the
+authorization server advertises issuer support, the CLI can print this URL.
+
+```
+OAuth callback URL: http://127.0.0.1/callback
+```
+
+For the public client in this example, Codex saves the callback and client ID
+in `config.toml` for later logins:
+
+```
+[mcp_servers.example]
+url = "https://mcp.example.com"
+
+[mcp_servers.example.oauth]
+client_id = "my-client"
+callback_url = "http://127.0.0.1/callback"
+```
+
+Newly added pre-registered clients use a stable callback only when the
+authorization server advertises
+`authorization_response_iss_parameter_supported: true` and provides a metadata
+`issuer`. If issuer support isn’t advertised, Codex appends a server-specific
+callback ID, such as `http://127.0.0.1/callback/XuuuHAzzHOni`. Existing clients
+without a saved callback continue using their callback-ID-specific redirect.
+
+During login, callback selection depends on the OAuth configuration and
+authorization server metadata:
+
+OAuth configuration
+Issuer support
+Callback used
+
+`callback_url` without `client_id`
+Supported
+The configured callback is used for client registration.
+
+`callback_url` without `client_id`
+Unsupported
+The configured callback is used for client registration with the server-specific callback ID appended.
+
+`client_id` and `callback_url`
+Supported
+The configured callback is reused; the authorization response must contain the matching `iss`.
+
+`client_id` and a `callback_url` ending in the correct callback ID
+Unsupported
+The configured callback is reused unchanged.
+
+`client_id` and a `callback_url` missing the correct callback ID
+Unsupported
+The configured callback is ignored. Codex uses `mcp_oauth_callback_url`, or `http://127.0.0.1/callback` when unset, with the callback ID appended.
+
+`client_id` without a configured `callback_url`
+Supported or unsupported
+Codex uses the global or default callback with the server-specific callback ID appended.
+
+The fallback doesn’t modify the stored callback URL. Codex derives the callback
+ID from the MCP server URL, including its path and query string. The same
+selection rules apply to automatic and explicit login.
+
+Set `mcp_oauth_callback_url` when you need a custom callback path or remote
+Devbox ingress URL. Newly added pre-registered clients use that URL unchanged
+when their provider supports issuer identification. Otherwise, they use the
+configured URL with the server-specific callback ID appended. Always register
+the exact callback displayed by `codex mcp add`.
+
+For `http://127.0.0.1` callbacks without an explicit port, Codex omits the listener port from
+the URL it displays and stores, then inserts the active listener port during
+authorization. This substitution doesn’t apply to `localhost`, IPv6 hosts,
+HTTPS URLs, or callbacks that already include a port. Authorization servers
+must accept variable loopback ports under
+[RFC 8252, Section 7.3](https://www.rfc-editor.org/rfc/rfc8252#section-7.3).
+
+Set `mcp_oauth_callback_port` to choose a fixed global listener port, or set
+`mcp_servers.<server-name>.oauth.callback_port` to override it for one server.
+An explicit port in the callback URL doesn’t configure the listener. For a
+direct loopback callback, use `http://127.0.0.1` without an explicit port or configure the same
+explicit port for both the callback URL and listener. A proxied callback can
+intentionally use an external URL port that differs from the local listener
+port. Local callback URLs bind to the local interface; non-local callback URLs
+bind to `0.0.0.0`.
+
+Codex validates any returned `iss` before exchanging the authorization code. A
+mismatched `iss` always rejects the response. When issuer support is advertised,
+a missing `iss` also rejects it. Neither failure exchanges the code or falls
+back to another callback. A malformed callback URL or issuer support advertised
+without a metadata issuer also remains a hard failure. See
+[Authenticate users](/plugins/build/auth).
+
+Set `mcp_servers.<server-name>.scopes` in `config.toml` to choose OAuth scopes
+for a server. To override them for one login, run
+`codex mcp login <name> --scopes read,write`.
+If neither is set, Codex requests the scopes in the server’s initial
+`WWW-Authenticate` challenge. If the challenge omits scopes, Codex uses the
+scopes advertised in the protected resource metadata when available.
+
+An empty list (`scopes = []`) still lets the OAuth library choose scopes.
+The library can also add `offline_access` when the authorization server supports it.
+
+#### OAuth client registration
+
+Codex supports [OAuth Client ID Metadata Documents (CIMD)](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)
+and Dynamic Client Registration (DCR). By default, Codex automatically chooses
+CIMD when the authorization server advertises
+`client_id_metadata_document_supported: true`, includes `none` in
+`token_endpoint_auth_methods_supported`, and the callback uses a supported
+loopback URL. Otherwise, Codex uses DCR when available. A configured OAuth client
+ID always takes precedence and skips client registration.
+
+For CIMD without issuer-bound responses, Codex CLI uses a ChatGPT-hosted metadata
+document specific to the MCP server:
+
+```
+https://chatgpt.com/oauth/codex/<callback_id>/client.json
+```
+
+Codex derives `<callback_id>` from the MCP server URL and includes it in the
+loopback redirect URI, such as
+`http://127.0.0.1:<port>/callback/<callback_id>`. The metadata document registers
+the matching loopback URI without a port. Authorization servers must accept the
+port selected at login while matching the host and path exactly, as required by
+[RFC 8252](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3). Custom
+callback hosts, paths, or query parameters require DCR or a configured OAuth
+client ID.
+
+Codex CLI also supports a stable, shared CIMD document:
+
+```
+https://chatgpt.com/oauth/codex/client.json
+```
+
+Codex CLI uses the stable document with the shared `/callback` path when the
+authorization server advertises
+`authorization_response_iss_parameter_supported: true`, provides a valid
+`issuer` in its metadata, and includes a matching `iss` in authorization
+responses. Servers without issuer-bound responses use the
+callback-specific document.
+
+To choose a registration method for one CLI login, use
+`--oauth-client-registration`:
+
+```
+codex mcp login <server-name> --oauth-client-registration cimd
+codex mcp login <server-name> --oauth-client-registration dcr
+```
+
+The default is `auto`. Registration choices apply only to the current login and
+aren’t stored in `config.toml`.
+
+#### config.toml examples
+
+```
+[mcp_servers.context7]
+command = "npx"
+args = ["-y", "@upstash/context7-mcp"]
+env_vars = ["LOCAL_TOKEN"]
+
+[mcp_servers.context7.env]
+MY_ENV_VAR = "MY_ENV_VALUE"
+```
+
+```
+# Optional MCP OAuth callback overrides (used by `codex mcp login`)
+mcp_oauth_callback_port = 5555
+mcp_oauth_callback_url = "https://devbox.example.internal/callback"
+```
+
+```
+[mcp_servers.figma]
+url = "https://mcp.figma.com/mcp"
+bearer_token_env_var = "FIGMA_OAUTH_TOKEN"
+http_headers = { "X-Figma-Region" = "us-east-1" }
+```
+
+```
+[mcp_servers.chrome_devtools]
+url = "http://localhost:3000/mcp"
+enabled_tools = ["open", "screenshot"]
+disabled_tools = ["screenshot"] # applied after enabled_tools
+default_tools_approval_mode = "prompt"
+startup_timeout_sec = 20
+tool_timeout_sec = 45
+enabled = true
+
+[mcp_servers.chrome_devtools.tools.open]
+approval_mode = "approve"
+output_token_limit = 30000
+```
+
+### Plugin-provided MCP servers
+
+Installed plugins can bundle MCP servers in their plugin manifest. Those
+servers are launched from the plugin, so user config doesn’t set their
+transport command. User config can still control on/off state and tool policy
+under `plugins.<plugin>.mcp_servers.<server>`.
+
+```
+[plugins."sample@test".mcp_servers.sample]
+enabled = true
+default_tools_approval_mode = "prompt"
+enabled_tools = ["read", "search"]
+
+[plugins."sample@test".mcp_servers.sample.tools.search]
+approval_mode = "approve"
+```
+
+Plugin-provided HTTP MCP servers can also declare OAuth settings in `.mcp.json`.
+Plugin manifests use the camelCase field names `clientId`, `callbackUrl`, and
+`callbackPort`:
+
+```
+{
+ "mcpServers": {
+ "sample": {
+ "type": "http",
+ "url": "https://mcp.example.com/mcp",
+ "oauth": {
+ "clientId": "my-pre-registered-client",
+ "callbackUrl": "http://127.0.0.1/callback/registered"
+ }
+ }
+ }
+}
+```
+
+Plugin-provided MCP servers follow the same callback-selection rules as other
+MCP servers. If a plugin provides a `clientId`, its provider doesn’t support
+issuer-bound callbacks, and `callbackUrl` lacks the server-specific callback
+ID, Codex ignores that URL for the login and uses `mcp_oauth_callback_url`, or
+`http://127.0.0.1/callback` when unset, with the callback ID appended. The
+configured `callbackUrl` remains unchanged.
+
+A plugin’s `oauth.callbackPort` overrides the global
+`mcp_oauth_callback_port`; if neither is set, Codex chooses an ephemeral port.
+The port embedded in `callbackUrl` doesn’t select the listener port. For a
+direct loopback callback with a fixed port, configure both values to match:
+
+```
+{
+ "callbackUrl": "http://127.0.0.1:4321/callback/registered",
+ "callbackPort": 4321
+}
+```
+
+For remote ingress or another proxy, the callback URL port and local listener
+port can intentionally differ when the proxy forwards to the configured
+listener.
+
+## Examples of useful MCP servers
+
+The list of MCP servers keeps growing. Here are a few common ones:
+
+- [OpenAI Docs MCP](/learn/docs-mcp): Search and read OpenAI developer docs.
+
+- [Context7](https://github.com/upstash/context7): Connect to up-to-date developer documentation.
+
+- Figma [Local](https://developers.figma.com/docs/figma-mcp-server/local-server-installation/) and [Remote](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/): Access your Figma designs.
+
+- [Playwright](https://www.npmjs.com/package/@playwright/mcp): Control and inspect a browser using Playwright.
+
+- [Chrome Developer Tools](https://github.com/ChromeDevTools/chrome-devtools-mcp/): Control and inspect Chrome.
+
+- [Sentry](https://docs.sentry.io/product/sentry-mcp/#codex): Access Sentry logs.
+
+- [GitHub](https://github.com/github/github-mcp-server): Manage GitHub beyond what `git` supports (for example, pull requests and issues).
+
+##
+Docs agent
+
+Loading docs agent...
