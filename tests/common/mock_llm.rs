@@ -38,6 +38,7 @@ impl MockLlmClient {
     pub fn enqueue_text(self, text: &str) -> Self {
         let msg = Message::assistant(Some(text), None);
         let response = LlmResponse {
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: msg,
@@ -62,6 +63,7 @@ impl MockLlmClient {
     /// (a partial answer) and one that carried none.
     pub fn enqueue_text_with_reason(self, text: &str, reason: FinishReason) -> Self {
         let response = LlmResponse {
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(text), None),
@@ -99,6 +101,7 @@ impl MockLlmClient {
     /// work was done, and the flag is what says so.
     pub fn enqueue_ending(self, trailing_text: &str) -> Self {
         let response = LlmResponse {
+            loop_verdict: None,
             session_ended: true,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(trailing_text), None),
@@ -127,6 +130,7 @@ impl MockLlmClient {
             finish_reason: None,
         };
         let response = LlmResponse {
+            loop_verdict: None,
             session_ended: false,
             choices: vec![LlmChoice {
                 message: msg,

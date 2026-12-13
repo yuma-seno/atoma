@@ -3,6 +3,7 @@ pub mod antigravity;
 pub mod claude_code;
 pub mod codex;
 pub mod copilot;
+pub(crate) mod loop_guard;
 pub mod openai;
 pub mod openai_responses;
 pub(crate) mod shared;

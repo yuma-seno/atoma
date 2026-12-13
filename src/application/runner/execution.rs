@@ -11,7 +11,7 @@ use crate::domain::context_budget;
 use crate::domain::ports::{FinishReason, LlmPort, ToolCallResult, ToolPort};
 use crate::domain::repetition::{Repetition, RepetitionDetector};
 use crate::domain::session::{Message, Session, ToolCall};
-use crate::domain::tool_loop::{CallOutcome, LoopTracker, LoopVerdict};
+use crate::domain::tool_loop::{self, CallOutcome, LoopTracker, LoopVerdict};
 use crate::infra::llm::shared::{StreamInterrupted, MAX_STREAM_RETRIES};
 
 use super::RunFacts;
@@ -270,14 +270,11 @@ struct PreparedCall {
 
 /// What the loop guard compares calls by: the tool and its arguments.
 ///
-/// Serialized from the arguments the call will be made with, falling back to the text
-/// the model wrote when they cannot be serialized at all.
-fn signature_of(name: &str, arguments: &Value, tool_call: &ToolCall) -> String {
-    format!(
-        "{}:{}",
-        name,
-        serde_json::to_string(arguments).unwrap_or_else(|_| tool_call.function.arguments.clone())
-    )
+/// Serialized from the arguments the call will be made with -- [`tool_loop::signature`],
+/// which is also what a provider whose CLI runs the tools itself feeds the same tracker,
+/// so the two loops agree on when two calls are the same one.
+fn signature_of(name: &str, arguments: &Value) -> String {
+    tool_loop::signature(name, arguments)
 }
 
 /// Decide everything about a turn's calls that does not need a server.
@@ -297,7 +294,7 @@ fn prepare_calls(tool_calls: &[ToolCall]) -> Vec<PreparedCall> {
                         )),
                     ),
                     Ok(parsed) => {
-                        let signature = signature_of(&name, &parsed, tool_call);
+                        let signature = signature_of(&name, &parsed);
                         (parsed, signature, None)
                     }
                 };
@@ -849,6 +846,10 @@ pub async fn inference_loop(
                     // The session no longer holds what the model had read, so reading
                     // the same file again is recovery rather than a loop.
                     loop_tracker.reset_after_compaction();
+                    // A provider whose CLI ran the tools has its own tracker, and it saw
+                    // the same calls this one did: it is reset at the same moment, for the
+                    // same reason.
+                    llm_client.reset_loop_guard();
                     // The count rides the run's record and the envelope; this log
                     // line is the person-facing note that the session changed
                     // shape underneath the work (the per-compaction detail is in
@@ -1093,6 +1094,48 @@ pub async fn inference_loop(
         if response.session_ended {
             tracing::info!("A tool ended the run during this completion; ending inference loop");
             return Ok(InferenceResult::SessionEnded);
+        }
+
+        // A provider whose CLI runs the tools itself reports the loop guard's verdict on
+        // the completion, because its calls never reach `execute_tool_calls` (#181). What
+        // follows is that branch's logic unchanged -- one recovery note for a
+        // `--loop-retries` run, otherwise `facts.loop_abort` and the stop -- so a CLI run
+        // caught going round is treated exactly like an atoma-dispatched one.
+        //
+        // The turn's own answer is appended first, on both paths. It is a message of the
+        // conversation the CLI already holds, so the session's record covers it; without
+        // it the recovery note would land one message past the record and the next turn
+        // would prompt the CLI with nothing.
+        if let Some(verdict) = response.loop_verdict {
+            // The turn the CLI finished is a message of the conversation: it is what the
+            // session's record covers, and on the recovered path the note follows it.
+            // Pushed as the provider built it, so whatever it attached travels with it.
+            if let Some(choice) = response.choices.first() {
+                session.messages.push(choice.message.clone());
+            }
+            consecutive_empty = 0;
+
+            if loop_retries && facts.loop_recoveries < MAX_LOOP_RECOVERIES {
+                if let Some(note) = verdict.recovery_note() {
+                    // No counter reset: the tracker keeps climbing, so the same call again
+                    // reaches the next threshold and this time the run stops. That is the
+                    // one told attempt.
+                    facts.loop_recoveries += 1;
+                    tracing::warn!(
+                        "Loop guard verdict ({:?}) from this provider's own agent loop; \
+                         handing this run one recovery note",
+                        verdict.rule
+                    );
+                    session.messages.push(Message::user(&note));
+                    continue;
+                }
+            }
+            tracing::warn!(
+                "Loop guard verdict ({:?}) from this provider's own agent loop; stopping",
+                verdict.rule
+            );
+            facts.loop_abort = Some(verdict.clone());
+            return Err(verdict.into());
         }
 
         let choice = response

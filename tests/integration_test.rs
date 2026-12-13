@@ -173,7 +173,7 @@ fn recovery_notes(session: &Session) -> Vec<String> {
 /// The end-to-end shape the loop-guard tests share: one looping tool, a recording
 /// session port, and a run whose `--loop-retries` switch the test decides.
 async fn run_loop_guard(
-    llm: &MockLlmClient,
+    llm: &dyn atoma::domain::ports::LlmPort,
     registry: MockMcpRegistry,
     dir: &Path,
     loop_retries: bool,
@@ -1285,6 +1285,187 @@ async fn test_a_loop_verdict_offers_one_recovery_note_then_aborts() {
     assert_eq!(recorded["loop_abort"]["count"], 5);
 }
 
+/// A provider whose CLI runs the tools itself reports the loop guard's verdict on the
+/// completion, because its calls never reach `execute_tool_calls` (#181).
+///
+/// The stub stands in for a `claude-code`/`codex` turn: it answers with text and a verdict,
+/// which is exactly what `LlmResponse::loop_verdict` lets a provider say. What the tests
+/// below are about is the runner -- the note it appends, whether the next request carries
+/// it, and the stop -- and not the provider's own reading, which has its own tests.
+struct CliLoopVerdictLlm {
+    /// Every request's messages, in order: what the second turn was sent is how "the note
+    /// reached the next prompt" is asserted rather than assumed.
+    seen: Arc<Mutex<Vec<Vec<Message>>>>,
+    /// The verdict each turn reports, taken in order.
+    verdicts: Mutex<Vec<atoma::domain::tool_loop::LoopVerdict>>,
+}
+
+impl CliLoopVerdictLlm {
+    fn new(verdicts: Vec<atoma::domain::tool_loop::LoopVerdict>) -> Self {
+        Self {
+            seen: Arc::new(Mutex::new(Vec::new())),
+            verdicts: Mutex::new(verdicts),
+        }
+    }
+}
+
+#[async_trait]
+impl atoma::domain::ports::LlmPort for CliLoopVerdictLlm {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        unreachable!("driven through the streaming path, as the runner drives it")
+    }
+
+    async fn chat_completion_streaming(
+        &self,
+        _model: &str,
+        messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+        _on_delta: &mut atoma::domain::ports::DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        self.seen.lock().unwrap().push(messages.to_vec());
+        // An exhausted script answers without a verdict: "no loop", which is a turn that
+        // reaches agreement normally rather than a panic in a test.
+        let verdict = {
+            let mut verdicts = self.verdicts.lock().unwrap();
+            (!verdicts.is_empty()).then(|| verdicts.remove(0))
+        };
+        Ok(LlmResponse {
+            loop_verdict: verdict,
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("I read it again."), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+}
+
+/// The verdict a CLI provider reports for the same call, `count` times in a row.
+fn cli_verdict(count: u8) -> atoma::domain::tool_loop::LoopVerdict {
+    atoma::domain::tool_loop::LoopVerdict {
+        rule: atoma::domain::tool_loop::LoopRule::IdenticalAnswers,
+        tool: "read".to_string(),
+        arguments: r#"{"path":"src/x.ts"}"#.to_string(),
+        count,
+        call: u64::from(count),
+        capped: false,
+        last_error: None,
+    }
+}
+
+/// One recovery note, and the note is in the prompt the next turn is sent: a CLI run
+/// caught going round is treated exactly as an atoma-dispatched one, and its recovery is
+/// a message the CLI's own thread does not have yet (#181).
+#[tokio::test]
+async fn test_a_cli_loop_verdict_offers_one_recovery_note_then_stops() {
+    let llm = CliLoopVerdictLlm::new(vec![cli_verdict(4), cli_verdict(5)]);
+    let seen = llm.seen.clone();
+    let registry = MockMcpRegistry::new().with_tool("read", "Read a file");
+    let dir = tempdir().unwrap();
+    let mut facts = RunFacts::default();
+
+    let (result, saved) = run_loop_guard(&llm, registry, dir.path(), true, &mut facts).await;
+    let error = result.unwrap_err();
+
+    // One told attempt, then the same call again reaches the next threshold and the run
+    // stops -- `MAX_LOOP_RECOVERIES` is one, exactly as for atoma's own loop.
+    assert!(error.to_string().contains("5 times in a row"), "{error}");
+    assert_eq!(facts.loop_recoveries, 1);
+    let verdict = facts
+        .loop_abort
+        .as_ref()
+        .expect("the second verdict is an abort");
+    assert_eq!(
+        verdict.rule,
+        atoma::domain::tool_loop::LoopRule::IdenticalAnswers
+    );
+    assert_eq!(verdict.count, 5);
+
+    // The note is a user message of the conversation, and the second request is what
+    // carried it to the provider: a CLI is told what it is repeating the same way atoma's
+    // own loop is.
+    let requests = seen.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2, "one recovery is one more completion");
+    let note = requests[1]
+        .iter()
+        .rev()
+        .find(|message| message.role == "user")
+        .and_then(|message| message.content.as_ref())
+        .and_then(serde_json::Value::as_str)
+        .expect("the second turn is asked about the loop");
+    assert!(
+        note.contains("The loop guard has caught this run"),
+        "the recovery note is what the next CLI prompt carries: {note}"
+    );
+
+    // The turn the CLI finished is a message of the conversation too: the session's record
+    // covers it, and on the recovered path the note follows it rather than replacing it.
+    let session = saved
+        .lock()
+        .unwrap()
+        .clone()
+        .expect("a stopped run still saves what it reached");
+    let notes = recovery_notes(&session);
+    assert_eq!(notes.len(), 1, "one note, not one per call: {notes:?}");
+    let at = session
+        .messages
+        .iter()
+        .position(|message| {
+            message.role == "user"
+                && message.content.as_ref().is_some_and(|content| {
+                    content
+                        .as_str()
+                        .is_some_and(|text| text.contains("The loop guard has caught this run"))
+                })
+        })
+        .expect("the note is in the conversation");
+    assert_eq!(
+        session.messages[at - 1]
+            .content
+            .as_ref()
+            .and_then(|c| c.as_str()),
+        Some("I read it again."),
+        "the CLI's own answer stays in the conversation the note was added to"
+    );
+}
+
+/// Without `--loop-retries` the verdict is the stop, with nothing offered first -- the
+/// behaviour the guard has for atoma's own calls, and the reason it is not an "ask again".
+#[tokio::test]
+async fn test_a_cli_loop_verdict_stops_a_run_that_asked_for_no_retries() {
+    let llm = CliLoopVerdictLlm::new(vec![cli_verdict(4)]);
+    let seen = llm.seen.clone();
+    let registry = MockMcpRegistry::new().with_tool("read", "Read a file");
+    let dir = tempdir().unwrap();
+    let mut facts = RunFacts::default();
+
+    let (result, saved) = run_loop_guard(&llm, registry, dir.path(), false, &mut facts).await;
+    let error = result.unwrap_err();
+
+    assert!(error.to_string().contains("same answer"), "{error}");
+    assert_eq!(facts.loop_recoveries, 0);
+    assert_eq!(
+        facts.loop_abort.as_ref().map(|verdict| verdict.count),
+        Some(4)
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "nothing was asked twice");
+
+    let session = saved.lock().unwrap().clone().expect("the session is saved");
+    assert!(
+        recovery_notes(&session).is_empty(),
+        "recovery is behind --loop-retries, and this run did not ask for it"
+    );
+}
+
 /// The recovery is what the change is for: a run that takes the note's direction
 /// finishes, and records one recovery and no abort -- the pair that will say whether
 /// the note reduces aborts (#45).
@@ -2120,6 +2301,7 @@ async fn test_provider_items_reach_the_next_request() {
             self.seen.lock().unwrap().push(messages.to_vec());
             if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
                 Ok(LlmResponse {
+                    loop_verdict: None,
                     session_ended: false,
                     choices: vec![LlmChoice {
                         message: Message {
@@ -2139,6 +2321,7 @@ async fn test_provider_items_reach_the_next_request() {
                 })
             } else {
                 Ok(LlmResponse {
+                    loop_verdict: None,
                     session_ended: false,
                     choices: vec![LlmChoice {
                         message: Message::assistant(Some("Done!"), None),
@@ -2361,6 +2544,7 @@ async fn test_a_loop_is_retried_when_asked_for() {
             }
             on_delta("Here is the answer.")?;
             Ok(LlmResponse {
+                loop_verdict: None,
                 session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("Here is the answer."), None),
@@ -2574,6 +2758,7 @@ async fn test_ordinary_reasoning_is_not_cut_short() {
                 on_delta(word)?;
             }
             Ok(LlmResponse {
+                loop_verdict: None,
                 session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some(REASONING), None),
@@ -2647,6 +2832,7 @@ async fn test_content_filter_returns_error() {
             _extra_body: &HashMap<String, serde_json::Value>,
         ) -> Result<LlmResponse> {
             Ok(LlmResponse {
+                loop_verdict: None,
                 session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("filtered"), None),
@@ -2719,6 +2905,7 @@ async fn test_truncated_response_reports_length_reason() {
             _extra_body: &HashMap<String, serde_json::Value>,
         ) -> Result<LlmResponse> {
             Ok(LlmResponse {
+                loop_verdict: None,
                 session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("partial"), None),
@@ -2795,6 +2982,7 @@ async fn test_prompt_file_is_appended_and_persisted() {
             *self.seen_messages.lock().unwrap() = messages.to_vec();
 
             Ok(LlmResponse {
+                loop_verdict: None,
                 session_ended: false,
                 choices: vec![LlmChoice {
                     message: Message::assistant(Some("Done!"), None),

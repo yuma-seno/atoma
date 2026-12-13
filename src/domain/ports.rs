@@ -49,6 +49,16 @@ pub struct LlmResponse {
     /// Atoma records it and acts on nothing. What to do with a correlation key belongs
     /// to whoever reads the log.
     pub request_id: Option<String>,
+    /// The loop guard's verdict (#35) on the tool calls this completion's own agent loop
+    /// made, when the provider could see them.
+    ///
+    /// `None` for every provider whose tools run inside this process: their calls reach
+    /// `execute_tool_calls`, which reaches the verdict itself. A CLI provider's calls do
+    /// not, so it observes them in the CLI's progress report, feeds one `LoopTracker`
+    /// (`infra::llm::loop_guard`) and reports here what that tracker said. The runner then
+    /// takes the branch it takes for its own loop: one recovery note for a `--loop-retries`
+    /// run, otherwise the abort.
+    pub loop_verdict: Option<crate::domain::tool_loop::LoopVerdict>,
 }
 
 /// A single choice returned by the LLM.
@@ -250,6 +260,17 @@ pub trait LlmPort: Send + Sync {
     fn keep_session_state(&self, session: &mut Session) {
         let _ = session;
     }
+
+    /// Forget what this provider's CLI has already repeated, because compaction replaced
+    /// the conversation.
+    ///
+    /// The inference loop resets its own tracker at the same moment, for the reason given
+    /// on `LoopTracker::reset_after_compaction`: the session dropped the tool results the
+    /// model was working from, so reading the same file again is recovery rather than a
+    /// loop. A provider whose CLI keeps its own history needs the same reset here, because
+    /// its tracker is the one that saw those calls. The default does nothing, which is the
+    /// whole answer for every provider whose calls reach `execute_tool_calls`.
+    fn reset_loop_guard(&self) {}
 }
 
 /// Why a completion stopped.

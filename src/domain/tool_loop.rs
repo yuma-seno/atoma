@@ -354,6 +354,16 @@ pub enum CallOutcome<'a> {
     Failed,
 }
 
+/// What the guard compares two calls by: the tool, then its arguments as JSON.
+///
+/// One definition rather than one per caller, because it is the guard's whole input: two
+/// spellings would be two rules about when two calls are "the same". The inference loop
+/// builds it from the arguments it is about to send; a provider whose CLI runs the tools
+/// itself builds it from the arguments the CLI reported (`infra::llm::loop_guard`).
+pub fn signature(name: &str, arguments: &serde_json::Value) -> String {
+    format!("{name}:{arguments}")
+}
+
 fn hash_of(text: &str) -> u64 {
     let mut hasher = DefaultHasher::new();
     text.hash(&mut hasher);
