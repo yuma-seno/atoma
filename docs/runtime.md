@@ -124,8 +124,9 @@ response. Atoma's own loop does (`src/infra/mcp.rs`). On `claude-code`, `antigra
 that CLI hands its hook — and one of them already carries the result: `codex`'s `PostToolUse`
 event has the MCP call response as `tool_response`, and `src/infra/codex_hooks.rs` reads
 `_meta.session_ends` out of it ("A tool that ends the session" in
-[Configuration](configuration.md)). `claude-code` and `antigravity` have no such reader
-today.
+[Configuration](configuration.md)). `antigravity` has no such reader today: its `PostToolUse`
+gives the hook only the text output of the call, so there is nothing in the payload a reader
+could hold.
 
 For `antigravity`, the hooks documentation gives `PostToolUse` a `result` that is "the text
 output of the tool call" and no field for the response's `_meta`, so nothing in that contract

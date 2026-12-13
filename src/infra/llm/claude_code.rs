@@ -540,8 +540,12 @@ impl ClaudeCodeClient {
             command.arg("--mcp-config").arg(config.path());
         }
         // The run's hooks, in the CLI's own mechanism: see `infra::claude_hooks` for the
-        // mapping and for the shim the handlers run. Absent when the tools file declares
-        // no hook, in which case nothing is written and nothing is passed.
+        // mapping and for the shim the handlers run. Written whenever the run has any tool
+        // server, whether or not its file declares hooks: every server's section also
+        // carries the `PostToolUse` handler that sees a tool ending the run. Restoring the
+        // earlier optimization — skipping `--settings` when no hook is declared — would
+        // remove that handler from servers that declare nothing, and an ending such a
+        // server declares would then go unseen.
         if let Some(settings) = settings.as_ref() {
             command.arg("--settings").arg(settings.path());
         }
