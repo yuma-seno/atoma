@@ -1,0 +1,32 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #166: Claude Code: PostToolUseフックでsession_endsを検知し、末尾テキストを破棄してSessionEndedにする\n**Labels:** atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #164\n\nIssue #164 の修正のうち、Claude Code プロバイダ分を実装します。\n\n## 背景\n\n外部CLIプロバイダはCLI側のエージェントループがツールを実行するため、MCP応答の `_meta.session_ends` がatomaに戻らず、runがツールで止められない。推奨設計(決定済み): 「検知層+後処理層」の2層構成。\n\n- **検知層**: 既存の claude_hooks.rs(src/infra/claude_hooks.rs、`PreToolUse`/`PostToolUse` の橋渡しがある)に、`PostToolUse` フックでツール結果の `_meta.session_ends: true` を検知し、マーカーファイルを書く処理を追加する。\n- **後処理層**: claude-code プロバイダ(src/infra/llm/claude_code.rs)がサブプロセス終了後にマーカーを確認し、セットされていれば末尾のアシスタントテキストを破棄して `SessionEnded` として扱う(内蔵ループの実行.rs:445-457と同じ終了状態)。\n\nターンを途中で止める方向にはしないこと(Claude Codeのフックはターン早期終了ができないため、マーカー+後処理が確実)。\n\n## 不確定点の扱い\n\n`_meta` が Claude Code の `PostToolUse` フックに渡る `tool_response` に残るかは未検証。フック側は `_meta.session_ends` と `structuredContent` の両方を見て実装し、それでも検知できない場合のフォールバックとして、終了系ツール名(例: PR作成など `session_ends` を宣言するツールのリスト)をフックに渡して「そのツールが呼ばれたら検知」とする形を許容する。どちらで検知したかはコードのコメントに残すこと。\n\n## 受け入れ基準\n\n1. Claude Codeプロバイダで `session_ends` を宣言するツールが呼ばれた後、モデルが末尾テキストを返しても、atomaのrunは `SessionEnded` として終了し、末尾テキストは終了コメント等に使われない。\n2. 内蔵プロバイダの従来動作に影響しない(既存テスト全件がpass)。\n3. マーカー検知の有無で、通常終了時の応答はそのまま返る。\n4. 検知経路(`_meta` 経由かフォールバックか)がコードに記録されている。\n\n## 検証\n\n- マーカー検知→ `SessionEnded` の単体テストを新規追加し、通ること。\n- `cargo test` 全件がpassすること。\n\n## 完了条件\n\nこのブランチ上のPRで、上記受け入れ基準が確認された時点でクローズ。",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-166",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T16:02:07Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "user",
+      "content": "This run was started by the `atomaton` agent, which is waiting on your result. When you finish, report back to it: end your response with a line holding nothing but `/atomaton`, followed by what you concluded and what it should do next. Do not end with a plain comment and no such line -- the agent that started you would never be told the work is done."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "edd430bb4cefbbc7292937edceb51c80db35e3c3ac0af27857d840eb88655a7d",
+      "event_count": 1,
+      "agent": "engineer"
+    }
+  }
+}
