@@ -1,8 +1,8 @@
 diff --git a/docs/configuration.md b/docs/configuration.md
-index 9ff2179..240db11 100644
+index 8f25f3d..03805c9 100644
 --- a/docs/configuration.md
 +++ b/docs/configuration.md
-@@ -445,12 +445,29 @@ the work, as they do for `claude-code`:
+@@ -466,12 +466,29 @@ the work, as they do for `claude-code`:
  1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the
     run names the tools it could not carry in one warning and continues.
  2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
@@ -34,32 +34,8 @@ index 9ff2179..240db11 100644
  A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config
  takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`
  — the nearest setting the CLI has, since atoma's bounds every request to the server and this
-diff --git a/src/application/runner/execution.rs b/src/application/runner/execution.rs
-index 3e835e1..6c80fff 100644
---- a/src/application/runner/execution.rs
-+++ b/src/application/runner/execution.rs
-@@ -1084,6 +1084,19 @@ pub async fn inference_loop(
-             }
-         }
- 
-+        // A tool that ends the session on a provider whose CLI runs the agent loop itself:
-+        // the tool result never reaches this loop, so the adapter found out out of band and
-+        // says so on the response. The ending is the one the `session_ends` below reaches,
-+        // and the text the model wrote after the tool is dropped with the completion -- the
-+        // same text a provider atoma drives itself would never have been sent, because the
-+        // loop returns before it can make another turn.
-+        if response.session_ended {
-+            tracing::info!(
-+                "a tool ended the session in this turn; the completion's text is discarded"
-+            );
-+            return Ok(InferenceResult::SessionEnded);
-+        }
-+
-         let choice = response
-             .choices
-             .into_iter()
 diff --git a/src/cli.rs b/src/cli.rs
-index c18328a..4178b19 100644
+index 533d970..8d61a36 100644
 --- a/src/cli.rs
 +++ b/src/cli.rs
 @@ -163,6 +163,23 @@ pub enum Command {
@@ -86,31 +62,6 @@ index c18328a..4178b19 100644
  }
  
  /// `atoma claude-hook`'s arguments: which half of the hook contract to run, for which
-diff --git a/src/domain/ports.rs b/src/domain/ports.rs
-index f8dc6a9..43dd544 100644
---- a/src/domain/ports.rs
-+++ b/src/domain/ports.rs
-@@ -36,6 +36,20 @@ pub struct LlmResponse {
-     /// Atoma records it and acts on nothing. What to do with a correlation key belongs
-     /// to whoever reads the log.
-     pub request_id: Option<String>,
-+    /// Whether a tool in this completion said the session ends here.
-+    ///
-+    /// A provider whose CLI runs its own agent loop makes the tool calls itself, so the
-+    /// `_meta.session_ends` a tool answers with never comes back through
-+    /// [`ToolCallResult`]: the runner only ever sees the text the model wrote after it.
-+    /// Such an adapter finds out out of band — the `codex` provider leaves a marker file
-+    /// that its own post-processing reads — and states the outcome here instead. The
-+    /// runner ends the run as `InferenceResult::SessionEnded` and keeps none of this
-+    /// completion's text, which is the ending a tool reaches on a provider atoma drives
-+    /// itself.
-+    ///
-+    /// `false` is "no tool said so", which is every completion atoma made its own tool
-+    /// calls in.
-+    pub session_ended: bool,
- }
- 
- /// A single choice returned by the LLM.
 diff --git a/src/infra/codex_hooks.rs b/src/infra/codex_hooks.rs
 new file mode 100644
 index 0000000..e4b1fd6
@@ -373,32 +324,8 @@ index 0000000..e4b1fd6
 +        }
 +    }
 +}
-diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
-index 8ad5cf9..5dc448f 100644
---- a/src/infra/llm/antigravity.rs
-+++ b/src/infra/llm/antigravity.rs
-@@ -2052,6 +2052,7 @@ impl Envelope {
-             // The CLI names a conversation rather than a request, and a conversation id in
-             // this field would point a support conversation at the wrong thing.
-             request_id: None,
-+            session_ended: false,
-         }
-     }
- }
-diff --git a/src/infra/llm/claude_code.rs b/src/infra/llm/claude_code.rs
-index 4e11a09..799e45f 100644
---- a/src/infra/llm/claude_code.rs
-+++ b/src/infra/llm/claude_code.rs
-@@ -1540,6 +1540,7 @@ impl ResultMessage {
-             // The CLI names a session rather than a request, and a session id in this
-             // field would point a support conversation at the wrong thing.
-             request_id: None,
-+            session_ended: false,
-         }
-     }
- }
 diff --git a/src/infra/llm/codex.rs b/src/infra/llm/codex.rs
-index 88df5dd..957c568 100644
+index 910d6cb..e96124a 100644
 --- a/src/infra/llm/codex.rs
 +++ b/src/infra/llm/codex.rs
 @@ -54,6 +54,18 @@
@@ -475,22 +402,28 @@ index 88df5dd..957c568 100644
              None => None,
          };
  
-@@ -642,6 +668,14 @@ impl CodexClient {
+@@ -642,6 +668,20 @@ impl CodexClient {
              // caller dropping the future -- and neither may leave a process running with
              // nobody reading its pipes.
              .kill_on_drop(true);
 +        if servers_config.is_some() {
 +            // The hook above is a non-managed one, and the CLI runs it only after a person
 +            // has trusted that exact definition in `/hooks` -- a review a headless run has
-+            // nobody to give. Without this flag the hook is skipped on every turn, so
-+            // nothing is ever detected; the flag is the CLI's own answer for automation that
-+            // vets its hook sources itself, which is what writing the file here is.
++            // nobody to give, so without this flag the hook is skipped on every turn and
++            // nothing is ever detected.
++            //
++            // The flag is per invocation and covers every hook source the CLI reads for it,
++            // not only the file written here: the system `/etc/codex/hooks.json`, this
++            // completion's `$CODEX_HOME`, and a trusted project's `.codex/hooks.json`. The
++            // other two hold nothing by construction rather than by trust in atoma: a fresh
++            // home carries no persisted trust, so a project layer is never loaded, and a
++            // system file is the host image's rather than this run's.
 +            command.arg("--dangerously-bypass-hook-trust");
 +        }
          if let Some((thread, _)) = resume.as_ref() {
              // Last, because it is a subcommand: the options above are `codex exec`'s.
              command.arg("resume").arg(thread);
-@@ -741,7 +775,17 @@ impl CodexClient {
+@@ -741,7 +781,23 @@ impl CodexClient {
                  with_stderr(format!("codex exec exited with {status}"), stderr)
              );
          }
@@ -498,7 +431,13 @@ index 88df5dd..957c568 100644
 +        // What the hook this completion wrote may have left: a tool in this turn said the
 +        // session ends. Read after the child is gone, because that is when the file is the
 +        // turn's complete answer rather than a partial one.
-+        let ended = marker.exists();
++        //
++        // Only a session turn's marker is this adapter's answer. The hook is written, and
++        // the marker cleared, for every completion including the summarising one
++        // (`Turn::Outside`), and a tool called there that declares `session_ends` would
++        // otherwise empty a summary the runner refuses to accept -- a compaction turned
++        // into a failed run by a tool doing what it was told.
++        let ended = turn == Turn::Session && marker.exists();
 +        if ended {
 +            tracing::info!(
 +                "codex: a tool ended the session in this turn; the CLI's closing message is \
@@ -509,7 +448,7 @@ index 88df5dd..957c568 100644
              // Headless, a tool call it could not get approval for is denied and the run
              // continues, exiting 0 with no agent message. That is what a refusal looks like
              // from here, so it is an error rather than an answer nobody wrote.
-@@ -778,6 +822,7 @@ impl CodexClient {
+@@ -778,6 +834,7 @@ impl CodexClient {
              messages,
              turn,
              resume.as_ref().map(|(thread, _)| thread.as_str()),
@@ -517,7 +456,7 @@ index 88df5dd..957c568 100644
          ))
      }
  
-@@ -791,9 +836,10 @@ impl CodexClient {
+@@ -791,9 +848,10 @@ impl CodexClient {
          messages: &[Message],
          turn: Turn,
          resumed: Option<&str>,
@@ -529,7 +468,7 @@ index 88df5dd..957c568 100644
          if turn == Turn::Outside || self.home.get().is_none() {
              // Not this session's turn, or a run with no session file: nothing here is
              // carried forward.
-@@ -1008,6 +1054,17 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
+@@ -1008,6 +1066,17 @@ pub fn mcp_config(servers: &[ToolDef]) -> Result<String> {
          .context("codex: could not render the run's tool servers as config.toml")
  }
  
@@ -547,7 +486,7 @@ index 88df5dd..957c568 100644
  /// Whether a server in this run accounts for the tool atoma offered as `name`.
  ///
  /// atoma labels a prefixed server's tools `<server>__<tool>`, and a `[mcp_servers.<server>]`
-@@ -1135,16 +1192,27 @@ impl Stream {
+@@ -1135,17 +1204,27 @@ impl Stream {
          }
      }
  
@@ -564,6 +503,7 @@ index 88df5dd..957c568 100644
 +            false => self.answer.as_deref().unwrap_or_default(),
 +        };
          LlmResponse {
+-            session_ended: false,
              choices: vec![LlmChoice {
 -                message: Message::assistant(Some(self.answer.as_deref().unwrap_or_default()), None),
 +                message: Message::assistant(Some(answer), None),
@@ -577,7 +517,7 @@ index 88df5dd..957c568 100644
          }
      }
  }
-@@ -1844,6 +1912,199 @@ warehouse:
+@@ -1845,6 +1924,241 @@ warehouse:
              usage.written_prompt_tokens, None,
              "a figure this provider did not measure is not a zero"
          );
@@ -774,49 +714,51 @@ index 88df5dd..957c568 100644
 +                .and_then(Value::as_str),
 +            Some("the second answer")
 +        );
++    }
++
++    /// A summarising completion is not a turn of the session, so a marker left during one
++    /// ends nothing and the summary it answered is still the answer.
++    #[tokio::test]
++    async fn a_marker_in_a_summarising_completion_ends_nothing() {
++        let dir = tempfile::tempdir().unwrap();
++        let client = stub(
++            dir.path(),
++            &format!(
++                "printf '' > \"$CODEX_HOME/{}\"\n{}",
++                codex_hooks::MARKER_FILE,
++                answered("the summary of the prefix")
++            ),
++        );
++
++        let mut on_delta = |_: &str| -> Result<()> { Ok(()) };
++        let response = client
++            .chat_completion_outside_session(
++                "gpt-5-codex",
++                &[Message::user("summarise the prefix")],
++                None,
++                &HashMap::new(),
++                &mut on_delta,
++            )
++            .await
++            .expect("the stub answered");
++
++        assert!(
++            !response.session_ended,
++            "a compaction is not a turn a tool can end: {:?}",
++            response.choices
++        );
++        assert_eq!(
++            response.choices[0]
++                .message
++                .content
++                .as_ref()
++                .and_then(Value::as_str),
++            Some("the summary of the prefix"),
++            "the summary the run compacts with is still its answer"
++        );
      }
  
      /// A failed turn is reported with the reason the CLI gave, rather than as an answer
-diff --git a/src/infra/llm/openai_responses.rs b/src/infra/llm/openai_responses.rs
-index 8d14f94..f3b9c8f 100644
---- a/src/infra/llm/openai_responses.rs
-+++ b/src/infra/llm/openai_responses.rs
-@@ -310,6 +310,7 @@ impl ResponsesStreamAccumulator {
-                 }
-             }),
-             request_id,
-+            session_ended: false,
-         })
-     }
- }
-@@ -715,6 +716,7 @@ fn reply_to_llm_response(raw: ResponsesReply, request_id: Option<String>) -> Res
-             }
-         }),
-         request_id,
-+        session_ended: false,
-     })
- }
- 
-diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
-index 058df3c..c0d1b76 100644
---- a/src/infra/llm/shared.rs
-+++ b/src/infra/llm/shared.rs
-@@ -824,6 +824,7 @@ impl StreamAccumulator {
-                 }
-             }),
-             request_id,
-+            session_ended: false,
-         }
-     }
- }
-@@ -1307,6 +1308,7 @@ pub fn chat_response_to_llm(resp: ChatResponse, request_id: Option<String>) -> L
-             }
-         }),
-         request_id,
-+        session_ended: false,
-     }
- }
- 
 diff --git a/src/infra/mod.rs b/src/infra/mod.rs
 index 470929b..b4066d8 100644
 --- a/src/infra/mod.rs
@@ -828,7 +770,7 @@ index 470929b..b4066d8 100644
  pub mod credentials;
  pub mod hooks;
 diff --git a/src/main.rs b/src/main.rs
-index bc63380..9bfd096 100644
+index 66f2b89..99ebe59 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -8,7 +8,7 @@ use clap::Parser;
@@ -840,7 +782,7 @@ index bc63380..9bfd096 100644
  use crate::domain::ports::AgentDefPort;
  use crate::infra::config::{self as config_module, CliOverrides, OutputFormat};
  
-@@ -34,6 +34,16 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
+@@ -35,6 +35,16 @@ async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
      shim.run().await
  }
  
@@ -857,7 +799,7 @@ index bc63380..9bfd096 100644
  #[tokio::main]
  async fn main() -> Result<()> {
      tracing_subscriber::fmt()
-@@ -48,9 +58,12 @@ async fn main() -> Result<()> {
+@@ -49,9 +59,12 @@ async fn main() -> Result<()> {
      // A hook event is answered before anything else this process does: no credential is
      // read, no tool server is started, and nothing is written. The generated handler runs
      // this binary in the middle of a tool call the CLI is making, so the only work it may
@@ -873,7 +815,7 @@ index bc63380..9bfd096 100644
      }
  
      // Before anything reads a credential, and before any tool server exists to
-@@ -269,9 +282,10 @@ async fn main() -> Result<()> {
+@@ -270,9 +283,10 @@ async fn main() -> Result<()> {
              println!("{}", template);
              Ok(())
          }
@@ -1043,205 +985,3 @@ index 0000000..e90ec3e
 +    assert_eq!(output.status.code(), Some(0));
 +    assert!(!marker.exists());
 +}
-diff --git a/tests/common/mock_llm.rs b/tests/common/mock_llm.rs
-index 65e2a83..dbe381a 100644
---- a/tests/common/mock_llm.rs
-+++ b/tests/common/mock_llm.rs
-@@ -50,6 +50,7 @@ impl MockLlmClient {
-                 written_prompt_tokens: None,
-             }),
-             request_id: None,
-+            session_ended: false,
-         };
-         self.queue.lock().unwrap().push_back(response);
-         self
-@@ -67,6 +68,24 @@ impl MockLlmClient {
-             }],
-             usage: None,
-             request_id: None,
-+            session_ended: false,
-+        };
-+        self.queue.lock().unwrap().push_back(response);
-+        self
-+    }
-+
-+    /// A completion a tool ended the session in: it carries text, because a provider whose
-+    /// CLI runs the tool calls still gets a closing message from the model, and the point of
-+    /// the flag is that the run keeps none of it.
-+    pub fn enqueue_session_ended(self, text: &str) -> Self {
-+        let response = LlmResponse {
-+            choices: vec![LlmChoice {
-+                message: Message::assistant(Some(text), None),
-+                finish_reason: Some(FinishReason::Stop),
-+            }],
-+            usage: None,
-+            request_id: None,
-+            session_ended: true,
-         };
-         self.queue.lock().unwrap().push_back(response);
-         self
-@@ -114,6 +133,7 @@ impl MockLlmClient {
-             }],
-             usage: None,
-             request_id: None,
-+            session_ended: false,
-         };
-         self.queue.lock().unwrap().push_back(response);
-         self
-diff --git a/tests/context_budget_test.rs b/tests/context_budget_test.rs
-index ea26282..3f85aa0 100644
---- a/tests/context_budget_test.rs
-+++ b/tests/context_budget_test.rs
-@@ -117,6 +117,7 @@ impl LlmPort for BudgetedLlm {
-                 written_prompt_tokens: None,
-             }),
-             request_id: None,
-+            session_ended: false,
-         })
-     }
- }
-@@ -369,6 +370,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
-                     written_prompt_tokens: None,
-                 }),
-                 request_id: None,
-+                session_ended: false,
-             })
-         }
-     }
-diff --git a/tests/integration_test.rs b/tests/integration_test.rs
-index b9548ef..7d2d684 100644
---- a/tests/integration_test.rs
-+++ b/tests/integration_test.rs
-@@ -299,6 +299,76 @@ async fn test_single_text_response() {
-     assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
- }
- 
-+/// A completion a tool ended the session in ends the run, and the closing message that
-+/// completion carried is kept nowhere.
-+///
-+/// This is the path a provider whose CLI runs the tool calls itself takes: the tool result
-+/// never reaches the loop, so the adapter says on the response that a tool ended the
-+/// session. The text is the model's message after that tool -- the one #164 is about, which
-+/// an ordinary turn would have answered as the run's ending.
-+#[tokio::test]
-+async fn test_a_completion_a_tool_ended_ends_the_run_and_keeps_no_text() {
-+    let llm = MockLlmClient::new().enqueue_session_ended("trailing text nobody asked for");
-+
-+    let agent_port = StubAgentDefPort {
-+        agent_def: minimal_agent("EndedAgent"),
-+    };
-+    let session_port = RecordingSessionPort::default();
-+    let saved = session_port.saved.clone();
-+    let tool_def_port = StubToolDefPort;
-+    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
-+
-+    let dir = tempdir().unwrap();
-+    let agent_path = dir.path().join("agent.md");
-+    std::fs::write(&agent_path, "").unwrap();
-+
-+    let result = run(
-+        RunSettings {
-+            agent_def_path: agent_path,
-+            in_session: None,
-+            prompt_file: None,
-+            out_session: Some(dir.path().join("session.json")),
-+            template_path: None,
-+            tools_file: None,
-+            skills_dir: None,
-+            max_iterations: Some(10),
-+            max_runtime: None,
-+            stop_file: None,
-+            loop_retries: false,
-+        },
-+        RunDeps {
-+            llm: &llm,
-+            agent_def: &agent_port,
-+            session: &session_port,
-+            tool_def: &tool_def_port,
-+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
-+            template: &atoma::infra::template::FileTemplateAdapter,
-+            mcp_factory: &mcp_factory,
-+        },
-+        &mut atoma::application::runner::RunFacts::default(),
-+    )
-+    .await;
-+
-+    assert!(
-+        matches!(result, Ok(RunOutcome::SessionEnded)),
-+        "a tool ended this run: {result:?}"
-+    );
-+    let session = saved
-+        .lock()
-+        .unwrap()
-+        .clone()
-+        .expect("the session the run saved");
-+    assert!(
-+        !session.messages.iter().any(|message| message
-+            .content
-+            .as_ref()
-+            .and_then(|content| content.as_str())
-+            == Some("trailing text nobody asked for")),
-+        "the completion's text is not part of the conversation: {:?}",
-+        session.messages
-+    );
-+}
-+
- /// The run hands its session directory to the provider before the first turn.
- ///
- /// That directory is where `claude-code` keeps the transcript it resumes from, so this
-@@ -2135,6 +2205,7 @@ async fn test_provider_items_reach_the_next_request() {
-                     }],
-                     usage: None,
-                     request_id: None,
-+                    session_ended: false,
-                 })
-             } else {
-                 Ok(LlmResponse {
-@@ -2144,6 +2215,7 @@ async fn test_provider_items_reach_the_next_request() {
-                     }],
-                     usage: None,
-                     request_id: None,
-+                    session_ended: false,
-                 })
-             }
-         }
-@@ -2365,6 +2437,7 @@ async fn test_a_loop_is_retried_when_asked_for() {
-                 }],
-                 usage: None,
-                 request_id: None,
-+                session_ended: false,
-             })
-         }
-     }
-@@ -2577,6 +2650,7 @@ async fn test_ordinary_reasoning_is_not_cut_short() {
-                 }],
-                 usage: None,
-                 request_id: None,
-+                session_ended: false,
-             })
-         }
-     }
-@@ -2649,6 +2723,7 @@ async fn test_content_filter_returns_error() {
-                 }],
-                 usage: None,
-                 request_id: None,
-+                session_ended: false,
-             })
-         }
-     }
-@@ -2720,6 +2795,7 @@ async fn test_truncated_response_reports_length_reason() {
-                 }],
-                 usage: None,
-                 request_id: None,
-+                session_ended: false,
-             })
-         }
-     }
-@@ -2795,6 +2871,7 @@ async fn test_prompt_file_is_appended_and_persisted() {
-                 }],
-                 usage: None,
-                 request_id: None,
-+                session_ended: false,
-             })
-         }
-     }
