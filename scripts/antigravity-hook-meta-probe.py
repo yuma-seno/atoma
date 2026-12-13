@@ -197,14 +197,34 @@ def capture(directory: Path) -> None:
 # --- setup -------------------------------------------------------------------------
 
 
+def names_probe_server(path: Path) -> bool:
+    """Whether a workspace's `mcp_config.json` already carries the probe's server."""
+    try:
+        body = json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError):
+        return False
+    servers = body.get("mcpServers") if isinstance(body, dict) else None
+    return isinstance(servers, dict) and SERVER_NAME in servers
+
+
 def setup(directory: Path, force: bool) -> Path:
     agents = directory / ".agents"
     hooks_file = agents / "hooks.json"
+    servers_file = agents / "mcp_config.json"
+    # Both files are workspace-level and belong to whatever project this was pointed at, so a
+    # setup that would replace one it did not write refuses: `--dir` at a real checkout is the
+    # way a stranger's MCP servers or hooks would disappear without a word.
     if hooks_file.exists() and HOOK_KEY not in hooks_file.read_text():
         if not force:
             raise SystemExit(
                 f"{hooks_file} exists and was not written by this probe; pass --force to "
                 "replace it, or point --dir somewhere else"
+            )
+    if servers_file.exists() and not names_probe_server(servers_file):
+        if not force:
+            raise SystemExit(
+                f"{servers_file} exists and does not name the {SERVER_NAME} server; pass "
+                "--force to replace it, or point --dir somewhere else"
             )
     agents.mkdir(parents=True, exist_ok=True)
 
@@ -470,6 +490,35 @@ def selftest() -> int:
             (directory / ".agents" / "hooks.json").is_file()
             and (directory / ".agents" / "mcp_config.json").is_file(),
             "setup writes both workspace-level files",
+        )
+
+        # A directory this was pointed at by mistake: both workspace files are guarded,
+        # because replacing either silently would take a project's own servers or hooks.
+        def refuses(action) -> bool:
+            try:
+                action()
+            except SystemExit:
+                return True
+            return False
+
+        guarded = directory / "guarded"
+        (guarded / ".agents").mkdir(parents=True)
+        foreign = guarded / ".agents" / "mcp_config.json"
+        foreign.write_text(json.dumps({"mcpServers": {"real-project": {"command": "real"}}}))
+        check(refuses(lambda: setup(guarded, force=False)), "setup refuses a foreign mcp_config.json")
+        check(
+            list(json.loads(foreign.read_text())["mcpServers"]) == ["real-project"],
+            "the refusal leaves the foreign mcp_config.json as it was",
+        )
+        setup(guarded, force=True)
+        check(names_probe_server(foreign), "--force replaces a foreign mcp_config.json")
+
+        foreign_hooks = directory / "foreign-hooks"
+        (foreign_hooks / ".agents").mkdir(parents=True)
+        (foreign_hooks / ".agents" / "hooks.json").write_text("{}")
+        check(
+            refuses(lambda: setup(foreign_hooks, force=False)),
+            "setup refuses a foreign hooks.json",
         )
 
         # The server, spoken to exactly as a CLI would: newline-delimited JSON-RPC.
