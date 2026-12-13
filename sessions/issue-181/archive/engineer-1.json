@@ -1,0 +1,40 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #181: CLIプロバイダでもループガイド(#35)を効かせる\n**Labels:** atomaton/in-progress, atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #165\n\n外部CLIプロバイダ(claude-code / codex / antigravity)で、本体ループのLoopTracker(#35ループガイド)が機能しない問題を解消する。\n\n## 背景(#179 D1)\n- 本体は `LoopTracker` がツール呼び出しシグネチャを記録し、LoopVerdictで停止/1回回復(回復ノート)する(src/application/runner/execution.rs:342-455, 1140-1177)。\n- CLI経由ではツール呼び出しがatomaを通らないため `loop_tracker.record` が一度も実行されず、同じツール呼び出しを繰り返してもガイドは沈黙。iteration上限・タイム上限のみが止める。`--loop-retries` の回復ノート機構も発火しない。\n\n## 方針\nCLIの進行イベント(claude-codeのstream JSONのtool_use、codex/antigravityの進行イベント)からツール呼び出しを観測し、LoopTrackerに記録して本体と同じverdict判定を適用する。回復ノートの出し方(次のCLIプロンプトへの注入)は実装者に委ねるが、「CLIでは本体と同じガイド・同じ回復手順が効く」ことを受け入れ基準とする。\n\n## 受け入れ基準\n- 3プロバイダで、同じツール呼び出しの反復がLoopTrackerで検知され、verdictが本体ループと同じ挙動(stop/1回回復)になる\n- 回復ノートが次ターンのプロンプトに届く(または構造上不可能なら、その根拠と代替を設計決定として書いて実装)\n- テスト: 既存LoopTrackerテストに加え、CLI観測経路のユニットテスト\n- 検証: `cargo test` pass\n\n## クローズ条件\n上記を受け入れ基準とするPRがマージされ、テストpassが確認された時点でクローズ。\n\n**Sub-issue of #165**",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-181",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T18:25:44Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "この実装はエンジニアに引き継ぎます。\n\n/engineer\n外部CLIプロバイダ(claude-code / codex / antigravity)で、本体ループと同じLoopTrackerループガイド(#35)を効かせてください。Issue #181(親 #165)の実装です。\n\n**現状と観測経路(調査済み)**\n- 本体は `src/application/runner/execution.rs:779` で `LoopTracker` を持ち、`execute_tool_calls`(execution.rs:339-455)が各ツール呼び出しのシグネチャで `loop_tracker.record` を呼び、`LoopVerdict` は execution.rs:1150-1180 で捕獲します。`--loop-retries` 時は `verdict.recovery_note()` をユーザーメッセージとしてpushして `continue`(回復1回)、それ以外は `facts.loop_abort` に記録して停止。\n- CLIプロバイダはCLI自身のエージェントループでツールを実行するため、atomaを通らず `record` が一度も実行されません。\n  - claude-code: `src/infra/llm/claude_code.rs`。stream JSONに `tool_use` / `tool_result` イベントが流れます(テスト例: claude_code.rs:2412-2414)。ツールフック機構は `src/infra/claude_hooks` にあり、`session_ended` はそこからLlmResponseへ乗ります(claude_code.rs:760-762)。\n  - codex: `src/infra/llm/codex.rs` の `Stream::absorb`(codex.rs:1127-1205)。`item.completed` の `command_execution` 等のアイテムは現在意図的に未読。\n  - antigravity: `src/infra/llm/antigravity.rs`(codexと同型の進行イベント経路)。\n\n**設計方針(推奨)**\n1. 各プロバイダのStreamでCLI進行イベントからツール呼び出し(名前+引数)を観測し、`LoopTracker` と同じシグネチャ正規化(`domain/tool_loop.rs`)で `record` する。プロバイダ側ではCLI実行結果の中身が取れないため、outcomeは `CallOutcome::Informative` 相当でも反復検知には十分。\n2. verdictが出たら握りつぶさず本体の既存回復経路へ渡す。最も低コストなのは `LlmResponse` に `LoopVerdict`(または生成したrecovery note)を載せて返し、runnerが execution.rs:1150-1180 と同じ手順(ノートをユーザーメッセージとして次のCLI呼び出しのmessagesに追加して再呼び出し、1回で停止)を適用すること。CLI側はresume(thread_id)が使えるので、ノートは次ターンのプロンプトに届きます。**回復ノートが次ターンに届く構造を必ず実装し、構造上不可能ならその根拠と代替を設計決定コメントとしてコードに書いてください。**\n\n**受け入れ基準**\n- 3プロバイダで、同じツール呼び出しの反復がLoopTrackerで検知され、本体と同じ挙動(1回回復→再発で停止)になる\n- 回復ノートが次ターンのCLIプロンプトに届くこと(テストで確認)\n- CLI観測経路のユニットテスト(既存のstream JSONテストと同じスタイル。codex.rs:1748-1759、claude_code.rs:2410付近を参照)+ 既存LoopTrackerテストが引き続きpass\n- `cargo test` pass\n\n**制約**\n- 判定ロジック(閾値・ルール)は本体と同一の `LoopTracker` を使うこと。プロバイダ側で別基準を作らない\n- CLI自体は実行できないため、観測・判定は実際のイベントペイロードを使ったユニットテストで検証。実機での確認事項があればPR本文に「マージ後に人間が実行すべきチェック」として明記\n- 既存の未読イベントを既読にする変更は、他の挙動(answer取得・usage・session_ended)を壊さないこと\n\n<details><summary>補足: 影響範囲</summary>\n変更は src/infra/llm/{claude_code,codex,antigravity}.rs、必要なら LlmResponse/Message 定義(shared.rs)、runnerのverdict受渡し(execution.rs)、および各テスト。LoopTracker本体(src/domain/tool_loop.rs)の変更は想定していません。\n</details>\n\n\n---\n_Tokens: 230548 total (227534 prompt + 3014 completion, 194240 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/atoma/actions/runs/49146816217) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7677832607,
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-13T18:29:12Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "f1825926caf5b76b7790643c0f17e27dcbc66abe7bc0bbeffdeaf22d38e14ac4",
+      "event_count": 2,
+      "agent": "engineer"
+    }
+  }
+}
