@@ -3814,26 +3814,28 @@
   {
     "path": "sessions/issue-157/reviewer.json",
     "agent": "reviewer",
-    "messages": 93,
-    "calls": 40,
-    "failed": 0,
+    "messages": 127,
+    "calls": 57,
+    "failed": 1,
     "refused": 0,
     "skills": [
       "japanese"
     ],
     "reported": true,
     "tools": {
-      "grep": 8,
+      "grep": 13,
       "read": 18,
-      "get_pr": 1,
+      "get_pr": 3,
       "get_pr_reviews": 2,
       "list_pr_review_comments": 1,
       "get_pr_diff": 2,
       "get_issue": 2,
-      "check_merge_readiness": 2,
+      "check_merge_readiness": 3,
       "load_skill": 1,
       "merge_pr": 2,
-      "glob": 1
+      "glob": 2,
+      "get_check_runs": 3,
+      "fetch": 5
     },
     "acts": {},
     "runs": [
@@ -3900,6 +3902,30 @@
           }
         },
         "started": "2026-12-13T18:18:51Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-14T04:49:44Z",
+        "ended_because": "completed",
+        "iterations": 10,
+        "loop_recoveries": 0,
+        "messages": 127,
+        "seconds": 98,
+        "server_calls": {
+          "files_readonly": {
+            "glob": 1,
+            "grep": 5
+          },
+          "github": {
+            "check_merge_readiness": 1,
+            "get_check_runs": 3,
+            "get_pr": 2
+          },
+          "web": {
+            "fetch": 5
+          }
+        },
+        "started": "2026-12-14T04:48:06Z"
       }
     ]
   },
