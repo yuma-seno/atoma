@@ -7606,6 +7606,106 @@
     ]
   },
   {
+    "path": "sessions/issue-198/archive/engineer-1.json",
+    "agent": "engineer",
+    "messages": 3,
+    "calls": 0,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {},
+    "acts": {},
+    "runs": []
+  },
+  {
+    "path": "sessions/issue-198/archive/engineer-2.json",
+    "agent": "engineer",
+    "messages": 3,
+    "calls": 0,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {},
+    "acts": {},
+    "runs": []
+  },
+  {
+    "path": "sessions/issue-198/archive/engineer-3.json",
+    "agent": "engineer",
+    "messages": 3,
+    "calls": 0,
+    "failed": 0,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {},
+    "acts": {},
+    "runs": []
+  },
+  {
+    "path": "sessions/issue-198/engineer.json",
+    "agent": "engineer",
+    "messages": 274,
+    "calls": 136,
+    "failed": 4,
+    "refused": 0,
+    "skills": [],
+    "reported": false,
+    "tools": {
+      "bash": 126,
+      "edit": 4,
+      "read": 1,
+      "write": 1,
+      "get_issue": 1,
+      "get_issue_comments": 1,
+      "commit_and_push": 1,
+      "create_pr": 1
+    },
+    "acts": {
+      "other": 112,
+      "edit": 14
+    },
+    "runs": [
+      {
+        "compactions": 3,
+        "ended": "2026-12-14T11:58:27Z",
+        "ended_because": "completed",
+        "iterations": 280,
+        "loop_recoveries": 0,
+        "messages": 274,
+        "seconds": 1121,
+        "server_calls": {
+          "files": {
+            "edit": 68,
+            "read": 26,
+            "write": 1
+          },
+          "github": {
+            "commit_and_push": 1,
+            "create_pr": 1,
+            "get_issue": 3,
+            "get_issue_comments": 3
+          },
+          "github_public": {
+            "read_public_thread": 1
+          },
+          "search": {
+            "search_issues": 2
+          },
+          "shell": {
+            "bash": 217
+          },
+          "web": {
+            "fetch": 2
+          }
+        },
+        "started": "2026-12-14T11:39:46Z"
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-25/atomaton.json",
     "agent": "atomaton",
     "messages": 229,
