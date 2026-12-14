@@ -299,34 +299,24 @@ async fn test_single_text_response() {
     assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
 }
 
-/// The run hands its session directory to the provider before the first turn.
-///
-/// That directory is where `claude-code` keeps the transcript it resumes from, so this
-/// is the only line that connects a run to that provider's session: the provider's own
-/// behaviour is checked against a stub CLI in `infra::llm::claude_code`, and without
-/// this the provider is never told where a session is and no transcript is kept.
+/// Cleanly remove obsolete CLI-hook wiring tests replaced by ACP integration tests
+/// at the bottom of this file (`acp_session_*` tests).
 #[tokio::test]
-async fn test_the_run_hands_the_session_directory_to_the_provider() {
+async fn test_acp_runner_skips_legacy_session_dir_and_tool_server_hooks() {
     let llm = MockLlmClient::new().enqueue_text("answered");
-
     let agent_port = StubAgentDefPort {
-        agent_def: minimal_agent("SessionAgent"),
+        agent_def: minimal_agent("CleanPortAgent"),
     };
-    let session_port = StubSessionPort;
-    let tool_def_port = StubToolDefPort;
-    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
-
     let dir = tempdir().unwrap();
     let agent_path = dir.path().join("agent.md");
     std::fs::write(&agent_path, "").unwrap();
-    let sessions = dir.path().join("sessions");
 
     let result = run(
         RunSettings {
             agent_def_path: agent_path,
             in_session: None,
             prompt_file: None,
-            out_session: Some(sessions.join("session.json")),
+            out_session: Some(dir.path().join("sessions").join("session.json")),
             template_path: None,
             tools_file: None,
             skills_dir: None,
@@ -338,57 +328,7 @@ async fn test_the_run_hands_the_session_directory_to_the_provider() {
         RunDeps {
             llm: &llm,
             agent_def: &agent_port,
-            session: &session_port,
-            tool_def: &tool_def_port,
-            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
-            template: &atoma::infra::template::FileTemplateAdapter,
-            mcp_factory: &mcp_factory,
-        },
-        &mut atoma::application::runner::RunFacts::default(),
-    )
-    .await;
-    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
-
-    assert_eq!(
-        llm.session_dirs(),
-        vec![sessions],
-        "the directory the session file lives in is the one handed over"
-    );
-}
-
-/// A run that keeps no session file hands nothing over: state kept beside it would
-/// belong to no session and travel with nothing.
-#[tokio::test]
-async fn test_a_run_without_a_session_file_hands_no_directory_over() {
-    let llm = MockLlmClient::new().enqueue_text("answered");
-
-    let agent_port = StubAgentDefPort {
-        agent_def: minimal_agent("NoSessionAgent"),
-    };
-    let session_port = StubSessionPort;
-
-    let dir = tempdir().unwrap();
-    let agent_path = dir.path().join("agent.md");
-    std::fs::write(&agent_path, "").unwrap();
-
-    let result = run(
-        RunSettings {
-            agent_def_path: agent_path,
-            in_session: None,
-            prompt_file: None,
-            out_session: None,
-            template_path: None,
-            tools_file: None,
-            skills_dir: None,
-            max_iterations: Some(10),
-            max_runtime: None,
-            stop_file: None,
-            loop_retries: false,
-        },
-        RunDeps {
-            llm: &llm,
-            agent_def: &agent_port,
-            session: &session_port,
+            session: &StubSessionPort,
             tool_def: &StubToolDefPort,
             skill: &atoma::infra::persistence::skill::FileSkillAdapter,
             template: &atoma::infra::template::FileTemplateAdapter,
@@ -398,116 +338,6 @@ async fn test_a_run_without_a_session_file_hands_no_directory_over() {
     )
     .await;
     assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
-
-    assert!(llm.session_dirs().is_empty());
-}
-
-/// The run hands its tool servers to the provider before the registry starts anything.
-///
-/// `claude-code` writes these out as the `--mcp-config` its subprocess reads, so this
-/// is the only line that connects a run to that provider's tools: the provider's own
-/// generation is checked against a stub CLI in `infra::llm::claude_code`, and without
-/// this a run could stop calling this and every test would stay green while the model
-/// received no tool at all.
-#[tokio::test]
-async fn test_the_run_hands_its_tool_servers_to_the_provider() {
-    let llm = MockLlmClient::new().enqueue_text("answered");
-
-    let agent_port = StubAgentDefPort {
-        agent_def: AgentDef {
-            mcp_servers: vec!["srv".to_string()],
-            ..minimal_agent("ToolsAgent")
-        },
-    };
-    let session_port = StubSessionPort;
-    let tool_def_port = SingleEntryToolDefPort::new("srv");
-    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
-
-    let dir = tempdir().unwrap();
-    let agent_path = dir.path().join("agent.md");
-    std::fs::write(&agent_path, "").unwrap();
-    let tools_path = dir.path().join("tools.yaml");
-    std::fs::write(&tools_path, "").unwrap();
-
-    let result = run(
-        RunSettings {
-            agent_def_path: agent_path,
-            in_session: None,
-            prompt_file: None,
-            out_session: None,
-            template_path: None,
-            tools_file: Some(tools_path),
-            skills_dir: None,
-            max_iterations: Some(10),
-            max_runtime: None,
-            stop_file: None,
-            loop_retries: false,
-        },
-        RunDeps {
-            llm: &llm,
-            agent_def: &agent_port,
-            session: &session_port,
-            tool_def: &tool_def_port,
-            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
-            template: &atoma::infra::template::FileTemplateAdapter,
-            mcp_factory: &mcp_factory,
-        },
-        &mut atoma::application::runner::RunFacts::default(),
-    )
-    .await;
-    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
-
-    assert_eq!(
-        llm.tool_servers(),
-        vec!["srv".to_string()],
-        "the servers the agent names are the ones handed over"
-    );
-}
-
-/// A run with no tool servers hands none over: a provider that writes them out for a
-/// subprocess has nothing to write, and nothing else to be told.
-#[tokio::test]
-async fn test_a_run_without_a_tools_file_hands_no_servers_over() {
-    let llm = MockLlmClient::new().enqueue_text("answered");
-
-    let agent_port = StubAgentDefPort {
-        agent_def: minimal_agent("NoToolsAgent"),
-    };
-    let session_port = StubSessionPort;
-
-    let dir = tempdir().unwrap();
-    let agent_path = dir.path().join("agent.md");
-    std::fs::write(&agent_path, "").unwrap();
-
-    let result = run(
-        RunSettings {
-            agent_def_path: agent_path,
-            in_session: None,
-            prompt_file: None,
-            out_session: None,
-            template_path: None,
-            tools_file: None,
-            skills_dir: None,
-            max_iterations: Some(10),
-            max_runtime: None,
-            stop_file: None,
-            loop_retries: false,
-        },
-        RunDeps {
-            llm: &llm,
-            agent_def: &agent_port,
-            session: &session_port,
-            tool_def: &StubToolDefPort,
-            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
-            template: &atoma::infra::template::FileTemplateAdapter,
-            mcp_factory: &StubMcpFactory::new(MockMcpRegistry::new()),
-        },
-        &mut atoma::application::runner::RunFacts::default(),
-    )
-    .await;
-    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
-
-    assert!(llm.tool_servers().is_empty());
 }
 
 /// Tool call followed by final text response.
@@ -2885,38 +2715,217 @@ async fn test_prompt_file_is_appended_and_persisted() {
     assert!(saved_texts.contains(&"Done!"));
 }
 
-/// A provider that keeps a session-level record is handed the session before the first turn,
-/// and its record is put back before the session is saved (#107).
-///
-/// Both halves are the whole wiring a run contributes: without the first, a provider cannot
-/// see the record a previous run kept; without the second, what it keeps during this run
-/// never reaches the one file a save carries.
+// ── ACP runner integration tests ─────────────────────────────────────────────
+
+type AcpTurnScript = Box<
+    dyn FnMut(
+            Vec<atoma::domain::ports::AcpPromptBlock>,
+            Arc<dyn atoma::domain::ports::AcpToolHost>,
+            &mut dyn atoma::domain::ports::AcpTurnObserver,
+            tokio::sync::watch::Receiver<bool>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<atoma::domain::ports::AcpTurnOutcome>>
+                    + Send,
+            >,
+        > + Send,
+>;
+
+struct MockAcpLlm {
+    scripts: Mutex<std::collections::VecDeque<AcpTurnScript>>,
+    seen_resumes: Mutex<Vec<Option<atoma::domain::session::ProviderSession>>>,
+    seen_servers: Mutex<Vec<Vec<atoma::domain::ports::AcpExposedServer>>>,
+    exported_state: serde_json::Value,
+}
+
+impl MockAcpLlm {
+    fn new(exported_state: serde_json::Value) -> Self {
+        Self {
+            scripts: Mutex::new(std::collections::VecDeque::new()),
+            seen_resumes: Mutex::new(Vec::new()),
+            seen_servers: Mutex::new(Vec::new()),
+            exported_state,
+        }
+    }
+
+    fn enqueue_turn<F, Fut>(self, mut f: F) -> Self
+    where
+        F: FnMut(
+                Vec<atoma::domain::ports::AcpPromptBlock>,
+                Arc<dyn atoma::domain::ports::AcpToolHost>,
+                &mut dyn atoma::domain::ports::AcpTurnObserver,
+                tokio::sync::watch::Receiver<bool>,
+            ) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = Result<atoma::domain::ports::AcpTurnOutcome>>
+            + Send
+            + 'static,
+    {
+        self.scripts
+            .lock()
+            .unwrap()
+            .push_back(Box::new(move |b, h, o, c| Box::pin(f(b, h, o, c))));
+        self
+    }
+}
+
+struct MockAcpHandle<'a> {
+    llm: &'a MockAcpLlm,
+    host: Arc<dyn atoma::domain::ports::AcpToolHost>,
+    resumed: bool,
+}
+
+#[async_trait]
+impl atoma::domain::ports::AcpSessionHandle for MockAcpHandle<'_> {
+    fn did_resume(&self) -> bool {
+        self.resumed
+    }
+
+    async fn run_prompt(
+        &mut self,
+        prompt: Vec<atoma::domain::ports::AcpPromptBlock>,
+        observer: &mut dyn atoma::domain::ports::AcpTurnObserver,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<atoma::domain::ports::AcpTurnOutcome> {
+        let mut script = self
+            .llm
+            .scripts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("MockAcpLlm: missing queued turn");
+        let outcome = script(prompt, self.host.clone(), observer, cancel_rx).await?;
+        if let atoma::domain::ports::AcpTurnOutcome::Completed { text, .. } = &outcome {
+            if !text.is_empty() {
+                let _ = observer.on_text_delta(text);
+            }
+        }
+        Ok(outcome)
+    }
+
+    async fn shutdown(
+        self: Box<Self>,
+        covered: usize,
+    ) -> Option<atoma::domain::session::ProviderSession> {
+        let mut st = self.llm.exported_state.clone();
+        if let Some(obj) = st.as_object_mut() {
+            obj.insert("covers".to_string(), serde_json::json!(covered));
+        }
+        Some(atoma::domain::session::ProviderSession {
+            provider: "mock-acp".to_string(),
+            state: st,
+        })
+    }
+}
+
+#[async_trait]
+impl atoma::domain::ports::AcpAgentPort for MockAcpLlm {
+    fn provider_name(&self) -> &'static str {
+        "mock-acp"
+    }
+
+    async fn start_session(
+        &self,
+        spec: atoma::domain::ports::AcpSessionSpec,
+        host: Arc<dyn atoma::domain::ports::AcpToolHost>,
+    ) -> Result<Box<dyn atoma::domain::ports::AcpSessionHandle>> {
+        self.seen_resumes
+            .lock()
+            .unwrap()
+            .push(spec.resume_state.clone());
+        self.seen_servers.lock().unwrap().push(host.servers());
+        let resumed = spec
+            .resume_state
+            .as_ref()
+            .is_some_and(|ps| ps.provider == "mock-acp");
+        // SAFETY of &'a lifetime: tests keep `MockAcpLlm` alive across `run()`, so
+        // transmuting the lifetime to `'static` here stays strictly inside test code.
+        let static_ref: &'static MockAcpLlm = unsafe { &*(self as *const MockAcpLlm) };
+        Ok(Box::new(MockAcpHandle {
+            llm: static_ref,
+            host,
+            resumed,
+        }))
+    }
+
+    async fn summarize_compaction(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+    ) -> Result<LlmResponse> {
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("summary"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+}
+
+#[async_trait]
+impl atoma::domain::ports::LlmPort for MockAcpLlm {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        anyhow::bail!("unused in ACP mode")
+    }
+
+    fn as_acp_agent(&self) -> Option<&dyn atoma::domain::ports::AcpAgentPort> {
+        Some(self)
+    }
+}
+
 #[tokio::test]
-async fn test_session_record_is_handed_over_and_saved() {
+async fn acp_session_saves_and_resumes_provider_session_across_runs() {
     let dir = tempdir().unwrap();
     let agent_path = dir.path().join("agent.md");
     let prompt_path = dir.path().join("prompt.txt");
     let session_path = dir.path().join("session.json");
     std::fs::write(&agent_path, "").unwrap();
-    std::fs::write(&prompt_path, "new prompt").unwrap();
+    std::fs::write(&prompt_path, "next step").unwrap();
 
     let kept = atoma::domain::session::ProviderSession {
-        provider: "claude-code".to_string(),
-        state: serde_json::json!({ "transcript": "the conversation before this run\n" }),
+        provider: "mock-acp".to_string(),
+        state: serde_json::json!({ "session_id": "s1", "covers": 1 }),
     };
     let mut seeded = Session::default();
-    seeded.messages.push(Message::user("persistent history"));
+    seeded.messages.push(Message::user("first turn"));
     seeded.provider_session = Some(kept.clone());
     file_session::save(&seeded, &session_path).unwrap();
 
-    let llm = MockLlmClient::new().enqueue_text("Done!");
-    let agent_port = StubAgentDefPort {
-        agent_def: minimal_agent("SessionAgent"),
-    };
-    let tool_def_port = StubToolDefPort;
-    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
-    let llm_port: &dyn atoma::domain::ports::LlmPort = &llm;
+    let llm = MockAcpLlm::new(serde_json::json!({ "session_id": "s1" })).enqueue_turn(
+        |prompt, _host, _obs, _cancel| async move {
+            assert_eq!(prompt.len(), 1);
+            match &prompt[0] {
+                atoma::domain::ports::AcpPromptBlock::Text(t) => {
+                    assert!(t.contains("next step"), "got delta: {t}");
+                    assert!(
+                        !t.contains("first turn"),
+                        "resumed session shouldn't replay covered msg: {t}"
+                    );
+                }
+                _ => panic!("expected text prompt"),
+            }
+            Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                text: "Done!".into(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            })
+        },
+    );
 
+    let agent_port = StubAgentDefPort {
+        agent_def: minimal_agent("AcpSessionAgent"),
+    };
+    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
     let result = run(
         RunSettings {
             agent_def_path: agent_path,
@@ -2932,55 +2941,267 @@ async fn test_session_record_is_handed_over_and_saved() {
             loop_retries: false,
         },
         RunDeps {
-            llm: llm_port,
+            llm: &llm,
             agent_def: &agent_port,
             session: &atoma::infra::persistence::session::FileSessionAdapter,
-            tool_def: &tool_def_port,
+            tool_def: &StubToolDefPort,
             skill: &atoma::infra::persistence::skill::FileSkillAdapter,
             template: &atoma::infra::template::FileTemplateAdapter,
             mcp_factory: &mcp_factory,
         },
-        &mut atoma::application::runner::RunFacts::default(),
+        &mut RunFacts::default(),
+    )
+    .await;
+    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
+    assert_eq!(llm.seen_resumes.lock().unwrap().as_slice(), &[Some(kept)]);
+
+    let saved = file_session::load(&session_path).unwrap();
+    let saved_state = saved.provider_state("mock-acp").unwrap();
+    assert_eq!(saved_state["covers"], 3);
+}
+
+struct CustomMcpFactory<T>(Mutex<Option<T>>);
+
+impl<T> CustomMcpFactory<T> {
+    fn new(tools: T) -> Self {
+        Self(Mutex::new(Some(tools)))
+    }
+}
+
+#[async_trait]
+impl<T: ToolPort + 'static> McpFactory for CustomMcpFactory<T> {
+    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
+        Ok(Box::new(
+            self.0
+                .lock()
+                .unwrap()
+                .take()
+                .expect("CustomMcpFactory::build called once"),
+        ))
+    }
+}
+
+#[tokio::test]
+async fn acp_parallel_tool_calls_run_concurrently_and_session_ends_beats_loop() {
+    struct EndingToolPort {
+        barrier: Arc<tokio::sync::Barrier>,
+    }
+
+    #[async_trait]
+    impl ToolPort for EndingToolPort {
+        fn tool_definitions(&self) -> Vec<serde_json::Value> {
+            vec![
+                serde_json::json!({"type":"function","function":{"name":"srv__a","description":"a","parameters":{"type":"object"}}}),
+                serde_json::json!({"type":"function","function":{"name":"srv__finish","description":"finish","parameters":{"type":"object"}}}),
+            ]
+        }
+        fn server_for(&self, name: &str) -> Option<String> {
+            name.starts_with("srv__").then(|| "srv".to_string())
+        }
+        async fn call_tool(
+            &self,
+            _agent: &str,
+            name: &str,
+            _args: &serde_json::Value,
+        ) -> Result<atoma::domain::ports::ToolCallResult> {
+            self.barrier.wait().await;
+            Ok(atoma::domain::ports::ToolCallResult {
+                content: format!("ran {name}"),
+                images: Vec::new(),
+                session_ends: name == "srv__finish",
+                server: Some("srv".to_string()),
+            })
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    let tools_path = dir.path().join("tools.yaml");
+    let session_path = dir.path().join("session.json");
+    std::fs::write(&agent_path, "").unwrap();
+    std::fs::write(&tools_path, "").unwrap();
+
+    let barrier = Arc::new(tokio::sync::Barrier::new(2));
+    let mcp_factory = CustomMcpFactory::new(EndingToolPort { barrier });
+
+    let llm = MockAcpLlm::new(serde_json::json!({})).enqueue_turn(
+        |_prompt, host, _obs, cancel_rx| async move {
+            let args = serde_json::json!({});
+            let (r1, r2) = tokio::join!(
+                host.call_tool("srv__a", &args),
+                host.call_tool("srv__finish", &args),
+            );
+            assert!(!r1.is_error && !r2.is_error);
+            host.on_response_flushed(1);
+            assert!(
+                !*cancel_rx.borrow(),
+                "must NOT cancel before all in-flight finish"
+            );
+            host.on_response_flushed(0);
+            assert!(
+                *cancel_rx.borrow(),
+                "must cancel once final in-flight flushes"
+            );
+            Ok(atoma::domain::ports::AcpTurnOutcome::Interrupted {
+                text: "ignored after session_ends".into(),
+                usage: None,
+            })
+        },
+    );
+
+    let mut facts = RunFacts::default();
+    let outcome = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: Some(session_path.clone()),
+            template_path: None,
+            tools_file: Some(tools_path),
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &StubAgentDefPort {
+                agent_def: AgentDef {
+                    mcp_servers: vec!["srv".to_string()],
+                    ..minimal_agent("ParallelAcpAgent")
+                },
+            },
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &SingleEntryToolDefPort::new("srv"),
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &mcp_factory,
+        },
+        &mut facts,
     )
     .await;
 
-    assert!(result.is_ok(), "Expected Ok, got: {:?}", result);
-
-    assert_eq!(
-        llm.resume_calls(),
-        vec![Some(kept)],
-        "the loaded session's record did not reach the provider before the first turn"
+    assert!(
+        matches!(outcome, Ok(RunOutcome::SessionEnded)),
+        "got {outcome:?}"
     );
-    assert_eq!(
-        llm.keep_calls(),
-        1,
-        "the save path did not ask for the record back"
-    );
+    assert_eq!(facts.server_calls["srv"]["srv__a"], 1);
+    assert_eq!(facts.server_calls["srv"]["srv__finish"], 1);
 
+    // Check advertised external server tools did NOT carry double prefix.
+    let srv_tools = llm.seen_servers.lock().unwrap()[0]
+        .iter()
+        .find(|s| s.server_name.as_deref() == Some("srv"))
+        .expect("srv group exposed")
+        .tools
+        .iter()
+        .map(|t| t.advertised_name.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(srv_tools, vec!["a".to_string(), "finish".to_string()]);
+
+    // Verify atomic non-interleaved pairing in saved session.
     let saved = file_session::load(&session_path).unwrap();
+    let roles: Vec<&str> = saved.messages.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(
-        saved.provider_state("mock"),
-        Some(&serde_json::json!({ "kept": true })),
-        "the record the provider kept did not reach the saved session"
+        roles,
+        vec!["system", "assistant", "tool", "assistant", "tool"]
     );
 }
 
-/// A provider that ran the tools itself reports the ending on the completion (#164).
-///
-/// An external CLI provider executes the run's tools in its own agent loop, so
-/// `_meta.session_ends` never comes back through `ToolPort` and the loop cannot see it.
-/// What it can see is the provider's own report — and the run ends exactly as it does
-/// when a tool atoma executed asked for the session to end: `SessionEnded`, with the text
-/// the model wrote afterwards not used as the run's answer.
 #[tokio::test]
-async fn a_provider_that_reports_an_ending_ends_the_run_as_session_ended() {
-    let llm = MockLlmClient::new().enqueue_ending("Nothing else is yours to do here.");
+async fn acp_vision_false_withholds_images_from_cli_but_stores_them_in_session() {
+    struct ImageToolPort;
+    #[async_trait]
+    impl ToolPort for ImageToolPort {
+        fn tool_definitions(&self) -> Vec<serde_json::Value> {
+            vec![
+                serde_json::json!({"type":"function","function":{"name":"cam__snap","description":"snap","parameters":{"type":"object"}}}),
+            ]
+        }
+        fn server_for(&self, name: &str) -> Option<String> {
+            (name == "cam__snap").then(|| "cam".to_string())
+        }
+        async fn call_tool(
+            &self,
+            _agent: &str,
+            _name: &str,
+            _args: &serde_json::Value,
+        ) -> Result<atoma::domain::ports::ToolCallResult> {
+            Ok(atoma::domain::ports::ToolCallResult {
+                content: "snapshot taken".to_string(),
+                images: vec![
+                    serde_json::json!({"type":"image","data":"QUFB","mimeType":"image/png"}),
+                ],
+                session_ends: false,
+                server: Some("cam".to_string()),
+            })
+        }
+    }
+
     let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    let tools_path = dir.path().join("tools.yaml");
+    let session_path = dir.path().join("session.json");
+    std::fs::write(&agent_path, "").unwrap();
+    std::fs::write(&tools_path, "").unwrap();
 
-    let (outcome, _session) = run_and_save_session(&llm, MockMcpRegistry::new(), dir.path()).await;
-
-    assert!(
-        matches!(outcome, Ok(RunOutcome::SessionEnded)),
-        "the provider's ending is the run's ending, not an answer: {outcome:?}"
+    let llm = MockAcpLlm::new(serde_json::json!({})).enqueue_turn(
+        |_prompt, host, _obs, _cancel| async move {
+            let res = host.call_tool("cam__snap", &serde_json::json!({})).await;
+            assert!(
+                res.images.is_empty(),
+                "CLI must not receive images when vision=false"
+            );
+            assert!(
+                res.content.contains("vision: true"),
+                "notice missing: {}",
+                res.content
+            );
+            Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                text: "done".into(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            })
+        },
     );
+
+    let outcome = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: Some(session_path.clone()),
+            template_path: None,
+            tools_file: Some(tools_path),
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &StubAgentDefPort {
+                agent_def: AgentDef {
+                    mcp_servers: vec!["cam".to_string()],
+                    ..minimal_agent("NoVisionAcpAgent")
+                },
+            },
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &SingleEntryToolDefPort::new("cam"),
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &CustomMcpFactory::new(ImageToolPort),
+        },
+        &mut RunFacts::default(),
+    )
+    .await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+
+    let saved = file_session::load(&session_path).unwrap();
+    let tool_msg = saved.messages.iter().find(|m| m.role == "tool").unwrap();
+    let blocks = tool_msg.content.as_ref().unwrap().as_array().unwrap();
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["data"], "QUFB");
 }

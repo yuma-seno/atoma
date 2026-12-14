@@ -371,6 +371,7 @@ impl Session {
     /// `None` for a session that provider has not written, which includes another
     /// provider's record: reading that one is the mistake the tag exists to prevent, so
     /// there is no way to reach it through this accessor.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn provider_state(&self, provider: &str) -> Option<&Value> {
         self.provider_session
             .as_ref()

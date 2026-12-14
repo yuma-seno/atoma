@@ -392,7 +392,7 @@ impl Provider for ClaudeCode {
     }
 
     fn dialect(&self) -> &'static str {
-        "claude-stream-json"
+        "acp"
     }
 
     fn over_http(&self) -> bool {
@@ -497,7 +497,7 @@ impl Provider for Antigravity {
     }
 
     fn dialect(&self) -> &'static str {
-        "antigravity-json"
+        "acp"
     }
 
     fn over_http(&self) -> bool {
@@ -585,7 +585,7 @@ impl Provider for Codex {
     }
 
     fn dialect(&self) -> &'static str {
-        "codex-exec-json"
+        "acp"
     }
 
     fn over_http(&self) -> bool {
@@ -1720,7 +1720,7 @@ mod tests {
         assert!(!provider.over_http());
         assert!(!provider.accepts_extra());
         assert_eq!(provider.base_url_var(), "ATOMA_CODEX_BIN");
-        assert_eq!(provider.dialect(), "codex-exec-json");
+        assert_eq!(provider.dialect(), "acp");
         assert!(provider_credential_names().contains(&"CODEX_API_KEY"));
     }
 

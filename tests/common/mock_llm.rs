@@ -2,35 +2,20 @@ use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use atoma::domain::ports::{FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
-use atoma::domain::session::{Message, ProviderSession, Session, ToolCall, ToolCallFunction};
-use atoma::domain::tool::ToolDef;
+use atoma::domain::session::{Message, ToolCall, ToolCallFunction};
 
 /// A mock LLM client that returns pre-queued responses in order.
 pub struct MockLlmClient {
     queue: Mutex<VecDeque<LlmResponse>>,
-    /// The directories a run handed over with `use_session_dir`, in order.
-    session_dirs: Mutex<Vec<PathBuf>>,
-    /// The server names a run handed over with `use_tool_servers`, in order.
-    tool_servers: Mutex<Vec<String>>,
-    /// The session records a run handed over with `resume_session`, in order.
-    resume_calls: Mutex<Vec<Option<ProviderSession>>>,
-    /// How many times a run asked for its record back with `keep_session_state`, and the
-    /// session record kept at the last of them.
-    keep_calls: Mutex<usize>,
 }
 
 impl MockLlmClient {
     pub fn new() -> Self {
         Self {
             queue: Mutex::new(VecDeque::new()),
-            session_dirs: Mutex::new(Vec::new()),
-            tool_servers: Mutex::new(Vec::new()),
-            resume_calls: Mutex::new(Vec::new()),
-            keep_calls: Mutex::new(0),
         }
     }
 
@@ -57,52 +42,12 @@ impl MockLlmClient {
     }
 
     /// Enqueue a text response under a finish reason other than `stop`.
-    ///
-    /// For the arms a truncated or filtered completion reaches: one that carried text
-    /// (a partial answer) and one that carried none.
     pub fn enqueue_text_with_reason(self, text: &str, reason: FinishReason) -> Self {
         let response = LlmResponse {
             session_ended: false,
             choices: vec![LlmChoice {
                 message: Message::assistant(Some(text), None),
                 finish_reason: Some(reason),
-            }],
-            usage: None,
-            request_id: None,
-        };
-        self.queue.lock().unwrap().push_back(response);
-        self
-    }
-
-    /// The directories the run handed over with `use_session_dir`, in the order it did.
-    pub fn session_dirs(&self) -> Vec<PathBuf> {
-        self.session_dirs.lock().unwrap().clone()
-    }
-
-    /// The server names the run handed over with `use_tool_servers`, in the order it did.
-    pub fn tool_servers(&self) -> Vec<String> {
-        self.tool_servers.lock().unwrap().clone()
-    }
-
-    /// The session records a run handed over with `resume_session`, in the order it did.
-    pub fn resume_calls(&self) -> Vec<Option<ProviderSession>> {
-        self.resume_calls.lock().unwrap().clone()
-    }
-
-    /// How many times a run asked for its session record back with `keep_session_state`.
-    pub fn keep_calls(&self) -> usize {
-        *self.keep_calls.lock().unwrap()
-    }
-
-    /// Enqueue a response from a provider that ran the tools itself and reports that one
-    /// of them ended the run (#164): the trailing text is what the model wrote after the
-    /// work was done, and the flag is what says so.
-    pub fn enqueue_ending(self, trailing_text: &str) -> Self {
-        let response = LlmResponse {
-            session_ended: true,
-            choices: vec![LlmChoice {
-                message: Message::assistant(Some(trailing_text), None),
-                finish_reason: Some(FinishReason::Stop),
             }],
             usage: None,
             request_id: None,
@@ -122,8 +67,6 @@ impl MockLlmClient {
             atoma_metadata: None,
             provider_items: None,
             reasoning_content: None,
-            // The reason travels on `LlmChoice::finish_reason`, as every adapter sends
-            // it; the response message itself is built without one, as they build it.
             finish_reason: None,
         };
         let response = LlmResponse {
@@ -153,49 +96,6 @@ impl LlmPort for MockLlmClient {
         queue
             .pop_front()
             .ok_or_else(|| anyhow::anyhow!("MockLlmClient: no more responses queued"))
-    }
-
-    /// Recorded rather than ignored: where a run keeps its session is what a provider
-    /// that keeps state of its own needs, and that it arrives is the whole of the
-    /// wiring a run contributes.
-    fn use_session_dir(&self, dir: &Path) -> Result<()> {
-        self.session_dirs.lock().unwrap().push(dir.to_path_buf());
-        Ok(())
-    }
-
-    /// Recorded rather than ignored, for the same reason as `use_session_dir`: a provider
-    /// that keeps a record in the session (`claude-code`) is handed the session before the
-    /// first turn, and that it arrives carrying what the previous run kept is the whole of
-    /// the wiring a run contributes. Nothing is restored here -- this is not that provider.
-    fn resume_session(&self, session: &mut Session) -> Result<()> {
-        self.resume_calls
-            .lock()
-            .unwrap()
-            .push(session.provider_session.clone());
-        Ok(())
-    }
-
-    /// Puts a record of its own back, so a test can see that the save path asks for one and
-    /// writes what it is given.
-    fn keep_session_state(&self, session: &mut Session) {
-        *self.keep_calls.lock().unwrap() += 1;
-        session.provider_session = Some(ProviderSession {
-            provider: "mock".to_string(),
-            state: serde_json::json!({ "kept": true }),
-        });
-    }
-
-    /// Recorded rather than ignored: which servers a run has is what a provider that
-    /// runs the tool calls itself writes out for its subprocess, and that they arrive
-    /// before the registry starts anything is the whole of the wiring a run contributes.
-    /// Recording the names, not the defs: which server is which is all the wiring can
-    /// say wrong — an absent name here is the run that passed no tools over at all.
-    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
-        self.tool_servers
-            .lock()
-            .unwrap()
-            .extend(servers.iter().map(|def| def.name.clone()));
-        Ok(())
     }
 }
 

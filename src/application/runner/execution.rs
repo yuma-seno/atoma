@@ -46,7 +46,7 @@ const MAX_INTRODUCTION_NUDGES: u8 = 2;
 /// note can be ignored. Nothing resets this counter -- unlike the tracker's own counts,
 /// which keep climbing through the recovery, so the same call again reaches the next
 /// threshold and the run stops there.
-const MAX_LOOP_RECOVERIES: u8 = 1;
+pub(super) const MAX_LOOP_RECOVERIES: u8 = 1;
 
 /// Count a contentless completion and either ask the turn again or give up.
 ///
@@ -58,7 +58,11 @@ const MAX_LOOP_RECOVERIES: u8 = 1;
 /// tool_calls array`.
 ///
 /// Returns `Err` once the bound is passed; otherwise the caller `continue`s the loop.
-fn reask_contentless(session: &mut Session, consecutive_empty: &mut u8, what: &str) -> Result<()> {
+pub(super) fn reask_contentless(
+    session: &mut Session,
+    consecutive_empty: &mut u8,
+    what: &str,
+) -> Result<()> {
     *consecutive_empty += 1;
     if *consecutive_empty > MAX_EMPTY_COMPLETION_RETRIES {
         bail!(
@@ -88,7 +92,7 @@ fn reask_contentless(session: &mut Session, consecutive_empty: &mut u8, what: &s
 /// what follows it, "Now the tests:", "Committing, then a push:" — and no completed
 /// report did. The half-width and full-width colon are both counted, because a report
 /// written in Japanese ends its introductions the same way.
-fn reads_as_introduction(text: &str) -> bool {
+pub(super) fn reads_as_introduction(text: &str) -> bool {
     let trimmed = text.trim_end();
     trimmed.ends_with(':') || trimmed.ends_with('：')
 }
@@ -463,7 +467,7 @@ async fn execute_tool_calls(
 /// not fail: it produced an image nobody asked whether this agent could see. An
 /// agent told this will report it, so the omission surfaces on the issue instead
 /// of looking like the image was never made.
-const IMAGE_WITHHELD: &str =
+pub(super) const IMAGE_WITHHELD: &str =
     "[image withheld: this agent's model is not configured to read images. \
      Set `vision: true` in its agent definition if the model supports them.]";
 
@@ -502,7 +506,7 @@ const IMAGE_WITHHELD: &str =
 /// reason `inference_loop`'s is: they are one call's own facts, and a struct to carry
 /// them would move the names one hop away from the code that reads them.
 #[allow(clippy::too_many_arguments)]
-async fn compact_session(
+pub(super) async fn compact_session(
     session: &mut Session,
     session_path: Option<&Path>,
     llm_client: &dyn LlmPort,
@@ -663,7 +667,22 @@ async fn compact_session(
 ///
 /// Withholding belongs where messages LEAVE — see `messages_for_provider` — and having
 /// it in both places meant the earlier one only had side effects on disk.
-fn tool_result_message(tool_call_id: &str, result: &ToolCallResult) -> Message {
+pub(super) fn accumulate_usage(
+    total: &mut crate::domain::ports::LlmUsage,
+    delta: &crate::domain::ports::LlmUsage,
+) {
+    total.prompt_tokens += delta.prompt_tokens;
+    total.completion_tokens += delta.completion_tokens;
+    total.total_tokens += delta.total_tokens;
+    if let Some(cached) = delta.cached_prompt_tokens {
+        total.cached_prompt_tokens = Some(total.cached_prompt_tokens.unwrap_or(0) + cached);
+    }
+    if let Some(written) = delta.written_prompt_tokens {
+        total.written_prompt_tokens = Some(total.written_prompt_tokens.unwrap_or(0) + written);
+    }
+}
+
+pub(super) fn tool_result_message(tool_call_id: &str, result: &ToolCallResult) -> Message {
     if result.images.is_empty() {
         return Message::tool(tool_call_id, &result.content);
     }
@@ -683,7 +702,7 @@ fn tool_result_message(tool_call_id: &str, result: &ToolCallResult) -> Message {
 ///
 /// The session is left alone, and now genuinely is. What is stored is the record of what
 /// happened; this is only what one provider is asked to read.
-fn messages_for_provider(messages: &[Message], vision: bool) -> Cow<'_, [Message]> {
+pub(super) fn messages_for_provider(messages: &[Message], vision: bool) -> Cow<'_, [Message]> {
     if vision || !messages.iter().any(carries_image) {
         return Cow::Borrowed(messages);
     }
@@ -691,7 +710,7 @@ fn messages_for_provider(messages: &[Message], vision: bool) -> Cow<'_, [Message
 }
 
 /// The content blocks of a message, if it has blocks rather than plain text.
-fn content_blocks(message: &Message) -> Option<&[Value]> {
+pub(super) fn content_blocks(message: &Message) -> Option<&[Value]> {
     message
         .content
         .as_ref()

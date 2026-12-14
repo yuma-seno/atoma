@@ -91,9 +91,9 @@ that moves it:
 | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
-| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` (optional) | `claude` on `PATH` (a subprocess) | `ATOMA_CLAUDE_BIN` |
-| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` (optional) | `agy` on `PATH` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
-| `codex` | `CODEX_API_KEY` (optional) | `codex` on `PATH` (a subprocess) | `ATOMA_CODEX_BIN` |
+| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` (optional) | `claude-agent-acp` over ACP (a subprocess) | `ATOMA_CLAUDE_ACP_BIN` (`ATOMA_CLAUDE_BIN`) |
+| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` (optional) | `agy acp --stdio` over ACP (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
+| `codex` | `CODEX_API_KEY` (optional) | `codex-acp` over ACP (a subprocess) | `ATOMA_CODEX_ACP_BIN` (`ATOMA_CODEX_BIN`) |
 
 The last three rows are a CLI subprocess rather than an endpoint, and their credential is
 optional: with none set, a run of that provider uses the login the CLI already has on this
@@ -125,211 +125,42 @@ take no part in auto-detection: a run that talks to GitHub has one anyway, so
 detecting Copilot from them would make every such run ambiguous. Select
 `github-copilot` explicitly to use them.
 
-`claude-code` is Claude Code's CLI run as a subprocess — one `claude -p` process per
-completion — rather than an endpoint. Its credential is `CLAUDE_CODE_OAUTH_TOKEN`, the
-subscription token the CLI reads, so a run holding only that token resolves to it. It
-never reads `ANTHROPIC_API_KEY`: an API key is `anthropic`'s credential, and a run that
-should pay per token selects that provider instead. A run holding both credentials is
-the ambiguity auto-detection refuses, so name the one it should use with `provider:
-claude-code` or `ATOMA_PROVIDER=claude-code`.
+`claude-code`, `antigravity`, and `codex` all speak the Agent Client Protocol (**ACP**) to
+local subprocesses (`claude-agent-acp`, `agy acp --stdio`, and `codex-acp`). Because Atoma
+acts as the ACP client and exposes every tool server — plus built-in `load_skill` — through
+Atoma's own loopback HTTP MCP bridge (`http://127.0.0.1:<port>` protected by a per-run
+Bearer token), all three providers share **full rule parity** with the API providers:
 
-With no token the run hands the CLI no credential and sets no `CLAUDE_CONFIG_DIR`, so the
-CLI authenticates with the sign-in it already has — the same one you use when you run
-`claude` yourself. It then also reads your own settings (hooks, permissions), because that
-is how the CLI is signed in; its MCP servers are still excluded by `--strict-mcp-config`, so
-a run's tools are the ones its tools file declares either way. Auto-detection cannot find a
-login (it keys on a credential in the environment), so a run meant to use one names the
-provider. Set `ATOMA_CLAUDE_BIN` if the
-binary is not on `PATH`. A definition that selects this provider may set neither
-`extra_body` nor `extra_headers`: a subprocess has no request body to merge into and no
-header set to add to, so `atoma validate` refuses both rather than letting them be
-ignored.
+- **Built-in & external tools:** `load_skill` runs through `/mcp/builtin`, and every external
+  server runs as `/mcp/s/<server>` (preserving clean tool names without synthetic double
+  prefixes inside Atoma's policy host). Built-in CLI tools (shell/file/web tools) are disabled
+  by session configuration and fail-closed rejected by Atoma's `session/request_permission`
+  handler.
+- **Process confinement & credentials:** Atoma spawns every MCP server itself, stripping
+  unrelated environment variables and injecting only each server's declared `credentials`.
+- **Hooks & output limits:** `tool_denylist`, `tool_allowlist`, `before_tool`, `after_tool`,
+  `max_output_chars`, `request_timeout_secs`, `guess_severity_from_output`, `vision: false`
+  image withholding, and `_meta.session_ends` execute identically inside Atoma's runner host.
+- **Context budget & compaction:** When `context_limit` is configured, ACP context usage is
+  monitored per turn, `before_compaction` hooks run, and Atoma summarizes & opens a fresh
+  session cleanly without delegating compaction to the CLI.
+- **No `extra_body` or `extra_headers`:** A subprocess does not call an HTTP completion API
+  directly, so `atoma validate` refuses both fields on `claude-code`, `antigravity`, and
+  `codex`.
 
-**Tools.** The CLI runs Claude Code's own agent loop, so it offers the tools and
-executes the calls; what atoma can tell it is where the servers are. Atoma writes the
-servers it resolved from the tools file into the JSON that `--mcp-config` names, and
-passes `--strict-mcp-config` so that `.mcp.json` in the working directory,
-`~/.claude.json` and any plugin are not loaded on top of them — a run's tools are the
-ones its tools file declares. `--tools ""` turns the CLI's built-in tools off; without
-it a `--permission-mode bypassPermissions` process would answer with Bash, Read and
-WebFetch, including on whatever content the run was given. That flag cannot remove
-`EndConversation` while an MCP tool remains, and it is accepted: it can only end the
-conversation. `--permission-mode bypassPermissions` is also what lets the MCP tools run
-without a permission prompt.
+### `claude-code`
 
-Three things follow from who does the work, and they are worth knowing before an agent
-definition relies on this provider:
+`claude-code` spawns `claude-agent-acp` (`ATOMA_CLAUDE_ACP_BIN`, with `ATOMA_CLAUDE_BIN`
+setting `CLAUDE_CODE_EXECUTABLE`) in an isolated temporary home and `CLAUDE_CONFIG_DIR`. Its
+credential is `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token `claude setup-token` produces;
+auto-detection never reads `ANTHROPIC_API_KEY`). With no token set, Atoma copies only your
+local `.credentials.json` (if present) into the isolated `CLAUDE_CONFIG_DIR` so personal
+`CLAUDE.md`, hooks, plugins, and user MCP servers stay isolated. Auto-compaction is disabled
+(`DISABLE_COMPACT=1`, `DISABLE_AUTO_COMPACT=1`) so Atoma manages `context_limit` and
+`before_compaction`.
 
-1. **Atoma's in-process tools do not arrive.** `load_skill` is answered by atoma itself
-   and no MCP server offers it, so a `claude-code` run cannot call it. The run names the
-   tools it could not carry in one warning and continues — the system prompt still lists
-   the skills, so an agent whose instructions say to load one will spend a turn finding
-   out.
-2. **A tool server is started by the CLI, not by atoma.** What it inherits is decided
-   there, and atoma's rule that a server receives only the credentials its entry names
-   (above) is a property of atoma's own `spawn_process`, which is not on this path.
-3. **A server with `unprefixed` is reached as `mcp__<server>__<tool>`.** Claude Code
-   names every MCP tool after the server it came from, and nothing on its side removes
-   that prefix — so the bare `read`/`grep`/`bash` names that setting buys elsewhere are
-   not what the model sees here.
-
-A tool server atoma starts and then speaks HTTP to is refused for this provider: the
-CLI can start a command and speak stdio to it, or connect to a url, not both, and
-writing one of the two would be a server whose transport was silently lost.
-
-**Per-server settings.** `request_timeout_secs` becomes the MCP entry's `timeout`, in
-milliseconds. It is the nearest thing rather than the same thing: Claude Code applies
-that clock to one tool call, where atoma applies it to every request to the server.
-Nothing else in a server's entry carries, and the difference is worth knowing before
-debugging a run that looks like it ignored a setting:
-
-- `max_output_chars` has no counterpart — a result reaches the model whole. atoma's
-  limit exists because a third-party server cannot know anyone's context window, and on
-  this provider the CLI hands over what the server sent.
-- `guess_severity_from_output` does nothing, because the server's log lines are read by
-  the CLI rather than by atoma.
-- `before_compaction` does not run: the CLI compacts its own context, and the session the
-  archive would copy is not atoma's.
-
-**Hooks.** A call the CLI makes never passes through atoma, so atoma's hook engine is not
-on this path. The hooks are carried into the CLI's own instead, through a generated
-`settings.json` passed with `--settings`: `tool_denylist`, `tool_allowlist` and
-`before_tool` become `PreToolUse`, `after_tool` becomes `PostToolUse`, and each handler is
-held to one server's tools (`mcp__<server>__.*`). The handler is `atoma claude-hook`, which
-translates the CLI's event into atoma's hook contract, runs the same scripts, and answers
-with `permissionDecision`. The order and the directions are the ones
-[tools-and-skills.md](tools-and-skills.md#hooks-and-failure-behavior) documents: denylist
-before allowlist before `before_tool`, and a before hook that cannot answer refuses the
-call where an after hook that cannot answer only costs its notice. Every server gets a
-`PostToolUse` handler whether or not its section declares anything, because that handler
-is also where a tool ending the run is seen — see `session_ends` below.
-
-**`session_ends`.** A tool that ends the session says so with
-`_meta.session_ends: true` on its MCP result. The built-in loop reads it off the result it
-executed; here the CLI executed the call, so the declaration never reaches atoma, and the
-CLI is the only party holding it. The `PostToolUse` handler therefore looks for it — in
-`_meta`, in `structuredContent`, and anywhere else in the tool's response, including a
-response that arrived as serialized JSON — and records what it found in a marker file.
-After the child exits, this provider reads that marker: when it is set, the text the model
-wrote after the tool call is dropped rather than returned, and the run ends as
-`SessionEnded`, exactly as a tool atoma executed itself would have ended it. The marker is
-cleared before every completion, so a turn that declares nothing answers as it always did,
-and a run whose tools never declare an ending is unaffected. Which path detected it is in
-the marker and in the log line, because whether Claude Code forwards an MCP result's
-metadata to a `PostToolUse` hook is its own decision and not something atoma can pin —
-`_meta` and `structuredContent` are both searched, and the one that was found is named.
-
-A list of tool names that would end a run when called was considered and left out: the
-tools that declare this do it conditionally — a `create_pr` answers
-`meta: validationDispatched ? { session_ends: true } : {}` — so a name would end runs that
-were still going.
-
-Two differences are worth knowing. Atoma hides a denied tool from the model at
-registration, while the CLI is told about every tool its server advertises and refuses the
-call, so the model can see, and try, a tool that will be refused. And a hook that reads
-`payload.agent` gets `""`: the CLI names an agent only for a subagent, and this provider
-starts none, so the field arrives empty where atoma's own path would have named the agent
-running.
-
-`antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process
-per completion. Its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of the
-OAuth token file an interactive `agy login` writes under
-`~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a
-person copies out of the file. With no secret the run looks for the login an interactive
-`agy` left on this machine — the same files, read from your own home — copies them into the
-run's `HOME`, and copies a refresh back to the file it came from. A machine whose only
-login is in the platform keyring has no file to copy: then nothing is written, file storage
-is not forced, and the CLI reads its own storage. A login writes one of two shapes — `antigravity-oauth-token`,
-or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —
-and the secret carries contents rather than the name of the file they came out of, so the
-run writes the credential under every one of those names: each version of the CLI then finds
-it under the name its own login used. The second half of the pair is a second variable,
-`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`, and it may be absent or empty — GitHub cannot store
-an empty secret, and that file was empty on the machine the shape was measured on. It never
-reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Developer API
-account and the second a Google Cloud project, and neither is the subscription a run
-selects this provider to spend. For the same reason both are *removed* from the CLI's
-environment — a key exported in the run's shell cannot silently become the account that
-pays. Set `ATOMA_ANTIGRAVITY_BIN` if the binary is not on `PATH`, and
-`ATOMA_ANTIGRAVITY_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`) to pin a reasoning
-effort. A definition that selects this provider may set neither `extra_body` nor
-`extra_headers`, for the reason given for `claude-code`.
-
-**The CLI runs under its own `~`.** `HOME` is pointed at
-`<session directory>/antigravity/home`, so everything `agy` reads or writes through `~` is
-this run's: the token files, its `settings.json`, its global `mcp_config.json`, and the
-conversations a resumed turn continues. Every run has a home; one with no session file
-gets a private directory for the completion, because there is nowhere its state could
-travel from. The settings, the MCP config and the token files are written before each
-completion and removed after it, so no credential outlives the turn. That is also the answer to which
-configuration sources are excluded: the home holds only what this provider wrote, so there
-is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
-cannot exclude is the platform keyring, which lives outside `~`. A completion that has a
-token file to give the CLI therefore sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI
-keeps the token in the file this run wrote rather than in whatever storage the machine
-holds; a completion with no token file to give — no secret and no login on disk — sets
-nothing and leaves the CLI its own storage. The two login procedures are in
-[provider-credentials.md](provider-credentials.md#antigravity). The exception is the
-workspace's own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for
-its workspace: no flag turns it off, and a repository that carries one adds servers to the
-run.
-
-**Tools and permissions.** The CLI runs its own agent loop, so what atoma supplies is
-where the servers are. The servers it resolved from the tools file are written into
-`~/.gemini/config/mcp_config.json` — `command`/`args`/`env` for a server the CLI starts,
-`serverUrl`/`headers` for one already running — and `settings.json` grants exactly those
-servers with `mcp(<server>/*)` permission rules. `--dangerously-skip-permissions` is not
-used, and neither is the CLI's `auto` mode left alone: `settings.json` pins
-`"agentMode": ""`, the mode where an action that needs approval asks. The mode pin alone
-is not enough — #201 measured the CLI's own `run_command` executing a shell command
-headless without ever asking, under exactly that posture — so the same file also denies
-`command(*)`: a command the run never declared must not route around the MCP `shell`
-server, where the shell-guard lives. The deny covers commands only: #157 measured the
-CLI's own `read_file` and `write_file` running headless under the same posture and no
-rule here names them. What the deny rule itself produces headless is not measured; the
-probe script exists to measure it. A refusal that comes from an approval the run cannot
-obtain still exits 0 with a notice on stderr and no answer — the shape #156 measured —
-so a `SUCCESS` answer with no
-text is treated as an error here rather than as an empty answer, and a good answer that
-came with stderr output is logged.
-
-**Reproducing a refusal.** The CLI names the permission it refused and never the call
-that was refused, so a turn spent on a soft deny leaves only stderr, which is why the
-error carries the whole of it. What actually asked for the permission is a check a
-person makes: `scripts/antigravity-headless-probe.sh` writes those same
-`settings.json`, `mcp_config.json` and token files into a `HOME` of its own, runs
-`agy -p` for a baseline, a servers-declared, a command-asking and a workspace-trusted probe
-with `--output-format stream-json`, and prints the permission the CLI named beside the tools
-the record shows being called — a tool name the CLI lists is not a call, and the record
-tells the two apart. The servers it declares are a one-tool stdio server it writes itself;
-`--mcp-config` takes a file of your own `mcpServers` instead. It needs a real subscription
-token and spends a turn per probe, so it is a person's check rather than a check CI can
-make: `--dry-run` writes the files and prints the argv without spending one, and
-`--self-test` checks the scan against a stub CLI.
-
-Three things follow from who does the work, as they do for `claude-code`:
-
-1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so
-   the run names the tools it could not carry in one warning and continues.
-2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
-   `agy` has its own hook mechanism and this provider does not write one: the tools file's
-   lists and scripts do not apply to a run of this provider.
-3. **A server with `unprefixed` is reached as `mcp__<server>__<tool>`**, because the CLI
-   names every MCP tool after the server it came from.
-
-A server atoma starts and then speaks HTTP to is refused, as for `claude-code`: the CLI's
-config takes one transport per entry. `request_timeout_secs` becomes the entry's
-`timeoutSeconds` as it is — this CLI's clock bounds the server's connection and each call
-with one number, where atoma's bounds each call. `max_output_chars` and
-`guess_severity_from_output` have no counterpart, for the reasons given for `claude-code`;
-`before_compaction` does not run because the CLI compacts its own context, as it does
-there.
-
-**Session continuation.** The CLI keeps the conversation it answered — including the tool
-calls it made — as newline-delimited JSON under its config directory. That file is the CLI's
-format and stays that way: atoma reads none of it, and `session.json`'s `messages` carries the
-answers as it does for every provider. What atoma carries besides them is the file itself,
-byte for byte, in a session-level record:
+**Session continuation.** Each turn persists the ACP session state in `session.json` under
+`provider_session`:
 
 ```json
 "provider_session": {
@@ -337,64 +168,27 @@ byte for byte, in a session-level record:
   "state": {
     "session_id": "3f6b1a3e-…",
     "covers": 42,
+    "transcript_path": ".claude-config/projects/…/3f6b1a3e-….jsonl",
     "transcript": "{\"type\":\"user\",…}\n{…}\n"
   }
 }
 ```
 
-It is a field of the session rather than a file beside it, and that is the point: a save and a
-restore that carries `session.json` alone carries the conversation the CLI needs to continue
-(#107). It is a session field rather than one on a message, so no request body is ever built
-from it and no other dialect sees it — a provider reads only a record carrying its own name in
-`provider`.
+On `--in-session`, Atoma restores the transcript into the isolated home, calls ACP
+`session/load` / `session/resume`, and sends only messages appended after `covers` (falling
+back with a warning to a fresh session over the full history if compacted or if resume is
+rejected by the adapter).
 
-The run still sets `CLAUDE_CONFIG_DIR` to `<session directory>/claude-code/config` and writes
-the record out to `<session directory>/claude-code/transcripts/<id>.jsonl` before a resumed
-turn, but both are this run's working copies: they are rebuilt from the record each time, and
-a session restored somewhere else writes them there. A completion reads the transcript the CLI
-just wrote back into the record, with `covers` saying how many of the session's non-system
-messages it holds.
+### `antigravity`
 
-A run handed such a session — `--in-session` naming one a `claude-code` run wrote — passes
-the transcript to the CLI as `--resume <absolute path>`. By path rather than by session id,
-which is what keeps atoma from depending on where the CLI files its sessions. A turn that
-resumes sends only the messages after the ones the record covers, because the rest is already
-in the CLI's context. A first turn — a new session, or one another provider wrote — sends the
-whole conversation, as every provider does.
-
-`covers` is what stops a resumed session from going backwards. The record describes a prefix
-of `messages`, so a session another provider appended to after it continues by sending that
-tail: nothing is dropped and nothing is resumed over. A session that was compacted or edited
-down to fewer messages than the record covers is not continued at all — the run says so and
-starts a new CLI session from the messages as they are, rather than resuming a conversation
-that no longer matches them. A `claude-code` record whose transcript is gone or unreadable is
-an error, and the run stops naming what is wrong: a session that says it continues elsewhere
-and cannot is somebody losing history, not a session beginning.
-
-Sessions written before the record existed — a pointer in `provider_items` on the answer that
-ended the turn, naming a file beside the session — are migrated: when that file is there it is
-taken into the session and the pointer removed. A pointer naming a file that is not there is
-the same error it always was. Either way the session is in the one form from then on, so a
-save that carries `session.json` carries everything.
-
-Two consequences worth knowing. The transcript is the CLI's, so atoma's context budget and
-compaction do not reach it; the CLI compacts its own context (which is also why
-`before_compaction` does not run, above). And sessions are not portable across providers in
-the resuming direction: a `claude-code` session resumes under `claude-code` and nowhere else.
-A session that changed provider over its life is still fine. The chat-completions body drops
-the items tagged for another provider before the request is built, the Responses input sends
-only the untagged items (which is where its own reasoning lives), and this provider ignores
-entries it did not write — so each reads what it can use. The record itself is left alone by
-every provider that keeps none (its hook does nothing), so a session that went to another
-provider and came back to this one continues the CLI's conversation by sending the messages
-the record does not cover — `covers` is behind them, so that tail goes over — rather than
-starting over. This provider's own next turn replaces the record with a newer one covering
-more of the conversation, and compaction's summary, which is an inference over part of the
-conversation rather than a turn of it, neither resumes the record nor replaces it.
-
-`antigravity` keeps a record of the same shape and the conversation itself: the CLI's own
-`conversation_id`, the `covers` count, and the conversation's files, byte for byte, in a
-session-level record:
+`antigravity` spawns `agy acp --stdio` (`ATOMA_ANTIGRAVITY_BIN`) in an isolated temporary
+`HOME`. Its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE` (plus optional
+`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`), or a copy of your local files under
+`~/.gemini/antigravity-cli/` with rotated tokens written back on shutdown. Set
+`ATOMA_ANTIGRAVITY_EFFORT` (`low`, `medium`, `high`, `xhigh`, or `max`) to pin a reasoning
+effort via ACP `session/set_config_option`. Atoma clears `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+`AGY_ADC_AUTH`, and `GOOGLE_APPLICATION_CREDENTIALS` from the subprocess environment unless
+explicitly passed as allowed credentials.
 
 ```json
 "provider_session": {
@@ -409,142 +203,16 @@ session-level record:
 }
 ```
 
-The files are what make the id resumable: `--conversation` is answered by the CLI looking
-the id up in its own store under the run's `HOME`, which a later run builds again and a
-restored session does not carry, so an id alone would resume nothing (#107). They travel in
-the record and are written back under the home before the first turn, the same arrangement
-`codex` has for its thread files. They are found by name — a file, or a whole directory,
-under `.gemini/antigravity-cli/conversations` whose name carries the conversation id — and
-only there: the home's other tenants are the token files, `settings.json` and the global
-`mcp_config.json`, and a session record that carried the credential or a server's env into
-the data branch would be the worst thing this provider could do. The bytes travel
-base64-encoded, because the store holds SQLite databases as well as text; `contents` is
-base64 of the file, not the file's text. The CLI's transcript format is read by nothing
-here, and `session.json`'s `messages` carries the answers as it does for every provider. A
-resumed turn passes `--conversation <id>` and sends the messages the record does not cover,
-so the tail rule above is the same. A store that cannot be read whole — a conversation file
-that exists and cannot be read — leaves the record without files rather than a record over
-part of a conversation, and names the file it could not read. A record that cannot be read
-— no conversation id, or nothing saying what it covers — is an error rather than a new
-conversation over the same history. An answer that arrives in a different conversation than
-the one resumed is logged and the record updated to the one the CLI used, so the session
-does not keep pointing at a conversation nobody continued.
+`conversation_files` travel base64-encoded inside `session.json` so resumed runs on any
+machine recreate `~/.gemini/antigravity-cli/conversations` and restore the ACP session cleanly.
 
-Two records carry no files, and both are answered when the session is resumed. A session
-written before the conversation travelled with it holds the id-and-count form this
-provider wrote first; its files are taken from the session directory's home, which is the
-migration claude-code makes for its transcript. And a conversation the CLI answered
-without leaving a file under the store — the store layout turned out to be somewhere
-else, or the CLI files conversations in a form this does not recognise — keeps the id
-alone, with a warning saying so. Both resume by `--conversation <id>`: the CLI looks the
-conversation up itself, and a store elsewhere, a home that lost the conversation, or a
-session restored elsewhere naming a conversation that is not there is the CLI's answer,
-not a run that fails before its first turn. The refusal is for a record that names files
-which cannot be written back — a path outside the store, or contents that do not decode —
-which is a session file that says more than it can do.
+### `codex`
 
-The CLI refreshes its OAuth token and rewrites the token file when it does. That is
-detected — every file the run wrote is compared with what it holds — and never treated as a
-failure: the run keeps using the rotated token and logs one warning that the secret is now
-stale. A GitHub secret cannot be written from a run, so the next run starts from the token
-in the secret and may fail to authenticate; the fix is `agy login` again and a new secret.
-
-CI checks all of this against a stub CLI. Whether the real CLI restores a transcript kept
-outside `~/.claude` when it is given `--resume <path>` is checked after merge, with a
-credential. For `antigravity`, a run with a real login settled the token questions: `agy`
-accepts the prompt as `-p`'s value — the shape its own documentation shows, and the one it
-names in the error it gives anything else, since there is no text-mode prompt on stdin and
-`--input-format stream-json` is the only input mode that reads it — it reads the credential
-out of the file names above, a refresh rewrites one of them, and the answer carried the word
-it was asked for. The word matters because a `SUCCESS` status and a conversation id say a
-turn ran, not that the prompt arrived.
-
-What the stub cannot say about `antigravity` is where the real CLI files a conversation,
-and none of that is measured yet either: what is owed is a check with a real token — that
-after a turn there is a file or a directory under
-`~/.gemini/antigravity-cli/conversations` whose name carries the conversation id, that
-resuming after the session directory's home is rebuilt puts those files back where the CLI
-looks, and that a session restored without the directory either resumes or names what is
-missing. Until that check, the record's files are the shape the stub exercises: if the
-real CLI files conversations elsewhere or under names without the id, the run says so —
-the warning about a conversation the CLI left no file for — and the session keeps the
-id-and-count record, which resumes by id from the session directory.
-
-`codex` is OpenAI Codex's CLI (`codex`) run the same way — one `codex exec` process per
-completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non-interactive
-documentation gives for a scripted run. It never reads `OPENAI_API_KEY`: that key is
-`openai`'s, and it is *removed* from the CLI's environment, so a key exported in the run's
-shell cannot become the account that pays. A run holding both credentials is the ambiguity
-auto-detection refuses, so name the one it should use.
-
-With no key the run uses the `codex login` session on this machine: `auth.json` is copied
-into the run's own `CODEX_HOME` for the completion and removed with it, and a refresh the CLI
-writes is copied back to your file. Auto-detection cannot find that session, so a run meant
-to use it names the provider. Set `ATOMA_CODEX_BIN` if the binary is not on `PATH`. A
-definition that selects this provider may set neither `extra_body` nor `extra_headers`, for
-the reason given for `claude-code`.
-
-**The CLI runs under its own `CODEX_HOME`.** `CODEX_HOME` is pointed at
-`<session directory>/codex/home`, so what the CLI reads and files there is this run's: the
-`config.toml` this provider writes, the `auth.json` a run using your login copies in, and the
-threads a resumed turn continues. The home is one directory for the whole run, because
-`codex exec resume` looks for the thread under it; the `config.toml` and any copied login are
-written before each completion and removed after it, so nothing of either outlives the turn. A
-run with no session file gets a directory for the completion and removes it when the call
-ends. What this excludes is every other source under `~/.codex` — so a user's own
-`config.toml`, their MCP servers and their saved conversations are not a run's. A *trusted*
-repository's `.codex/config.toml` is loaded by the CLI from the workspace and no flag turns it
-off, so a repository carrying one adds servers to the run.
-
-**Tools.** The CLI runs its own agent loop, so what atoma supplies is where the servers are.
-The servers it resolved from the tools file are written into `config.toml` as
-`[mcp_servers.<name>]` tables — `command`/`args`/`env` for a server the CLI starts, `url`
-with `http_headers` for one already running — each with
-`default_tools_approval_mode = "approve"`, because a headless run cannot answer an approval
-prompt and a soft-denied tool is a run whose tools silently did nothing. The CLI's *own*
-tools cannot be removed by a flag, so `--sandbox read-only` is passed on every turn: they may
-read, and what writes during a run is atoma's tools over MCP. `--skip-git-repo-check` is
-passed as well, because the sandbox has already made that check's protection unnecessary and
-a run refused before it starts would be the worse answer. Three things follow from who does
-the work, as they do for `claude-code`:
-
-1. **Atoma's in-process tools do not arrive.** `load_skill` has no server behind it, so the
-   run names the tools it could not carry in one warning and continues.
-2. **A tool call never passes through atoma**, so atoma's hook engine is not on this path.
-   The tools file's lists and scripts do not apply to a run of this provider. The one hook
-   the CLI is given is atoma's own, described under "A tool that ends the session" below.
-3. **Nothing is renamed.** Which name the CLI shows the model for a server's tool is its
-   own and cannot be derived from a definition, so the entry is keyed by the name atoma gave
-   the server and no name table is built.
-
-**A tool that ends the session.** atoma's tools declare `_meta.session_ends` on a result that
-ends the run — `create_pr` once it has started a validation, `request_close_issue` once the
-aggregation is settled — and on a provider atoma drives itself the loop stops there. Here the
-result goes to the CLI, so without a channel of its own the run would carry on and the
-model's closing message would be answered as the run's ending (#164). Each completion
-therefore writes one `PostToolUse` handler into the same `config.toml`. Its matcher is
-`^mcp__.*$` — the tools that declare `session_ends` all declare it conditionally, so a list of
-their names would end a run on a `create_pr` that failed to dispatch — and its command is
-`atoma codex-hook --marker <path>`, which reads `_meta.session_ends` out of the event's
-`tool_response` and leaves a marker file in the CLI's `CODEX_HOME`. Once the child has exited,
-the provider reads that marker and returns the completion as `SessionEnded` with the trailing
-message dropped. `--dangerously-bypass-hook-trust` is passed with it: a non-managed hook runs
-only after a person has trusted that exact definition in `/hooks`, and a headless run has
-nobody to give that review. Whether the CLI runs a hook inside `--sandbox read-only`, and so
-whether the marker can be written at all, has not been checked against the real CLI — if it
-cannot, nothing is detected and the run behaves exactly as it did before.
-
-A server atoma starts and then speaks HTTP to is refused, as for the others: the CLI's config
-takes one transport per entry. `request_timeout_secs` becomes the entry's `tool_timeout_sec`
-— the nearest setting the CLI has, since atoma's bounds every request to the server and this
-bounds one call. `max_output_chars` and `guess_severity_from_output` have no counterpart, for
-the reasons given for `claude-code`.
-
-**Session continuation.** The CLI names the thread it opened in the first event of the
-stream, and `codex exec resume <thread_id>` continues it — out of `$CODEX_HOME`, which for a
-run is a temporary directory. So the thread's own files travel with the session, as
-`claude-code`'s transcript does: the record carries the id, how much of the conversation it
-covers, and the files `sessions/` holds for that id, byte for byte,
+`codex` spawns `codex-acp` (`ATOMA_CODEX_ACP_BIN`) in an isolated `CODEX_HOME`, pinning
+`read-only` mode and disabling Codex built-in tools and auto-compaction via `CODEX_CONFIG`. Its
+credential is `CODEX_API_KEY` (OpenAI platform billing), or your local `$CODEX_HOME/auth.json`
+with token refreshes written back. Atoma strips `OPENAI_API_KEY` from the child environment so a
+shell key cannot bill the wrong account.
 
 ```json
 "provider_session": {
@@ -559,25 +227,9 @@ covers, and the files `sessions/` holds for that id, byte for byte,
 }
 ```
 
-and `resume_session` writes them back under the new run's home before the first turn, so a
-`session.json` restored on another machine still resumes. Only `sessions/` is read — the
-CLI's `auth.json` sits beside it at the top of the home, and a credential must not travel
-into a session file. A resumed turn passes the id and sends only the messages after the ones
-`covers` counts. A run whose CLI leaves no file this provider recognises records nothing and
-warns, so the next run starts a new thread from the messages rather than resuming one that
-cannot be found. The tail rule, the compaction rule and the one-provider-only rule are the same as
-above: a session compacted or edited down to fewer messages than the record covers starts a
-new thread from the messages as they are, with a warning, and a record carrying another
-provider's name is neither read nor touched. A `codex` record that cannot be read — no
-thread id, or nothing saying what it covers — is an error rather than a new thread over the
-same conversation.
-
-CI checks this against a stub CLI. What a stub cannot say is whether the real CLI takes
-what this provider gives it, and none of that is measured yet: what is owed is a check with
-a real credential — that `codex exec --json` accepts the flags passed here and prints the
-event stream parsed here (`thread.started`, an `agent_message` item, `turn.completed` with
-its token counts), that it reads `CODEX_API_KEY`, and that `codex exec resume <thread_id>`
-continues a thread and takes its prompt on stdin as the first turn does.
+`thread_files` are collected from the isolated `CODEX_HOME/sessions` tree (never including
+`auth.json`) so resumed runs restore the ACP session cleanly and send only the messages appended
+after `covers`.
 
 Routers that attribute requests to an application receive Atoma's own name and
 repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:

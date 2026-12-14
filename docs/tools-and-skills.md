@@ -312,12 +312,7 @@ Hook rules:
 - `after_tool` is best effort:
   - failures are logged and do not fail the tool call.
 
-These rules are the run's whatever selects the provider. On `claude-code` they are
-enforced through Claude Code's own hook events rather than by atoma, which sees none of
-the calls — the same order and the same directions, carried by a generated settings file.
-On `antigravity` and `codex` they do not apply at all: `agy` and `codex` have their own
-hook mechanisms and none of these lists or scripts is written into either. See
-[configuration.md](configuration.md#provider-selection).
+These rules apply uniformly regardless of which provider runs the agent — API providers and all three ACP-backed CLI providers (`claude-code`, `antigravity`, and `codex`) route every tool call through Atoma's MCP bridge and `AcpPolicyHost`, so denylist/allowlist filtering, `before_tool`, `after_tool`, output limits, `_meta.session_ends`, and `load_skill` behave identically. See [configuration.md](configuration.md#provider-selection).
 
 Related env timeouts:
 
