@@ -1,5 +1,6 @@
 {
-  "version": "v0.42.1",
+  "version": "v0.43.0",
+  "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/config-declaration.json",
@@ -57,6 +58,7 @@
     ".github/atomaton-runtime/scripts/reconcile-run-ending.ts",
     ".github/atomaton-runtime/scripts/record-run-metadata.ts",
     ".github/atomaton-runtime/scripts/redact-stream.ts",
+    ".github/atomaton-runtime/scripts/release-verify-entry.ts",
     ".github/atomaton-runtime/scripts/report-cancelled-run.ts",
     ".github/atomaton-runtime/scripts/report-config-findings.ts",
     ".github/atomaton-runtime/scripts/report-pre-claim-failure.ts",
@@ -81,6 +83,8 @@
     ".github/atomaton-runtime/scripts/update-atomaton.ts",
     ".github/atomaton-runtime/scripts/validate-deliverable.ts",
     ".github/atomaton-runtime/scripts/validate-pull-request.ts",
+    ".github/atomaton-runtime/scripts/verify-followed-definitions.ts",
+    ".github/atomaton-runtime/scripts/verify-update-overwrite.ts",
     ".github/atomaton-runtime/scripts/wait-for-required-check.ts",
     ".github/atomaton-runtime/scripts/watch-for-stop.ts",
     ".github/atomaton-runtime/scripts/write-credentials-file.ts",

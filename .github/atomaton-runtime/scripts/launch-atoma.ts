@@ -19,6 +19,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 var TOOL_USER = "atomaton-tools";
@@ -56,7 +57,16 @@ function buildAgentEnv(source, paths) {
     ["PIP_CACHE_DIR", `${paths.toolCache}/pip`],
     ["CARGO_HOME", `${paths.toolCache}/cargo`]
   ];
-  for (const name of ["OPENAI_BASE_URL", "ATOMA_PROVIDER", "ATOMA_CODEX_BIN"]) {
+  for (const name of [
+    "OPENAI_BASE_URL",
+    "ATOMA_PROVIDER",
+    "ATOMA_CLAUDE_BIN",
+    "ATOMA_CLAUDE_ACP_BIN",
+    "ATOMA_ANTIGRAVITY_BIN",
+    "ATOMA_ANTIGRAVITY_EFFORT",
+    "ATOMA_CODEX_BIN",
+    "ATOMA_CODEX_ACP_BIN"
+  ]) {
     const value = source[`${name}_IN`];
     if (value !== undefined && value !== "")
       entries.push([name, value]);
