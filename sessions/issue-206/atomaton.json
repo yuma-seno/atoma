@@ -6,7 +6,7 @@
     },
     {
       "role": "user",
-      "content": "Issue #206: .github/atomaton/config.yaml の deploy.on_tag に wave 指定が無く release-publish がビルド完了前に並列実行されてしまう\n\n## 現象\n\n`v0.11.0` リリース時（Deploy run: https://github.com/yuma-seno/atoma/actions/runs/49347566589 ）、`deploy.on_tag` 配下の 5 ジョブ（`release-prepare`, `release-linux`, `release-macos`, `release-windows`, `release-publish`）がすべて並列起動し、バイナリのビルド・アップロード完了前に `release-publish` が走って失敗した（失敗ジョブを再実行すれば公開は可能）。\n\n## 原因\n\n`.github/atomaton/config.yaml` の `deploy.on_tag` 各エントリに `wave:` が設定されていないため、Atomaton の wave 制御（未指定はすべてデフォルト `wave: 1` として同時実行）により `prepare`・各プラットフォームビルド・`publish` が一斉に wave 1 で実行されている。\n\n## 対応案\n\n`.github/atomaton/config.yaml` の `deploy.on_tag` に実行順序通りの `wave` を設定する：\n- `release-prepare`: `wave: 1`\n- `release-linux`, `release-macos`, `release-windows`: `wave: 2`\n- `release-publish`: `wave: 3`\n",
+      "content": "Issue #206: .github/atomaton/config.yaml の deploy.on_tag に wave 指定が無く release-publish がビルド完了前に並列実行されてしまう\n**Labels:** atomaton/in-progress\n\n## 現象\n\n`v0.11.0` リリース時（Deploy run: https://github.com/yuma-seno/atoma/actions/runs/49347566589 ）、`deploy.on_tag` 配下の 5 ジョブ（`release-prepare`, `release-linux`, `release-macos`, `release-windows`, `release-publish`）がすべて並列起動し、バイナリのビルド・アップロード完了前に `release-publish` が走って失敗した（失敗ジョブを再実行すれば公開は可能）。\n\n## 原因\n\n`.github/atomaton/config.yaml` の `deploy.on_tag` 各エントリに `wave:` が設定されていないため、Atomaton の wave 制御（未指定はすべてデフォルト `wave: 1` として同時実行）により `prepare`・各プラットフォームビルド・`publish` が一斉に wave 1 で実行されている。\n\n## 対応案\n\n`.github/atomaton/config.yaml` の `deploy.on_tag` に実行順序通りの `wave` を設定する：\n- `release-prepare`: `wave: 1`\n- `release-linux`, `release-macos`, `release-windows`: `wave: 2`\n- `release-publish`: `wave: 3`\n",
       "atoma_metadata": {
         "author": "yuma-seno",
         "created_at": "2026-12-14T17:35:30Z",
@@ -238,16 +238,108 @@
       "role": "tool",
       "content": "{\"number\":207,\"url\":\"https://github.com/yuma-seno/atoma/pull/207\",\"base\":\"\",\"validation_dispatched\":true}",
       "tool_call_id": "call_6643161aa6874ba0a5759fc9"
+    },
+    {
+      "role": "user",
+      "content": "PR #207: deploy.on_tag に wave を設定し release-publish をビルド完了後に実行する\n**Linked Issue:** #206\n\n/reviewer\n\nPart of #206\n`deploy.on_tag` の各エントリに `wave` を追加し、リリースジョブを prepare → 各プラットフォームビルド（並列） → publish の順に実行するようにしました。\n\n- `release-prepare`: wave 1\n- `release-linux` / `release-macos` / `release-windows`: wave 2\n- `release-publish`: wave 3\n\nv0.11.0 で `release-publish` がビルド完了前に並列実行されて失敗した問題（#206）の修正です。検証: YAML としてパースが通ること、および次回タグpush時の Deploy run の wave 構成（1→2→3 の順で実行され、publish がビルド完了後に走ること）で確認してください。\n---\n_Opened by [`atomaton`](https://github.com/yuma-seno/atoma/actions/runs/49350699001)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T17:42:59Z",
+        "event_type": "pr_opened",
+        "id": "pr-207",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "変更は正しく、#206 の原因（`wave` 未指定で 5 ジョブが同時に走る）をそのまま解消しています。レビューで見つかった修正必須の欠陥はありません。\n\nマージが止まっている理由は内容ではなく `.github/**` が `merge.governed_paths` に入っていることだけです（`check_merge_readiness` の blocker は `governance-change` の 1 件）。必須チェックの `atomaton-check` は success です。マージ後の次回タグ push から、Deploy run は prepare → 3 ビルド（並列）→ publish の 3 wave で走ります。\n\n確かめられていないのは、wave 付きの実際の Deploy run です。タグ push が要るので、この run では観測していません。結論は計画側のコードとワークフローの needs を読んだ結果です。\n\nブロックしない補足が 1 つあります。`config.yaml:127` のコメント「They run one at a time in this order」は、wave 導入前から実態と合っていません。今回の変更でビルド 3 本が並列になるため、より実態から離れます。次にこのブロックを触る人が「the draft, then the three builds in parallel, then the publish」に直せば足ります。\n\n<details><summary>確認した根拠（wave が有効なキーであること、wave 間の依存、削除行の有無）</summary>\n\n- `wave` は `.github/atomaton-runtime/config-declaration.json:166` の `deploy.on_tag` の `entryKeys` に含まれる有効なキーで、YAML パースだけでなく計画側でも読まれます。`plan-deploy.ts` は選択したエントリを wave ごとに `w1`〜`w5` に分けて出力します。\n- `.github/workflows/atomaton-deploy.yml:209` で `deploy-w2` が `deploy-w1` を、同 `:283` で `deploy-w3` が `deploy-w2` を `needs` に取るので、`release-publish` は 3 つのビルドが終わるまで始まりません。wave の 1・2・3 は欠番なし、上限 5 以下なので、欠番を弾く検査（`plan-deploy.ts:208`）にも掛かりません。\n- この順序が必要な依存であることは `.github/atomaton/scripts/release.sh:118` で裏づけられます。`publish` は GitHub 側で 4 つのアセットが揃っているかを確認し、欠けていれば draft のままエラーで落ちます。ビルド完了後に publish が走る今の形は、v0.11.0 の失敗をそのまま防ぎます。\n- 差分は 1 ファイル +5 / -0 で、削除行はありません。wave の追加のみで、生成物・ワークフロー・認証情報・外部入力の扱いに触れていません。`.github/atomaton/skills/delivery/pipeline-setup/SKILL.md:128` が示す推奨構成（prepare、wave 2 の 3 ビルド、wave 3 の publish）と一致しています。\n\n</details>\n\nマージは govern されたパスのため人の操作になります。内容はそのままマージして問題ありません。\n\n@yuma-seno\n\n\n---\n_Tokens: 554359 total (543395 prompt + 10964 completion, 494106 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/49352013967) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T17:49:57Z",
+        "event_type": "pr_comment",
+        "id": 7708494142,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml\nindex 33d18b9..402e3d0 100644\n--- a/.github/atomaton/config.yaml\n+++ b/.github/atomaton/config.yaml\n@@ -128,26 +128,31 @@ deploy:\n   # the three builds, then the publish.\n   on_tag:\n     - name: release-prepare\n+      wave: 1\n       tags: [\"v*\"]\n       runs_on: ubuntu-latest\n       commands:\n         - bash .github/atomaton/scripts/release.sh prepare\n     - name: release-linux\n+      wave: 2\n       tags: [\"v*\"]\n       runs_on: ubuntu-latest\n       commands:\n         - bash .github/atomaton/scripts/release.sh linux\n     - name: release-macos\n+      wave: 2\n       tags: [\"v*\"]\n       runs_on: macos-latest\n       commands:\n         - bash .github/atomaton/scripts/release.sh macos\n     - name: release-windows\n+      wave: 2\n       tags: [\"v*\"]\n       runs_on: windows-latest\n       commands:\n         - bash .github/atomaton/scripts/release.sh windows\n     - name: release-publish\n+      wave: 3\n       tags: [\"v*\"]\n       runs_on: ubuntu-latest\n       commands:\n```",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-14T17:54:55Z",
+        "event_type": "pr_diff",
+        "id": "pr-207-diff",
+        "layer": "github-context",
+        "sha": "5f0f470d",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "\nAtomaton: the pull request for this issue merged. Decide whether what merged satisfies what this issue asked for. Say which acceptance criteria are met and which are not; conclude the issue when they are met, and carry on with the work when they are not.",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T17:55:00Z",
+        "event_type": "issue_comment",
+        "id": 7708636716,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_4297b0557d23451eb556ca31",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n -A2 \\\"name: release-\\\" .github/atomaton/config.yaml | head -30 && git log --oneline -3\"}"
+          }
+        }
+      ],
+      "reasoning_content": "Verify merged state matches requested waves, then close. The diff shows waves 1/2/2/2/3 exactly as the issue asked. Reviewer confirmed. Conclude.",
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"109:    - name: release-tag\\n110-      commands:\\n111-        - bash .github/atomaton/scripts/release.sh tag\\n--\\n130:    - name: release-prepare\\n131-      wave: 1\\n132-      tags: [\\\"v*\\\"]\\n--\\n136:    - name: release-linux\\n137-      wave: 2\\n138-      tags: [\\\"v*\\\"]\\n--\\n142:    - name: release-macos\\n143-      wave: 2\\n144-      tags: [\\\"v*\\\"]\\n--\\n148:    - name: release-windows\\n149-      wave: 2\\n150-      tags: [\\\"v*\\\"]\\n--\\n154:    - name: release-publish\\n155-      wave: 3\\n156-      tags: [\\\"v*\\\"]\\n07631be Merge pull request #207 from yuma-seno/atomaton/issue-206\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":178}",
+      "tool_call_id": "call_4297b0557d23451eb556ca31"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_ddcf791ec1dd4fd2a69e2632",
+          "type": "function",
+          "function": {
+            "name": "request_close_issue",
+            "arguments": "{\"summary\":\"PR #207 がマージされ、#206 の対応案どおり `deploy.on_tag` に `wave` が設定されました（`release-prepare` wave 1、3 プラットフォームビルド wave 2、`release-publish` wave 3）。マージ後のブランチ上で wave の値を確認済みです。reviewer の確認により、`wave` は計画側（`plan-deploy.ts`）とワークフローの `needs`（deploy-w2→w1、deploy-w3→w2）で実効的に読まれることが裏づけられています。\\n\\n未検証の項目は wave 付きの実際の Deploy run のみで、これは次回タグ push 時に初めて観測できます。設定値としては対応案を満たしているため issue を完了とします。次回リリース時に prepare → ビルド（並列） → publish の順で走ることを確認してください。\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Issue #206 is concluded: your conclusion is on the issue. Nothing else is yours to do here.",
+      "tool_call_id": "call_ddcf791ec1dd4fd2a69e2632"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 2,
-      "snapshot_hash": "a5d33d141e96be6094b9c11bb7467d5d5458519c55bd7f05a9407e15048354ef",
-      "version": 1,
+      "event_count": 6,
+      "session_number": "206",
+      "snapshot_hash": "026dee262709be46ff4717f1bc121fe43fa74bc2ab1dbb6fc3351a48923e2766",
       "type": "issue",
-      "session_number": "206"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -274,6 +366,24 @@
         }
       },
       "started": "2026-12-14T17:42:13Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-14T17:56:15Z",
+      "ended_because": "completed",
+      "iterations": 2,
+      "loop_recoveries": 0,
+      "messages": 33,
+      "seconds": 15,
+      "server_calls": {
+        "atomaton": {
+          "request_close_issue": 1
+        },
+        "shell": {
+          "bash": 1
+        }
+      },
+      "started": "2026-12-14T17:56:00Z"
     }
   ]
 }
