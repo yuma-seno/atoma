@@ -1,0 +1,40 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #198: 外部CLIプロバイダをローカル認証済みの状態でも使えるようにし、atomaton前提の形をatomaから外す\n\n今のatomaは、Claude Code・Antigravity・Codexの外部CLIプロバイダがシークレット（CLAUDE_CODE_OAUTH_TOKEN、ANTIGRAVITY_OAUTH_TOKEN_FILE、CODEX_API_KEY）で渡す前提になっています。ドキュメントもコードもその形で、ローカルでそのCLIにログイン済みでもatomaはそれを見に行かず、プロバイダとして選べません。\n\natoma単体としては、ローカルで認証済みのCLIをそのまま呼べるのが自然です。シークレットで渡す形はCI側の都合なので、atomaの既定の姿にはしないでください。認証済みならそのまま使え、シークレットで渡す形も引き続き選べる、という形にしてください。ドキュメントもその順番で書き直してください。\n\nあわせて、実装にatomatonの知識が混ざっていないか確認してください。コメント中のatomatonへの言及だけでなく、atomatonで使う前提でしか自然でない実装（認証の必須化、CIのランナーを前提にした分岐など）があれば、atoma単体として自然な形に直してください。",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-198",
+        "author": "yuma-seno",
+        "created_at": "2026-12-14T11:38:32Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7697504028,
+        "author": "yuma-seno",
+        "created_at": "2026-12-14T11:38:34Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "2cb673186e1f0981d81acffb251bbc4e944279f001d8af1e3a725004c6cff350",
+      "event_count": 2,
+      "agent": "engineer"
+    }
+  }
+}
