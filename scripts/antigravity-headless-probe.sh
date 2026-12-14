@@ -311,6 +311,28 @@ STUB
   grep -q 'Reading A' "$scratch/out-write/summary.txt" &&
     die 'self-test: an MCP write was read as A'
 
+  # A refusal with only the file tools in the record: something *was* denied, so the
+  # command path was exercised even though no call names it. Saying "not exercised" there
+  # would deny the one signal #157 is waiting for.
+  stub_denied="$scratch/agy-denied-files"
+  cat > "$stub_denied" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+printf '%s\n' '{"step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file"}}'
+printf '%s\n' '{"step_type":"tool","tool_name":"write_file","tool_info":{"name":"write_file"}}'
+printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for, so it was auto-denied' >&2
+exit 0
+STUB
+  chmod +x "$stub_denied"
+
+  bash "$0" --binary "$stub_denied" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-denied" --probe 'tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the refused-file-tools stub failed'; }
+  grep -q 'still has not exercised' "$scratch/out-denied/summary.txt" &&
+    die 'self-test: a tool probe that named a permission was reported as never having exercised the command path'
+  grep -q 'nothing in that record says what asked' "$scratch/out-denied/summary.txt" ||
+    { cat "$scratch/out-denied/summary.txt"; die 'self-test: a refused tool probe whose record names only file tools was not reported as undecidable'; }
+
   # Trust is a third state: with the baseline and idle allowed, a refusal only in the
   # trusted probe cannot be B, because idle declares the same servers and was allowed.
   stub_trust="$scratch/agy-trust"
@@ -834,14 +856,21 @@ if [ "$workspace_servers" = yes ]; then
   verdict="$verdict
 The workspace carries its own .agents/mcp_config.json, so even the baseline had servers to launch; A and B are not claimed from this run."
 fi
+# A command request answered with the CLI's own file tools: the command path was not
+# exercised -- unless something was refused, which is a denial and therefore the path
+# itself, whether or not the record kept a line naming the call.
 if [ -n "$tool_called" ]; then
   case "$tool_called" in
     *run_command*|*mcp__*) ;;
     *)
       case " $ran " in
         *' tool '*)
-          verdict="$verdict
+          case " $denied_command " in
+            *' tool '*) ;;
+            *)
+              verdict="$verdict
 The tool probe asked for a shell command and the record shows the model calling only $tool_called: the CLI's own file tools finished the job without one, so this run still has not exercised the command path #156 failed on. Read $out/tool/stdout.txt to see what it was offered." ;;
+          esac ;;
       esac ;;
   esac
 fi
