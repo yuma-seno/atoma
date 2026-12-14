@@ -1040,8 +1040,18 @@ fn authenticated_by(provider: &dyn Provider, present: &[String]) -> bool {
 /// correct and runs where no credential exists -- a pull request checking a file --
 /// and `a_known_provider_passes_without_its_credential` fixes that judgement. This is
 /// a different question, asked by whoever is about to run the definition.
-pub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {
-    let provider = credentials_checked(PROVIDERS, provider_hint, present)?;
+///
+/// `local_login` is that same "supply the answer" rule for the other half of the question:
+/// whether a CLI provider is signed in on the machine this check is about. It comes in as
+/// an argument rather than being read here, so this never consults the filesystem of
+/// whatever host it happens to run on -- which is what makes the answer the caller's and
+/// the tests independent of where they run.
+pub fn check_credentials(
+    provider_hint: Option<&str>,
+    present: &[String],
+    local_login: LocalLogins<'_>,
+) -> Result<String> {
+    let provider = credentials_checked(PROVIDERS, provider_hint, present, local_login)?;
     if authenticated_by(provider, present) {
         Ok(format!(
             "{} is set, and the {} provider authenticates with it",
@@ -1056,11 +1066,20 @@ pub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Res
     }
 }
 
+/// Whether a provider's CLI is signed in on the machine this check is about.
+///
+/// Supplied rather than reached for, like `present` and for the same reason: the answer
+/// belongs to the machine, and a check that looked it up itself could only be tested where
+/// the test happens to run — passing on a developer's laptop and failing, or the reverse,
+/// on a fresh runner. [`Provider::local_login`] is the answer for this process's machine.
+pub type LocalLogins<'a> = &'a dyn Fn(&dyn Provider) -> bool;
+
 /// The list is supplied rather than reached for, as everywhere else in this file.
 fn credentials_checked<'a>(
     providers: &'a [&'a dyn Provider],
     provider_hint: Option<&str>,
     present: &[String],
+    local_login: LocalLogins<'_>,
 ) -> Result<&'a dyn Provider> {
     // Resolution keys on the advertised name, which is what `detect` does and what the
     // auto-detection rule is written in terms of.
@@ -1087,7 +1106,7 @@ fn credentials_checked<'a>(
     // A CLI provider whose login is a file: no credential is needed at all, and the run
     // hands the CLI its own login instead. Refusing here would refuse exactly the run
     // this check exists to let through — one on a machine signed in with the CLI.
-    if provider.local_login() {
+    if local_login(provider) {
         return Ok(provider);
     }
     // Named as the one to set, not as the list that would work: an adopter setting the
@@ -1550,11 +1569,12 @@ mod tests {
     #[test]
     fn claude_code_is_checked_against_the_oauth_token() {
         let oauth = vec!["CLAUDE_CODE_OAUTH_TOKEN".to_string()];
-        let message = check_credentials(Some("claude-code"), &oauth).expect("the one it reads");
+        let message =
+            check_credentials(Some("claude-code"), &oauth, &no_login).expect("the one it reads");
         assert!(message.contains("CLAUDE_CODE_OAUTH_TOKEN"), "{message}");
 
         let api_key = vec!["ANTHROPIC_API_KEY".to_string()];
-        let error = check_credentials(Some("claude-code"), &api_key)
+        let error = check_credentials(Some("claude-code"), &api_key, &no_login)
             .unwrap_err()
             .to_string();
         assert_eq!(
@@ -1620,7 +1640,7 @@ mod tests {
         );
 
         let session_only = vec!["ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE".to_string()];
-        let error = check_credentials(Some("antigravity"), &session_only)
+        let error = check_credentials(Some("antigravity"), &session_only, &no_login)
             .expect_err("the session half alone authenticates nothing");
         assert!(
             error.to_string().contains("ANTIGRAVITY_OAUTH_TOKEN_FILE"),
@@ -1628,7 +1648,8 @@ mod tests {
         );
 
         let token = vec!["ANTIGRAVITY_OAUTH_TOKEN_FILE".to_string()];
-        let message = check_credentials(Some("antigravity"), &token).expect("the token is one");
+        let message =
+            check_credentials(Some("antigravity"), &token, &no_login).expect("the token is one");
         assert!(
             message.contains("ANTIGRAVITY_OAUTH_TOKEN_FILE"),
             "{message}"
@@ -1709,11 +1730,11 @@ mod tests {
     #[test]
     fn codex_is_checked_against_its_own_key() {
         let key = vec!["CODEX_API_KEY".to_string()];
-        let message = check_credentials(Some("codex"), &key).expect("the one it reads");
+        let message = check_credentials(Some("codex"), &key, &no_login).expect("the one it reads");
         assert!(message.contains("CODEX_API_KEY"), "{message}");
 
         let endpoint = vec!["OPENAI_API_KEY".to_string()];
-        let error = check_credentials(Some("codex"), &endpoint)
+        let error = check_credentials(Some("codex"), &endpoint, &no_login)
             .unwrap_err()
             .to_string();
         assert_eq!(error, missing_credential("CODEX_API_KEY", "codex", false));
@@ -1755,8 +1776,9 @@ mod tests {
     #[test]
     fn a_present_credential_passes_the_early_check() {
         let present = vec!["ORCAROUTER_API_KEY".to_string()];
-        let provider = credentials_checked(PROVIDERS, Some("orcarouter-responses"), &present)
-            .expect("the credential it names is present");
+        let provider =
+            credentials_checked(PROVIDERS, Some("orcarouter-responses"), &present, &no_login)
+                .expect("the credential it names is present");
         assert_eq!(provider.name(), "orcarouter-responses");
         assert_eq!(provider.credential(), "ORCAROUTER_API_KEY");
     }
@@ -1776,7 +1798,7 @@ mod tests {
 
         for name in provider.credential_names() {
             let present = vec![name.to_string()];
-            credentials_checked(PROVIDERS, Some("github-copilot"), &present)
+            credentials_checked(PROVIDERS, Some("github-copilot"), &present, &no_login)
                 .unwrap_or_else(|e| panic!("{name} should satisfy github-copilot: {e}"));
         }
     }
@@ -1786,7 +1808,7 @@ mod tests {
     #[test]
     fn a_provider_with_none_of_its_names_is_refused_by_the_one_it_advertises() {
         let present = vec!["OPENAI_API_KEY".to_string()];
-        let error = credentials_checked(PROVIDERS, Some("github-copilot"), &present)
+        let error = credentials_checked(PROVIDERS, Some("github-copilot"), &present, &no_login)
             .unwrap_err()
             .to_string();
         let provider = by_name(PROVIDERS, "github-copilot").expect("github-copilot");
@@ -1802,9 +1824,10 @@ mod tests {
     #[test]
     fn a_missing_credential_names_the_secret_to_add() {
         let present = vec!["OPENAI_API_KEY".to_string()];
-        let error = credentials_checked(PROVIDERS, Some("orcarouter-responses"), &present)
-            .unwrap_err()
-            .to_string();
+        let error =
+            credentials_checked(PROVIDERS, Some("orcarouter-responses"), &present, &no_login)
+                .unwrap_err()
+                .to_string();
         assert_eq!(
             error,
             missing_credential("ORCAROUTER_API_KEY", "orcarouter-responses", true)
@@ -1820,7 +1843,7 @@ mod tests {
     #[test]
     fn the_early_check_carries_no_credential_value_in_its_answer() {
         let present = vec!["ANTHROPIC_API_KEY".to_string()];
-        let message = check_credentials(Some("anthropic"), &present).expect("present");
+        let message = check_credentials(Some("anthropic"), &present, &no_login).expect("present");
         assert!(message.contains("ANTHROPIC_API_KEY"), "{message}");
         // The name, and nothing that could be a value: this string is printed.
         assert!(!message.contains("sk-"), "{message}");
@@ -1844,21 +1867,24 @@ mod tests {
         };
         let none: &[String] = &[];
 
-        credentials_checked(&[&signed_in], Some("local-cli"), none)
+        credentials_checked(&[&signed_in], Some("local-cli"), none, &|p| p.local_login())
             .expect("a machine signed in with the CLI is equipped");
 
-        let error = credentials_checked(&[&signed_out], Some("local-cli"), none)
-            .unwrap_err()
-            .to_string();
+        let error = credentials_checked(&[&signed_out], Some("local-cli"), none, &|p| {
+            p.local_login()
+        })
+        .unwrap_err()
+        .to_string();
         assert!(error.contains("LOCAL_CLI_TOKEN"), "{error}");
         assert!(
             error.contains("sign in with the CLI itself"),
             "a CLI provider is told the other way in: {error}"
         );
 
-        let error = credentials_checked(&[&endpoint], Some("local-cli"), none)
-            .unwrap_err()
-            .to_string();
+        let error =
+            credentials_checked(&[&endpoint], Some("local-cli"), none, &|p| p.local_login())
+                .unwrap_err()
+                .to_string();
         assert!(
             !error.contains("sign in with the CLI itself"),
             "an endpoint has no login to suggest: {error}"
@@ -1867,6 +1893,12 @@ mod tests {
 
     /// A provider that is not in the registry, for the two properties only a real provider
     /// can have and which no shipped provider should acquire just to be tested.
+    /// The answer for a machine where no CLI is signed in: what these tests are, since a
+    /// developer's laptop or a runner may be either.
+    fn no_login(_provider: &dyn Provider) -> bool {
+        false
+    }
+
     #[derive(Debug)]
     struct LocalCli {
         logged_in: bool,

@@ -331,7 +331,13 @@ pub fn validate_credentials(
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty());
-    println!("  ✓ {}", check_credentials(hint, present)?);
+    // The answer for this machine: the CLI's own sign-in, where it keeps one. Supplied
+    // here rather than looked up inside the check, which is what keeps that check honest
+    // wherever it is run.
+    println!(
+        "  ✓ {}",
+        check_credentials(hint, present, &|provider| provider.local_login())?
+    );
     Ok(())
 }
 

@@ -1059,8 +1059,10 @@ impl AntigravityClient {
     /// Only the halves the CLI actually rewrote, and only when the login was theirs: a
     /// secret's token has no file here to write, and a run that wrote its copy back over an
     /// unrefreshed file would clobber a login the person renewed while the run was going.
-    /// Written with [`write_private`] rather than as the file was found, for the same reason
-    /// the copies are: a token file readable by another user is the whole credential.
+    ///
+    /// A plain write rather than [`write_private`]: the file is the person's own and already
+    /// private, so the mode is kept as it is, and `write_private` would also chmod the
+    /// directory holding it — theirs, and not this run's to decide.
     fn write_back(&self, state: &TokenState, refreshed: &[Half]) {
         for (path, half) in &state.local_files {
             if !refreshed.contains(half) {
@@ -1070,7 +1072,7 @@ impl AntigravityClient {
             if std::fs::read_to_string(path).ok().as_deref() == Some(contents.as_str()) {
                 continue;
             }
-            if let Err(error) = write_private(path, contents.as_bytes()) {
+            if let Err(error) = std::fs::write(path, contents.as_bytes()) {
                 tracing::warn!(
                     path = %path.display(),
                     %error,
@@ -3385,6 +3387,7 @@ warehouse:
 
     /// With no token file at all the run writes none and does not force file storage: the
     /// login it cannot see — a profile in the platform keyring — is the one the CLI uses.
+    /// The child's environment is checked here, and the run itself below.
     #[tokio::test]
     async fn a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage() {
         let dir = tempfile::tempdir().unwrap();
@@ -3401,6 +3404,43 @@ warehouse:
         assert_eq!(
             stdout, "unset;",
             "the switch is removed rather than left to the run's shell: {stdout}"
+        );
+
+        // And a whole run of that shape writes nothing under its own home: an empty token
+        // file, or the switch forced on, is what would take the CLI off a keyring login.
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let client = scripted_with_login(
+            &run,
+            "1.1.8",
+            &says(&[&answered_with("OK")]),
+            Duration::from_secs(30),
+            Login::Own,
+        );
+        let session_dir = run.join("sessions");
+        client.use_session_dir(&session_dir).unwrap();
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert_eq!(
+            recorded(&run, FORCE),
+            "",
+            "no token file to give the CLI means no forced storage"
+        );
+        let home = session_dir.join(SESSION_DIR_NAME).join("home");
+        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE] {
+            let path = home.join(name);
+            assert!(
+                !path.exists(),
+                "{} was written for a login the CLI keeps for itself",
+                path.display()
+            );
+        }
+        assert!(
+            recorded(&run, SETTINGS_RECORDED).contains("permissions"),
+            "the run's own settings are still written: the home is this run's either way"
         );
     }
 

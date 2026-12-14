@@ -206,30 +206,36 @@ pub enum Auth {
 /// `codex login` session is the fallback rather than another name for the key. A blank
 /// value counts as unset — a variable exported empty is a value that was meant to be set
 /// and was not. The lookup is supplied rather than reached for so the rule is testable
-/// without writing into this process's environment.
-fn credential_from(lookup: impl Fn(&str) -> Option<String>, local_path: &Path) -> Result<Auth> {
+/// without writing into this process's environment, and `local_path` is `None` when there
+/// is no home to look in at all.
+fn credential_from(
+    lookup: impl Fn(&str) -> Option<String>,
+    local_path: Option<&Path>,
+) -> Result<Auth> {
     if let Some(value) = lookup(API_KEY_VAR).filter(|value| !value.is_empty()) {
         return Ok(Auth::Secret {
             var: API_KEY_VAR,
             value,
         });
     }
-    if local_path.is_file() {
+    if let Some(path) = local_path.filter(|path| path.is_file()) {
         return Ok(Auth::Local {
-            source: local_path.to_path_buf(),
+            source: path.to_path_buf(),
         });
     }
+    let login = match local_path {
+        Some(path) => format!("a `codex login` session at {}", path.display()),
+        None => "a `codex login` session (there is no home to look in: set CODEX_HOME)".into(),
+    };
     bail!(
-        "the codex provider needs {API_KEY_VAR}, or a `codex login` session in {} — and \
-         neither is there. Set the key, run `codex login`, or choose another provider with \
-         ATOMA_PROVIDER.",
-        local_path.display()
+        "the codex provider needs {API_KEY_VAR} or {login}, and neither is there. Set the key, \
+         run `codex login`, or choose another provider with ATOMA_PROVIDER."
     )
 }
 
 /// The credential for this run, resolved against what the caller holds.
 pub fn auth(credentials: &Credentials) -> Result<Auth> {
-    credential_from(|name| credentials.get(name), &local_auth_path())
+    credential_from(|name| credentials.get(name), local_auth_path().as_deref())
 }
 
 /// Whether a `codex login` session is a file this run can copy.
@@ -239,24 +245,24 @@ pub fn local_login() -> bool {
 
 /// `auth.json` in the CLI's own home, when it is there.
 fn local_auth_file() -> Option<PathBuf> {
-    let path = local_auth_path();
+    let path = local_auth_path()?;
     path.is_file().then_some(path)
 }
 
 /// Where the CLI's own home is: `$CODEX_HOME`, else `~/.codex`.
 ///
 /// The variable is the CLI's own and a person may set it, so the login is looked for where
-/// that person's `codex` would look. `~/.codex` when the home cannot be read is a path
-/// nothing exists at, which is the right answer for "there is no login here".
-fn local_auth_path() -> PathBuf {
+/// that person's `codex` would look. `None` when neither is set: no home is no login, and a
+/// relative `.codex` would be a path that does exist — the checkout's own — so a repository
+/// carrying one would authenticate the run.
+fn local_auth_path() -> Option<PathBuf> {
     std::env::var(HOME_VAR)
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
         .or_else(|| crate::infra::llm::home_dir().map(|home| home.join(".codex")))
-        .unwrap_or_else(|| PathBuf::from(".codex"))
-        .join(AUTH_FILE)
+        .map(|home| home.join(AUTH_FILE))
 }
 
 /// An `LlmPort` that answers by running `codex exec` once per call.
@@ -2556,21 +2562,21 @@ warehouse:
         let login = dir.path().join("auth.json");
 
         let key = |name: &str| (name == API_KEY_VAR).then(|| "sk-x".to_string());
-        match credential_from(key, &login).expect("the key is set") {
+        match credential_from(key, Some(&login)).expect("the key is set") {
             Auth::Secret { var, value } => assert_eq!((var, value.as_str()), (API_KEY_VAR, "sk-x")),
             _ => panic!("a key that is set is what authenticates the run"),
         }
 
         let Err(error) = credential_from(
             |name| (name == OPENAI_API_KEY_VAR).then(|| "sk-y".into()),
-            &login,
+            Some(&login),
         ) else {
             panic!("an API key for the endpoint is not this provider's")
         };
         assert!(error.to_string().contains(API_KEY_VAR), "{error}");
         assert!(error.to_string().contains("auth.json"), "{error}");
 
-        let Err(error) = credential_from(|_| Some(String::new()), &login) else {
+        let Err(error) = credential_from(|_| Some(String::new()), Some(&login)) else {
             panic!("an empty value is a secret that was never set")
         };
         assert!(error.to_string().contains(API_KEY_VAR), "{error}");
@@ -2578,11 +2584,18 @@ warehouse:
         std::fs::write(&login, "{}").unwrap();
         assert!(
             matches!(
-                credential_from(|_| None, &login).expect("a saved login is enough"),
+                credential_from(|_| None, Some(&login)).expect("a saved login is enough"),
                 Auth::Local { .. }
             ),
             "no key and a `codex login` session is a run that authenticates"
         );
+
+        // No home to look in is no login, rather than a relative path that a checkout could
+        // satisfy: `./.codex/auth.json` would make a repository's file this run's credential.
+        let Err(error) = credential_from(|_| None, None) else {
+            panic!("no home is no login")
+        };
+        assert!(error.to_string().contains("CODEX_HOME"), "{error}");
     }
 
     /// A run with no key copies the saved login into its own home for the child, and puts
