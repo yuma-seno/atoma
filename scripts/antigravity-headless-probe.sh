@@ -260,7 +260,31 @@ STUB
   grep -q 'did read' "$scratch/out-tool/summary.txt" ||
     { cat "$scratch/out-tool/summary.txt"; die 'self-test: a record carrying the probe-token.txt contents was not read as a tool having run'; }
 
-  say 'self-test: a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a listed built-in name is not a call, and a read of probe-token.txt is.'
+  # Trust is a third state: with the baseline and idle allowed, a refusal only in the
+  # trusted probe cannot be B, because idle declares the same servers and was allowed.
+  stub_trust="$scratch/agy-trust"
+  cat > "$stub_trust" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+if grep -q trustedWorkspaces "$HOME/.gemini/antigravity-cli/settings.json"; then
+  printf '%s\n' '{"type":"result","status":"SUCCESS","response":""}'
+  printf '%s\n' 'a tool required the "command" permission that headless mode cannot prompt for' >&2
+else
+  printf '%s\n' '{"type":"result","status":"SUCCESS","response":"OK"}'
+fi
+exit 0
+STUB
+  chmod +x "$stub_trust"
+
+  bash "$0" --binary "$stub_trust" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-trust" --probe 'baseline,idle,trusted' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the trust stub failed'; }
+  grep -q 'Reading B' "$scratch/out-trust/summary.txt" &&
+    die 'self-test: a refusal only in the trusted probe was read as B, though idle declares the same servers and was allowed'
+  grep -q 'workspace trust' "$scratch/out-trust/summary.txt" ||
+    { cat "$scratch/out-trust/summary.txt"; die 'self-test: a trust-only refusal was not reported as trust being the difference'; }
+
+  say 'self-test: a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read of probe-token.txt is.'
 }
 
 [ "$self_test" -eq 1 ] && { self_test; exit 0; }
@@ -632,6 +656,12 @@ for name in $ran; do
   denied_command="$denied_command $name"
 done
 
+# B rests on the baseline having been allowed: the same prompt, no servers, no refusal.
+baseline_named=''
+case " $ran " in
+  *' baseline '*) baseline_named="$(permission_named "$out/baseline")" ;;
+esac
+
 # What a `command` refusal means is decided by what the probe asked for, and by the one
 # probe that declares no servers -- never by the names in a record, which a listing
 # shares with a call. The first real run listed `run_command` and `write_to_file` in every
@@ -640,11 +670,15 @@ done
 #   baseline       no servers of ours, no tool asked for: there was nothing for the CLI to
 #                  launch, so the call that needed approval was the model reaching for the
 #                  CLI's own tool. A.
-#   idle, trusted  servers declared, no tool asked for: with the baseline allowed, the
+#   idle           servers declared, no tool asked for: with the baseline allowed, the
 #                  declaration is the only difference, so the CLI wanted `command` to
 #                  launch a declared server. B.
 #   tool           a tool was asked for, so both readings are live and no record here
 #                  separates them: reported as undecidable, with the transcript.
+#
+# `trusted` is none of these: it differs from the baseline in two ways, the declaration
+# and the trust, so a refusal there alone says only that trust changed something -- the
+# declaration was already allowed in `idle`.
 reading_a=''
 reading_b=''
 tool_undecided=0
@@ -654,16 +688,30 @@ if [ "$workspace_servers" = no ]; then
   for name in $denied_command; do
     case "$name" in
       baseline) reading_a="$reading_a $name" ;;
-      idle|trusted) reading_b="$reading_b $name" ;;
+      idle) reading_b="$reading_b $name" ;;
       tool) tool_undecided=1 ;;
     esac
   done
 fi
 
-# B rests on the baseline having been allowed: the same prompt, no servers, no refusal.
-baseline_named=''
+# Trust as the difference: the trusted probe refused while the idle probe -- the same
+# servers, the same prompt -- was allowed, and the baseline was too.
+trust_is_the_difference=0
 case " $ran " in
-  *' baseline '*) baseline_named="$(permission_named "$out/baseline")" ;;
+  *' trusted '*)
+    case " $ran " in
+      *' idle '*)
+        case " $denied_command " in
+          *' idle '*) ;;
+          *)
+            if [ "$workspace_servers" = no ] &&
+               [ -n "$(permission_named "$out/trusted")" ] &&
+               [ -z "$(permission_named "$out/idle")" ] &&
+               [ -z "$baseline_named" ]; then
+              trust_is_the_difference=1
+            fi ;;
+        esac ;;
+    esac ;;
 esac
 
 # A multi-line string rather than an array: macOS ships bash 3.2, where an empty
@@ -706,6 +754,10 @@ $(names "$reading_b") asked for no tool and named the \"command\" permission, wh
 $(names "$reading_b") asked for no tool and named the \"command\" permission, which is B's shape, but this run took no baseline. B is a difference -- the same prompt with no servers allowed, against servers declared and refused -- so it is not claimed here. Re-run with --probe baseline,idle." ;;
   esac
 fi
+if [ "$trust_is_the_difference" -eq 1 ]; then
+  verdict="$verdict
+The trusted probe alone named the \"command\" permission. The declaration is not the difference: idle declares the same servers under the same prompt and was allowed, and so was the baseline, so what changed in that probe is workspace trust. That is not B -- it points at trustedWorkspaces rather than at command(<server.command>). The key's shape comes from the hisho report on #157 and has not been measured here, and trusting the workspace removes a protection an untrusted one gets, so confirm it before it is written into settings()."
+fi
 if [ "$tool_undecided" -eq 1 ]; then
   verdict="$verdict
 The tool probe named the \"command\" permission, and nothing in that record says what asked for it: the model may have reached for the CLI's own tool (A), or the CLI may have wanted approval to launch a server (B). probe-token.txt read: $tool_reads_token. Read $out/tool/stdout.txt -- a run with --output-format stream-json is the record that could show which."
@@ -730,6 +782,15 @@ The trusted probe named no permission and the idle one did, so workspace trust i
         esac ;;
     esac ;;
 esac
+# A denial that no rule above could place: a run missing the probe that would have taken
+# the difference, or one whose workspace declared servers of its own. Saying nothing would
+# leave the person with a reading section that names no reading.
+if [ -n "$denied_any" ] && [ -z "$reading_a" ] && [ -z "$reading_b" ] &&
+   [ "$tool_undecided" -eq 0 ] && [ "$trust_is_the_difference" -eq 0 ] &&
+   [ -z "$other_permissions" ]; then
+  verdict="$verdict
+$(names "$denied_any") named a permission, and this run's probes do not say what asked for it. Read the transcripts under $out, and re-run with --probe baseline,idle,tool so the differences A and B rest on are taken."
+fi
 if [ -n "$rotated" ]; then
   verdict="$verdict
 The CLI rewrote the token files during $(names "$rotated"), which is the rotation #158 is about: the token registered as ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale. The new one is under $home/$TOKEN_DIR/."
