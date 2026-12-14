@@ -4,7 +4,7 @@
 //! or response body: the conversation goes in on the child's stdin, and the answer comes
 //! back on its stdout as one JSON object per state change (`--json`).
 //!
-//! # One credential, and it is the API key
+//! # The credential is optional, and a `codex login` session is the default
 //!
 //! It advertises `CODEX_API_KEY` — the name the CLI's own non-interactive documentation
 //! gives for CI (`CODEX_API_KEY=<api-key> codex exec --json …`), and the one credential
@@ -13,11 +13,13 @@
 //! two ways to pay, and one credential name must not stand for both.
 //!
 //! A `codex login` session (a ChatGPT subscription, kept in `auth.json` under the CLI's own
-//! directory) is **not** carried into a run. This provider points `CODEX_HOME` at a
-//! directory of the run's own — that is what keeps a repository's or a user's other MCP
-//! servers out of a run whose tools are the ones its tools file declares — so the CLI's
-//! saved login is not where this run looks. Carrying it would mean a credential of a shape
-//! atoma has no name for; see `docs/configuration.md`.
+//! directory) is what authenticates a run when no key is given: the file is copied into
+//! `CODEX_HOME` for the completion, and a refresh the CLI writes is copied back to the
+//! user's own file. That is what makes this provider usable on a developer's machine as
+//! well as in CI. `CODEX_HOME` still points at a directory of the run's own, because that
+//! is what keeps a repository's or a user's other MCP servers out of a run whose tools are
+//! the ones its tools file declares — and the same reason is why only `auth.json` is
+//! copied, and only while a child is running.
 //!
 //! # One thing it refuses rather than drops
 //!
@@ -127,8 +129,9 @@ use crate::infra::credentials::Credentials;
 /// The name in `ATOMA_PROVIDER` and in an agent definition's `provider:`.
 pub const NAME: &str = "codex";
 
-/// Where the CLI is installed unless an operator says otherwise.
-pub const DEFAULT_BINARY: &str = "/usr/local/bin/codex";
+/// Where the CLI is found unless an operator says otherwise: the command itself, which the
+/// process's `PATH` resolves.
+pub const DEFAULT_BINARY: &str = "codex";
 
 /// What moves it. Deliberately not `*_BASE_URL`: nothing here is a URL.
 pub const BINARY_VAR: &str = "ATOMA_CODEX_BIN";
@@ -169,11 +172,15 @@ const FILES_KEY: &str = "thread_files";
 const PATH_KEY: &str = "path";
 const CONTENTS_KEY: &str = "contents";
 
+/// The file the CLI keeps a `codex login` session in, under `CODEX_HOME`.
+const AUTH_FILE: &str = "auth.json";
+
 /// The binary to run, given what the environment holds for [`BINARY_VAR`].
 ///
-/// Blank counts as unset: a variable exported empty is a workflow that meant to set a
-/// secret and did not, and running `/usr/local/bin/codex` with an error about the
-/// credential is a better answer than "No such file or directory".
+/// Blank counts as unset: a variable exported empty is meant to be unset, and running
+/// `codex` from `PATH` is a better answer than a path that is empty. The default is a
+/// command name rather than an absolute path because where the CLI is installed is the
+/// installer's business; [`BINARY_VAR`] is how a deployment pins one.
 pub fn binary_from(raw: Option<&str>) -> String {
     match raw.map(str::trim) {
         Some(value) if !value.is_empty() => value.to_string(),
@@ -181,33 +188,83 @@ pub fn binary_from(raw: Option<&str>) -> String {
     }
 }
 
-/// The credential to hand the CLI, and the variable it expects it under.
+/// What authenticates a run of this provider.
+pub enum Auth {
+    /// A key from this run's credential source, handed to the child under `var`.
+    Secret { var: &'static str, value: String },
+    /// The `codex login` session on this machine, copied into the run's own home.
+    ///
+    /// The file is carried rather than looked for again: it was found when the provider was
+    /// resolved, and a later lookup that failed would be a run whose authentication vanished
+    /// between two lines.
+    Local { source: PathBuf },
+}
+
+/// The credential to hand the CLI, or the user's own login when there is none.
 ///
 /// One name, so there is nothing to resolve: the key is the credential, and a saved
-/// `codex login` session is not a fallback for it. A blank value counts as unset — a
-/// variable exported empty is a workflow that meant to set a secret and did not. The lookup
-/// is supplied rather than reached for so the rule is testable without writing into this
-/// process's environment.
-fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {
+/// `codex login` session is the fallback rather than another name for the key. A blank
+/// value counts as unset — a variable exported empty is a value that was meant to be set
+/// and was not. The lookup is supplied rather than reached for so the rule is testable
+/// without writing into this process's environment.
+fn credential_from(lookup: impl Fn(&str) -> Option<String>, local_path: &Path) -> Result<Auth> {
     if let Some(value) = lookup(API_KEY_VAR).filter(|value| !value.is_empty()) {
-        return Ok((API_KEY_VAR, value));
+        return Ok(Auth::Secret {
+            var: API_KEY_VAR,
+            value,
+        });
+    }
+    if local_path.is_file() {
+        return Ok(Auth::Local {
+            source: local_path.to_path_buf(),
+        });
     }
     bail!(
-        "the codex provider needs {API_KEY_VAR}, and it is not set. Set it to an OpenAI API \
-         key; OPENAI_API_KEY is what the openai provider reads, not this one."
+        "the codex provider needs {API_KEY_VAR}, or a `codex login` session in {} — and \
+         neither is there. Set the key, run `codex login`, or choose another provider with \
+         ATOMA_PROVIDER.",
+        local_path.display()
     )
 }
 
 /// The credential for this run, resolved against what the caller holds.
-pub fn auth(credentials: &Credentials) -> Result<(&'static str, String)> {
-    credential_from(|name| credentials.get(name))
+pub fn auth(credentials: &Credentials) -> Result<Auth> {
+    credential_from(|name| credentials.get(name), &local_auth_path())
+}
+
+/// Whether a `codex login` session is a file this run can copy.
+pub fn local_login() -> bool {
+    local_auth_file().is_some()
+}
+
+/// `auth.json` in the CLI's own home, when it is there.
+fn local_auth_file() -> Option<PathBuf> {
+    let path = local_auth_path();
+    path.is_file().then_some(path)
+}
+
+/// Where the CLI's own home is: `$CODEX_HOME`, else `~/.codex`.
+///
+/// The variable is the CLI's own and a person may set it, so the login is looked for where
+/// that person's `codex` would look. `~/.codex` when the home cannot be read is a path
+/// nothing exists at, which is the right answer for "there is no login here".
+fn local_auth_path() -> PathBuf {
+    std::env::var(HOME_VAR)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| crate::infra::llm::home_dir().map(|home| home.join(".codex")))
+        .unwrap_or_else(|| PathBuf::from(".codex"))
+        .join(AUTH_FILE)
 }
 
 /// An `LlmPort` that answers by running `codex exec` once per call.
 pub struct CodexClient {
     binary: String,
-    /// The variable the CLI reads it from, and the value.
-    credential: (&'static str, String),
+    /// What authenticates this run: a key handed to the child, or the user's own login
+    /// copied in for the completion it is needed for.
+    credential: Auth,
     /// How long one `codex exec` may take, from `ATOMA_LLM_TIMEOUT`.
     ///
     /// A provider that hung up answers this in HTTP's own timeout; a process is not a
@@ -458,7 +515,7 @@ struct HandedServers {
 }
 
 impl CodexClient {
-    pub fn new(binary: String, credential: (&'static str, String), ceiling: Duration) -> Self {
+    pub fn new(binary: String, credential: Auth, ceiling: Duration) -> Self {
         CodexClient {
             binary,
             credential,
@@ -610,6 +667,13 @@ impl CodexClient {
             Some(body) => Some(ConfigFile::write(&home.path, &with_hook(body, &marker)?)?),
             None => None,
         };
+        // The user's own `codex login`, copied in for the child that needs it and removed
+        // with the same lifetime as the config above. A key handed in is the other way to
+        // authenticate and the two are never both used.
+        let local_login = match &self.credential {
+            Auth::Local { source } => Some(LocalLogin::copy(&home.path, source)?),
+            Auth::Secret { .. } => None,
+        };
 
         // The history the CLI already has: the thread this session carries. A turn that is
         // not of this session neither resumes nor records.
@@ -755,6 +819,12 @@ impl CodexClient {
             );
         };
         let (status, stream) = finished?;
+        // The CLI refreshes a saved login as it uses it, and the refreshed file is the one
+        // the person's next `codex` needs. Written back before any branch below can return,
+        // because a turn that failed after the refresh still refreshed.
+        if let Some(local) = local_login.as_ref() {
+            local.write_back();
+        }
         let stderr = stderr.await.unwrap_or_default();
         let stderr = stderr.trim();
 
@@ -974,6 +1044,77 @@ impl Drop for ConfigFile {
     }
 }
 
+/// The user's own `codex login`, in this completion's home for as long as a child runs.
+///
+/// The CLI looks for `auth.json` at the top of `CODEX_HOME`, and `CODEX_HOME` has to be the
+/// run's own — that is what keeps a user's or a repository's MCP servers out of a run.
+/// Copying the one file in is how a saved login survives that; the copy goes with the child,
+/// so nothing of the login outlives the turn in a directory the run keeps.
+///
+/// A refresh the CLI writes goes back to the person's own file. It is the same session
+/// continued, and a rotation that stayed in a deleted directory would leave the file this
+/// run copied from holding a refresh token the provider has already replaced.
+struct LocalLogin {
+    /// The copy under this completion's home.
+    copy: PathBuf,
+    /// The file the user's own CLI reads.
+    source: PathBuf,
+    /// What the source held when it was copied, so an untouched copy is not written back.
+    before: Vec<u8>,
+}
+
+impl LocalLogin {
+    /// Copy the login in, or fail naming where it was looked for.
+    fn copy(home: &Path, source: &Path) -> Result<Self> {
+        let before = std::fs::read(source).with_context(|| {
+            format!(
+                "codex: the provider resolved to the `codex login` session in {}, and it could \
+                 not be read. Run `codex login`, or set {API_KEY_VAR}.",
+                source.display()
+            )
+        })?;
+        let copy = home.join(AUTH_FILE);
+        write_private(&copy, &String::from_utf8_lossy(&before))?;
+        Ok(Self {
+            copy,
+            source: source.to_path_buf(),
+            before,
+        })
+    }
+
+    /// Put a refreshed login back where the person's own CLI will read it.
+    fn write_back(&self) {
+        let refreshed = match std::fs::read(&self.copy) {
+            Ok(now) if now != self.before => now,
+            // Unchanged, or gone because the CLI removed it: neither is a refresh to keep.
+            _ => return,
+        };
+        // Plain write rather than `write_private`: the file is the user's, already private,
+        // and `write_private` would chmod the directory holding it.
+        if let Err(error) = std::fs::write(&self.source, refreshed) {
+            tracing::warn!(
+                path = %self.source.display(),
+                %error,
+                "codex: the CLI refreshed this run's login and it could not be written back to \
+                 your own auth.json; the next `codex` outside atoma may need `codex login` again"
+            );
+        }
+    }
+}
+
+impl Drop for LocalLogin {
+    fn drop(&mut self) {
+        if let Err(error) = std::fs::remove_file(&self.copy) {
+            tracing::warn!(
+                path = %self.copy.display(),
+                %error,
+                "codex: could not remove the login this completion copied into its own home; \
+                 it stays readable to this user until it is deleted"
+            );
+        }
+    }
+}
+
 /// The `config.toml` body for these servers: the CLI's shape, not atoma's.
 ///
 /// A server atoma starts is `command`/`args`/`env`. A server somebody else runs is `url`
@@ -1101,22 +1242,22 @@ fn definition_name(definition: &Value) -> Option<&str> {
     definition.pointer("/function/name").and_then(Value::as_str)
 }
 
-/// The environment the child is given: the run's own `CODEX_HOME`, the credential this run
-/// resolved, and nothing that could authenticate it instead.
+/// The environment the child is given: the run's own `CODEX_HOME`, what authenticates this
+/// run, and nothing that could authenticate it instead.
 ///
-/// Both names are cleared before the chosen one is set: a value inherited from the
-/// environment would otherwise sit beside it and the CLI, not this adapter, would decide
-/// which wins. `OPENAI_API_KEY` is not this provider's — `openai` reads it — so it is
-/// removed rather than spent here.
-fn child_environment(
-    command: &mut tokio::process::Command,
-    home: &Path,
-    credential: &(&'static str, String),
-) {
+/// Both credential names are cleared before the chosen one is set: a value inherited from
+/// the environment would otherwise sit beside it and the CLI, not this adapter, would decide
+/// which wins. `OPENAI_API_KEY` is not this provider's — `openai` reads it — so it is removed
+/// rather than spent here. With a local login nothing is set at all, because the login is a
+/// file in `CODEX_HOME` rather than an environment value.
+fn child_environment(command: &mut tokio::process::Command, home: &Path, credential: &Auth) {
     command
         .env_remove(API_KEY_VAR)
-        .env_remove(OPENAI_API_KEY_VAR)
-        .env(credential.0, &credential.1)
+        .env_remove(OPENAI_API_KEY_VAR);
+    if let Auth::Secret { var, value } = credential {
+        command.env(var, value);
+    }
+    command
         // The run's own directory rather than `~/.codex`: the CLI then reads the
         // `config.toml` written for this completion and files the threads this session
         // resumes under the session directory, and servers nobody here declared — a
@@ -1627,6 +1768,14 @@ mod tests {
     const KEY_RECORDED: &str = "key";
     const OPENAI_KEY_RECORDED: &str = "openai-key";
 
+    /// The key handed to a child, as `Auth` spells it.
+    fn secret(value: &str) -> Auth {
+        Auth::Secret {
+            var: API_KEY_VAR,
+            value: value.to_string(),
+        }
+    }
+
     /// A thread id of the shape the CLI reports.
     const THREAD: &str = "0199a213-81c0-7800-8aa1-bbab2a035a53";
 
@@ -1701,7 +1850,7 @@ warehouse:
         );
         CodexClient::new(
             path.to_string_lossy().into_owned(),
-            (API_KEY_VAR, "sk-test".to_string()),
+            secret("sk-test"),
             ceiling,
         )
     }
@@ -2249,7 +2398,7 @@ warehouse:
         let dir = tempfile::tempdir().unwrap();
         let client = CodexClient::new(
             dir.path().join("nowhere").to_string_lossy().into_owned(),
-            (API_KEY_VAR, "sk-test".to_string()),
+            secret("sk-test"),
             Duration::from_secs(5),
         );
 
@@ -2385,11 +2534,7 @@ warehouse:
         command.env(API_KEY_VAR, "leaked");
         command.env(OPENAI_API_KEY_VAR, "leaked");
 
-        child_environment(
-            &mut command,
-            dir.path(),
-            &(API_KEY_VAR, "sk-test".to_string()),
-        );
+        child_environment(&mut command, dir.path(), &secret("sk-test"));
         let output = command.output().await.expect("the shell runs");
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         assert!(
@@ -2403,21 +2548,97 @@ warehouse:
         );
     }
 
-    /// One credential, and it is the API key: no saved login is a fallback for it, and a
-    /// blank value is a workflow that meant to set a secret and did not.
+    /// The key is the one credential, and it is optional: a saved `codex login` session is
+    /// what authenticates a run without one, and an API key for the endpoint is neither.
     #[test]
-    fn the_credential_is_the_api_key_and_nothing_else() {
+    fn the_key_is_optional_and_an_openai_key_is_not_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let login = dir.path().join("auth.json");
+
         let key = |name: &str| (name == API_KEY_VAR).then(|| "sk-x".to_string());
-        let (name, value) = credential_from(key).expect("the key is set");
-        assert_eq!((name, value.as_str()), (API_KEY_VAR, "sk-x"));
+        match credential_from(key, &login).expect("the key is set") {
+            Auth::Secret { var, value } => assert_eq!((var, value.as_str()), (API_KEY_VAR, "sk-x")),
+            _ => panic!("a key that is set is what authenticates the run"),
+        }
 
-        let error = credential_from(|name| (name == OPENAI_API_KEY_VAR).then(|| "sk-y".into()))
-            .expect_err("an API key for the endpoint is not this provider's");
+        let Err(error) = credential_from(
+            |name| (name == OPENAI_API_KEY_VAR).then(|| "sk-y".into()),
+            &login,
+        ) else {
+            panic!("an API key for the endpoint is not this provider's")
+        };
+        assert!(error.to_string().contains(API_KEY_VAR), "{error}");
+        assert!(error.to_string().contains("auth.json"), "{error}");
+
+        let Err(error) = credential_from(|_| Some(String::new()), &login) else {
+            panic!("an empty value is a secret that was never set")
+        };
         assert!(error.to_string().contains(API_KEY_VAR), "{error}");
 
-        let error = credential_from(|_| Some(String::new()))
-            .expect_err("an empty value is a secret that was never set");
-        assert!(error.to_string().contains(API_KEY_VAR), "{error}");
+        std::fs::write(&login, "{}").unwrap();
+        assert!(
+            matches!(
+                credential_from(|_| None, &login).expect("a saved login is enough"),
+                Auth::Local { .. }
+            ),
+            "no key and a `codex login` session is a run that authenticates"
+        );
+    }
+
+    /// A run with no key copies the saved login into its own home for the child, and puts
+    /// a refresh back where the person's own `codex` will read it.
+    #[tokio::test]
+    async fn a_run_without_a_key_copies_the_saved_login_and_keeps_a_refresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = dir.path().join(AUTH_FILE);
+        std::fs::write(&saved, r#"{"token":"before"}"#).unwrap();
+
+        // The stub rewrites the `auth.json` it was given, as a refresh would, and records
+        // the home it was run in.
+        let path = dir.path().join("codex-stub");
+        crate::infra::test_scripts::write(
+            &path,
+            &format!(
+                "#!/bin/sh\n\
+                 printf '%s' \"$CODEX_HOME\" > '{dir}/{rec}'\n\
+                 printf '%s' '{{\"token\":\"after\"}}' > \"$CODEX_HOME/{auth}\"\n\
+                 cat > /dev/null\n\
+                 {answered}\n",
+                dir = dir.path().display(),
+                rec = HOME_RECORDED,
+                auth = AUTH_FILE,
+                answered = answered("Hello"),
+            ),
+        );
+        let client = CodexClient::new(
+            path.to_string_lossy().into_owned(),
+            Auth::Local {
+                source: saved.clone(),
+            },
+            Duration::from_secs(30),
+        );
+
+        client
+            .chat_completion(
+                "gpt-5-codex",
+                &[Message::user("hello")],
+                None,
+                &HashMap::new(),
+            )
+            .await
+            .expect("the stub answered");
+
+        assert_eq!(
+            std::fs::read_to_string(&saved).unwrap(),
+            r#"{"token":"after"}"#,
+            "the refreshed login is written back to the person's own auth.json"
+        );
+        let home = PathBuf::from(recorded(dir.path(), HOME_RECORDED));
+        assert!(
+            !home.join(AUTH_FILE).exists(),
+            "the copy does not outlive the child that needed it: {}",
+            home.display()
+        );
     }
 
     /// The binary defaults, and one variable moves it — a blank one counting as unset, so a

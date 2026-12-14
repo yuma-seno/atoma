@@ -4,14 +4,25 @@
 //! request or response body: the conversation goes in on the child's stdin, and the
 //! answer comes back as newline-delimited JSON on its stdout.
 //!
-//! # One credential, and it is the subscription's
+//! # The credential is optional, and the CLI's own login is the default
 //!
-//! It advertises `CLAUDE_CODE_OAUTH_TOKEN` — the subscription token the CLI reads —
-//! and nothing else. `ANTHROPIC_API_KEY` is removed from the child's environment and
+//! It advertises `CLAUDE_CODE_OAUTH_TOKEN` — the subscription token the CLI reads — and
+//! nothing else. `ANTHROPIC_API_KEY` is removed from the child's environment and
 //! never read here: an API key and a subscription are two accounts, and paying per
 //! token is what `anthropic` is for. Auto-detection keys on the advertised name, so a
 //! run holding only the OAuth token resolves to this provider; one holding both is the
 //! ambiguity `detect` refuses, and naming this one is how it is chosen.
+//!
+//! Without that token the run hands the CLI no credential at all and the CLI
+//! authenticates the way it does for a person: with the login it already has. That is
+//! what makes this provider usable on a developer's machine as well as in CI, and it is
+//! why nothing here refuses before the CLI has been asked. Where the login lives is the
+//! CLI's business — `.credentials.json` under its config directory on Linux and
+//! Windows, the keychain on macOS — so the only thing this adapter changes is to set
+//! `CLAUDE_CONFIG_DIR` to the run's own directory *when it supplies a token*, and to
+//! leave the CLI's own directory alone when it does not. Reading that directory is also
+//! what brings the person's own settings into a run of this kind; `--strict-mcp-config`
+//! still keeps their MCP servers out, so the tool set is the tools file's either way.
 //!
 //! # One thing it refuses rather than drops
 //!
@@ -58,11 +69,14 @@
 //! another dialect's request would carry, and a file beside the session does not travel at
 //! all (#107).
 //!
-//! `CLAUDE_CONFIG_DIR` is pointed at a directory inside the run's session directory, and the
-//! record is written back out to `claude-code/transcripts/<id>.jsonl` before a resumed turn.
-//! Both are this run's own scratch: what a save carries is the session file. Each completion
-//! keeps the transcript the CLI just wrote, with how much of `messages` it covers, and a
-//! turn that resumes sends only what the CLI does not already have.
+//! `CLAUDE_CONFIG_DIR` is pointed at a directory inside the run's session directory when a
+//! credential is supplied, and the record is written back out to
+//! `claude-code/transcripts/<id>.jsonl` before a resumed turn. A run using the CLI's own
+//! login keeps the CLI's own config directory instead, and reads the transcript from the
+//! `projects/` directory under it. Both are this run's own scratch: what a save carries is
+//! the session file. Each completion keeps the transcript the CLI just wrote, with how much
+//! of `messages` it covers, and a turn that resumes sends only what the CLI does not already
+//! have.
 //!
 //! `covers` is what keeps a resumed session facing forwards. The record describes a prefix
 //! of `messages`, so a session another provider appended to after it is continued by sending
@@ -108,8 +122,9 @@ use crate::infra::credentials::Credentials;
 /// this provider tags its `provider_items` entries with.
 pub const NAME: &str = "claude-code";
 
-/// Where the CLI is installed unless an operator says otherwise.
-pub const DEFAULT_BINARY: &str = "/usr/local/bin/claude";
+/// Where the CLI is found unless an operator says otherwise: the command itself, which the
+/// process's `PATH` resolves. A developer's own install is wherever its installer put it.
+pub const DEFAULT_BINARY: &str = "claude";
 
 /// What moves it. Deliberately not `*_BASE_URL`: nothing here is a URL.
 pub const BINARY_VAR: &str = "ATOMA_CLAUDE_BIN";
@@ -131,6 +146,8 @@ const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 /// Neither is the session. `session.json` carries the transcript, and this directory is
 /// what a run rebuilds from it and works in; a run whose session directory was restored
 /// somewhere else writes it again from the record.
+const CREDENTIALS_FILE: &str = ".credentials.json";
+
 const SESSION_DIR_NAME: &str = "claude-code";
 
 /// The keys of the record this provider keeps in [`Session::provider_session`]: the CLI's
@@ -142,9 +159,11 @@ const COVERS_KEY: &str = "covers";
 
 /// The binary to run, given what the environment holds for [`BINARY_VAR`].
 ///
-/// Blank counts as unset: a variable exported empty is a workflow that meant to set
-/// a secret and did not, and running `/usr/local/bin/claude` with an error about the
-/// credential is a better answer than "No such file or directory".
+/// Blank counts as unset: a variable exported empty is meant to be unset, and running
+/// `claude` from `PATH` is a better answer than a path that is empty. The default is a
+/// command name rather than an absolute path because where the CLI is installed is the
+/// installer's business: an absolute path is what one deployment pins, and
+/// [`BINARY_VAR`] is how it says so.
 pub fn binary_from(raw: Option<&str>) -> String {
     match raw.map(str::trim) {
         Some(value) if !value.is_empty() => value.to_string(),
@@ -156,29 +175,61 @@ pub fn binary_from(raw: Option<&str>) -> String {
 ///
 /// One name, so there is nothing to resolve: the token is the credential, and an API
 /// key is not a fallback for it. A blank value counts as unset — a variable exported
-/// empty is a workflow that meant to set a secret and did not. The lookup is supplied
+/// empty is a value that was meant to be set and was not. The lookup is supplied
 /// rather than reached for so the rule is testable without writing into this process's
 /// environment.
-fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<(&'static str, String)> {
-    if let Some(value) = lookup(OAUTH_VAR).filter(|value| !value.is_empty()) {
-        return Ok((OAUTH_VAR, value));
-    }
-    bail!(
-        "the claude-code provider needs {OAUTH_VAR}, and it is not set. Set it to a Claude \
-         subscription token; an API key is what the anthropic provider reads, not this one."
-    )
+fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Option<(&'static str, String)> {
+    lookup(OAUTH_VAR)
+        .filter(|value| !value.is_empty())
+        .map(|value| (OAUTH_VAR, value))
 }
 
-/// The credential for this run, resolved against what the caller holds.
-pub fn auth(credentials: &Credentials) -> Result<(&'static str, String)> {
+/// The credential for this run, or `None` when the CLI's own login is what to use.
+///
+/// `None` is not "no authentication": it is the run handing the CLI nothing, so the CLI
+/// authenticates the way it does when a person runs it — through the sign-in it already
+/// has. The CLI is the authority on whether that login exists, which is why this does
+/// not refuse here.
+pub fn auth(credentials: &Credentials) -> Option<(&'static str, String)> {
     credential_from(|name| credentials.get(name))
+}
+
+/// Whether the CLI's login is a file this run can see.
+///
+/// On Linux and Windows the CLI keeps its OAuth credentials in `CREDENTIALS_FILE`
+/// under its config directory — `$CLAUDE_CONFIG_DIR`, else `~/.claude`. macOS keeps them
+/// in the keychain, which is not a file: there this answers false and a run still uses
+/// the login. This is the early check's answer, not a gate on a run.
+pub fn local_login() -> bool {
+    config_dir_from(
+        std::env::var(CONFIG_DIR_VAR).ok().as_deref(),
+        crate::infra::llm::home_dir().as_deref(),
+    )
+    .is_some_and(|dir| local_login_in(&dir))
+}
+
+/// The same question about a directory, so it can be tested without this process's home.
+fn local_login_in(config_dir: &Path) -> bool {
+    config_dir.join(CREDENTIALS_FILE).is_file()
+}
+
+/// The directory the CLI keeps its own state in, from what the environment says.
+///
+/// `CLAUDE_CONFIG_DIR` when it is set to something, `~/.claude` otherwise — the same
+/// rule the CLI applies. `None` when neither is available.
+fn config_dir_from(raw: Option<&str>, home: Option<&Path>) -> Option<PathBuf> {
+    match raw.map(str::trim) {
+        Some(value) if !value.is_empty() => Some(PathBuf::from(value)),
+        _ => home.map(|home| home.join(".claude")),
+    }
 }
 
 /// An `LlmPort` that answers by running `claude -p` once per call.
 pub struct ClaudeCodeClient {
     binary: String,
-    /// The variable the CLI reads it from, and the value.
-    credential: (&'static str, String),
+    /// The variable the CLI reads it from, and the value — or `None` to hand the child
+    /// no credential and let the CLI use the login it already has.
+    credential: Option<(&'static str, String)>,
     /// How long one `claude -p` may take, from `ATOMA_LLM_TIMEOUT`.
     ///
     /// A provider that hung up answers this in HTTP's own timeout; a process is not a
@@ -298,10 +349,14 @@ struct SessionStore {
     /// The directory the run's session file lives in: what a path recorded by a session
     /// written before the record existed is resolved against.
     dir: PathBuf,
-    /// `CLAUDE_CONFIG_DIR`: the CLI's own state, so the transcript it writes lands
-    /// inside the session directory rather than in `~/.claude`, where nothing would know
-    /// to keep it with the session it belongs to.
+    /// `CLAUDE_CONFIG_DIR` when this run supplies the CLI with a credential: the CLI's own
+    /// state, so the transcript it writes lands inside the session directory rather than
+    /// in `~/.claude`, where nothing would know to keep it with the session it belongs to.
     config: PathBuf,
+    /// The config directory the CLI will actually read and write: the run's own in the
+    /// arrangement above, and the CLI's own (`$CLAUDE_CONFIG_DIR`, else `~/.claude`) when
+    /// the run hands the CLI no credential and therefore no config directory either.
+    cli_config: PathBuf,
     /// The transcript this run hands the CLI: one file per session, at a path atoma chose.
     ///
     /// A copy rather than the CLI's own file, because that one is filed under a
@@ -395,7 +450,11 @@ impl Drop for Marker {
 }
 
 impl ClaudeCodeClient {
-    pub fn new(binary: String, credential: (&'static str, String), ceiling: Duration) -> Self {
+    pub fn new(
+        binary: String,
+        credential: Option<(&'static str, String)>,
+        ceiling: Duration,
+    ) -> Self {
         ClaudeCodeClient {
             binary,
             credential,
@@ -619,16 +678,19 @@ impl ClaudeCodeClient {
 
         // Both cleared first, then the one this run resolved: a value inherited from
         // the environment would otherwise sit beside the chosen one and the CLI, not
-        // this adapter, would decide which wins.
-        command
-            .env_remove(API_KEY_VAR)
-            .env_remove(OAUTH_VAR)
-            .env(self.credential.0, &self.credential.1);
+        // this adapter, would decide which wins. With no credential the two stay
+        // cleared, which is what leaves the CLI to authenticate with its own login.
+        command.env_remove(API_KEY_VAR).env_remove(OAUTH_VAR);
+        if let Some((name, value)) = self.credential.as_ref() {
+            command.env(name, value);
+        }
 
         // Inside the session directory rather than `~/.claude`: the transcript the CLI
         // writes is then in the place a caller keeps the session in, and the next turn
-        // of this run reads it back from there.
-        if let Some(session) = self.session.get() {
+        // of this run reads it back from there. A run using the CLI's own login keeps the
+        // CLI's own config directory: a login that lives there — or in the keychain it
+        // names — is not something a directory of this run's could hold.
+        if let (Some(session), Some(_)) = (self.session.get(), self.credential.as_ref()) {
             command.env(CONFIG_DIR_VAR, &session.config);
         }
 
@@ -825,18 +887,38 @@ fn with_stderr(message: String, stderr: &str) -> String {
 impl SessionStore {
     /// The store for a run whose session file lives in `dir`.
     ///
-    /// Both directories are created here, before the first turn: an unwritable session
-    /// directory is worth failing on now rather than after a completion has been paid
-    /// for and its transcript cannot be kept.
-    fn for_dir(dir: &Path) -> Result<Self> {
+    /// `local` says whether the CLI is using its own login, and therefore its own config
+    /// directory: then only the transcript copy has a directory to create here. Nothing
+    /// is created under the CLI's own config directory — it is the CLI's, and a run that
+    /// made one would be writing into a place it does not own.
+    ///
+    /// An unwritable session directory is worth failing on now rather than after a
+    /// completion has been paid for and its transcript cannot be kept.
+    fn for_dir(dir: &Path, local: bool) -> Result<Self> {
         let dir = absolute(dir)?;
         let root = dir.join(SESSION_DIR_NAME);
+        let config = root.join("config");
+        let cli_config = if local {
+            config_dir_from(
+                std::env::var(CONFIG_DIR_VAR).ok().as_deref(),
+                crate::infra::llm::home_dir().as_deref(),
+            )
+            .unwrap_or_else(|| config.clone())
+        } else {
+            config.clone()
+        };
         let store = SessionStore {
             dir,
-            config: root.join("config"),
+            config,
+            cli_config,
             transcripts: root.join("transcripts"),
         };
-        for path in [&store.config, &store.transcripts] {
+        let created: Vec<&Path> = if local {
+            vec![&store.transcripts]
+        } else {
+            vec![&store.config, &store.transcripts]
+        };
+        for path in created {
             std::fs::create_dir_all(path)
                 .with_context(|| format!("claude-code: could not create {}", path.display()))?;
         }
@@ -932,7 +1014,7 @@ impl SessionStore {
     /// next completion's copy and nothing else.
     fn cli_transcript(&self, name: &str) -> Option<PathBuf> {
         let file = format!("{name}.jsonl");
-        let projects = std::fs::read_dir(self.config.join("projects")).ok()?;
+        let projects = std::fs::read_dir(self.cli_config.join("projects")).ok()?;
         projects
             .flatten()
             .map(|entry| entry.path().join(&file))
@@ -1174,10 +1256,10 @@ impl LlmPort for ClaudeCodeClient {
     }
 
     fn use_session_dir(&self, dir: &Path) -> Result<()> {
-        let store = SessionStore::for_dir(dir)?;
+        let store = SessionStore::for_dir(dir, self.credential.is_none())?;
         tracing::info!(
-            "claude-code: this run's CLI state is kept under {}",
-            store.config.display()
+            "claude-code: the CLI's own state lives under {}",
+            store.cli_config.display()
         );
         // The guard above is the only other writer, so this cannot lose; a loser would
         // simply drop the second directory it was handed.
@@ -1667,6 +1749,12 @@ mod tests {
     const STDIN: &str = "stdin";
     /// Where a stub records the `CLAUDE_CONFIG_DIR` the CLI was run with.
     const CONFIG_DIR: &str = "config-dir";
+    /// Where a stub records what the credential variable and the config directory held.
+    ///
+    /// `<unset>` when nothing was handed over, which is how a run using the CLI's own
+    /// login is told apart from one that supplies its own directory.
+    const OAUTH_RECORDED: &str = "oauth-recorded";
+    const CONFIG_DIR_RECORDED: &str = "config-dir-recorded";
 
     /// A tools file with both arrangements, and one server whose `env` routes a
     /// credential.
@@ -1724,7 +1812,7 @@ warehouse:
         crate::infra::test_scripts::write(&path, &stub_script(dir, body));
         ClaudeCodeClient::new(
             path.to_string_lossy().into_owned(),
-            (OAUTH_VAR, "oauth-test".to_string()),
+            Some((OAUTH_VAR, "oauth-test".to_string())),
             ceiling,
         )
     }
@@ -1738,9 +1826,13 @@ warehouse:
         format!(
             "#!/bin/sh\n\
              printf '%s\\n' \"$@\" > '{dir}/{ARGS}'\n\
+             printf '%s' \"${{CLAUDE_CONFIG_DIR:-<unset>}}\" > '{dir}/{config_recorded}'\n\
+             printf '%s' \"${{CLAUDE_CODE_OAUTH_TOKEN:-<unset>}}\" > '{dir}/{oauth_recorded}'\n\
              cat > '{dir}/{STDIN}'\n\
              {body}\n",
             dir = dir.display(),
+            config_recorded = CONFIG_DIR_RECORDED,
+            oauth_recorded = OAUTH_RECORDED,
         )
     }
 
@@ -2104,7 +2196,7 @@ warehouse:
     async fn a_missing_binary_names_the_variable_that_moves_it() {
         let client = ClaudeCodeClient::new(
             "/nonexistent/claude".to_string(),
-            (OAUTH_VAR, "oauth-test".to_string()),
+            Some((OAUTH_VAR, "oauth-test".to_string())),
             Duration::from_secs(30),
         );
 
@@ -2641,41 +2733,102 @@ done
         );
     }
 
-    /// The binary is `/usr/local/bin/claude` unless an operator says otherwise, and an
+    /// The binary is `claude` on `PATH` unless an operator says otherwise, and an
     /// exported-but-empty variable is not an override.
     #[test]
     fn the_binary_defaults_and_follows_one_variable() {
-        assert_eq!(binary_from(None), DEFAULT_BINARY);
+        assert_eq!(binary_from(None), "claude");
         assert_eq!(binary_from(Some("  ")), DEFAULT_BINARY);
         assert_eq!(binary_from(Some("/opt/claude")), "/opt/claude");
         assert_eq!(binary_from(Some(" /opt/claude ")), "/opt/claude");
     }
 
-    /// One credential, and it is the OAuth token: a set `ANTHROPIC_API_KEY` is not a
-    /// fallback for it, so a run holding both hands the CLI the token and nothing else.
+    /// The token is the one credential, and it is optional: a set `ANTHROPIC_API_KEY` is
+    /// neither this provider's credential nor a fallback for the token. No token at all
+    /// means the CLI uses its own login, which is `None` rather than an error.
     #[test]
-    fn the_credential_is_the_oauth_token_and_nothing_else() {
+    fn the_token_is_optional_and_an_api_key_is_not_it() {
         let both = |name: &str| match name {
             API_KEY_VAR => Some("sk-ant".to_string()),
             OAUTH_VAR => Some("oauth".to_string()),
             _ => None,
         };
         assert_eq!(
-            credential_from(both).unwrap(),
-            (OAUTH_VAR, "oauth".to_string())
+            credential_from(both),
+            Some((OAUTH_VAR, "oauth".to_string()))
         );
 
         let only_api_key = |name: &str| (name == API_KEY_VAR).then(|| "sk-ant".to_string());
-        let error = credential_from(only_api_key).unwrap_err().to_string();
-        assert!(error.contains(OAUTH_VAR), "{error}");
-        assert!(
-            !error.contains(API_KEY_VAR),
-            "the key is not offered as an alternative: {error}"
-        );
+        assert_eq!(credential_from(only_api_key), None);
 
         let blank = |name: &str| (name == OAUTH_VAR).then(String::new);
-        let error = credential_from(blank).unwrap_err().to_string();
-        assert!(error.contains(OAUTH_VAR), "{error}");
+        assert_eq!(credential_from(blank), None);
+    }
+
+    /// A run with no token hands the CLI nothing, so the CLI's own login is what
+    /// authenticates it: no credential variable and no config directory of this run's.
+    #[tokio::test]
+    async fn a_run_without_a_token_uses_the_clis_own_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude");
+        crate::infra::test_scripts::write(&path, &stub_script(dir.path(), &says(&[RESULT])));
+        let client = ClaudeCodeClient::new(
+            path.to_string_lossy().into_owned(),
+            None,
+            Duration::from_secs(30),
+        );
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .expect("the session directory is writable");
+
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert_eq!(
+            recorded(dir.path(), OAUTH_RECORDED),
+            "<unset>",
+            "no token is put into the child's environment"
+        );
+        assert_eq!(
+            recorded(dir.path(), CONFIG_DIR_RECORDED),
+            "<unset>",
+            "the CLI keeps its own config directory, where its login is"
+        );
+    }
+
+    /// The early check answers from the login file the CLI keeps, under the config
+    /// directory it would use: `CLAUDE_CONFIG_DIR` when it is set, `~/.claude` otherwise.
+    #[test]
+    fn the_local_login_is_the_credentials_file_under_the_config_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let config = home.join("config");
+        assert!(
+            !local_login_in(&config),
+            "a directory with no credentials file is no login"
+        );
+
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join(CREDENTIALS_FILE), "{}").unwrap();
+        assert!(local_login_in(&config));
+        assert!(
+            !local_login_in(&home.join(".claude")),
+            "the home is not the config"
+        );
+
+        assert_eq!(
+            config_dir_from(Some(config.to_str().unwrap()), Some(home)),
+            Some(config),
+            "CLAUDE_CONFIG_DIR wins over the home"
+        );
+        assert_eq!(
+            config_dir_from(Some("  "), Some(home)),
+            Some(home.join(".claude")),
+            "a blank variable is not an override"
+        );
+        assert_eq!(config_dir_from(None, None), None);
     }
 
     /// A completion's transcript is kept inside the session, in the session-level record a

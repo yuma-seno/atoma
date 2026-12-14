@@ -230,7 +230,7 @@ mod tests {
     fn the_result_metadata_is_what_ends_a_session() {
         assert!(ends_session(&serde_json::json!({
             "hook_event_name": POST_TOOL_USE,
-            "tool_name": "mcp__atomaton__create_pr",
+            "tool_name": "mcp__repo__create_pr",
             "tool_response": {
                 "content": [{"type": "text", "text": "PR #7 created"}],
                 "_meta": {"session_ends": true},

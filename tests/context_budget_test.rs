@@ -265,9 +265,8 @@ async fn a_run_without_a_context_limit_never_compacts() {
 /// the archive silently never happened. Every other test here passes an agent
 /// with no `mcp_servers`, which takes the `None` arm and never exercises the
 /// collection at all; this one declares a server, a tools file, and a hook,
-/// and asserts on what the hook received. The first real compaction
-/// (atomaton #149's chain, run 40166780902) found the bug in production
-/// before any test here did.
+/// and asserts on what the hook received. The first real compaction found the bug in
+/// production before any test here did.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_tools_file_hook_runs_before_the_session_is_replaced() {

@@ -75,10 +75,8 @@ fn a_tool_that_ended_the_session_leaves_the_marker() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("session-ended");
 
-    let (status, stdout, stderr) = answer(
-        &marker,
-        &event("atomaton", "create_pr", ended("PR #7 created")),
-    );
+    let (status, stdout, stderr) =
+        answer(&marker, &event("repo", "create_pr", ended("PR #7 created")));
 
     assert_eq!(status, 0, "{stderr}");
     assert!(
@@ -114,7 +112,7 @@ fn a_tool_that_said_nothing_about_ending_leaves_no_marker() {
         let marker = dir.path().join("session-ended");
         let _ = std::fs::remove_file(&marker);
 
-        let (status, stdout, stderr) = answer(&marker, &event("atomaton", "create_pr", response));
+        let (status, stdout, stderr) = answer(&marker, &event("repo", "create_pr", response));
 
         assert_eq!(status, 0, "{stderr}");
         assert!(stdout.trim().is_empty(), "{stdout:?}");

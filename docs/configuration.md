@@ -78,7 +78,8 @@ Provider resolution order:
 2. `ATOMA_PROVIDER` environment variable
 3. auto-detection
 
-One provider, one credential, one endpoint, and one variable that moves it:
+One provider, one credential where it has one, one endpoint or binary, and one variable
+that moves it:
 
 | Provider | Credential | Endpoint | Override |
 | --- | --- | --- | --- |
@@ -90,14 +91,16 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
 | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
 | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
-| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |
-| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
-| `codex` | `CODEX_API_KEY` | `/usr/local/bin/codex` (a subprocess) | `ATOMA_CODEX_BIN` |
+| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` (optional) | `claude` on `PATH` (a subprocess) | `ATOMA_CLAUDE_BIN` |
+| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` (optional) | `agy` on `PATH` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
+| `codex` | `CODEX_API_KEY` (optional) | `codex` on `PATH` (a subprocess) | `ATOMA_CODEX_BIN` |
 
-The last three rows are a CLI subprocess rather than an endpoint, and how a person gets each
-credential is its own procedure: [provider-credentials.md](provider-credentials.md) has it —
-what to run, what it leaves on disk, and which secret takes which part of it. The rest of this
-section is what atoma does with the credential once it has one.
+The last three rows are a CLI subprocess rather than an endpoint, and their credential is
+optional: with none set, a run of that provider uses the login the CLI already has on this
+machine. That is the ordinary case for someone who has used the CLI, and passing a secret is
+what a machine without a login needs. [provider-credentials.md](provider-credentials.md) has
+both procedures — what to run, what it leaves on disk, and which secret takes which part of
+it. The rest of this section is what atoma does with the credential once it has one.
 
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
@@ -128,8 +131,16 @@ subscription token the CLI reads, so a run holding only that token resolves to i
 never reads `ANTHROPIC_API_KEY`: an API key is `anthropic`'s credential, and a run that
 should pay per token selects that provider instead. A run holding both credentials is
 the ambiguity auto-detection refuses, so name the one it should use with `provider:
-claude-code` or `ATOMA_PROVIDER=claude-code`. Set `ATOMA_CLAUDE_BIN` if the binary is
-not at `/usr/local/bin/claude`. A definition that selects this provider may set neither
+claude-code` or `ATOMA_PROVIDER=claude-code`.
+
+With no token the run hands the CLI no credential and sets no `CLAUDE_CONFIG_DIR`, so the
+CLI authenticates with the sign-in it already has — the same one you use when you run
+`claude` yourself. It then also reads your own settings (hooks, permissions), because that
+is how the CLI is signed in; its MCP servers are still excluded by `--strict-mcp-config`, so
+a run's tools are the ones its tools file declares either way. Auto-detection cannot find a
+login (it keys on a credential in the environment), so a run meant to use one names the
+provider. Set `ATOMA_CLAUDE_BIN` if the
+binary is not on `PATH`. A definition that selects this provider may set neither
 `extra_body` nor `extra_headers`: a subprocess has no request body to merge into and no
 header set to add to, so `atoma validate` refuses both rather than letting them be
 ignored.
@@ -209,7 +220,7 @@ metadata to a `PostToolUse` hook is its own decision and not something atoma can
 `_meta` and `structuredContent` are both searched, and the one that was found is named.
 
 A list of tool names that would end a run when called was considered and left out: the
-tools that declare this do it conditionally — atomaton's `create_pr` answers
+tools that declare this do it conditionally — a `create_pr` answers
 `meta: validationDispatched ? { session_ends: true } : {}` — so a name would end runs that
 were still going.
 
@@ -221,10 +232,14 @@ starts none, so the field arrives empty where atoma's own path would have named 
 running.
 
 `antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process
-per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of the
+per completion. Its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of the
 OAuth token file an interactive `agy login` writes under
 `~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a
-person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,
+person copies out of the file. With no secret the run looks for the login an interactive
+`agy` left on this machine — the same files, read from your own home — copies them into the
+run's `HOME`, and copies a refresh back to the file it came from. A machine whose only
+login is in the platform keyring has no file to copy: then nothing is written, file storage
+is not forced, and the CLI reads its own storage. A login writes one of two shapes — `antigravity-oauth-token`,
 or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —
 and the secret carries contents rather than the name of the file they came out of, so the
 run writes the credential under every one of those names: each version of the CLI then finds
@@ -235,7 +250,7 @@ reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Dev
 account and the second a Google Cloud project, and neither is the subscription a run
 selects this provider to spend. For the same reason both are *removed* from the CLI's
 environment — a key exported in the run's shell cannot silently become the account that
-pays. Set `ATOMA_ANTIGRAVITY_BIN` if the binary is not at `/usr/local/bin/agy`, and
+pays. Set `ATOMA_ANTIGRAVITY_BIN` if the binary is not on `PATH`, and
 `ATOMA_ANTIGRAVITY_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`) to pin a reasoning
 effort. A definition that selects this provider may set neither `extra_body` nor
 `extra_headers`, for the reason given for `claude-code`.
@@ -249,10 +264,11 @@ travel from. The settings, the MCP config and the token files are written before
 completion and removed after it, so no credential outlives the turn. That is also the answer to which
 configuration sources are excluded: the home holds only what this provider wrote, so there
 is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
-cannot exclude is the platform keyring, which lives outside `~`. Every completion therefore
-sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI keeps the token in the file this run
-wrote; what that switch does on a machine whose keyring already holds a signed-in profile,
-and the login procedure it belongs to, are in
+cannot exclude is the platform keyring, which lives outside `~`. A completion that has a
+token file to give the CLI therefore sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI
+keeps the token in the file this run wrote rather than in whatever storage the machine
+holds; a completion with no token file to give — no secret and no login on disk — sets
+nothing and leaves the CLI its own storage. The two login procedures are in
 [provider-credentials.md](provider-credentials.md#antigravity). The exception is the
 workspace's own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for
 its workspace: no flag turns it off, and a repository that carries one adds servers to the
@@ -281,10 +297,11 @@ person makes: `scripts/antigravity-headless-probe.sh` writes those same
 `agy -p` for a baseline, a servers-declared, a command-asking and a workspace-trusted probe
 with `--output-format stream-json`, and prints the permission the CLI named beside the tools
 the record shows being called — a tool name the CLI lists is not a call, and the record
-tells the two apart. It needs a real subscription token and spends
-a turn per probe, so it is a person's check rather than a check CI can make: `--dry-run`
-writes the files and prints the argv without spending one, and `--self-test` checks the
-scan against a stub CLI.
+tells the two apart. The servers it declares are a one-tool stdio server it writes itself;
+`--mcp-config` takes a file of your own `mcpServers` instead. It needs a real subscription
+token and spends a turn per probe, so it is a person's check rather than a check CI can
+make: `--dry-run` writes the files and prints the argv without spending one, and
+`--self-test` checks the scan against a stub CLI.
 
 Three things follow from who does the work, as they do for `claude-code`:
 
@@ -454,22 +471,26 @@ completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non
 documentation gives for a scripted run. It never reads `OPENAI_API_KEY`: that key is
 `openai`'s, and it is *removed* from the CLI's environment, so a key exported in the run's
 shell cannot become the account that pays. A run holding both credentials is the ambiguity
-auto-detection refuses, so name the one it should use. Set `ATOMA_CODEX_BIN` if the binary
-is not at `/usr/local/bin/codex`. A definition that selects this provider may set neither
-`extra_body` nor `extra_headers`, for the reason given for `claude-code`.
+auto-detection refuses, so name the one it should use.
+
+With no key the run uses the `codex login` session on this machine: `auth.json` is copied
+into the run's own `CODEX_HOME` for the completion and removed with it, and a refresh the CLI
+writes is copied back to your file. Auto-detection cannot find that session, so a run meant
+to use it names the provider. Set `ATOMA_CODEX_BIN` if the binary is not on `PATH`. A
+definition that selects this provider may set neither `extra_body` nor `extra_headers`, for
+the reason given for `claude-code`.
 
 **The CLI runs under its own `CODEX_HOME`.** `CODEX_HOME` is pointed at
 `<session directory>/codex/home`, so what the CLI reads and files there is this run's: the
-`config.toml` this provider writes, its `auth.json` (which this run does not write), and the
+`config.toml` this provider writes, the `auth.json` a run using your login copies in, and the
 threads a resumed turn continues. The home is one directory for the whole run, because
-`codex exec resume` looks for the thread under it; the `config.toml` is written before each
-completion and removed after it, so no credential outlives the turn. A run with no session
-file gets a directory for the completion and removes it when the call ends. What this
-excludes is every other source under `~/.codex` — which includes a `codex login` session, so
-a subscription login is not carried into a run: the credential this provider has a name for is
-the API key, and a login-shaped one would need a credential name atoma does not have. A
-*trusted* repository's `.codex/config.toml` is loaded by the CLI from the workspace and no
-flag turns it off, so a repository carrying one adds servers to the run.
+`codex exec resume` looks for the thread under it; the `config.toml` and any copied login are
+written before each completion and removed after it, so nothing of either outlives the turn. A
+run with no session file gets a directory for the completion and removes it when the call
+ends. What this excludes is every other source under `~/.codex` — so a user's own
+`config.toml`, their MCP servers and their saved conversations are not a run's. A *trusted*
+repository's `.codex/config.toml` is loaded by the CLI from the workspace and no flag turns it
+off, so a repository carrying one adds servers to the run.
 
 **Tools.** The CLI runs its own agent loop, so what atoma supplies is where the servers are.
 The servers it resolved from the tools file are written into `config.toml` as
@@ -567,7 +588,7 @@ for a setting a provider reads from a header rather than from the body.
 
 ```yaml
 extra_headers:
-  X-OrcaRouter-Session-Id: atomaton-engineer
+  X-OrcaRouter-Session-Id: review-agent
 ```
 
 A header Atoma sets itself is refused by `atoma validate` rather than merged, since

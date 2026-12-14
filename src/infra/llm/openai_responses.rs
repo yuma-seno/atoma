@@ -880,9 +880,9 @@ mod tests {
     /// What the model thought, kept so it can be handed back.
     ///
     /// The Responses API in thinking mode requires its `reasoning` items in the next
-    /// request and answers 400 without them. Dropping them cost an engineer run 49
-    /// minutes and 122 tool calls on atomaton #766, and the failure arrives late: the
-    /// conversation has to be long enough to carry one first.
+    /// request and answers 400 without them. Dropping them once cost a run 49 minutes and
+    /// 122 tool calls, and the failure arrives late: the conversation has to be long
+    /// enough to carry one first.
     #[test]
     fn reasoning_is_carried_on_the_message_it_came_with() {
         let raw: ResponsesReply = serde_json::from_value(json!({

@@ -41,8 +41,8 @@ pub struct Message {
     /// items a dialect requires in the NEXT request, and dropping them is not a lost
     /// nicety but a failed call: the Responses API in thinking mode answers
     /// `400 The reasoning_text in the thinking mode must be passed back to the API`
-    /// once the conversation carries one. Measured on atomaton #766 -- an engineer run
-    /// died that way after 49 minutes and 122 tool calls, and lost all of it.
+    /// once the conversation carries one. Measured once: a run died that way after 49
+    /// minutes and 122 tool calls, and lost all of it.
     ///
     /// Opaque on purpose. Nothing here reads them and nothing should: they are one
     /// dialect's own items, and the only correct thing to do is return them in the

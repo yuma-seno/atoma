@@ -61,7 +61,7 @@
 //!
 //! What is deliberately *not* built is the fallback the issue allowed — a list of tool
 //! names whose call counts as an ending, for a CLI that drops the metadata. It would be
-//! wrong for the tools that declare this. They declare it conditionally: atomaton's
+//! wrong for the tools that declare this. They declare it conditionally: a server's
 //! `create_pr` answers `meta: validationDispatched ? { session_ends: true } : {}`, and
 //! so do the closing tools. A name cannot say "only when it worked"; the result can. A
 //! list here would end runs that were still going — dropping the report a run was about
@@ -522,8 +522,8 @@ fn denied(reason: String) -> Value {
 /// Searched rather than read from one fixed path, because two of them are real and which
 /// one a server uses is the server's own decision:
 ///
-///   - `_meta.session_ends` is atoma's declaration. Atomaton's MCP server answers
-///     `{ content, isError, _meta: { session_ends: true } }`.
+///   - `_meta.session_ends` is atoma's declaration. A server that ends a session
+///     answers `{ content, isError, _meta: { session_ends: true } }`.
 ///   - `structuredContent.session_ends` is the MCP specification's own slot for a
 ///     structured result, which a server may use instead.
 ///
@@ -1101,7 +1101,7 @@ quiet:
 
         let mut ended = event("create_pr", json!({"title": "x"}));
         ended["tool_response"] = json!({
-            "content": [{"type": "text", "text": "Atomaton: PR #8 created."}],
+            "content": [{"type": "text", "text": "Done: PR #8 created."}],
             "isError": false,
             "_meta": {"session_ends": true},
         });

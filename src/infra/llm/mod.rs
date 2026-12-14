@@ -10,6 +10,7 @@ pub(crate) mod shared;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::domain::ports::LlmPort;
@@ -50,6 +51,22 @@ fn completion_ceiling() -> Duration {
     Duration::from_secs(resolve_timeout_secs(
         std::env::var("ATOMA_LLM_TIMEOUT").ok().as_deref(),
     ))
+}
+
+/// The user's own home, where a CLI the person signed in with keeps its login.
+///
+/// `HOME`, or `USERPROFILE` where Windows sets that instead. `None` when neither names a
+/// directory: a run with no home has nowhere a CLI's login could be, and nothing is
+/// looked for.
+pub(crate) fn home_dir() -> Option<PathBuf> {
+    ["HOME", "USERPROFILE"]
+        .iter()
+        .find_map(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        })
+        .map(PathBuf::from)
 }
 
 /// Everything Atoma knows about one provider.
@@ -168,6 +185,17 @@ pub trait Provider: Sync + std::fmt::Debug {
         self.credential_names()
     }
 
+    /// Whether the CLI behind this provider has a login of its own that a run can use.
+    ///
+    /// False for every provider reached over HTTP: its credential is the only way in.
+    /// True for a CLI provider whose login is a file this can see — the early check's
+    /// answer, not a gate on a run. The CLI itself decides whether it is signed in, and a
+    /// login the platform keeps outside the filesystem (a macOS keychain, say) is
+    /// invisible here, so this may answer false for an environment a run would work in.
+    fn local_login(&self) -> bool {
+        false
+    }
+
     /// The endpoint in effect: the default, or what the environment replaced it with.
     fn base_url(&self) -> String {
         std::env::var(self.base_url_var()).unwrap_or_else(|_| self.default_base_url().to_string())
@@ -177,7 +205,7 @@ pub trait Provider: Sync + std::fmt::Debug {
     fn api_key(&self, credentials: &Credentials) -> Result<String> {
         credentials
             .get(self.credential())
-            .with_context(|| credential_missing(self.credential(), self.name()))
+            .with_context(|| missing_credential(self.credential(), self.name(), self.over_http()))
     }
 }
 
@@ -336,6 +364,10 @@ impl Provider for Anthropic {
 /// that is the one credential auto-detection can answer with here. `ANTHROPIC_API_KEY`
 /// is `anthropic`'s and this provider never reads it: a subscription and an API account
 /// are two ways to pay, and one credential name must not stand for both.
+///
+/// The token is optional. Without it the run hands the CLI no credential at all and the
+/// CLI uses the login it already has on this machine — the same account a person signed
+/// in with interactively — which is what makes this provider usable outside a CI job.
 #[derive(Debug)]
 struct ClaudeCode;
 
@@ -378,6 +410,11 @@ impl Provider for ClaudeCode {
         claude_code::binary_from(std::env::var(claude_code::BINARY_VAR).ok().as_deref())
     }
 
+    /// Whether the CLI has a login under its own config directory that a run could use.
+    fn local_login(&self) -> bool {
+        claude_code::local_login()
+    }
+
     async fn connect(
         &self,
         _http: reqwest::Client,
@@ -397,7 +434,7 @@ impl Provider for ClaudeCode {
         }
         Ok(Box::new(ClaudeCodeClient::new(
             self.base_url(),
-            claude_code::auth(credentials)?,
+            claude_code::auth(credentials),
             completion_ceiling(),
         )))
     }
@@ -415,6 +452,10 @@ impl Provider for ClaudeCode {
 /// removes them from the child's environment rather than spending them. The session half of
 /// a unified login is `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`: optional, empty when the run
 /// has none, and kept out of tool servers like the token.
+///
+/// The token is optional. Without it the run looks for the login an interactive `agy`
+/// left on this machine and copies it into the run's own home, so a person who has
+/// signed in can select this provider with no secret at all.
 #[derive(Debug)]
 struct Antigravity;
 
@@ -474,6 +515,11 @@ impl Provider for Antigravity {
         antigravity::binary_from(std::env::var(antigravity::BINARY_VAR).ok().as_deref())
     }
 
+    /// Whether the CLI has a login under the user's own home that a run could copy.
+    fn local_login(&self) -> bool {
+        antigravity::local_login()
+    }
+
     async fn connect(
         &self,
         _http: reqwest::Client,
@@ -511,6 +557,10 @@ impl Provider for Antigravity {
 /// rather than spending it, the way `claude-code` treats `ANTHROPIC_API_KEY`: an API account
 /// reached over HTTP and a Codex CLI run are two accounts, and one name must not stand for
 /// both.
+///
+/// The key is optional. Without it the run looks for the `codex login` session on this
+/// machine and copies it into the run's own home, so a person signed in with the CLI can
+/// select this provider and spend that account.
 #[derive(Debug)]
 struct Codex;
 
@@ -551,6 +601,11 @@ impl Provider for Codex {
     /// its own.
     fn base_url(&self) -> String {
         codex::binary_from(std::env::var(codex::BINARY_VAR).ok().as_deref())
+    }
+
+    /// Whether the user has a `codex login` session a run could copy.
+    fn local_login(&self) -> bool {
+        codex::local_login()
     }
 
     async fn connect(
@@ -942,12 +997,34 @@ fn provider_names() -> String {
 /// run has already started, and `check_credentials`, whose whole purpose is to say it
 /// before one does. Two copies would drift, and the copy a person reads is whichever
 /// one they happened to hit.
-fn credential_missing(credential: &str, provider: &str) -> String {
+fn credential_missing(provider: &dyn Provider) -> String {
+    missing_credential(provider.credential(), provider.name(), provider.over_http())
+}
+
+/// The sentence itself, from the parts a caller already has.
+///
+/// A CLI provider gets one more way out than an endpoint: signing in with the CLI is a
+/// login a run can use, so the message names it rather than sending that person to a
+/// secret they may have no reason to hold.
+fn missing_credential(credential: &str, provider: &str, over_http: bool) -> String {
+    let way_in = if over_http {
+        " Set it."
+    } else {
+        " Set it, or sign in with the CLI itself so the run uses that login."
+    };
     format!(
-        "{credential} is not set, and the {provider} provider authenticates with it. Set it, \
-         or choose another provider with ATOMA_PROVIDER (one of: {}).",
+        "{credential} is not set, and the {provider} provider authenticates with it.{way_in} \
+         Or choose another provider with ATOMA_PROVIDER (one of: {}).",
         provider_names(),
     )
+}
+
+/// Whether `present` holds one of the names this provider authenticates with.
+fn authenticated_by(provider: &dyn Provider, present: &[String]) -> bool {
+    provider
+        .authenticating_credentials()
+        .iter()
+        .any(|name| present.iter().any(|set| set.as_str() == *name))
 }
 
 /// Whether the credential this run needs is among the ones that are set.
@@ -965,11 +1042,18 @@ fn credential_missing(credential: &str, provider: &str) -> String {
 /// a different question, asked by whoever is about to run the definition.
 pub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {
     let provider = credentials_checked(PROVIDERS, provider_hint, present)?;
-    Ok(format!(
-        "{} is set, and the {} provider authenticates with it",
-        provider.credential(),
-        provider.name()
-    ))
+    if authenticated_by(provider, present) {
+        Ok(format!(
+            "{} is set, and the {} provider authenticates with it",
+            provider.credential(),
+            provider.name()
+        ))
+    } else {
+        Ok(format!(
+            "no credential is set, and the {} provider will use the login its CLI already has",
+            provider.name()
+        ))
+    }
 }
 
 /// The list is supplied rather than reached for, as everywhere else in this file.
@@ -991,26 +1075,25 @@ fn credentials_checked<'a>(
     // for this check to be wrong in: the cost of not catching a missing credential is
     // one wasted runner, and the cost of this is a run that never starts.
     //
-    // Found in review of the delivery template's pull request #793, by reading what
-    // `api_key` accepts rather than what this function assumed it accepted.
+    // Found by reading what `api_key` accepts rather than what this function assumed it
+    // accepted.
     //
     // `authenticating_credentials` rather than `credential_names`, because the other
     // direction of the same mistake is passing a run that cannot work: antigravity reads
     // the session half of its login, which cannot authenticate on its own.
-    if provider
-        .authenticating_credentials()
-        .iter()
-        .any(|name| present.iter().any(|set| set.as_str() == *name))
-    {
+    if authenticated_by(provider, present) {
+        return Ok(provider);
+    }
+    // A CLI provider whose login is a file: no credential is needed at all, and the run
+    // hands the CLI its own login instead. Refusing here would refuse exactly the run
+    // this check exists to let through — one on a machine signed in with the CLI.
+    if provider.local_login() {
         return Ok(provider);
     }
     // Named as the one to set, not as the list that would work: an adopter setting the
     // provider's own credential is right every time, and offering three names invites
     // the question of which.
-    anyhow::bail!(
-        "{}",
-        credential_missing(provider.credential(), provider.name())
-    )
+    anyhow::bail!("{}", credential_missing(provider))
 }
 
 /// Which provider this run is for.
@@ -1080,22 +1163,40 @@ fn detect<'a>(
     }
 
     match found.as_slice() {
-        [] => anyhow::bail!(
-            "No provider credential is set. Set one of {}, or name a provider with ATOMA_PROVIDER \
-             (one of: {}).",
-            providers
+        [] => {
+            let cli: Vec<&str> = providers
                 .iter()
-                .map(|p| p.credential())
-                .collect::<std::collections::BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>()
-                .join(", "),
-            providers
-                .iter()
+                .filter(|p| !p.over_http())
                 .map(|p| p.name())
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
+                .collect();
+            // A CLI provider needs no credential when the machine is signed in with it, so
+            // the sentence has to say that rather than reading as "a secret or nothing".
+            let local = if cli.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " A CLI provider ({}) needs no credential at all when its CLI is signed \
+                     in: name it and the run uses that login.",
+                    cli.join(", ")
+                )
+            };
+            anyhow::bail!(
+                "No provider credential is set. Set one of {}, or name a provider with \
+                 ATOMA_PROVIDER (one of: {}).{local}",
+                providers
+                    .iter()
+                    .map(|p| p.credential())
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                providers
+                    .iter()
+                    .map(|p| p.name())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            )
+        }
         [only] => Ok(*only),
         several => anyhow::bail!(
             "More than one provider credential is set ({}), so which one to use is not decided by \
@@ -1219,9 +1320,10 @@ mod tests {
     /// other, so what every provider must answer the same way is checked here.
     ///
     /// Two answers are not the same question for a provider that is not reached over
-    /// HTTP: the CLI providers run a binary, so what they hand the child is
-    /// a path and what moves it is not a `*_BASE_URL`. Each kind is held to its own shape
-    /// rather than both to one, and neither branch is skipped.
+    /// HTTP: the CLI providers run a binary, so what they answer is where that binary is —
+    /// a command name `PATH` resolves, or an absolute path a deployment pinned — and what
+    /// moves it is not a `*_BASE_URL`. Each kind is held to its own shape rather than both
+    /// to one, and neither branch is skipped.
     #[test]
     fn every_provider_answers_the_same_questions() {
         for provider in PROVIDERS {
@@ -1243,8 +1345,8 @@ mod tests {
                 );
             } else {
                 assert!(
-                    provider.base_url().starts_with('/'),
-                    "{} is not reached over HTTP and does not run an absolute path either: {}",
+                    !provider.base_url().is_empty() && !provider.base_url().starts_with("http"),
+                    "{} is not reached over HTTP and its binary is not named either: {}",
                     provider.name(),
                     provider.base_url()
                 );
@@ -1457,7 +1559,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            credential_missing("CLAUDE_CODE_OAUTH_TOKEN", "claude-code")
+            missing_credential("CLAUDE_CODE_OAUTH_TOKEN", "claude-code", false)
         );
     }
 
@@ -1614,7 +1716,7 @@ mod tests {
         let error = check_credentials(Some("codex"), &endpoint)
             .unwrap_err()
             .to_string();
-        assert_eq!(error, credential_missing("CODEX_API_KEY", "codex"));
+        assert_eq!(error, missing_credential("CODEX_API_KEY", "codex", false));
     }
 
     /// The connect-time half of the `extra_headers` refusal: a definition that skipped
@@ -1705,7 +1807,7 @@ mod tests {
             .to_string();
         assert_eq!(
             error,
-            credential_missing("ORCAROUTER_API_KEY", "orcarouter-responses")
+            missing_credential("ORCAROUTER_API_KEY", "orcarouter-responses", true)
         );
         assert!(error.contains("ORCAROUTER_API_KEY"), "{error}");
     }
@@ -1723,6 +1825,98 @@ mod tests {
         // The name, and nothing that could be a value: this string is printed.
         assert!(!message.contains("sk-"), "{message}");
     }
+    /// A CLI provider with no credential is still equipped when the CLI itself is signed in:
+    /// the early check passes it, because the run it is about to start works. A provider
+    /// reached over HTTP has no login of its own, and its sentence never suggests one.
+    #[test]
+    fn a_local_login_satisfies_the_early_check() {
+        let signed_in = LocalCli {
+            logged_in: true,
+            over_http: false,
+        };
+        let signed_out = LocalCli {
+            logged_in: false,
+            over_http: false,
+        };
+        let endpoint = LocalCli {
+            logged_in: false,
+            over_http: true,
+        };
+        let none: &[String] = &[];
+
+        credentials_checked(&[&signed_in], Some("local-cli"), none)
+            .expect("a machine signed in with the CLI is equipped");
+
+        let error = credentials_checked(&[&signed_out], Some("local-cli"), none)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("LOCAL_CLI_TOKEN"), "{error}");
+        assert!(
+            error.contains("sign in with the CLI itself"),
+            "a CLI provider is told the other way in: {error}"
+        );
+
+        let error = credentials_checked(&[&endpoint], Some("local-cli"), none)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            !error.contains("sign in with the CLI itself"),
+            "an endpoint has no login to suggest: {error}"
+        );
+    }
+
+    /// A provider that is not in the registry, for the two properties only a real provider
+    /// can have and which no shipped provider should acquire just to be tested.
+    #[derive(Debug)]
+    struct LocalCli {
+        logged_in: bool,
+        over_http: bool,
+    }
+
+    #[async_trait]
+    impl Provider for LocalCli {
+        fn name(&self) -> &'static str {
+            "local-cli"
+        }
+
+        fn credential(&self) -> &'static str {
+            "LOCAL_CLI_TOKEN"
+        }
+
+        fn default_base_url(&self) -> &'static str {
+            if self.over_http {
+                "https://local.example.com/v1"
+            } else {
+                "local-cli"
+            }
+        }
+
+        fn base_url_var(&self) -> &'static str {
+            "ATOMA_LOCAL_CLI_BIN"
+        }
+
+        fn dialect(&self) -> &'static str {
+            "local-cli"
+        }
+
+        fn over_http(&self) -> bool {
+            self.over_http
+        }
+
+        fn local_login(&self) -> bool {
+            self.logged_in
+        }
+
+        async fn connect(
+            &self,
+            _http: reqwest::Client,
+            _credentials: &Credentials,
+            _agent_headers: &HashMap<String, String>,
+        ) -> Result<Box<dyn LlmPort + Send + Sync>> {
+            unreachable!("a fixture no run reaches")
+        }
+    }
+
     #[test]
     fn every_provider_credential_is_published() {
         let names = provider_credential_names();

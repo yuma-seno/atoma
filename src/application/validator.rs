@@ -302,7 +302,11 @@ pub fn validate(
     }
 }
 
-/// Whether the environment about to run this definition holds the credential it needs.
+/// Whether the environment about to run this definition holds what it needs.
+///
+/// For most providers that is a credential. For one that runs a CLI it may be the login
+/// the CLI already has on this machine, so a run with nothing in its environment is not
+/// refused when that login is there.
 ///
 /// Separate from `validate` rather than a flag inside it, because it is a different
 /// question and the two must not be confused. `validate` asks whether the definition
@@ -310,10 +314,9 @@ pub fn validate(
 /// -- which is why `a_known_provider_passes_without_its_credential` exists. This asks
 /// whether the runner is equipped, and only a caller that says so gets it.
 ///
-/// Reported by `atomaton` #766: switching provider without adding the matching secret
-/// is silent until the run has checked out, installed dependencies and started tool
-/// servers. The information needed to say so earlier is all in this crate, and this is
-/// the door to it.
+/// Switching provider without adding the matching secret is silent until the run has
+/// checked out, installed dependencies and started tool servers. The information needed
+/// to say so earlier is all in this crate, and this is the door to it.
 pub fn validate_credentials(
     agent_def_path: &Path,
     present: &[String],
@@ -828,7 +831,7 @@ mod tests {
         let path = write_agent(
             dir.path(),
             "solo",
-            "extra_headers:\n  X-OrcaRouter-Session-Id: atomaton-solo\n",
+            "extra_headers:\n  X-OrcaRouter-Session-Id: test-solo\n",
         );
         assert!(validate(
             path,

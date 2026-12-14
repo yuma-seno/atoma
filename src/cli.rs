@@ -27,8 +27,9 @@ static ENVIRONMENT_HELP: LazyLock<String> = LazyLock::new(|| {
   GitHub Copilot also accepts GITHUB_TOKEN or GH_TOKEN, which deliberately take no
   part in auto-detection: a run that talks to GitHub holds one anyway.
 
-  Exactly one provider credential must be set, unless ATOMA_PROVIDER or an agent
-  definition's `provider:` names which one to use.
+  A CLI provider (claude-code, antigravity, codex) does not need its credential when
+  the CLI on this machine is signed in already: name it with ATOMA_PROVIDER and the
+  run uses that login. Every other provider needs its credential set.
 
 CONFIGURATION FILE:
   atoma.toml can be placed in the current directory or any ancestor directory.
@@ -128,6 +129,11 @@ pub enum Command {
         /// Absent means the credentials are not checked at all. That is the default
         /// because it is what validating a definition in a pull request wants: there,
         /// a missing credential is not a defect in the file.
+        ///
+        /// A CLI provider (claude-code, antigravity, codex) also passes with no name in
+        /// this list when the CLI on this machine is signed in, since the run it describes
+        /// would authenticate that way. A login the platform keeps outside the filesystem
+        /// (macOS Keychain, a keyring) is invisible here and the check does not see it.
         #[arg(long, value_name = "NAMES")]
         credentials_present: Option<String>,
         /// Start the tool servers and check what they actually advertise
