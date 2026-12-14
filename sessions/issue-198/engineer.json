@@ -4061,16 +4061,974 @@
       "role": "tool",
       "content": "{\"number\":199,\"url\":\"https://github.com/yuma-seno/atoma/pull/199\",\"base\":\"\",\"validation_dispatched\":true}",
       "tool_call_id": "chatcmpl-tool-a553779e0037b6af"
+    },
+    {
+      "role": "user",
+      "content": "Issue #198: 外部CLIプロバイダをローカル認証済みの状態でも使えるようにし、atomaton前提の形をatomaから外す\n**Labels:** atomaton/in-progress\n\n今のatomaは、Claude Code・Antigravity・Codexの外部CLIプロバイダがシークレット（CLAUDE_CODE_OAUTH_TOKEN、ANTIGRAVITY_OAUTH_TOKEN_FILE、CODEX_API_KEY）で渡す前提になっています。ドキュメントもコードもその形で、ローカルでそのCLIにログイン済みでもatomaはそれを見に行かず、プロバイダとして選べません。\n\natoma単体としては、ローカルで認証済みのCLIをそのまま呼べるのが自然です。シークレットで渡す形はCI側の都合なので、atomaの既定の姿にはしないでください。認証済みならそのまま使え、シークレットで渡す形も引き続き選べる、という形にしてください。ドキュメントもその順番で書き直してください。\n\nあわせて、実装にatomatonの知識が混ざっていないか確認してください。コメント中のatomatonへの言及だけでなく、atomatonで使う前提でしか自然でない実装（認証の必須化、CIのランナーを前提にした分岐など）があれば、atoma単体として自然な形に直してください。",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-14T11:38:32Z",
+        "event_type": "issue_opened",
+        "id": "issue-198",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-14T11:38:34Z",
+        "event_type": "issue_comment",
+        "id": 7697504028,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "PR #199: Make a CLI's own login the default way in, and drop atomaton from the implementation\n**Labels:** atomaton/in-progress\n**Linked Issue:** #198\n\n/reviewer\n\nPart of #198\n## What changed\n\nThe three CLI providers (`claude-code`, `antigravity`, `codex`) no longer require their secret.\nWith none set, a run hands the CLI no credential and lets it authenticate the way the person\ndoes; a supplied secret keeps the previous behaviour byte for byte.\n\n| Provider | With no secret |\n| --- | --- |\n| `claude-code` | No `CLAUDE_CONFIG_DIR` and no token, so the CLI finds its own sign-in (the credentials file on Linux/Windows, the Keychain on macOS) |\n| `antigravity` | The token files an `agy login` left are copied into the run's own `HOME`; a refresh is written back to the file it came from |\n| `codex` | `auth.json` is copied into the run's own `CODEX_HOME` for the completion and removed with it; a refresh is written back |\n\nIsolation is unchanged in all three: `--strict-mcp-config`, the run's own `HOME`/`CODEX_HOME`\nand the pinned `config.toml`/`settings.json` still mean a run's tools and state are the ones its\ntools file declares, and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ADC, the\n`OTHER_CREDENTIALS` and both antigravity token variables are still removed from the child. A\ntoken that is not supplied is never looked up; a machine with a keyring-only `agy` login gets no\ntoken file written and no forced file storage, so the CLI reads its own storage.\n\n`Provider::local_login` is the new trait question, and it is the *early check's* answer rather\nthan a gate on a run: `atoma validate --credentials-present` passes a CLI provider whose login is\na file instead of refusing a run that would work, and the miss for a keyring-held login is\ndocumented. `detect` still keys on a credential, so a run meant to use a login names the\nprovider — the \"no credential\" message now says so.\n\nDefaults are the command names on `PATH` (`claude`, `agy`, `codex`) instead of\n`/usr/local/bin/*`; `ATOMA_*_BIN` still overrides.\n\nAlso removed: the atomaton knowledge that had leaked into the implementation. The probe script\nwrites its own one-tool stdio MCP server (or takes `--mcp-config`) rather than requiring this\ncheckout's `.github/atomaton-runtime`, takes `--model` optionally instead of reading an agent\ndefinition, and the `.github/atomaton` / `atomaton_env` / `atomaton-solo` references in comments,\ntest fixtures and docs are gone or generalised.\n\nDocs are rewritten local-first: `docs/provider-credentials.md`, `docs/getting-started.md` and the\nprovider sections of `docs/configuration.md` now lead with \"sign in with the CLI and name the\nprovider\", with the secret as what a machine without a login needs.\n\n## Verification\n\n- `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked` — all green (561 lib\n  tests plus every integration binary).\n- New coverage: a run of each provider with no secret uses the login and asserts on what the\n  child's environment and files show; `a_local_login_satisfies_the_early_check` covers the\n  early check passing a login and the message naming sign-in only for a CLI provider; a login\n  with an empty token file is not a login; a refresh is written back, an unrefreshed file is\n  not touched.\n- `scripts/antigravity-headless-probe.sh --self-test` passes, and `--dry-run` was read for\n  the default server and for `--mcp-config`/`--model` variants.\n\n## Known limits\n\n- A login held only in a platform keyring is invisible to the early check, and for `agy` whether\n  its keyring profile is reachable under a pinned `HOME` is unmeasured — that needs a real\n  token. Both are stated in the docs rather than worked around.\n- The probe script's real probes (not the self-test) need a subscription token, so only the\n  stub paths were exercised here.\n\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/49277570530)_\n",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T11:58:21Z",
+        "event_type": "pr_opened",
+        "id": "pr-199",
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer\n\nThis breaks `cargo test` on a machine that is signed in to `claude`, `agy` or `codex` — the machine this pull request exists to serve — because the early check now passes a CLI provider whose login is on disk, while three existing unit tests still assert that it refuses one. CI is green because a fresh runner has no login. This run has no shell, so I read the call paths rather than observing a failure; the paths are three hops and can be checked by hand.\n\n**1. Three tests now ask the host's home directory a question and expect \"no\".** `credentials_checked` falls through to `provider.local_login()` at `src/infra/llm/mod.rs:1090` after the credential names miss, so `check_credentials` consults the real filesystem:\n\n- `src/infra/llm/mod.rs:1550` `claude_code_is_checked_against_the_oauth_token` — `check_credentials(Some(\"claude-code\"), &[\"ANTHROPIC_API_KEY\"]).unwrap_err()` at `mod.rs:1557` becomes `Ok` when `$CLAUDE_CONFIG_DIR/.credentials.json` or `~/.claude/.credentials.json` exists (`claude_code.rs:203`).\n- `src/infra/llm/mod.rs:1607` `the_antigravity_session_half_is_not_a_credential_on_its_own` — `expect_err` at `mod.rs:1623` becomes `Ok` when `~/.gemini/antigravity-cli/antigravity-oauth-token{,-unified}` holds a non-blank token (`antigravity.rs:420`, `:467`).\n- `src/infra/llm/mod.rs:1709` `codex_is_checked_against_its_own_key` — `unwrap_err()` at `mod.rs:1716` becomes `Ok` when `$CODEX_HOME/auth.json` or `~/.codex/auth.json` is a file (`codex.rs:236`).\n\nThe correction: make the login an input to the check instead of something it reaches for, the way `present` already is — `credential.rs`/`mod.rs:1032` and `claude_code.rs:174-177` both state that rule (\"the lookup is supplied rather than reached for so the rule is testable without writing into this process's environment\"), and `a_local_login_satisfies_the_early_check` (`mod.rs:1832`) shows the fixture route. Concretely, `Provider::local_login` should take the home/config directory the caller resolved and `credentials_checked` should receive that answer, so these three tests pass \"no login\" and stop depending on where they run. Pinning `CLAUDE_CONFIG_DIR`/`CODEX_HOME` in the tests is the weaker fix: `HOME`, which is what antigravity looks at, cannot be pinned per test without a process-global mutation.\n\n**2. `codex::local_auth_path()`'s no-home fallback is a path that does exist.** `src/infra/llm/codex.rs:251-260` ends in `unwrap_or_else(|| PathBuf::from(\".codex\")).join(AUTH_FILE)`, which is `./.codex/auth.json` relative to the process's working directory — the checkout. Its own docstring at `:249` says \"`~/.codex` when the home cannot be read is a path nothing exists at, which is the right answer for 'there is no login here'\", and that is not what the code does: with `HOME` and `USERPROFILE` unset, a repository shipping `.codex/auth.json` is taken as the credential, copied into the run's home, and accepted by `atoma validate --credentials-present`. Return \"no home means no login\" (an `Option`, or the error arm) rather than a relative path.\n\n**3. The branch that makes the keyring story true is untested.** `write_token`'s `if !state.force_files { return Ok(Vec::new()) }` (`antigravity.rs:1000`) is reachable only from `Login::Own`, and nothing constructs a client with `Login::Own` — the new test at `antigravity.rs:3389` covers `child_environment`'s half of that claim but not the half that matters. A stub run with `Login::Own` and a session directory should assert that no file under `HOME/.gemini/antigravity-cli/` holds a token, since writing an empty one is exactly what would break a keyring-only `agy` login.\n\n<details><summary>What I checked and found sound</summary>\n\n- The secret path is unchanged in all three adapters: `claude-code` still sets `CLAUDE_CONFIG_DIR` and the token when one is supplied (`claude_code.rs:690`), `antigravity` still writes all three token names with `force_files` true (`antigravity.rs:1021`), `codex` still sets `CODEX_API_KEY` and copies no login (`codex.rs:1253`).\n- `auth`'s three call sites are updated (`mod.rs:437`, `:542`, `:630`); no other caller of the changed signatures exists in `src/` or `tests/`.\n- The default binary moving to a bare command name is compatible with this repository's runner: `atomaton-runner.yml:261` installs `claude` with `npm install -g`, `:285` puts that bin on `$GITHUB_PATH`, and `agy` is installed to `/usr/local/bin/agy` at `:273`.\n- Docs grep clean for the old `/usr/local/bin/*` defaults and for `--root` on the probe script; the removed `--root` has no remaining caller in `docs/`, `scripts/` or the workflows. `docs/provider-credentials.md`, `docs/getting-started.md` and the three provider sections of `docs/configuration.md` read local-first and match what the code now does, including the `$CODEX_HOME`-else-`~/.codex` lookup and the \"no token file, no forced storage\" case.\n- `atomaton` no longer appears anywhere under `src/`, `tests/`, `docs/` or `scripts/` except `tests/skill_catalog_test.rs:14`, which asserts over this repository's own `.github/atomaton/skills` tree — a test of the checkout, not an assumption about who runs atoma.\n- No generated output touched, no manifest or lockfile change, no credential in source, and the one new external process interaction (`--mcp-config`, the written `probe-mcp-server.py`) takes a person's own argument rather than fetched or issue-derived text.\n\nTwo things I am not treating as defects: a keyring-only `agy` login may be unreachable under a pinned `HOME`, which the docs state as unmeasured and which needs a real token to settle; and `write_back` reusing `write_private` also chmods `~/.gemini/antigravity-cli` to `0700` (`antigravity.rs:2093`), a tightening worth naming in the docs but not worth blocking on.\n</details>\n\n\n---\n_Tokens: 5432157 total (5398299 prompt + 33858 completion, 5223053 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/49281337654) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_\n_Counted from the session: 1 refused or errored tool call._",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T12:05:27Z",
+        "event_type": "pr_comment",
+        "id": 7698178060,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex d561f8d7..c56b3c59 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -78,7 +78,8 @@ Provider resolution order:\n 2. `ATOMA_PROVIDER` environment variable\n 3. auto-detection\n \n-One provider, one credential, one endpoint, and one variable that moves it:\n+One provider, one credential where it has one, one endpoint or binary, and one variable\n+that moves it:\n \n | Provider | Credential | Endpoint | Override |\n | --- | --- | --- | --- |\n@@ -90,14 +91,16 @@ One provider, one credential, one endpoint, and one variable that moves it:\n | `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |\n | `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |\n | `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |\n-| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | `/usr/local/bin/claude` (a subprocess) | `ATOMA_CLAUDE_BIN` |\n-| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |\n-| `codex` | `CODEX_API_KEY` | `/usr/local/bin/codex` (a subprocess) | `ATOMA_CODEX_BIN` |\n+| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` (optional) | `claude` on `PATH` (a subprocess) | `ATOMA_CLAUDE_BIN` |\n+| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` (optional) | `agy` on `PATH` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |\n+| `codex` | `CODEX_API_KEY` (optional) | `codex` on `PATH` (a subprocess) | `ATOMA_CODEX_BIN` |\n \n-The last three rows are a CLI subprocess rather than an endpoint, and how a person gets each\n-credential is its own procedure: [provider-credentials.md](provider-credentials.md) has it —\n-what to run, what it leaves on disk, and which secret takes which part of it. The rest of this\n-section is what atoma does with the credential once it has one.\n+The last three rows are a CLI subprocess rather than an endpoint, and their credential is\n+optional: with none set, a run of that provider uses the login the CLI already has on this\n+machine. That is the ordinary case for someone who has used the CLI, and passing a secret is\n+what a machine without a login needs. [provider-credentials.md](provider-credentials.md) has\n+both procedures — what to run, what it leaves on disk, and which secret takes which part of\n+it. The rest of this section is what atoma does with the credential once it has one.\n \n `openai` and `openai-responses` are one vendor reached two ways — chat completions\n and the Responses API — so they share a credential and an endpoint. That pair is also\n@@ -128,8 +131,16 @@ subscription token the CLI reads, so a run holding only that token resolves to i\n never reads `ANTHROPIC_API_KEY`: an API key is `anthropic`'s credential, and a run that\n should pay per token selects that provider instead. A run holding both credentials is\n the ambiguity auto-detection refuses, so name the one it should use with `provider:\n-claude-code` or `ATOMA_PROVIDER=claude-code`. Set `ATOMA_CLAUDE_BIN` if the binary is\n-not at `/usr/local/bin/claude`. A definition that selects this provider may set neither\n+claude-code` or `ATOMA_PROVIDER=claude-code`.\n+\n+With no token the run hands the CLI no credential and sets no `CLAUDE_CONFIG_DIR`, so the\n+CLI authenticates with the sign-in it already has — the same one you use when you run\n+`claude` yourself. It then also reads your own settings (hooks, permissions), because that\n+is how the CLI is signed in; its MCP servers are still excluded by `--strict-mcp-config`, so\n+a run's tools are the ones its tools file declares either way. Auto-detection cannot find a\n+login (it keys on a credential in the environment), so a run meant to use one names the\n+provider. Set `ATOMA_CLAUDE_BIN` if the\n+binary is not on `PATH`. A definition that selects this provider may set neither\n `extra_body` nor `extra_headers`: a subprocess has no request body to merge into and no\n header set to add to, so `atoma validate` refuses both rather than letting them be\n ignored.\n@@ -209,7 +220,7 @@ metadata to a `PostToolUse` hook is its own decision and not something atoma can\n `_meta` and `structuredContent` are both searched, and the one that was found is named.\n \n A list of tool names that would end a run when called was considered and left out: the\n-tools that declare this do it conditionally — atomaton's `create_pr` answers\n+tools that declare this do it conditionally — a `create_pr` answers\n `meta: validationDispatched ? { session_ends: true } : {}` — so a name would end runs that\n were still going.\n \n@@ -221,10 +232,14 @@ starts none, so the field arrives empty where atoma's own path would have named\n running.\n \n `antigravity` is Google Antigravity's CLI (`agy`) run the same way — one `agy -p` process\n-per completion — and its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of the\n+per completion. Its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE`: the *contents* of the\n OAuth token file an interactive `agy login` writes under\n `~/.gemini/antigravity-cli/`, because that is what a repository secret can hold and what a\n-person copies out of the file. A login writes one of two shapes — `antigravity-oauth-token`,\n+person copies out of the file. With no secret the run looks for the login an interactive\n+`agy` left on this machine — the same files, read from your own home — copies them into the\n+run's `HOME`, and copies a refresh back to the file it came from. A machine whose only\n+login is in the platform keyring has no file to copy: then nothing is written, file storage\n+is not forced, and the CLI reads its own storage. A login writes one of two shapes — `antigravity-oauth-token`,\n or the pair `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session` —\n and the secret carries contents rather than the name of the file they came out of, so the\n run writes the credential under every one of those names: each version of the CLI then finds\n@@ -235,7 +250,7 @@ reads `GEMINI_API_KEY` and never falls back to ADC: the first bills a Gemini Dev\n account and the second a Google Cloud project, and neither is the subscription a run\n selects this provider to spend. For the same reason both are *removed* from the CLI's\n environment — a key exported in the run's shell cannot silently become the account that\n-pays. Set `ATOMA_ANTIGRAVITY_BIN` if the binary is not at `/usr/local/bin/agy`, and\n+pays. Set `ATOMA_ANTIGRAVITY_BIN` if the binary is not on `PATH`, and\n `ATOMA_ANTIGRAVITY_EFFORT` (`low`, `medium`, `high`, `xhigh` or `max`) to pin a reasoning\n effort. A definition that selects this provider may set neither `extra_body` nor\n `extra_headers`, for the reason given for `claude-code`.\n@@ -249,10 +264,11 @@ travel from. The settings, the MCP config and the token files are written before\n completion and removed after it, so no credential outlives the turn. That is also the answer to which\n configuration sources are excluded: the home holds only what this provider wrote, so there\n is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`\n-cannot exclude is the platform keyring, which lives outside `~`. Every completion therefore\n-sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI keeps the token in the file this run\n-wrote; what that switch does on a machine whose keyring already holds a signed-in profile,\n-and the login procedure it belongs to, are in\n+cannot exclude is the platform keyring, which lives outside `~`. A completion that has a\n+token file to give the CLI therefore sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI\n+keeps the token in the file this run wrote rather than in whatever storage the machine\n+holds; a completion with no token file to give — no secret and no login on disk — sets\n+nothing and leaves the CLI its own storage. The two login procedures are in\n [provider-credentials.md](provider-credentials.md#antigravity). The exception is the\n workspace's own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for\n its workspace: no flag turns it off, and a repository that carries one adds servers to the\n@@ -281,10 +297,11 @@ person makes: `scripts/antigravity-headless-probe.sh` writes those same\n `agy -p` for a baseline, a servers-declared, a command-asking and a workspace-trusted probe\n with `--output-format stream-json`, and prints the permission the CLI named beside the tools\n the record shows being called — a tool name the CLI lists is not a call, and the record\n-tells the two apart. It needs a real subscription token and spends\n-a turn per probe, so it is a person's check rather than a check CI can make: `--dry-run`\n-writes the files and prints the argv without spending one, and `--self-test` checks the\n-scan against a stub CLI.\n+tells the two apart. The servers it declares are a one-tool stdio server it writes itself;\n+`--mcp-config` takes a file of your own `mcpServers` instead. It needs a real subscription\n+token and spends a turn per probe, so it is a person's check rather than a check CI can\n+make: `--dry-run` writes the files and prints the argv without spending one, and\n+`--self-test` checks the scan against a stub CLI.\n \n Three things follow from who does the work, as they do for `claude-code`:\n \n@@ -454,22 +471,26 @@ completion — and its credential is `CODEX_API_KEY`, the name the CLI's own non\n documentation gives for a scripted run. It never reads `OPENAI_API_KEY`: that key is\n `openai`'s, and it is *removed* from the CLI's environment, so a key exported in the run's\n shell cannot become the account that pays. A run holding both credentials is the ambiguity\n-auto-detection refuses, so name the one it should use. Set `ATOMA_CODEX_BIN` if the binary\n-is not at `/usr/local/bin/codex`. A definition that selects this provider may set neither\n-`extra_body` nor `extra_headers`, for the reason given for `claude-code`.\n+auto-detection refuses, so name the one it should use.\n+\n+With no key the run uses the `codex login` session on this machine: `auth.json` is copied\n+into the run's own `CODEX_HOME` for the completion and removed with it, and a refresh the CLI\n+writes is copied back to your file. Auto-detection cannot find that session, so a run meant\n+to use it names the provider. Set `ATOMA_CODEX_BIN` if the binary is not on `PATH`. A\n+definition that selects this provider may set neither `extra_body` nor `extra_headers`, for\n+the reason given for `claude-code`.\n \n **The CLI runs under its own `CODEX_HOME`.** `CODEX_HOME` is pointed at\n `<session directory>/codex/home`, so what the CLI reads and files there is this run's: the\n-`config.toml` this provider writes, its `auth.json` (which this run does not write), and the\n+`config.toml` this provider writes, the `auth.json` a run using your login copies in, and the\n threads a resumed turn continues. The home is one directory for the whole run, because\n-`codex exec resume` looks for the thread under it; the `config.toml` is written before each\n-completion and removed after it, so no credential outlives the turn. A run with no session\n-file gets a directory for the completion and removes it when the call ends. What this\n-excludes is every other source under `~/.codex` — which includes a `codex login` session, so\n-a subscription login is not carried into a run: the credential this provider has a name for is\n-the API key, and a login-shaped one would need a credential name atoma does not have. A\n-*trusted* repository's `.codex/config.toml` is loaded by the CLI from the workspace and no\n-flag turns it off, so a repository carrying one adds servers to the run.\n+`codex exec resume` looks for the thread under it; the `config.toml` and any copied login are\n+written before each completion and removed after it, so nothing of either outlives the turn. A\n+run with no session file gets a directory for the completion and removes it when the call\n+ends. What this excludes is every other source under `~/.codex` — so a user's own\n+`config.toml`, their MCP servers and their saved conversations are not a run's. A *trusted*\n+repository's `.codex/config.toml` is loaded by the CLI from the workspace and no flag turns it\n+off, so a repository carrying one adds servers to the run.\n \n **Tools.** The CLI runs its own agent loop, so what atoma supplies is where the servers are.\n The servers it resolved from the tools file are written into `config.toml` as\n@@ -567,7 +588,7 @@ for a setting a provider reads from a header rather than from the body.\n \n ```yaml\n extra_headers:\n-  X-OrcaRouter-Session-Id: atomaton-engineer\n+  X-OrcaRouter-Session-Id: review-agent\n ```\n \n A header Atoma sets itself is refused by `atoma validate` rather than merged, since\ndiff --git a/docs/getting-started.md b/docs/getting-started.md\nindex 60ea8b63..03470200 100644\n--- a/docs/getting-started.md\n+++ b/docs/getting-started.md\n@@ -5,7 +5,16 @@ This guide gets you from zero to a successful `atoma run` using only the current\n ## Prerequisites\n \n - Rust toolchain `1.95.0` (see `rust-toolchain.toml`).\n-- One provider credential, which is also what selects the provider:\n+- One provider, either signed in already or given a credential.\n+\n+If you have used the provider's own CLI, that login is enough: name the provider with\n+`ATOMA_PROVIDER` (or an agent definition's `provider:`) and the run uses it. `claude`,\n+`agy` and `codex` are the three providers that work this way, and their logins are what\n+makes them usable without a secret.\n+\n+A credential in the environment is the other way, and it is also what selects the provider\n+when `ATOMA_PROVIDER` is unset:\n+\n   - `OPENAI_API_KEY` → `openai`\n   - `OPENROUTER_API_KEY` → `openrouter` (or `openrouter-responses`, by name)\n   - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)\n@@ -20,11 +29,14 @@ Setting two of them is an error rather than a precedence. Name the provider with\n available.\n \n Three of those credentials belong to a provider that runs a CLI rather than calling an\n-endpoint. `CLAUDE_CODE_OAUTH_TOKEN` and `ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys\n-at all: each is produced by signing in with the provider's own CLI. `CODEX_API_KEY` is an API\n-key issued on the OpenAI platform. [provider-credentials.md](provider-credentials.md) is the\n-procedure for all three — what to run, what it leaves on disk, and which secret takes which\n-part of it — and it names the CLI each provider spawns, none of which atoma ships.\n+endpoint, and each is optional. `CLAUDE_CODE_OAUTH_TOKEN` and\n+`ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys at all: each is produced by signing in\n+with the provider's own CLI. `CODEX_API_KEY` is an API key issued on the OpenAI platform, for\n+the case where there is no `codex login` session to use.\n+[provider-credentials.md](provider-credentials.md) is the procedure for all three — a login\n+you already have, the secret when you need one, what to run, what it leaves on disk, and which\n+secret takes which part of it — and it names the CLI each provider spawns, none of which atoma\n+ships.\n \n `GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.\n \ndiff --git a/docs/provider-credentials.md b/docs/provider-credentials.md\nindex 6bc4c342..39b837ed 100644\n--- a/docs/provider-credentials.md\n+++ b/docs/provider-credentials.md\n@@ -1,9 +1,54 @@\n-# Credentials for the CLI providers\n-\n-Three providers do not call an endpoint: `claude-code`, `antigravity` and `codex` each run\n-the vendor's own CLI as a subprocess, one process per completion. atoma does not ship those\n-CLIs and does not create their credentials, so each is something a person produces once,\n-outside atoma, and then hands to a run as an environment variable or a repository secret.\n+# The CLI providers: a login you already have is the default\n+\n+Three providers do not call an endpoint: `claude-code`, `antigravity` and `codex` each run the\n+vendor's own CLI as a subprocess, one process per completion. atoma does not ship those CLIs.\n+\n+If you have used one of them yourself, that login is what a run uses. Nothing has to be\n+produced, exported or stored: name the provider and the run authenticates the way you do.\n+Passing a credential is what you do when the run happens somewhere that login is not — CI, a\n+container, a fresh machine — and it is described below.\n+\n+## The default: the login on this machine\n+\n+| Provider | What the run authenticates with | You signed in by running |\n+| --- | --- | --- |\n+| `claude-code` | the CLI's own sign-in | `claude` (whatever its login prompt asks for) |\n+| `antigravity` | the token files under `~/.gemini/antigravity-cli/` | `agy login` |\n+| `codex` | `auth.json` under `$CODEX_HOME`, else `~/.codex/` | `codex login` |\n+\n+Name the provider: `ATOMA_PROVIDER=codex`, or `provider: codex` in the agent definition.\n+Auto-detection keys on a credential in the environment, and with no credential there is\n+nothing for it to key on — so a run that is meant to use a login says which provider it is.\n+\n+The CLI itself decides whether it is signed in; atoma does not refuse before it has asked. What\n+\"using the login\" means differs a little per CLI, because each keeps its state in its own way:\n+\n+- **`claude-code`** — the run sets no `CLAUDE_CONFIG_DIR` and passes no token, so the CLI finds\n+  its own sign-in, exactly as it does when you run it. Where that is (a file under the CLI's\n+  config directory, the Keychain on macOS) is the CLI's business.\n+- **`antigravity`** — the token files a login left are copied into the run's own `HOME`, and a\n+  token the CLI refreshes during the run is copied back to the file it came from. Your own\n+  `agy`, and the next run, then start from the token the provider currently accepts. When there\n+  is no token file at all, none is written and file storage is not forced: a login the\n+  platform keyring holds is read by the CLI itself.\n+- **`codex`** — `auth.json` is copied into the run's own `CODEX_HOME` for the completion that\n+  needs it and removed with it, and a refresh is written back to your file. `CODEX_HOME` is\n+  still a directory of the run's own, because that is what keeps a user's or a repository's\n+  other MCP servers out of a run whose tools are the ones its tools file declares.\n+\n+`atoma validate --credentials-present` is the early check, and it counts these logins: it\n+answers that the run can authenticate rather than demanding a variable. The login it can see is\n+the one in files; a login the platform keeps outside the filesystem (the macOS Keychain, an\n+`agy` profile in the keyring) is invisible to that check, which still does not stop the run.\n+\n+The binary is a separate thing in all three cases. atoma runs `claude`, `agy` and `codex` from\n+`PATH` unless `ATOMA_CLAUDE_BIN`, `ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another\n+one. Installing the CLI is the vendor's instructions rather than atoma's.\n+\n+## Passing a credential instead\n+\n+When the run has no login to use, hand it one as an environment variable or a repository\n+secret. The variable is also what selects the provider when `ATOMA_PROVIDER` is unset.\n \n | Provider | Variable | The value is | Produced by |\n | --- | --- | --- | --- |\n@@ -12,22 +57,15 @@ outside atoma, and then hands to a run as an environment variable or a repositor\n | `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` | the *contents* of the session file beside it, when the login wrote a pair | the same login |\n | `codex` | `CODEX_API_KEY` | an OpenAI API key | the OpenAI platform's API keys page |\n \n-What atoma does with each of these once it has one — which provider it selects, what it\n-removes from the CLI's environment, which directory the CLI's home becomes — is\n+What atoma does with each of these once it has one — what it removes from the CLI's\n+environment, which directory the CLI's home becomes — is\n [configuration.md](configuration.md#provider-selection). This page stops at handing it over.\n \n-The binary is a separate thing in all three cases. atoma spawns `/usr/local/bin/claude`,\n-`/usr/local/bin/agy` and `/usr/local/bin/codex` unless `ATOMA_CLAUDE_BIN`,\n-`ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another path, and installing it is the\n-vendor's instructions rather than atoma's. This repository's runner installs `claude` and\n-`agy` for its own runs and leaves `codex` to a person; the `codex` section below says where to\n-put it.\n-\n-## `claude-code`\n+### `claude-code`\n \n-The credential is the subscription's. `CLAUDE_CODE_OAUTH_TOKEN` is the token\n-`claude setup-token` produces on a machine signed in to a Claude subscription, and it is what\n-makes the CLI spend that subscription rather than an API account.\n+`CLAUDE_CODE_OAUTH_TOKEN` is the token `claude setup-token` produces on a machine signed in to\n+a Claude subscription, and it is what makes the CLI spend that subscription rather than an API\n+account.\n \n 1. On a machine where Claude Code is signed in with the subscription, run\n    `claude setup-token`. Its help describes it as \"Set up a long-lived authentication token\n@@ -37,17 +75,16 @@ makes the CLI spend that subscription rather than an API account.\n 2. Set `CLAUDE_CODE_OAUTH_TOKEN` to that token, in the environment of the run or in a\n    repository secret.\n \n-No file has to be kept: the secret is the token itself. The machine that produced it may keep\n-its own `claude` sign-in, but a run does not read it: this provider points `CLAUDE_CONFIG_DIR`\n-at a directory of its own, so the token in the environment is the only thing that\n-authenticates a run.\n+No file has to be kept: the secret is the token itself. A run given the token points\n+`CLAUDE_CONFIG_DIR` at a directory of its own, so that token is what authenticates it and\n+nothing left on the machine is spent by accident.\n \n `ANTHROPIC_API_KEY` is not a second way to do this. It is `anthropic`'s credential — an API\n account billed per token — and a run holding both it and `CLAUDE_CODE_OAUTH_TOKEN` is refused\n by auto-detection, which names both rather than choosing. Use one; if both have to be present\n in one environment, name the provider with `ATOMA_PROVIDER` or the agent's `provider:`.\n \n-## `antigravity`\n+### `antigravity`\n \n This one is the subscription's too, and it travels as a file's *contents*:\n `ANTIGRAVITY_OAUTH_TOKEN_FILE` is the bytes of the OAuth token file `agy` writes under\n@@ -63,7 +100,7 @@ that is how the person holding the value finds it.\n    A machine with no browser needs `--no-browser`: the login then prints the sign-in URL and\n    asks for the authorization code the browser gives you.\n \n-   The switch is the login's half of what every run does for itself: the run sets\n+   The switch is the login's half of what a run given a token does for itself: the run sets\n    `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the CLI's environment so `agy` keeps the token in\n    the file it writes under `~` rather than in the platform keyring.\n \n@@ -93,34 +130,32 @@ that is how the person holding the value finds it.\n the CLI's environment, because each bills a different account from the subscription the\n provider exists to spend.\n \n-**Rotation.** `agy` rewrites the token file when it refreshes the token, and a run cannot\n-write a secret. The run that sees the rewrite warns that the value in\n+**Rotation with a secret.** `agy` rewrites the token file when it refreshes the token, and a\n+run cannot write a secret. The run that sees the rewrite warns that the value in\n `ANTIGRAVITY_OAUTH_TOKEN_FILE` is now stale and keeps using the rotated token for the rest of\n that run; the next run starts from the secret, which no longer authenticates. The only repair\n-is this page's procedure again: log in, and replace the secret with the new file's contents.\n+is this page's procedure again: log in, and replace the secret with the new file's contents. A\n+run using the machine's own login has no such problem: the refresh is written back to the file\n+the login left.\n \n-**Not verified.** Whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform\n-keyring that already holds a signed-in profile. A headless runner has no such profile, and\n-that is where these runs happen; a developer's machine may have one, and what the switch does\n-there is a check that needs a real token. Everything else this page says about the token file\n-comes from a real login — the two shapes and their names, and that a refresh rewrites one of\n-them — and this provider's own side of it is tested against a stub.\n+**Not verified.** Whether a login held in the platform keyring is used when a run points `HOME`\n+at its own directory. The run writes no token file in that case and does not force file\n+storage, which leaves the CLI to its own storage — but a Keychain or keyring entry may be\n+scoped to a home, and nothing here measured that. Everything this page says about a login in\n+files comes from a real one — the two shapes and their names, and that a refresh rewrites one\n+of them — and this provider's own side of it is tested against a stub.\n \n-## `codex`\n+### `codex`\n \n-The credential is an API key: `CODEX_API_KEY` holds an OpenAI API key, the name the CLI's own\n-non-interactive documentation gives for a scripted run, and the run is billed per token\n-against that account. Issue the key on the OpenAI platform, under API keys.\n+`CODEX_API_KEY` holds an OpenAI API key, the name the CLI's own non-interactive documentation\n+gives for a scripted run, and the run is billed per token against that account. Issue the key\n+on the OpenAI platform, under API keys.\n \n-A `codex login` session is not this. It is a ChatGPT subscription, kept in `auth.json` under\n-the CLI's own directory, and this provider points `CODEX_HOME` at a directory of the run's\n-own — so the saved login is not where a run looks, and atoma has no credential name of that\n-shape to carry it under. A run takes the API key and nothing else.\n+A `codex login` session is a different account — a ChatGPT subscription — and it is what a run\n+uses when no key is given. With a key, nothing of the login is read: `CODEX_HOME` is a\n+directory of the run's own and the key is what authenticates it.\n \n `OPENAI_API_KEY` is not a second way to do it either: that key is `openai`'s, and it is\n removed from the CLI's environment rather than spent here. A run holding both it and\n `CODEX_API_KEY` is the ambiguity auto-detection refuses, so name the provider that should win\n if both are present.\n-\n-The Codex CLI is the one atoma's own runner does not install, so put the binary at\n-`/usr/local/bin/codex` or set `ATOMA_CODEX_BIN` to where it is.\ndiff --git a/scripts/antigravity-headless-probe.sh b/scripts/antigravity-headless-probe.sh\nindex c958ad78..30056248 100755\n--- a/scripts/antigravity-headless-probe.sh\n+++ b/scripts/antigravity-headless-probe.sh\n@@ -51,14 +51,12 @@\n # \"tool_name\":\"read_file\"` -- and that is what `calls()` matches, so the model reaching\n # for `run_command` or `write_to_file` is now read as A from the call itself.\n #\n-# The servers are the run's own `files` and `shell` entries from\n-# `.github/atomaton-runtime/tools/defaults.yaml`, started the way atoma starts them\n-# (`bun run .../files.ts --mode readwrite`, `bun run .../shell.ts`), so the probe\n-# exercises the same stdio servers #156's run declared rather than a stand-in. The\n-# rest of that run's servers are left out: `github`, `search` and `atomaton_env` are\n-# handed `GH_TOKEN` and `delegate` its providers' keys, and none of that is what the\n-# question is about -- two stdio servers are enough to tell whether *starting one* is\n-# what the CLI wants a `command` rule for.\n+# What the servers-declared probes declare is a stdio server this script writes itself:\n+# one tool, `probe`, in a few lines of python3, because whether *starting one* is what\n+# the CLI wants a `command` rule for does not depend on what the server can do. Pass\n+# `--mcp-config` with your own `{\"mcpServers\": {...}}` to probe with the servers a real\n+# run would declare instead; the settings grant `mcp(<server>/*)` for every name in it,\n+# which is what the provider's own `settings()` builds.\n #\n # The credential is never printed. It is read from --token-file, else from\n # `ANTIGRAVITY_OAUTH_TOKEN_FILE` as its *contents* (that is what the repository\n@@ -78,10 +76,11 @@ ALL_PROBES='baseline idle tool trusted'\n \n TOKEN_DIR='.gemini/antigravity-cli'\n MCP_DIR='.gemini/config'\n+server_rules='[]'\n \n-root=\"$(cd \"$(dirname \"${BASH_SOURCE[0]}\")/..\" && pwd)\"\n out=''\n workspace=''\n+mcp_config=''\n binary=\"${ATOMA_ANTIGRAVITY_BIN:-agy}\"\n model=''\n effort=\"${ATOMA_ANTIGRAVITY_EFFORT:-}\"\n@@ -104,10 +103,10 @@ usage: bash scripts/antigravity-headless-probe.sh [options]\n   --token-file <path>     read the OAuth token from <path>\n   --session-file <path>   the session half of a unified login, when it has one\n   --workspace <dir>       the --add-dir workspace (default: <out>/workspace)\n-  --root <dir>            the checkout holding .github/atomaton-runtime\n-                          (default: the repository this script is in)\n+  --mcp-config <path>     a JSON file holding {\"mcpServers\": {...}}, declared as-is\n+                          (default: a one-tool stdio server this script writes)\n   --binary <path>         the agy binary (default: $ATOMA_ANTIGRAVITY_BIN, else agy)\n-  --model <name>          --model (default: the antigravity-engineer definition's)\n+  --model <name>          --model (default: the CLI's own choice)\n   --effort <level>        --effort (default: $ATOMA_ANTIGRAVITY_EFFORT, else unset)\n   --output-format <fmt>   stream-json (default) or json\n   --probe <list>          any of: baseline idle tool trusted, comma- or\n@@ -131,7 +130,7 @@ while [ $# -gt 0 ]; do\n     --token-file)    token_file=\"${2:?--token-file needs a path}\"; shift 2 ;;\n     --session-file)  session_file=\"${2:?--session-file needs a path}\"; shift 2 ;;\n     --workspace)     workspace=\"$\n```\n\n*[Diff truncated at 30000 characters due to size]*",
+      "atoma_metadata": {
+        "author": "github",
+        "created_at": "2026-12-14T12:06:05Z",
+        "event_type": "pr_diff",
+        "id": "pr-199-diff",
+        "layer": "github-context",
+        "sha": "6cd1c96f",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bfc087fcfdc611d0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -3 && grep -rn \\\"check_credentials\\\\|credentials_checked\\\" src tests --include=\\\"*.rs\\\"\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The reviewer gave three findings. I'm re-entered on PR #199 (a pull request run? The message shows PR #199 with `/reviewer` and now I'm asked to address findings). I need to fix the three findings, validate, commit, update the PR.\n\nWait: this run's context — I am the engineer, re-entered on the issue/PR. The instruction says: \"If a review requests changes, inspect the current pull request and address only concrete findings, then validate, commit, and update the same pull request.\"\n\nFindings:\n\n1. Three existing unit tests now depend on the host's home: `check_credentials` consults real filesystem via `local_login()`. Make the login an input to the check instead of reaching for it. The reviewer proposes `Provider::local_login` should take the home/config dir the caller resolved, and `credentials_checked` receive that answer.\n\nDesign: `check_credentials(provider_hint, present)` is a public function called by `validator::validate_credentials`. Its signature taking only `present` means it must reach for the filesystem. To make it testable, add a parameter: `check_credentials(provider_hint, present, local_logins: &[&str])`? Hmm. Better: make the check take a \"which providers have a local login\" answer, e.g.:\n\n```rust\npub fn check_credentials(provider_hint: Option<&str>, present: &[String], local_login: impl Fn(&dyn Provider) -> bool) -> Result<String>\n```\nThat would ripple to the CLI caller which passes `|p| p.local_login()`.\n\nSimpler and in the spirit of \"the lookup is supplied rather than reached for\": keep `Provider::local_login()` as the production answer but make the *check* take it as a parameter. The three tests in mod.rs call `check_credentials(hint, present)`; they'd pass a closure returning false.\n\nBut the reviewer says \"`Provider::local_login` should take the home/config directory the caller resolved and `credentials_checked` should receive that answer\". Two options:\n\nOption A: `check_credentials(hint, present, local: bool-answer-fn)`. Public API changes; validator updated; tests pass `|_| false`.\n\nOption B: keep `check_credentials(hint, present)` as the production entry (calls `local_login()`), and make the inner `credentials_checked` take an extra `login: impl Fn(&dyn Provider) -> bool` parameter; tests call `credentials_checked` directly with `false`. But the three failing tests call `check_credentials`. I can change them to call `credentials_checked(..., |_| false)` — but then they'd no longer exercise the production sentence path? They assert the error equals `missing_credential(...)`, which is what `credentials_checked` bails with. So changing them to `credentials_checked` is fine.\n\nBut the reviewer's stronger point: a few tests being fixed isn't the whole problem — the *public* `check_credentials` reads the host's filesystem, so any caller/test of it depends on the machine. The cleanest: make `check_credentials` take the login answer.\n\nLet me think about the API. `check_credentials` is called from `validator::validate_credentials`, which is called from main with the CLI args. There's also possibly a test calling it in `tests/`. Let me design:\n\n```rust\n/// Whether a provider's CLI is signed in, supplied rather than reached for.\npub type LocalLogin<'a> = &'a dyn Fn(&dyn Provider) -> bool;\n\npub fn check_credentials(\n    provider_hint: Option<&str>,\n    present: &[String],\n    local_login: LocalLogin<'_>,\n) -> Result<String>\n```\n\nHmm, `dyn Fn(&dyn Provider) -> bool` needs the closure param to be a trait object; fine.\n\nThen `credentials_checked(providers, hint, present, local_login)`.\n\nAnd `validate_credentials` gets a `local_login` param too? That pushes the decision up to main. Alternatively, `validate_credentials` can pass `&|p| p.local_login()` since it's the production caller, while the *tests in mod.rs* call `check_credentials` with `&|_| false`.\n\nThe tests that build a `LocalCli` fixture already exist; `a_local_login_satisfies_the_early_check` passes `&[&signed_in]` to `credentials_checked`. With the new param, it passes a closure that returns `self.logged_in`, and the fixture no longer needs `local_login()` on the trait... but the trait's `local_login` is still needed for the production closure. Keep both: trait method + supplied answer.\n\nHmm, that's double. Simpler: drop `Provider::local_login()` entirely and make the answer a `Fn(&dyn Provider) -> bool` supplied at each call site, with the production closure in `check_credentials`'s caller (validator) being `|p| p.local_login()`... but then the trait method must exist. Circular.\n\nAlternative cleaner design: make `local_login` take the home:\n\n```rust\nfn local_login(&self, home: Option<&Path>) -> bool { false }\n```\nCan't have a default arg; the caller supplies `home_dir()`. Then tests pass `Some(tempdir)` and never touch the real home. `check_credentials(hint, present, home: Option<&Path>)`.\n\nThat satisfies both: the login is an input (the home), and no test reaches the process's HOME. Production: `check_credentials(hint, present, crate::infra::llm::home_dir().as_deref())` in validator. Tests: `check_credentials(Some(\"claude-code\"), &[...], None)` → no home ⇒ no local login ⇒ refuses.\n\nBut `None` for claude-code means \"no home\", and the function also consults `CLAUDE_CONFIG_DIR` from the environment (`config_dir_from` reads env). To be fully hermetic, the trait method should take the config dir resolved by the caller, not read env. Hmm, `CLAUDE_CONFIG_DIR` in the test process could be set. To be safe: `fn local_login(&self, home: Option<&Path>) -> bool` and inside, use `config_dir_from(env::var(CONFIG_DIR_VAR), home)`. Tests never set CLAUDE_CONFIG_DIR, but if the host does... The reviewer's point is about HOME mostly. I could pass both: `local_login(&self, env: &LocalEnv)` — overkill.\n\nLet me reconsider: what does \"supplied rather than reached for\" mean concretely and minimally? Pass the *answer*: `local_login: bool` per provider? No — check_credentials picks the provider from the hint, so one bool keyed by name is awkward.\n\nI think the tidiest is: `check_credentials(hint, present, login: &dyn Fn(&dyn Provider) -> bool)` where production passes `&|p| p.local_login()`. Tests pass `&|_| false`, and `LocalCli` fixture passes `&|p| p.name() == \"local-cli\" && signed_in`.\n\nBut wait, `Provider::local_login()` still reads HOME in the production closure — that's fine, because production *should* look at the machine; the point is that the *check* doesn't do it behind the caller's back, so a test or any other caller can answer for itself.\n\nHmm, but the reviewer said: \"Concretely, `Provider::local_login` should take the home/config directory the caller resolved and `credentials_checked` should receive that answer, so these three tests pass 'no login' and stop depending on where they run.\"\n\nBoth forms satisfy \"the check does not reach for it\". The signature-with-home form makes production hermetic too (no env read inside the check, except CLAUDE_CONFIG_DIR). The closure form still lets the production closure read env/home. The reviewer's concern is tests depending on where they run — the closure form covers that, and it's smaller.\n\nHowever there's a subtlety: with the closure form, `check_credentials`'s *signature* changes, and its caller `validate_credentials` must decide. I'll give validator a param too:\n\n```rust\npub fn validate_credentials(\n    agent_def_path: &Path,\n    present: &[String],\n    agent_def_port: &dyn AgentDefPort,\n) -> Result<()>\n```\n→ add `local_login: &dyn Fn(&dyn Provider) -> bool`? That leaks llm types into validator (it already calls check_credentials). Hmm, main calls `validate_credentials(...)`. I'd have to pass the closure from main: `&|p| p.local_login()` → main needs `infra::llm::Provider` in scope, fine but ugly.\n\nAlternative: keep `validate_credentials` as-is (production path) and have it call a private `check_credentials_with(hint, present, &|p| p.local_login())`. The public `check_credentials(hint, present)` = `check_credentials_with(hint, present, &|p| p.local_login())`. Then the three tests call `check_credentials_with(..., &|_| false)`. That's minimal churn and tests are hermetic. But the reviewer explicitly asked for the check to receive the answer; an inner function receiving it, with the public wrapper supplying the production answer, satisfies the testability concern fully. And `check_credentials`'s public meaning stays \"ask the machine\".\n\nHmm. But then a future test could call `check_credentials` and again depend on the host — the trap remains. The reviewer's fix \"make the login an input to the check instead of something it reaches for\" suggests the public function should take it.\n\nLet me look at what's cleanest for the codebase: `check_credentials` is public and used by `validator::validate_credentials`. Who else? Let me grep. Also `tests/` might use it. I'll check and then decide.\n\nActually, a neat solution: move the \"is this provider signed in on this machine\" decision to the caller of `check_credentials` as a *slice of provider names*:\n\n```rust\n/// The providers whose CLI is signed in on this machine.\npub fn signed_in_providers() -> Vec<&'static str>\n```\nUgly.\n\nI'll go with: `check_credentials(provider_hint, present, local_login: &dyn Fn(&dyn Provider) -> bool)`, and `validate_credentials` gains the same parameter; `main` passes `&|provider| provider.local_login()`. Check all call sites (docs? no). Then the three tests pass `&|_| false` and the `LocalCli` fixture passes `&|p| p.local_login()` giving a hermetic test of the local-login branch too (which is more honest: `LocalCli.logged_in`).\n\nHmm, but `Provider` is `pub` in `infra::llm`; `dyn Fn(&dyn Provider) -> bool` in `validator`'s public signature means validator's public API exposes llm types. `validate_credentials` already calls `check_credentials`, and validator imports from llm. Let me check what validator imports.\n\nAlternatively, to avoid the closure type in validator's signature, keep `validate_credentials` self-contained (it is the production path — a CLI that validates a real environment) and add a *test-only* seam: the tests use `credentials_checked` with the answer. That is: `credentials_checked(providers, hint, present, local_login: impl Fn(&dyn Provider) -> bool)`, `check_credentials(hint, present)` = `credentials_checked(PROVIDERS, hint, present, |p| p.local_login())`. Tests: the three failing ones call `credentials_checked(PROVIDERS, Some(\"claude-code\"), &[...], |_| false)`.\n\nWait — that's exactly what I have now with `credentials_checked` except the closure. The three tests currently call `check_credentials`. So minimal change: add the closure param to `credentials_checked`, keep `check_credentials` reading the machine, change the three tests to `credentials_checked(..., |_| false)`. But is `check_credentials` then untestable without the host? Its message logic is tested elsewhere (`no_credential_says_what_to_set`, `a_local_login_satisfies_the_early_check` via credentials_checked).\n\nHmm, the reviewer says \"make the login an input to the check\". With `check_credentials` still reaching for it, a reviewer reading the code would say the problem is half-fixed. But `check_credentials` is by definition \"check this environment\", called from the CLI.\n\nI think the strongest, most honest fix: make the answer an explicit parameter all the way up, with `main` supplying the machine's answer. It's a handful of lines and it makes the dependency visible at the top. Let me look at the call chain to size it.\n\nLet me start reading the code.\n\n2. codex `local_auth_path()` fallback `\".codex\"` relative → must be \"no home means no login\". Change `local_auth_path() -> Option<PathBuf>` and callers (`credential_from(lookup, local_path: Option<&Path>)`, `local_login()`, `local_auth_file()`).\n\n3. Untested branch: a run with `Login::Own` and a session directory writes no token file. Add a test.\n\nAlso the reviewer noted `write_back` reusing `write_private` chmods `~/.gemini/antigravity-cli` to 0700 — \"a tightening worth naming in the docs but not worth blocking on\". I could mention it in docs. Optional; I'll add one clause to the docs since it's a real side effect: actually `write_private` creates parent dirs and chmods them 0700? Let me check `write_private`'s behaviour later. If it chmods the user's existing dir, that's a change to the user's filesystem permissions — worth either fixing (write the file with the mode it had) or documenting. Simplest: for write-back, use a plain write like codex does, since the file is the user's and already private. But then a refreshed token could be written with a wider mode if the file was 0600 → writing in place keeps the existing mode (std::fs::write truncates, preserving mode). That's better: no directory chmod, mode preserved. So change antigravity's `write_back` to `std::fs::write` with a comment (mirroring codex's reasoning). That removes the noted side effect. \n\nLet me start.\n\nFirst, look at the current state of the code and tests.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_717dd58d-0b42-4c98-89a8-3ed8b6853031",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"6cd1c96 Make a CLI's own login the default way in, and drop atomaton from the implementation\\nsrc/infra/llm/mod.rs:180:    /// calling that one a credential turns `check_credentials` inside out — it would pass a\\nsrc/infra/llm/mod.rs:484:    /// with it. `credential_from` refuses exactly this, and `check_credentials` has to agree\\nsrc/infra/llm/mod.rs:997:/// run has already started, and `check_credentials`, whose whole purpose is to say it\\nsrc/infra/llm/mod.rs:1043:pub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {\\nsrc/infra/llm/mod.rs:1044:    let provider = credentials_checked(PROVIDERS, provider_hint, present)?;\\nsrc/infra/llm/mod.rs:1060:fn credentials_checked<'a>(\\nsrc/infra/llm/mod.rs:1553:        let message = check_credentials(Some(\\\"claude-code\\\"), &oauth).expect(\\\"the one it reads\\\");\\nsrc/infra/llm/mod.rs:1557:        let error = check_credentials(Some(\\\"claude-code\\\"), &api_key)\\nsrc/infra/llm/mod.rs:1604:    /// connect and `check_credentials` refuses before the runner starts. The two lists answer\\nsrc/infra/llm/mod.rs:1623:        let error = check_credentials(Some(\\\"antigravity\\\"), &session_only)\\nsrc/infra/llm/mod.rs:1631:        let message = check_credentials(Some(\\\"antigravity\\\"), &token).expect(\\\"the token is one\\\");\\nsrc/infra/llm/mod.rs:1712:        let message = check_credentials(Some(\\\"codex\\\"), &key).expect(\\\"the one it reads\\\");\\nsrc/infra/llm/mod.rs:1716:        let error = check_credentials(Some(\\\"codex\\\"), &endpoint)\\nsrc/infra/llm/mod.rs:1758:        let provider = credentials_checked(PROVIDERS, Some(\\\"orcarouter-responses\\\"), &present)\\nsrc/infra/llm/mod.rs:1779:            credentials_checked(PROVIDERS, Some(\\\"github-copilot\\\"), &present)\\nsrc/infra/llm/mod.rs:1789:        let error = credentials_checked(PROVIDERS, Some(\\\"github-copilot\\\"), &present)\\nsrc/infra/llm/mod.rs:1805:        let error = credentials_checked(PROVIDERS, Some(\\\"orcarouter-responses\\\"), &present)\\nsrc/infra/llm/mod.rs:1823:        let message = check_credentials(Some(\\\"anthropic\\\"), &present).expect(\\\"present\\\");\\nsrc/infra/llm/mod.rs:1847:        credentials_checked(&[&signed_in], Some(\\\"local-cli\\\"), none)\\nsrc/infra/llm/mod.rs:1850:        let error = credentials_checked(&[&signed_out], Some(\\\"local-cli\\\"), none)\\nsrc/infra/llm/mod.rs:1859:        let error = credentials_checked(&[&endpoint], Some(\\\"local-cli\\\"), none)\\nsrc/application/validator.rs:6:use crate::infra::llm::{check_credentials, check_provider_name, provider_accepts_extra};\\nsrc/application/validator.rs:334:    println!(\\\"  ✓ {}\\\", check_credentials(hint, present)?);\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":159}",
+      "tool_call_id": "chatcmpl-tool-bfc087fcfdc611d0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9cc544808306bbe0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1030,1105p' src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Only one production caller: `validator::validate_credentials`. And it's called from `main.rs` with the CLI args.\n\nDesign decision: add a parameter to `check_credentials` carrying the login answer:\n\n```rust\n/// Whether a provider's CLI is signed in on the machine this check is about.\n///\n/// Supplied rather than reached for, for the same reason `present` is: the answer is the\n/// machine's, and a check that looked it up itself could only be tested where the test\n/// happens to run. `|provider| provider.local_login()` is the answer for this process's\n/// machine.\npub type LocalLogins<'a> = &'a dyn Fn(&dyn Provider) -> bool;\n```\n\nThen:\n```rust\npub fn check_credentials(provider_hint, present, local_login: LocalLogins<'_>) -> Result<String>\nfn credentials_checked<'a>(providers, provider_hint, present, local_login: LocalLogins<'_>) -> Result<&'a dyn Provider>\n```\n\nAnd in validator:\n```rust\npub fn validate_credentials(\n    agent_def_path: &Path,\n    present: &[String],\n    local_login: llm::LocalLogins<'_>,\n    agent_def_port: &dyn AgentDefPort,\n) -> Result<()>\n```\nHmm, parameter ordering. And main passes `&|provider| provider.local_login()`.\n\nThat's a public API change in `validate_credentials`, used only by main and maybe tests. grep showed no test uses it. Let me check.\n\nAlternatively, avoid the closure in validator's signature: `validate_credentials` could call `check_credentials(hint, present, &|provider| provider.local_login())` itself — it's the production path for a real environment, so reaching for the machine there is the *caller's* act, visible in one line, and tests of `check_credentials` can supply their own answer. That's the best balance: the check no longer reaches; the CLI validate function is the place that says \"the machine's answer is `Provider::local_login`\".\n\nI'll do that: `validate_credentials` keeps its signature and supplies the production closure; `check_credentials` and `credentials_checked` take the answer. Then:\n- The three failing tests call `check_credentials(..., &|_| false)`.\n- `a_local_login_satisfies_the_early_check` passes a closure matching `LocalCli.logged_in`, which is more honest.\n- `no_credential_says_what_to_set` etc. pass `&|_| false`.\n\nClosure type: `&dyn Fn(&dyn Provider) -> bool`. Calling `local_login(provider)`.\n\nNow, the `LocalCli` fixture's `local_login()` trait method: still used by the production closure only; the test's closure will read `logged_in`. Keep the trait method (it's the production answer).\n\nLet me implement, then the codex fix, then the antigravity test and write-back.\n\nLet me view the relevant regions.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_93465a2d-6eaa-416a-a1a4-653c3179506e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"/// Whether the credential this run needs is among the ones that are set.\\n///\\n/// Names, never values. `resolve_provider` already takes presence as a function\\n/// because that is all the decision needs, and this is the same decision asked one\\n/// step earlier -- before a runner has checked out, installed and started tool\\n/// servers, rather than after. So a caller can answer it holding no secret: a\\n/// workflow step can test whether a secret is empty without materialising it, and a\\n/// check that demanded the values would put them in the one step with no use for them.\\n///\\n/// Deliberately not part of `validate`. That command asks whether a definition is\\n/// correct and runs where no credential exists -- a pull request checking a file --\\n/// and `a_known_provider_passes_without_its_credential` fixes that judgement. This is\\n/// a different question, asked by whoever is about to run the definition.\\npub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {\\n    let provider = credentials_checked(PROVIDERS, provider_hint, present)?;\\n    if authenticated_by(provider, present) {\\n        Ok(format!(\\n            \\\"{} is set, and the {} provider authenticates with it\\\",\\n            provider.credential(),\\n            provider.name()\\n        ))\\n    } else {\\n        Ok(format!(\\n            \\\"no credential is set, and the {} provider will use the login its CLI already has\\\",\\n            provider.name()\\n        ))\\n    }\\n}\\n\\n/// The list is supplied rather than reached for, as everywhere else in this file.\\nfn credentials_checked<'a>(\\n    providers: &'a [&'a dyn Provider],\\n    provider_hint: Option<&str>,\\n    present: &[String],\\n) -> Result<&'a dyn Provider> {\\n    // Resolution keys on the advertised name, which is what `detect` does and what the\\n    // auto-detection rule is written in terms of.\\n    let provider = resolve_provider(providers, provider_hint, |name| {\\n        present.iter().any(|set| set.as_str() == name)\\n    })?;\\n\\n    // Satisfaction does not. `api_key` is what this is predicting, and for GitHub\\n    // Copilot that accepts `GITHUB_TOKEN` and `GH_TOKEN` as well as the name it\\n    // advertises -- so keying this on `credential()` alone refused a run that would\\n    // have authenticated perfectly well. Refusing a healthy run is the worse direction\\n    // for this check to be wrong in: the cost of not catching a missing credential is\\n    // one wasted runner, and the cost of this is a run that never starts.\\n    //\\n    // Found by reading what `api_key` accepts rather than what this function assumed it\\n    // accepted.\\n    //\\n    // `authenticating_credentials` rather than `credential_names`, because the other\\n    // direction of the same mistake is passing a run that cannot work: antigravity reads\\n    // the session half of its login, which cannot authenticate on its own.\\n    if authenticated_by(provider, present) {\\n        return Ok(provider);\\n    }\\n    // A CLI provider whose login is a file: no credential is needed at all, and the run\\n    // hands the CLI its own login instead. Refusing here would refuse exactly the run\\n    // this check exists to let through — one on a machine signed in with the CLI.\\n    if provider.local_login() {\\n        return Ok(provider);\\n    }\\n    // Named as the one to set, not as the list that would work: an adopter setting the\\n    // provider's own credential is right every time, and offering three names invites\\n    // the question of which.\\n    anyhow::bail!(\\\"{}\\\", credential_missing(provider))\\n}\\n\\n/// Which provider this run is for.\\n///\\n/// Takes the list, so a caller supplies it rather than this function reaching for a\\n/// global — and takes \\\"is this credential present\\\" as a function, because that is all\\n/// the decision needs.\\n///\\n/// Priority: the agent definition's `provider:`, then `ATOMA_PROVIDER`, then the\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":148}",
+      "tool_call_id": "chatcmpl-tool-9cc544808306bbe0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-920ee4f0f8f9f0cc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/mod.rs'\\ns=open(p).read()\\n\\nold='''pub fn check_credentials(provider_hint: Option<&str>, present: &[String]) -> Result<String> {\\n    let provider = credentials_checked(PROVIDERS, provider_hint, present)?;'''\\nnew='''pub fn check_credentials(\\n    provider_hint: Option<&str>,\\n    present: &[String],\\n    local_login: LocalLogins<'_>,\\n) -> Result<String> {\\n    let provider = credentials_checked(PROVIDERS, provider_hint, present, local_login)?;'''\\nassert old in s; s=s.replace(old,new)\\n\\nold='''/// The list is supplied rather than reached for, as everywhere else in this file.\\nfn credentials_checked<'a>(\\n    providers: &'a [&'a dyn Provider],\\n    provider_hint: Option<&str>,\\n    present: &[String],\\n) -> Result<&'a dyn Provider> {'''\\nnew='''/// Whether a provider's CLI is signed in on the machine this check is about.\\n///\\n/// Supplied rather than reached for, like `present` and for the same reason: the answer\\n/// belongs to the machine, and a check that looked it up itself could only be tested where\\n/// the test happens to run — passing on a developer's laptop and failing, or the reverse,\\n/// on a fresh runner. [`Provider::local_login`] is the answer for this process's machine.\\npub type LocalLogins<'a> = &'a dyn Fn(&dyn Provider) -> bool;\\n\\n/// The list is supplied rather than reached for, as everywhere else in this file.\\nfn credentials_checked<'a>(\\n    providers: &'a [&'a dyn Provider],\\n    provider_hint: Option<&str>,\\n    present: &[String],\\n    local_login: LocalLogins<'_>,\\n) -> Result<&'a dyn Provider> {'''\\nassert old in s; s=s.replace(old,new)\\n\\nold='''    if provider.local_login() {\\n        return Ok(provider);\\n    }'''\\nnew='''    if local_login(provider) {\\n        return Ok(provider);\\n    }'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":158}",
+      "tool_call_id": "chatcmpl-tool-920ee4f0f8f9f0cc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a2a7c29be235670e",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1540,1570p' src/infra/llm/mod.rs; echo ...; sed -n '1615,1640p' src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now update the doc of `check_credentials` to mention the answer comes in, and `validate_credentials` in validator.rs to supply `&|provider| provider.local_login()`.\n\nAlso update all test call sites. Let me list them again and patch:\n- 1553: `check_credentials(Some(\"claude-code\"), &oauth)` → add `&never`? Define a helper in tests: `fn no_login(_: &dyn Provider) -> bool { false }`. Simpler inline: `&|_| false`.\n- 1557, 1623, 1631, 1712, 1716, 1758, 1779, 1789, 1805, 1823, 1847, 1850, 1859.\n\nFor the LocalCli test, use a closure reading the fixture: `&|p| p.name() == \"local-cli\" && signed_in`? Simpler: keep `local_login()` delegating to `logged_in` and pass `&|provider| provider.local_login()`. That still reaches into the fixture only (no filesystem). Good — and it demonstrates the intended production wiring.\n\nLet me patch with python using regex on those specific lines.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_29becdc8-61cb-4e6e-8235-1aeaf3f936e4",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"        let detected = detect(PROVIDERS, |name| name == \\\"CLAUDE_CODE_OAUTH_TOKEN\\\").expect(\\\"one\\\");\\n        assert_eq!(detected.name(), \\\"claude-code\\\");\\n\\n        let api_key = detect(PROVIDERS, |name| name == \\\"ANTHROPIC_API_KEY\\\").expect(\\\"one\\\");\\n        assert_eq!(api_key.name(), \\\"anthropic\\\");\\n\\n        let error = detect(PROVIDERS, |name| {\\n            matches!(name, \\\"CLAUDE_CODE_OAUTH_TOKEN\\\" | \\\"ANTHROPIC_API_KEY\\\")\\n        })\\n        .unwrap_err()\\n        .to_string();\\n        assert!(error.contains(\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"), \\\"{error}\\\");\\n        assert!(error.contains(\\\"ANTHROPIC_API_KEY\\\"), \\\"{error}\\\");\\n\\n        // One credential, and it is still stripped from tool servers like every other.\\n        let provider = by_name(PROVIDERS, \\\"claude-code\\\").expect(\\\"claude-code\\\");\\n        assert_eq!(provider.credential_names(), vec![\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"]);\\n        assert!(provider_credential_names().contains(&\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"));\\n    }\\n\\n    /// The early check asks the same question of the same one credential: a run whose\\n    /// only secret is the OAuth token passes, and one holding just the API key is told\\n    /// which name to set rather than offered the key as an alternative.\\n    #[test]\\n    fn claude_code_is_checked_against_the_oauth_token() {\\n        let oauth = vec![\\\"CLAUDE_CODE_OAUTH_TOKEN\\\".to_string()];\\n        let message = check_credentials(Some(\\\"claude-code\\\"), &oauth).expect(\\\"the one it reads\\\");\\n        assert!(message.contains(\\\"CLAUDE_CODE_OAUTH_TOKEN\\\"), \\\"{message}\\\");\\n\\n        let api_key = vec![\\\"ANTHROPIC_API_KEY\\\".to_string()];\\n        let error = check_credentials(Some(\\\"claude-code\\\"), &api_key)\\n...\\n    /// The session half is stripped like the token and authenticates like nothing: a run\\n    /// holding only it is a login with a file missing, which `credential_from` refuses at\\n    /// connect and `check_credentials` refuses before the runner starts. The two lists answer\\n    /// different questions — what must not leak, and what makes a run possible — and neither\\n    /// one implies the other.\\n    #[test]\\n    fn the_antigravity_session_half_is_not_a_credential_on_its_own() {\\n        let provider = by_name(PROVIDERS, \\\"antigravity\\\").expect(\\\"antigravity\\\");\\n        assert_eq!(\\n            provider.authenticating_credentials(),\\n            vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"],\\n            \\\"the session file is half of a login, not a way in\\\"\\n        );\\n        assert!(\\n            provider\\n                .credential_names()\\n                .contains(&\\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\"),\\n            \\\"and it is still stripped from every tool server\\\"\\n        );\\n\\n        let session_only = vec![\\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\".to_string()];\\n        let error = check_credentials(Some(\\\"antigravity\\\"), &session_only)\\n            .expect_err(\\\"the session half alone authenticates nothing\\\");\\n        assert!(\\n            error.to_string().contains(\\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\"),\\n            \\\"the name to set is the token's, not the one that was present: {error}\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":148}",
+      "tool_call_id": "chatcmpl-tool-a2a7c29be235670e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b744736a39dd97e4",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\nimport re\\np='src/infra/llm/mod.rs'\\ns=open(p).read()\\n\\n# 1. tests: add the no-login answer after the present argument.\\npairs = [\\n('check_credentials(Some(\\\"claude-code\\\"), &oauth)',\\n 'check_credentials(Some(\\\"claude-code\\\"), &oauth, &no_login)'),\\n('check_credentials(Some(\\\"claude-code\\\"), &api_key)',\\n 'check_credentials(Some(\\\"claude-code\\\"), &api_key, &no_login)'),\\n('check_credentials(Some(\\\"antigravity\\\"), &session_only)',\\n 'check_credentials(Some(\\\"antigravity\\\"), &session_only, &no_login)'),\\n('check_credentials(Some(\\\"antigravity\\\"), &token)',\\n 'check_credentials(Some(\\\"antigravity\\\"), &token, &no_login)'),\\n('check_credentials(Some(\\\"codex\\\"), &key)',\\n 'check_credentials(Some(\\\"codex\\\"), &key, &no_login)'),\\n('check_credentials(Some(\\\"codex\\\"), &endpoint)',\\n 'check_credentials(Some(\\\"codex\\\"), &endpoint, &no_login)'),\\n('check_credentials(Some(\\\"anthropic\\\"), &present)',\\n 'check_credentials(Some(\\\"anthropic\\\"), &present, &no_login)'),\\n('credentials_checked(PROVIDERS, Some(\\\"orcarouter-responses\\\"), &present)',\\n 'credentials_checked(PROVIDERS, Some(\\\"orcarouter-responses\\\"), &present, &no_login)'),\\n('credentials_checked(PROVIDERS, Some(\\\"github-copilot\\\"), &present)',\\n 'credentials_checked(PROVIDERS, Some(\\\"github-copilot\\\"), &present, &no_login)'),\\n('credentials_checked(&[&signed_in], Some(\\\"local-cli\\\"), none)',\\n 'credentials_checked(&[&signed_in], Some(\\\"local-cli\\\"), none, &|p| p.local_login())'),\\n('credentials_checked(&[&signed_out], Some(\\\"local-cli\\\"), none)',\\n 'credentials_checked(&[&signed_out], Some(\\\"local-cli\\\"), none, &|p| p.local_login())'),\\n('credentials_checked(&[&endpoint], Some(\\\"local-cli\\\"), none)',\\n 'credentials_checked(&[&endpoint], Some(\\\"local-cli\\\"), none, &|p| p.local_login())'),\\n]\\nfor old,new in pairs:\\n    assert old in s, old\\n    s=s.replace(old,new)\\n\\n# 2. the no-login answer, beside the other test helpers.\\nold='''    #[derive(Debug)]\\n    struct LocalCli {'''\\nnew='''    /// The answer for a machine where no CLI is signed in: what these tests are, since a\\n    /// developer's laptop or a runner may be either.\\n    fn no_login(_provider: &dyn Provider) -> bool {\\n        false\\n    }\\n\\n    #[derive(Debug)]\\n    struct LocalCli {'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && grep -n \\\"check_credentials(\\\\|credentials_checked(\\\" src/infra/llm/mod.rs | sed -n '1,40p'\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n1043:pub fn check_credentials(\\n1048:    let provider = credentials_checked(PROVIDERS, provider_hint, present, local_login)?;\\n1566:        let message = check_credentials(Some(\\\"claude-code\\\"), &oauth, &no_login).expect(\\\"the one it reads\\\");\\n1570:        let error = check_credentials(Some(\\\"claude-code\\\"), &api_key, &no_login)\\n1636:        let error = check_credentials(Some(\\\"antigravity\\\"), &session_only, &no_login)\\n1644:        let message = check_credentials(Some(\\\"antigravity\\\"), &token, &no_login).expect(\\\"the token is one\\\");\\n1725:        let message = check_credentials(Some(\\\"codex\\\"), &key, &no_login).expect(\\\"the one it reads\\\");\\n1729:        let error = check_credentials(Some(\\\"codex\\\"), &endpoint, &no_login)\\n1771:        let provider = credentials_checked(PROVIDERS, Some(\\\"orcarouter-responses\\\"), &present, &no_login)\\n1792:            credentials_checked(PROVIDERS, Some(\\\"github-copilot\\\"), &present, &no_login)\\n1802:        let error = credentials_checked(PROVIDERS, Some(\\\"github-copilot\\\"), &present, &no_login)\\n1818:        let error = credentials_checked(PROVIDERS, Some(\\\"orcarouter-responses\\\"), &present, &no_login)\\n1836:        let message = check_credentials(Some(\\\"anthropic\\\"), &present, &no_login).expect(\\\"present\\\");\\n1860:        credentials_checked(&[&signed_in], Some(\\\"local-cli\\\"), none, &|p| p.local_login())\\n1863:        let error = credentials_checked(&[&signed_out], Some(\\\"local-cli\\\"), none, &|p| p.local_login())\\n1872:        let error = credentials_checked(&[&endpoint], Some(\\\"local-cli\\\"), none, &|p| p.local_login())\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":164}",
+      "tool_call_id": "chatcmpl-tool-b744736a39dd97e4"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9726c6e82701749b",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/application/validator.rs'\\ns=open(p).read()\\nold='''    println!(\\\"  ✓ {}\\\", check_credentials(hint, present)?);'''\\nnew='''    // The answer for this machine: the CLI's own sign-in, where it keeps one. Supplied\\n    // here rather than looked up inside the check, which is what keeps that check honest\\n    // wherever it is run.\\n    println!(\\n        \\\"  ✓ {}\\\",\\n        check_credentials(hint, present, &|provider| provider.local_login())?\\n    );'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo check --all-targets 2>&1 | grep -E \\\"^error\\\" -A8 | head -40\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":29737}",
+      "tool_call_id": "chatcmpl-tool-9726c6e82701749b"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b5d2e5ddbcabc0d6",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '218,265p' src/infra/llm/codex.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Compiles. Now check that `check_credentials`'s doc mentions the new argument, and that `validate_credentials`'s doc is still accurate (it says \"whether the runner is equipped\" — fine).\n\nAdd to `check_credentials` doc:\n\n```\n/// The machine's own answer — whether a CLI provider is signed in — comes in as an\n/// argument, so the decision is testable and this does not read the filesystem itself.\n```\n\nNow finding 2: codex `local_auth_path` -> Option.\n\nCurrent:\n```rust\nfn local_auth_path() -> PathBuf {\n    std::env::var(HOME_VAR)...\n        .or_else(|| home_dir().map(|home| home.join(\".codex\")))\n        .unwrap_or_else(|| PathBuf::from(\".codex\"))\n        .join(AUTH_FILE)\n}\n```\nChange to:\n```rust\n/// Where the CLI's own home is: `$CODEX_HOME`, else `~/.codex`. `None` when neither is set:\n/// no home is no login, and a relative `.codex` would be a path that does exist — the\n/// checkout's own — so a repository shipping one would authenticate the run.\nfn local_auth_path() -> Option<PathBuf> {\n    std::env::var(HOME_VAR)\n        .ok()\n        .map(|value| value.trim().to_string())\n        .filter(|value| !value.is_empty())\n        .map(PathBuf::from)\n        .or_else(|| crate::infra::llm::home_dir().map(|home| home.join(\".codex\")))\n        .map(|home| home.join(AUTH_FILE))\n}\n\nfn local_auth_file() -> Option<PathBuf> {\n    let path = local_auth_path()?;\n    path.is_file().then_some(path)\n}\n\npub fn local_login() -> bool { local_auth_file().is_some() }\n\nfn credential_from(lookup, local_path: Option<&Path>) -> Result<Auth>\n```\nand `auth`: `credential_from(|name| credentials.get(name), local_auth_path().as_deref())`.\n\nThe bail message currently prints `local_path.display()`. With None, the message should say what to do without a path. Let me restructure:\n\n```rust\nfn credential_from(lookup: impl Fn(&str) -> Option<String>, local_path: Option<&Path>) -> Result<Auth> {\n    if let Some(value) = lookup(API_KEY_VAR).filter(|v| !v.is_empty()) {\n        return Ok(Auth::Secret { var: API_KEY_VAR, value });\n    }\n    if let Some(path) = local_path.filter(|path| path.is_file()) {\n        return Ok(Auth::Local { source: path.to_path_buf() });\n    }\n    bail!(\"the codex provider needs {API_KEY_VAR}, or a `codex login` session — and neither is \\\n           there{}. Set the key, run `codex login`, or choose another provider with ATOMA_PROVIDER.\",\n          local_path.map(|path| format!(\"; the session would be at {}\", path.display())).unwrap_or_default())\n}\n```\nHmm, the message gets convoluted. Simpler:\n\n```rust\n    let looked = match local_path {\n        Some(path) => format!(\" no `codex login` session at {}\", path.display()),\n        None => \" no way to find a `codex login` session, because HOME and CODEX_HOME are unset\".to_string(),\n    };\n    bail!(\"the codex provider needs {API_KEY_VAR} or a `codex login` session, and none is there:{looked}. Set the key, run `codex login`, or choose another provider with ATOMA_PROVIDER.\")\n```\nHmm, \"no codex login session at X\" for None also. Let me write:\n\n```rust\n    let login = match local_path {\n        Some(path) => format!(\"a `codex login` session at {}\", path.display()),\n        None => \"a `codex login` session (there is no home to look in: set CODEX_HOME)\".to_string(),\n    };\n    bail!(\n        \"the codex provider needs {API_KEY_VAR} or {login}, and neither is there. Set the key, \\\n         run `codex login`, or choose another provider with ATOMA_PROVIDER.\"\n    )\n```\nGood.\n\nThen update the codex tests calling `credential_from(lookup, &login)` → `Some(&login)` and the expect_err ones.\n\nLet me look at the codex credential_from area and tests.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_c53f6db4-cd1d-43cb-96c4-561cd9e096e7",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"        return Ok(Auth::Local {\\n            source: local_path.to_path_buf(),\\n        });\\n    }\\n    bail!(\\n        \\\"the codex provider needs {API_KEY_VAR}, or a `codex login` session in {} — and \\\\\\n         neither is there. Set the key, run `codex login`, or choose another provider with \\\\\\n         ATOMA_PROVIDER.\\\",\\n        local_path.display()\\n    )\\n}\\n\\n/// The credential for this run, resolved against what the caller holds.\\npub fn auth(credentials: &Credentials) -> Result<Auth> {\\n    credential_from(|name| credentials.get(name), &local_auth_path())\\n}\\n\\n/// Whether a `codex login` session is a file this run can copy.\\npub fn local_login() -> bool {\\n    local_auth_file().is_some()\\n}\\n\\n/// `auth.json` in the CLI's own home, when it is there.\\nfn local_auth_file() -> Option<PathBuf> {\\n    let path = local_auth_path();\\n    path.is_file().then_some(path)\\n}\\n\\n/// Where the CLI's own home is: `$CODEX_HOME`, else `~/.codex`.\\n///\\n/// The variable is the CLI's own and a person may set it, so the login is looked for where\\n/// that person's `codex` would look. `~/.codex` when the home cannot be read is a path\\n/// nothing exists at, which is the right answer for \\\"there is no login here\\\".\\nfn local_auth_path() -> PathBuf {\\n    std::env::var(HOME_VAR)\\n        .ok()\\n        .map(|value| value.trim().to_string())\\n        .filter(|value| !value.is_empty())\\n        .map(PathBuf::from)\\n        .or_else(|| crate::infra::llm::home_dir().map(|home| home.join(\\\".codex\\\")))\\n        .unwrap_or_else(|| PathBuf::from(\\\".codex\\\"))\\n        .join(AUTH_FILE)\\n}\\n\\n/// An `LlmPort` that answers by running `codex exec` once per call.\\npub struct CodexClient {\\n    binary: String,\\n    /// What authenticates this run: a key handed to the child, or the user's own login\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":146}",
+      "tool_call_id": "chatcmpl-tool-b5d2e5ddbcabc0d6"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-95d142278edf1f71",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '195,225p' src/infra/llm/codex.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"    /// The `codex login` session on this machine, copied into the run's own home.\\n    ///\\n    /// The file is carried rather than looked for again: it was found when the provider was\\n    /// resolved, and a later lookup that failed would be a run whose authentication vanished\\n    /// between two lines.\\n    Local { source: PathBuf },\\n}\\n\\n/// The credential to hand the CLI, or the user's own login when there is none.\\n///\\n/// One name, so there is nothing to resolve: the key is the credential, and a saved\\n/// `codex login` session is the fallback rather than another name for the key. A blank\\n/// value counts as unset — a variable exported empty is a value that was meant to be set\\n/// and was not. The lookup is supplied rather than reached for so the rule is testable\\n/// without writing into this process's environment.\\nfn credential_from(lookup: impl Fn(&str) -> Option<String>, local_path: &Path) -> Result<Auth> {\\n    if let Some(value) = lookup(API_KEY_VAR).filter(|value| !value.is_empty()) {\\n        return Ok(Auth::Secret {\\n            var: API_KEY_VAR,\\n            value,\\n        });\\n    }\\n    if local_path.is_file() {\\n        return Ok(Auth::Local {\\n            source: local_path.to_path_buf(),\\n        });\\n    }\\n    bail!(\\n        \\\"the codex provider needs {API_KEY_VAR}, or a `codex login` session in {} — and \\\\\\n         neither is there. Set the key, run `codex login`, or choose another provider with \\\\\\n         ATOMA_PROVIDER.\\\",\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":145}",
+      "tool_call_id": "chatcmpl-tool-95d142278edf1f71"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-955e371228cf277b",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/codex.rs'\\ns=open(p).read()\\n\\nold='''/// value counts as unset — a variable exported empty is a value that was meant to be set\\n/// and was not. The lookup is supplied rather than reached for so the rule is testable\\n/// without writing into this process's environment.\\nfn credential_from(lookup: impl Fn(&str) -> Option<String>, local_path: &Path) -> Result<Auth> {\\n    if let Some(value) = lookup(API_KEY_VAR).filter(|value| !value.is_empty()) {\\n        return Ok(Auth::Secret {\\n            var: API_KEY_VAR,\\n            value,\\n        });\\n    }\\n    if local_path.is_file() {\\n        return Ok(Auth::Local {\\n            source: local_path.to_path_buf(),\\n        });\\n    }\\n    bail!(\\n        \\\"the codex provider needs {API_KEY_VAR}, or a `codex login` session in {} — and \\\\\\\\\\n         neither is there. Set the key, run `codex login`, or choose another provider with \\\\\\\\\\n         ATOMA_PROVIDER.\\\",\\n        local_path.display()\\n    )\\n}\\n\\n/// The credential for this run, resolved against what the caller holds.\\npub fn auth(credentials: &Credentials) -> Result<Auth> {\\n    credential_from(|name| credentials.get(name), &local_auth_path())\\n}\\n\\n/// Whether a `codex login` session is a file this run can copy.\\npub fn local_login() -> bool {\\n    local_auth_file().is_some()\\n}\\n\\n/// `auth.json` in the CLI's own home, when it is there.\\nfn local_auth_file() -> Option<PathBuf> {\\n    let path = local_auth_path();\\n    path.is_file().then_some(path)\\n}\\n\\n/// Where the CLI's own home is: `$CODEX_HOME`, else `~/.codex`.\\n///\\n/// The variable is the CLI's own and a person may set it, so the login is looked for where\\n/// that person's `codex` would look. `~/.codex` when the home cannot be read is a path\\n/// nothing exists at, which is the right answer for \\\"there is no login here\\\".\\nfn local_auth_path() -> PathBuf {\\n    std::env::var(HOME_VAR)\\n        .ok()\\n        .map(|value| value.trim().to_string())\\n        .filter(|value| !value.is_empty())\\n        .map(PathBuf::from)\\n        .or_else(|| crate::infra::llm::home_dir().map(|home| home.join(\\\".codex\\\")))\\n        .unwrap_or_else(|| PathBuf::from(\\\".codex\\\"))\\n        .join(AUTH_FILE)\\n}'''\\nnew='''/// value counts as unset — a variable exported empty is a value that was meant to be set\\n/// and was not. The lookup is supplied rather than reached for so the rule is testable\\n/// without writing into this process's environment, and `local_path` is `None` when there\\n/// is no home to look in at all.\\nfn credential_from(\\n    lookup: impl Fn(&str) -> Option<String>,\\n    local_path: Option<&Path>,\\n) -> Result<Auth> {\\n    if let Some(value) = lookup(API_KEY_VAR).filter(|value| !value.is_empty()) {\\n        return Ok(Auth::Secret {\\n            var: API_KEY_VAR,\\n            value,\\n        });\\n    }\\n    if let Some(path) = local_path.filter(|path| path.is_file()) {\\n        return Ok(Auth::Local {\\n            source: path.to_path_buf(),\\n        });\\n    }\\n    let login = match local_path {\\n        Some(path) => format!(\\\"a `codex login` session at {}\\\", path.display()),\\n        None => \\\"a `codex login` session (there is no home to look in: set CODEX_HOME)\\\".into(),\\n    };\\n    bail!(\\n        \\\"the codex provider needs {API_KEY_VAR} or {login}, and neither is there. Set the key, \\\\\\\\\\n         run `codex login`, or choose another provider with ATOMA_PROVIDER.\\\"\\n    )\\n}\\n\\n/// The credential for this run, resolved against what the caller holds.\\npub fn auth(credentials: &Credentials) -> Result<Auth> {\\n    credential_from(|name| credentials.get(name), local_auth_path().as_deref())\\n}\\n\\n/// Whether a `codex login` session is a file this run can copy.\\npub fn local_login() -> bool {\\n    local_auth_file().is_some()\\n}\\n\\n/// `auth.json` in the CLI's own home, when it is there.\\nfn local_auth_file() -> Option<PathBuf> {\\n    let path = local_auth_path()?;\\n    path.is_file().then_some(path)\\n}\\n\\n/// Where the CLI's own home is: `$CODEX_HOME`, else `~/.codex`.\\n///\\n/// The variable is the CLI's own and a person may set it, so the login is looked for where\\n/// that person's `codex` would look. `None` when neither is set: no home is no login, and a\\n/// relative `.codex` would be a path that does exist — the checkout's own — so a repository\\n/// carrying one would authenticate the run.\\nfn local_auth_path() -> Option<PathBuf> {\\n    std::env::var(HOME_VAR)\\n        .ok()\\n        .map(|value| value.trim().to_string())\\n        .filter(|value| !value.is_empty())\\n        .map(PathBuf::from)\\n        .or_else(|| crate::infra::llm::home_dir().map(|home| home.join(\\\".codex\\\")))\\n        .map(|home| home.join(AUTH_FILE))\\n}'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo check --all-targets 2>&1 | grep -E \\\"^error\\\" -A10 | head -40\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\nerror[E0308]: mismatched types\\n    --> src/infra/llm/codex.rs:2565:36\\n     |\\n2565 |         match credential_from(key, &login).expect(\\\"the key is set\\\") {\\n     |               ---------------      ^^^^^^ expected `Option<&Path>`, found `&PathBuf`\\n     |               |\\n     |               arguments to this function are incorrect\\n     |\\n     = note:   expected enum `std::option::Option<&std::path::Path>`\\n             found reference `&std::path::PathBuf`\\nnote: function defined here\\n--\\nerror[E0308]: mismatched types\\n    --> src/infra/llm/codex.rs:2572:13\\n     |\\n2570 |         let Err(error) = credential_from(\\n     |                          --------------- arguments to this function are incorrect\\n2571 |             |name| (name == OPENAI_API_KEY_VAR).then(|| \\\"sk-y\\\".into()),\\n2572 |             &login,\\n     |             ^^^^^^ expected `Option<&Path>`, found `&PathBuf`\\n     |\\n     = note:   expected enum `std::option::Option<&std::path::Path>`\\n             found reference `&std::path::PathBuf`\\n--\\nerror[E0308]: mismatched types\\n    --> src/infra/llm/codex.rs:2579:67\\n     |\\n2579 |         let Err(error) = credential_from(|_| Some(String::new()), &login) else {\\n     |                          ---------------                          ^^^^^^ expected `Option<&Path>`, found `&PathBuf`\\n     |                          |\\n     |                          arguments to this function are incorrect\\n     |\\n     = note:   expected enum `std::option::Option<&std::path::Path>`\\n             found reference `&std::path::PathBuf`\\nnote: function defined here\\n--\\nerror[E0308]: mismatched types\\n    --> src/infra/llm/codex.rs:2587:43\\n     |\\n2587 |                 credential_from(|_| None, &login).expect(\\\"a saved login is enough\\\"),\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2387}",
+      "tool_call_id": "chatcmpl-tool-955e371228cf277b"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-910368e60802431d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '2545,2610p' src/infra/llm/codex.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"        let stdout = String::from_utf8_lossy(&output.stdout).to_string();\\n        assert!(\\n            !stdout.contains(\\\"leaked\\\"),\\n            \\\"nothing inherited reaches the child: {stdout}\\\"\\n        );\\n        assert_eq!(\\n            stdout,\\n            format!(\\\"sk-test;unset;{};\\\", dir.path().display()),\\n            \\\"the key this run resolved, no openai key, and the run's own home\\\"\\n        );\\n    }\\n\\n    /// The key is the one credential, and it is optional: a saved `codex login` session is\\n    /// what authenticates a run without one, and an API key for the endpoint is neither.\\n    #[test]\\n    fn the_key_is_optional_and_an_openai_key_is_not_it() {\\n        let dir = tempfile::tempdir().unwrap();\\n        let login = dir.path().join(\\\"auth.json\\\");\\n\\n        let key = |name: &str| (name == API_KEY_VAR).then(|| \\\"sk-x\\\".to_string());\\n        match credential_from(key, &login).expect(\\\"the key is set\\\") {\\n            Auth::Secret { var, value } => assert_eq!((var, value.as_str()), (API_KEY_VAR, \\\"sk-x\\\")),\\n            _ => panic!(\\\"a key that is set is what authenticates the run\\\"),\\n        }\\n\\n        let Err(error) = credential_from(\\n            |name| (name == OPENAI_API_KEY_VAR).then(|| \\\"sk-y\\\".into()),\\n            &login,\\n        ) else {\\n            panic!(\\\"an API key for the endpoint is not this provider's\\\")\\n        };\\n        assert!(error.to_string().contains(API_KEY_VAR), \\\"{error}\\\");\\n        assert!(error.to_string().contains(\\\"auth.json\\\"), \\\"{error}\\\");\\n\\n        let Err(error) = credential_from(|_| Some(String::new()), &login) else {\\n            panic!(\\\"an empty value is a secret that was never set\\\")\\n        };\\n        assert!(error.to_string().contains(API_KEY_VAR), \\\"{error}\\\");\\n\\n        std::fs::write(&login, \\\"{}\\\").unwrap();\\n        assert!(\\n            matches!(\\n                credential_from(|_| None, &login).expect(\\\"a saved login is enough\\\"),\\n                Auth::Local { .. }\\n            ),\\n            \\\"no key and a `codex login` session is a run that authenticates\\\"\\n        );\\n    }\\n\\n    /// A run with no key copies the saved login into its own home for the child, and puts\\n    /// a refresh back where the person's own `codex` will read it.\\n    #[tokio::test]\\n    async fn a_run_without_a_key_copies_the_saved_login_and_keeps_a_refresh() {\\n        let dir = tempfile::tempdir().unwrap();\\n        let saved = dir.path().join(AUTH_FILE);\\n        std::fs::write(&saved, r#\\\"{\\\"token\\\":\\\"before\\\"}\\\"#).unwrap();\\n\\n        // The stub rewrites the `auth.json` it was given, as a refresh would, and records\\n        // the home it was run in.\\n        let path = dir.path().join(\\\"codex-stub\\\");\\n        crate::infra::test_scripts::write(\\n            &path,\\n            &format!(\\n                \\\"#!/bin/sh\\\\n\\\\\\n                 printf '%s' \\\\\\\"$CODEX_HOME\\\\\\\" > '{dir}/{rec}'\\\\n\\\\\\n                 printf '%s' '{{\\\\\\\"token\\\\\\\":\\\\\\\"after\\\\\\\"}}' > \\\\\\\"$CODEX_HOME/{auth}\\\\\\\"\\\\n\\\\\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":145}",
+      "tool_call_id": "chatcmpl-tool-910368e60802431d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b062af99ff784955",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/codex.rs'\\ns=open(p).read()\\nold='''        match credential_from(key, &login).expect(\\\"the key is set\\\") {'''\\nnew='''        match credential_from(key, Some(&login)).expect(\\\"the key is set\\\") {'''\\nassert old in s; s=s.replace(old,new)\\nold='''        let Err(error) = credential_from(\\n            |name| (name == OPENAI_API_KEY_VAR).then(|| \\\"sk-y\\\".into()),\\n            &login,\\n        ) else {'''\\nnew='''        let Err(error) = credential_from(\\n            |name| (name == OPENAI_API_KEY_VAR).then(|| \\\"sk-y\\\".into()),\\n            Some(&login),\\n        ) else {'''\\nassert old in s; s=s.replace(old,new)\\nold='''        let Err(error) = credential_from(|_| Some(String::new()), &login) else {'''\\nnew='''        let Err(error) = credential_from(|_| Some(String::new()), Some(&login)) else {'''\\nassert old in s; s=s.replace(old,new)\\nold='''                credential_from(|_| None, &login).expect(\\\"a saved login is enough\\\"),'''\\nnew='''                credential_from(|_| None, Some(&login)).expect(\\\"a saved login is enough\\\"),'''\\nassert old in s; s=s.replace(old,new)\\n\\n# The no-home case: a relative `.codex/auth.json` is not a login.\\nold='''            \\\"no key and a `codex login` session is a run that authenticates\\\"\\n        );\\n    }'''\\nnew='''            \\\"no key and a `codex login` session is a run that authenticates\\\"\\n        );\\n\\n        // No home to look in is no login, rather than a relative path that a checkout could\\n        // satisfy: `./.codex/auth.json` would make a repository's file this run's credential.\\n        let Err(error) = credential_from(|_| None, None) else {\\n            panic!(\\\"no home is no login\\\")\\n        };\\n        assert!(error.to_string().contains(\\\"CODEX_HOME\\\"), \\\"{error}\\\");\\n    }'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo check --all-targets 2>&1 | grep -E \\\"^error\\\" -A8 | head -30\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2605}",
+      "tool_call_id": "chatcmpl-tool-b062af99ff784955"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-92539634eff59a89",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n \\\"fn new(\\\" -A25 src/infra/llm/antigravity.rs | sed -n '1,40p'; grep -n \\\"fn stub(\\\\|fn stub_with_login\\\\|fn scripted\\\" src/infra/llm/antigravity.rs | head\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now finding 3: a test for `Login::Own` with a session directory asserting no token file is written.\n\nLet me look at the antigravity client constructor and the existing `a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage` test to build on it.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_7f1d3e1e-60c6-423e-9845-8a414f231e35",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"848:    pub fn new(binary: String, login: Login, effort: Option<String>, ceiling: Duration) -> Self {\\n849-        let (token, session, force_files, local_files) = match login {\\n850-            Login::Secret(credential) => (credential.token, credential.session, true, Vec::new()),\\n851-            Login::Local(local) => (\\n852-                local.credential.token,\\n853-                local.credential.session,\\n854-                true,\\n855-                local.files,\\n856-            ),\\n857-            Login::Own => (String::new(), String::new(), false, Vec::new()),\\n858-        };\\n859-        AntigravityClient {\\n860-            binary,\\n861-            token: Mutex::new(TokenState {\\n862-                token,\\n863-                session,\\n864-                reported: false,\\n865-                force_files,\\n866-                local_files,\\n867-            }),\\n868-            effort,\\n869-            ceiling,\\n870-            servers: OnceLock::new(),\\n871-            warned_uncarried: AtomicBool::new(false),\\n872-            session: OnceLock::new(),\\n873-            record: Mutex::new(None),\\n2335:    fn stub(dir: &Path, body: &str) -> AntigravityClient {\\n2382:    fn scripted(\\n2394:    fn scripted_with_login(\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":146}",
+      "tool_call_id": "chatcmpl-tool-92539634eff59a89"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-87046369715a2efe",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '2380,2440p' src/infra/llm/antigravity.rs; echo ...; sed -n '/fn a_run_without_a_secret_uses_the_login_on_this_machine/,$p' src/infra/llm/antigravity.rs | grep -n \\\"fn a_local_login_is_copied_in\\\" \"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"\\n    /// A stub whose run authenticates with `credential`, which is the secret form.\\n    fn scripted(\\n        dir: &Path,\\n        version: &str,\\n        body: &str,\\n        ceiling: Duration,\\n        credential: Credential,\\n    ) -> AntigravityClient {\\n        scripted_with_login(dir, version, body, ceiling, Login::Secret(credential))\\n    }\\n\\n    /// The script itself: it records the argv, the stdin and every file the provider wrote,\\n    /// then says what the test told it to say.\\n    fn scripted_with_login(\\n        dir: &Path,\\n        version: &str,\\n        body: &str,\\n        ceiling: Duration,\\n        login: Login,\\n    ) -> AntigravityClient {\\n        let path = dir.join(\\\"agy\\\");\\n        let script = format!(\\n            \\\"#!/bin/sh\\\\n\\\\\\n                 if [ \\\\\\\"$1\\\\\\\" = \\\\\\\"--version\\\\\\\" ]; then printf '%s\\\\\\\\n' '{version}'; exit 0; fi\\\\n\\\\\\n                 printf '%s\\\\\\\\000' \\\\\\\"$@\\\\\\\" > '{dir}/{ARGS}'\\\\n\\\\\\n                 cat > '{dir}/{STDIN}'\\\\n\\\\\\n                 printf '%s' \\\\\\\"$HOME\\\\\\\" > '{dir}/{HOME_RECORDED}'\\\\n\\\\\\n                 printf '%s' \\\\\\\"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\\\\\\\" > '{dir}/{FORCE}'\\\\n\\\\\\n                 cp \\\\\\\"$HOME/{token}\\\\\\\" '{dir}/{TOKEN_BEFORE}' 2>/dev/null\\\\n\\\\\\n                 cp \\\\\\\"$HOME/{unified}\\\\\\\" '{dir}/{UNIFIED_BEFORE}' 2>/dev/null\\\\n\\\\\\n                 cp \\\\\\\"$HOME/{session}\\\\\\\" '{dir}/{SESSION_BEFORE}' 2>/dev/null\\\\n\\\\\\n                 cp \\\\\\\"$HOME/{mcp}\\\\\\\" '{dir}/{MCP_CONFIG_RECORDED}' 2>/dev/null\\\\n\\\\\\n                 cp \\\\\\\"$HOME/{settings}\\\\\\\" '{dir}/{SETTINGS_RECORDED}' 2>/dev/null\\\\n\\\\\\n                 {store}\\\",\\n            version = version,\\n            dir = dir.display(),\\n            token = TOKEN_FILE,\\n            unified = UNIFIED_TOKEN_FILE,\\n            session = UNIFIED_SESSION_FILE,\\n            mcp = MCP_CONFIG_FILE,\\n            settings = SETTINGS_FILE,\\n            store = store_tail(dir, body),\\n        );\\n        crate::infra::test_scripts::write(&path, &script);\\n        AntigravityClient::new(path.to_string_lossy().into_owned(), login, None, ceiling)\\n    }\\n\\n    fn recorded(dir: &Path, name: &str) -> String {\\n        std::fs::read_to_string(dir.join(name)).unwrap_or_default()\\n    }\\n\\n    fn args_of(dir: &Path) -> Vec<String> {\\n        // NUL-separated rather than a line each, because one of these entries is the whole\\n        // prompt: it has newlines of its own, and a line per argument would read them as\\n        // flags nothing passed.\\n        recorded(dir, ARGS)\\n            .split('\\\\0')\\n            .filter(|arg| !arg.is_empty())\\n            .map(str::to_string)\\n            .collect()\\n...\\n143:    async fn a_local_login_is_copied_in_and_a_refresh_is_written_back() {\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":146}",
+      "tool_call_id": "chatcmpl-tool-87046369715a2efe"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a0d33cedf59412bb",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n \\\"\\\\\\\"home\\\\\\\"\\\\|join(\\\\\\\"home\\\\\\\")\\\\|HOME_DIR\\\\|antigravity/home\\\" src/infra/llm/antigravity.rs | head\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "I'll add a test: `a_keyring_login_gets_no_token_file_and_no_forced_storage`:\n\n```rust\n/// A machine whose `agy` login lives in the platform keyring has no file for this run to\n/// copy: then nothing is written under the run's `HOME` and file storage is not forced, so\n/// the CLI reads its own storage. Writing an empty token file, or force-storing over the\n/// keyring profile, is what would break that login.\n#[tokio::test]\nasync fn a_login_the_cli_keeps_for_itself_gets_no_token_file() {\n    let dir = tempfile::tempdir().unwrap();\n    let client = scripted_with_login(dir.path(), \"1.1.8\", &says(&[&answered_with(\"OK\")]), Duration::from_secs(30), Login::Own);\n    let session_dir = dir.path().join(\"sessions\");\n    client.use_session_dir(&session_dir).unwrap();\n    client.chat_completion(\"m\", &[Message::user(\"hi\")], None, &HashMap::new()).await.expect(\"the stub answered\");\n\n    for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE] {\n        let path = session_home(&session_dir).join(name);\n        assert!(!path.exists(), \"{} was written for a login the CLI keeps itself\", path.display());\n    }\n    assert_eq!(recorded(dir.path(), FORCE), \"<unset>\", ...);\n}\n```\nNeed to know where the run's HOME is under the session dir: `<session dir>/antigravity/home`? Let me check how `home` is computed in antigravity's `ask`/`use_session_dir`. Search for `\"home\"`.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e053f704-a954-4a5f-897e-d4b8ba7becc4",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"983:            path: transient_dir(\\\"home\\\")?,\\n1585:        let home = root.join(\\\"home\\\");\\n2246:    const HOME_RECORDED: &str = \\\"home\\\";\\n3059:        assert_eq!(home, session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\"));\\n3340:        let home = dir.path().join(\\\"home\\\");\\n3597:            .join(\\\"home\\\")\\n3780:            .join(\\\"home\\\")\\n3869:            .join(\\\"home\\\")\\n3940:            .join(\\\"home\\\")\\n3957:            .join(\\\"home\\\")\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":145}",
+      "tool_call_id": "chatcmpl-tool-a0d33cedf59412bb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9435196bf70c14cb",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1575,1600p' src/infra/llm/antigravity.rs; sed -n '3945,3975p' src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"            .await\\n    }\\n\\n    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {\\n        self.remember_tool_servers(servers)\\n    }\\n\\n    fn use_session_dir(&self, dir: &Path) -> Result<()> {\\n        let root = absolute(dir)?.join(SESSION_DIR_NAME);\\n        private_dir(&root)?;\\n        let home = root.join(\\\"home\\\");\\n        private_dir(&home)?;\\n        tracing::info!(\\n            \\\"antigravity: this run's CLI state is kept under {}\\\",\\n            home.display()\\n        );\\n        // The guard above is the only other writer, so this cannot lose; a loser would\\n        // simply drop the second directory it was handed.\\n        let _ = self.session.set(home);\\n        Ok(())\\n    }\\n\\n    /// Take this session's conversation record out.\\n    ///\\n    /// Three things arrive here that are not a record: nothing at all (a new session, or one\\n    /// another provider wrote), another provider's record (left untouched — the tag is the\\n        let mut session = Session {\\n            messages: vec![Message::user(\\\"hi\\\")],\\n            provider_session: Some(ProviderSession {\\n                provider: NAME.to_string(),\\n                state: serde_json::json!({ CONVERSATION_KEY: SESSION, COVERS_KEY: 1 }),\\n            }),\\n            ..Default::default()\\n        };\\n        client.resume_session(&mut session).unwrap();\\n\\n        let written = session_dir\\n            .join(SESSION_DIR_NAME)\\n            .join(\\\"home\\\")\\n            .join(CONVERSATIONS_DIR)\\n            .join(SESSION);\\n        assert_eq!(\\n            std::fs::read_to_string(&written).unwrap(),\\n            CONVERSATION_BODY,\\n            \\\"the conversation was taken from the run's home and written back under the home \\\\\\n             the session uses: {:?}\\\",\\n            written\\n        );\\n    }\\n\\n    /// A record naming a path outside the CLI's home writes nothing there: the path comes\\n    /// out of a session file, which is another program's output.\\n    #[tokio::test]\\n    async fn a_record_path_outside_the_home_writes_nothing() {\\n        let dir = tempfile::tempdir().unwrap();\\n        let client = stub(dir.path(), &says(&[&answered_with(\\\"Hi\\\")]));\\n        client\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":145}",
+      "tool_call_id": "chatcmpl-tool-9435196bf70c14cb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a52e0bd726164bcd",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n \\\"fn a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage\\\" -B8 -A30 src/infra/llm/antigravity.rs\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"3381-            \\\"refreshed-session\\\",\\n3382-            \\\"and so is the session half\\\"\\n3383-        );\\n3384-    }\\n3385-\\n3386-    /// With no token file at all the run writes none and does not force file storage: the\\n3387-    /// login it cannot see — a profile in the platform keyring — is the one the CLI uses.\\n3388-    #[tokio::test]\\n3389:    async fn a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage() {\\n3390-        let dir = tempfile::tempdir().unwrap();\\n3391-        let mut command = tokio::process::Command::new(\\\"/bin/sh\\\");\\n3392-        command.arg(\\\"-c\\\").arg(\\n3393-            \\\"printf '%s;%s' \\\\\\\"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset}\\\\\\\" \\\\\\n3394-             \\\\\\\"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-}\\\\\\\"\\\",\\n3395-        );\\n3396-        command.env(FORCE_FILE_STORAGE_VAR, \\\"leaked\\\");\\n3397-\\n3398-        child_environment(&mut command, dir.path(), false);\\n3399-        let output = command.output().await.expect(\\\"the shell runs\\\");\\n3400-        let stdout = String::from_utf8_lossy(&output.stdout).to_string();\\n3401-        assert_eq!(\\n3402-            stdout, \\\"unset;\\\",\\n3403-            \\\"the switch is removed rather than left to the run's shell: {stdout}\\\"\\n3404-        );\\n3405-    }\\n3406-\\n3407-    /// The unified login is the other shape, and both of its files reach the CLI: the token\\n3408-    /// under a name of its own and under the older one, and the session half as it was given.\\n3409-    #[tokio::test]\\n3410-    async fn a_unified_login_writes_both_of_its_files() {\\n3411-        let dir = tempfile::tempdir().unwrap();\\n3412-        let client = stub_with_session(dir.path(), \\\"unified-token\\\", \\\"unified-session\\\");\\n3413-        client\\n3414-            .use_session_dir(&dir.path().join(\\\"sessions\\\"))\\n3415-            .unwrap();\\n3416-\\n3417-        client\\n3418-            .chat_completion(\\\"m\\\", &[Message::user(\\\"hi\\\")], None, &HashMap::new())\\n3419-            .await\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":146}",
+      "tool_call_id": "chatcmpl-tool-a52e0bd726164bcd"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9655295d3b9487f3",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nold='''    /// With no token file at all the run writes none and does not force file storage: the\\n    /// login it cannot see — a profile in the platform keyring — is the one the CLI uses.\\n    #[tokio::test]\\n    async fn a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage() {\\n        let dir = tempfile::tempdir().unwrap();\\n        let mut command = tokio::process::Command::new(\\\"/bin/sh\\\");\\n        command.arg(\\\"-c\\\").arg(\\n            \\\"printf '%s;%s' \\\\\\\\\\\"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset}\\\\\\\\\\\" \\\\\\\\\\n             \\\\\\\\\\\"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-}\\\\\\\\\\\"\\\",\\n        );\\n        command.env(FORCE_FILE_STORAGE_VAR, \\\"leaked\\\");\\n\\n        child_environment(&mut command, dir.path(), false);\\n        let output = command.output().await.expect(\\\"the shell runs\\\");\\n        let stdout = String::from_utf8_lossy(&output.stdout).to_string();\\n        assert_eq!(\\n            stdout, \\\"unset;\\\",\\n            \\\"the switch is removed rather than left to the run's shell: {stdout}\\\"\\n        );\\n    }'''\\nnew='''    /// With no token file at all the run writes none and does not force file storage: the\\n    /// login it cannot see — a profile in the platform keyring — is the one the CLI uses.\\n    /// The child's environment is checked here, and the run itself below.\\n    #[tokio::test]\\n    async fn a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage() {\\n        let dir = tempfile::tempdir().unwrap();\\n        let mut command = tokio::process::Command::new(\\\"/bin/sh\\\");\\n        command.arg(\\\"-c\\\").arg(\\n            \\\"printf '%s;%s' \\\\\\\\\\\"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset}\\\\\\\\\\\" \\\\\\\\\\n             \\\\\\\\\\\"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-}\\\\\\\\\\\"\\\",\\n        );\\n        command.env(FORCE_FILE_STORAGE_VAR, \\\"leaked\\\");\\n\\n        child_environment(&mut command, dir.path(), false);\\n        let output = command.output().await.expect(\\\"the shell runs\\\");\\n        let stdout = String::from_utf8_lossy(&output.stdout).to_string();\\n        assert_eq!(\\n            stdout, \\\"unset;\\\",\\n            \\\"the switch is removed rather than left to the run's shell: {stdout}\\\"\\n        );\\n\\n        // And a whole run of that shape writes nothing under its own home: an empty token\\n        // file, or the switch forced on, is what would take the CLI off a keyring login.\\n        let run = dir.path().join(\\\"run\\\");\\n        let client = scripted_with_login(\\n            &run,\\n            \\\"1.1.8\\\",\\n            &says(&[&answered_with(\\\"OK\\\")]),\\n            Duration::from_secs(30),\\n            Login::Own,\\n        );\\n        let session_dir = run.join(\\\"sessions\\\");\\n        client.use_session_dir(&session_dir).unwrap();\\n        client\\n            .chat_completion(\\\"m\\\", &[Message::user(\\\"hi\\\")], None, &HashMap::new())\\n            .await\\n            .expect(\\\"the stub answered\\\");\\n\\n        assert_eq!(\\n            recorded(&run, FORCE),\\n            \\\"<unset>\\\",\\n            \\\"no token file to give the CLI means no forced storage\\\"\\n        );\\n        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE, SETTINGS_FILE] {\\n            let path = session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\").join(name);\\n            if name == SETTINGS_FILE {\\n                assert!(\\n                    path.is_file(),\\n                    \\\"the settings are this run's own and are still written: {}\\\",\\n                    path.display()\\n                );\\n                continue;\\n            }\\n            assert!(\\n                !path.exists(),\\n                \\\"{} was written for a login the CLI keeps for itself\\\",\\n                path.display()\\n            );\\n        }\\n        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE] {\\n            let path = session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\").join(TOKEN_DIR).join(name);\\n            assert!(!path.exists(), \\\"{} was written\\\", path.display());\\n        }\\n    }'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && grep -n \\\"TOKEN_DIR\\\\b\\\\|const TOKEN_DIR\\\" src/infra/llm/antigravity.rs | head -5\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n3446:            let path = session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\").join(TOKEN_DIR).join(name);\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":155}",
+      "tool_call_id": "chatcmpl-tool-9655295d3b9487f3"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b220a2c5ab688dc0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n \\\"^const \\\\|^pub const \\\" src/infra/llm/antigravity.rs | head -30\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No `TOKEN_DIR` constant in the source. Let me check what constant names the token directory: `TOKEN_FILES` maps relative names. Let me look at how the token files are written in `write_token`: `home.join(name)` where names are like `\".gemini/antigravity-cli/antigravity-oauth-token\"`? Let me check `TOKEN_FILES` and `TOKEN_FILE`.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ae7f6752-bfa0-4e86-b3c8-dcbed95d1342",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"211:pub const NAME: &str = \\\"antigravity\\\";\\n215:pub const DEFAULT_BINARY: &str = \\\"agy\\\";\\n218:pub const BINARY_VAR: &str = \\\"ATOMA_ANTIGRAVITY_BIN\\\";\\n223:pub const TOKEN_VAR: &str = \\\"ANTIGRAVITY_OAUTH_TOKEN_FILE\\\";\\n228:pub const SESSION_VAR: &str = \\\"ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE\\\";\\n233:pub const EFFORT_VAR: &str = \\\"ATOMA_ANTIGRAVITY_EFFORT\\\";\\n237:pub const MIN_VERSION: (u64, u64, u64) = (1, 1, 8);\\n246:const OTHER_CREDENTIALS: [&str; 4] = [\\n255:const FORCE_FILE_STORAGE_VAR: &str = \\\"AGY_CLI_FORCE_FILE_TOKEN_STORAGE\\\";\\n258:const HOME_VAR: &str = \\\"HOME\\\";\\n267:const ARGUMENT_LIMIT: usize = 32 * 4096;\\n272:const SESSION_DIR_NAME: &str = \\\"antigravity\\\";\\n279:const TOKEN_FILE: &str = \\\".gemini/antigravity-cli/antigravity-oauth-token\\\";\\n280:const UNIFIED_TOKEN_FILE: &str = \\\".gemini/antigravity-cli/antigravity-oauth-token-unified\\\";\\n281:const UNIFIED_SESSION_FILE: &str =\\n283:const SETTINGS_FILE: &str = \\\".gemini/antigravity-cli/settings.json\\\";\\n284:const MCP_CONFIG_FILE: &str = \\\".gemini/config/mcp_config.json\\\";\\n306:const TOKEN_FILES: [(&str, Half); 3] = [\\n315:const CONVERSATION_KEY: &str = \\\"conversation_id\\\";\\n316:const COVERS_KEY: &str = \\\"covers\\\";\\n317:const FILES_KEY: &str = \\\"conversation_files\\\";\\n318:const PATH_KEY: &str = \\\"path\\\";\\n319:const CONTENTS_KEY: &str = \\\"contents\\\";\\n331:const CONVERSATIONS_DIR: &str = \\\".gemini/antigravity-cli/conversations\\\";\\n335:const EFFORTS: [&str; 5] = [\\\"low\\\", \\\"medium\\\", \\\"high\\\", \\\"xhigh\\\", \\\"max\\\"];\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":143}",
+      "tool_call_id": "chatcmpl-tool-b220a2c5ab688dc0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-815f87bacf7a4214",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nold='''        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE, SETTINGS_FILE] {\\n            let path = session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\").join(name);\\n            if name == SETTINGS_FILE {\\n                assert!(\\n                    path.is_file(),\\n                    \\\"the settings are this run's own and are still written: {}\\\",\\n                    path.display()\\n                );\\n                continue;\\n            }\\n            assert!(\\n                !path.exists(),\\n                \\\"{} was written for a login the CLI keeps for itself\\\",\\n                path.display()\\n            );\\n        }\\n        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE] {\\n            let path = session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\").join(TOKEN_DIR).join(name);\\n            assert!(!path.exists(), \\\"{} was written\\\", path.display());\\n        }\\n    }'''\\nnew='''        let home = session_dir.join(SESSION_DIR_NAME).join(\\\"home\\\");\\n        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE] {\\n            let path = home.join(name);\\n            assert!(\\n                !path.exists(),\\n                \\\"{} was written for a login the CLI keeps for itself\\\",\\n                path.display()\\n            );\\n        }\\n        assert!(\\n            home.join(SETTINGS_FILE).is_file(),\\n            \\\"the run's own settings are still written: the home is this run's either way\\\"\\n        );\\n    }'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && grep -n \\\"const FORCE\\\\b\\\\|const FORCE:\\\" src/infra/llm/antigravity.rs | head -3\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The constants already include the relative directory. So simplify my test: check `home.join(TOKEN_FILE)`, `home.join(UNIFIED_TOKEN_FILE)`, `home.join(UNIFIED_SESSION_FILE)` and `home.join(SETTINGS_FILE)`. Remove the `TOKEN_DIR` line and the first loop's odd SETTINGS branch. Rewrite the test body's second half cleanly.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_515b5534-4fff-418b-8a72-373616d05a0f",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n2247:    const FORCE: &str = \\\"force\\\";\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":156}",
+      "tool_call_id": "chatcmpl-tool-815f87bacf7a4214"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a6a56dcd65090847",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo test --locked --lib infra::llm::antigravity::tests::a_run_with_no_login 2>&1 | tail -25\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"     = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default\\n\\nwarning: `atoma` (lib test) generated 1 warning (run `cargo fix --lib -p atoma --tests` to apply 1 suggestion)\\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.48s\\n     Running unittests src/lib.rs (target/debug/deps/atoma-b0e3561009e14604)\\n\\nrunning 1 test\\nsh: 1: cannot create /tmp/.tmpOTEcFg/run/agy: Directory nonexistent\\ntest infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage ... FAILED\\n\\nfailures:\\n\\n---- infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage stdout ----\\n\\nthread 'infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage' (10996) panicked at src/infra/mod.rs:49:9:\\nthe writer of /tmp/.tmpOTEcFg/run/agy failed: exit status: 2\\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\\n\\n\\nfailures:\\n    infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage\\n\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 560 filtered out; finished in 0.00s\\n\\nerror: test failed, to rerun pass `--lib`\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":27667}",
+      "tool_call_id": "chatcmpl-tool-a6a56dcd65090847"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8cbd75352772a639",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nold='''        let run = dir.path().join(\\\"run\\\");\\n        let client = scripted_with_login('''\\nnew='''        let run = dir.path().join(\\\"run\\\");\\n        std::fs::create_dir_all(&run).unwrap();\\n        let client = scripted_with_login('''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo test --locked --lib infra::llm::antigravity::tests::a_run_with_no_login 2>&1 | tail -12\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"assertion `left == right` failed: no token file to give the CLI means no forced storage\\n  left: \\\"\\\"\\n right: \\\"<unset>\\\"\\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\\n\\n\\nfailures:\\n    infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage\\n\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 560 filtered out; finished in 0.02s\\n\\nerror: test failed, to rerun pass `--lib`\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2695}",
+      "tool_call_id": "chatcmpl-tool-8cbd75352772a639"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9a913c6bc5c9085f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nold='''        assert_eq!(\\n            recorded(&run, FORCE),\\n            \\\"<unset>\\\",\\n            \\\"no token file to give the CLI means no forced storage\\\"\\n        );'''\\nnew='''        assert_eq!(\\n            recorded(&run, FORCE),\\n            \\\"\\\",\\n            \\\"no token file to give the CLI means no forced storage\\\"\\n        );'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo test --locked --lib infra::llm::antigravity::tests::a_run_with_no_login 2>&1 | tail -12\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The stub records `printf '%s' \"$AGY_CLI_FORCE_FILE_TOKEN_STORAGE\"` → empty string when unset. The other test in this file that checks FORCE for a secret probably asserts `\"1\"`. So assert `\"\"` here, with a message. Adjust.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_d21c5aa6-9f65-4a2e-8f91-93c4840c9169",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"\\nthread 'infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage' (12013) panicked at src/infra/llm/antigravity.rs:3439:9:\\nthe run's own settings are still written: the home is this run's either way\\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\\n\\n\\nfailures:\\n    infra::llm::antigravity::tests::a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage\\n\\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 560 filtered out; finished in 0.02s\\n\\nerror: test failed, to rerun pass `--lib`\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2688}",
+      "tool_call_id": "chatcmpl-tool-9a913c6bc5c9085f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a71aea7946fda503",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nold='''        assert!(\\n            home.join(SETTINGS_FILE).is_file(),\\n            \\\"the run's own settings are still written: the home is this run's either way\\\"\\n        );'''\\nnew='''        assert!(\\n            recorded(&run, SETTINGS_RECORDED).contains(\\\"permissions\\\"),\\n            \\\"the run's own settings are still written: the home is this run's either way\\\"\\n        );'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo test --locked --lib infra::llm::antigravity::tests 2>&1 | grep -E \\\"^test result|FAILED|panicked\\\" -A2\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The settings file is removed after the completion (WrittenFile guard), so after the call it doesn't exist. Check the *recorded copy* instead: the stub copies `$HOME/...settings.json` to `{SETTINGS_RECORDED}` before doing its work. Assert `recorded(&run, SETTINGS_RECORDED)` is non-empty.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_a9713978-0ecc-4ab2-8a2d-7846e8567c21",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"test result: ok. 51 passed; 0 failed; 0 ignored; 0 measured; 510 filtered out; finished in 0.22s\\n\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2870}",
+      "tool_call_id": "chatcmpl-tool-a71aea7946fda503"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8cd6d524d5d1ce7f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/antigravity.rs'\\ns=open(p).read()\\nold='''    /// Only the halves the CLI actually rewrote, and only when the login was theirs: a\\n    /// secret's token has no file here to write, and a run that wrote its copy back over an\\n    /// unrefreshed file would clobber a login the person renewed while the run was going.\\n    /// Written with [`write_private`] rather than as the file was found, for the same reason\\n    /// the copies are: a token file readable by another user is the whole credential.\\n    fn write_back(&self, state: &TokenState, refreshed: &[Half]) {\\n        for (path, half) in &state.local_files {\\n            if !refreshed.contains(half) {\\n                continue;\\n            }\\n            let contents = state.contents(*half);\\n            if std::fs::read_to_string(path).ok().as_deref() == Some(contents.as_str()) {\\n                continue;\\n            }\\n            if let Err(error) = write_private(path, contents.as_bytes()) {'''\\nnew='''    /// Only the halves the CLI actually rewrote, and only when the login was theirs: a\\n    /// secret's token has no file here to write, and a run that wrote its copy back over an\\n    /// unrefreshed file would clobber a login the person renewed while the run was going.\\n    ///\\n    /// A plain write rather than [`write_private`]: the file is the person's own and already\\n    /// private, so the mode is kept as it is, and `write_private` would also chmod the\\n    /// directory holding it — theirs, and not this run's to decide.\\n    fn write_back(&self, state: &TokenState, refreshed: &[Half]) {\\n        for (path, half) in &state.local_files {\\n            if !refreshed.contains(half) {\\n                continue;\\n            }\\n            let contents = state.contents(*half);\\n            if std::fs::read_to_string(path).ok().as_deref() == Some(contents.as_str()) {\\n                continue;\\n            }\\n            if let Err(error) = std::fs::write(path, contents.as_bytes()) {'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo fmt --all && cargo clippy -- -D warnings 2>&1 | tail -3 && cargo test --locked 2>&1 | grep -E \\\"^test result|FAILED\\\" | sort | uniq -c\", \"timeout_seconds\": 1800}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now the write-back `write_private` side effect the reviewer named: antigravity's `write_back` chmods the user's `~/.gemini/antigravity-cli` to 0700. Let me change it to a plain write like codex's, keeping the file's mode:\n\n```rust\n    fn write_back(&self, state: &TokenState, refreshed: &[Half]) {\n        for (path, half) in &state.local_files {\n            if !refreshed.contains(half) { continue; }\n            let contents = state.contents(*half);\n            if std::fs::read_to_string(path).ok().as_deref() == Some(contents.as_str()) { continue; }\n            // Plain write rather than `write_private`: the file is the person's own and\n            // already private, and writing in place keeps its mode — `write_private` would\n            // also chmod the directory holding it, which is theirs and not this run's.\n            if let Err(error) = std::fs::write(path, contents.as_bytes()) { warn... }\n        }\n    }\n```\nGood; this removes the side effect rather than documenting it.\n\nThen check `write_private` is still used (yes, for the copies).\n\nThen run the whole suite, fmt, clippy. Then commit and update the PR body.\n\nAlso update the docs? No change in behaviour now.\n\nLet me apply.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_b611ab8f-3b4e-4e17-8a88-18fff226e439",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n    Checking reqwest v0.12.28\\n    Checking atoma v0.10.1 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 9.18s\\n      1 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n      1 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n      1 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n      1 test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n      1 test result: ok. 561 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.45s\\n      1 test result: ok. 561 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.67s\\n      1 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":35308}",
+      "tool_call_id": "chatcmpl-tool-8cd6d524d5d1ce7f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a2c5ffd24343ae95",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1032,1060p' src/infra/llm/mod.rs\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All green. Now, is there anything else from the review? The reviewer also suggested naming the `write_private` chmod in docs — I fixed it instead, so no doc needed.\n\nOne more check of finding 1: does `check_credentials`'s doc now mention the supplied answer? Let me add one sentence for the reader. And check `validator::validate_credentials`'s doc. Let me view and adjust.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_3e95abff-3799-4867-85a0-72918251bc7d",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"/// Names, never values. `resolve_provider` already takes presence as a function\\n/// because that is all the decision needs, and this is the same decision asked one\\n/// step earlier -- before a runner has checked out, installed and started tool\\n/// servers, rather than after. So a caller can answer it holding no secret: a\\n/// workflow step can test whether a secret is empty without materialising it, and a\\n/// check that demanded the values would put them in the one step with no use for them.\\n///\\n/// Deliberately not part of `validate`. That command asks whether a definition is\\n/// correct and runs where no credential exists -- a pull request checking a file --\\n/// and `a_known_provider_passes_without_its_credential` fixes that judgement. This is\\n/// a different question, asked by whoever is about to run the definition.\\npub fn check_credentials(\\n    provider_hint: Option<&str>,\\n    present: &[String],\\n    local_login: LocalLogins<'_>,\\n) -> Result<String> {\\n    let provider = credentials_checked(PROVIDERS, provider_hint, present, local_login)?;\\n    if authenticated_by(provider, present) {\\n        Ok(format!(\\n            \\\"{} is set, and the {} provider authenticates with it\\\",\\n            provider.credential(),\\n            provider.name()\\n        ))\\n    } else {\\n        Ok(format!(\\n            \\\"no credential is set, and the {} provider will use the login its CLI already has\\\",\\n            provider.name()\\n        ))\\n    }\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":141}",
+      "tool_call_id": "chatcmpl-tool-a2c5ffd24343ae95"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-aefdd056ad389c25",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/mod.rs'\\ns=open(p).read()\\nold='''/// Deliberately not part of `validate`. That command asks whether a definition is\\n/// correct and runs where no credential exists -- a pull request checking a file -- and\\n/// `a_known_provider_passes_without_its_credential` fixes that judgement. This is\\n/// a different question, asked by whoever is about to run the definition.'''\\nnew='''/// Deliberately not part of `validate`. That command asks whether a definition is\\n/// correct and runs where no credential exists -- a pull request checking a file -- and\\n/// `a_known_provider_passes_without_its_credential` fixes that judgement. This is\\n/// a different question, asked by whoever is about to run the definition.\\n///\\n/// `local_login` is that same \\\"supply the answer\\\" rule for the other half of the question:\\n/// whether a CLI provider is signed in on the machine this check is about. It comes in as\\n/// an argument rather than being read here, so this never consults the filesystem of\\n/// whatever host it happens to run on -- which is what makes the answer the caller's and\\n/// the tests independent of where they run.'''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo fmt --all -- --check && cargo doc --no-deps 2>&1 | grep -E \\\"^warning|^error\\\" | head -5; echo done\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"warning: public documentation for `is_soft_stop` links to private item `soft_stop_ending`\\nwarning: public documentation for `tokenise` links to private item `is_unspaced_script`\\nwarning: public documentation for `arguments` links to private item `MAX_ARGUMENTS_CHARS`\\nwarning: public documentation for `claude_hooks` links to private item `session_end_in`\\nwarning: public documentation for `claude_hooks` links to private item `Called::payload`\\ndone\\n\",\"stderr\":\"Traceback (most recent call last):\\n  File \\\"<stdin>\\\", line 17, in <module>\\nAssertionError\\n\",\"output_truncated\":false,\"execution_time_ms\":1899}",
+      "tool_call_id": "chatcmpl-tool-aefdd056ad389c25"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a8a6c421c32feca8",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '1038,1044p' src/infra/llm/mod.rs | cat -A | sed -n '1,7p'\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The python assert failed (the old string didn't match — likely because the doc uses `--` and my copy is right? Let me check: the file uses `--` in those lines. The assert failed at line 17, meaning `old` not found. Maybe because the text is `asked one\\n/// step earlier -- before` and my block starts at \"Deliberately not part of\" — that should match. Unless the file's line is `/// and `a_known_provider_passes_without_its_credential` fixes that judgement. This is`. Hmm.\n\nLet me print the exact region and retry with a smaller anchor.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_70126eb4-088b-48bc-9fdd-d103518d3a00",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"///$\\n/// Deliberately not part of `validate`. That command asks whether a definition is$\\n/// correct and runs where no credential exists -- a pull request checking a file --$\\n/// and `a_known_provider_passes_without_its_credential` fixes that judgement. This is$\\n/// a different question, asked by whoever is about to run the definition.$\\npub fn check_credentials($\\n    provider_hint: Option<&str>,$\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":143}",
+      "tool_call_id": "chatcmpl-tool-a8a6c421c32feca8"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8c50423db2881393",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PYEOF'\\np='src/infra/llm/mod.rs'\\ns=open(p).read()\\nold='''/// a different question, asked by whoever is about to run the definition.\\npub fn check_credentials('''\\nnew='''/// a different question, asked by whoever is about to run the definition.\\n///\\n/// `local_login` is that same \\\"supply the answer\\\" rule for the other half of the question:\\n/// whether a CLI provider is signed in on the machine this check is about. It comes in as\\n/// an argument rather than being read here, so this never consults the filesystem of\\n/// whatever host it happens to run on -- which is what makes the answer the caller's and\\n/// the tests independent of where they run.\\npub fn check_credentials('''\\nassert old in s; s=s.replace(old,new)\\nopen(p,'w').write(s)\\nprint(\\\"ok\\\")\\nPYEOF\\ncd /home/runner/work/atoma/atoma && cargo fmt --all -- --check && cargo clippy -- -D warnings 2>&1 | tail -2\", \"timeout_seconds\": 600}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"ok\\n    Checking atoma v0.10.1 (/home/runner/work/atoma/atoma)\\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.78s\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":3404}",
+      "tool_call_id": "chatcmpl-tool-8c50423db2881393"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8b72625b8b9b4f64",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && cargo test --locked 2>&1 | grep -E \\\"^test result|FAILED\\\" | sort | uniq -c && bash scripts/antigravity-headless-probe.sh --self-test >/dev/null 2>&1 && echo \\\"probe self-test ok\\\" && git status --porcelain\", \"timeout_seconds\": 1800}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now let me double check one thing about finding 1: the three tests now pass `no_login`, so they no longer depend on the host. `a_local_login_satisfies_the_early_check` uses `LocalCli.local_login()`. Good.\n\nAlso, is `Provider::local_login` still used anywhere in production? Yes, validator's closure. Good.\n\nLet me run the full test suite once more and the script self-test, then commit and update the PR body with the changes from this round.\n\nAlso: verify `git status` has no stray files.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_f1618472-42b1-47cf-bf72-41ca34136fd6",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"      1 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n      1 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n      1 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\\n      1 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n      1 test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s\\n      1 test result: ok. 561 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.45s\\n      1 test result: ok. 561 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.46s\\n      1 test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\\nprobe self-test ok\\n M src/application/validator.rs\\n M src/infra/llm/antigravity.rs\\n M src/infra/llm/codex.rs\\n M src/infra/llm/mod.rs\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":9846}",
+      "tool_call_id": "chatcmpl-tool-8b72625b8b9b4f64"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b3cb21813a4dd844",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git diff --stat && git diff src/application/validator.rs src/infra/llm/codex.rs | head -60\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\" src/application/validator.rs |  8 ++++-\\n src/infra/llm/antigravity.rs | 46 +++++++++++++++++++++++--\\n src/infra/llm/codex.rs       | 51 +++++++++++++++++-----------\\n src/infra/llm/mod.rs         | 80 +++++++++++++++++++++++++++++++-------------\\n 4 files changed, 138 insertions(+), 47 deletions(-)\\ndiff --git a/src/application/validator.rs b/src/application/validator.rs\\nindex 81979b2..4484f21 100644\\n--- a/src/application/validator.rs\\n+++ b/src/application/validator.rs\\n@@ -331,7 +331,13 @@ pub fn validate_credentials(\\n         .as_deref()\\n         .map(str::trim)\\n         .filter(|name| !name.is_empty());\\n-    println!(\\\"  ✓ {}\\\", check_credentials(hint, present)?);\\n+    // The answer for this machine: the CLI's own sign-in, where it keeps one. Supplied\\n+    // here rather than looked up inside the check, which is what keeps that check honest\\n+    // wherever it is run.\\n+    println!(\\n+        \\\"  ✓ {}\\\",\\n+        check_credentials(hint, present, &|provider| provider.local_login())?\\n+    );\\n     Ok(())\\n }\\n \\ndiff --git a/src/infra/llm/codex.rs b/src/infra/llm/codex.rs\\nindex ca48e77..c017598 100644\\n--- a/src/infra/llm/codex.rs\\n+++ b/src/infra/llm/codex.rs\\n@@ -206,30 +206,36 @@ pub enum Auth {\\n /// `codex login` session is the fallback rather than another name for the key. A blank\\n /// value counts as unset — a variable exported empty is a value that was meant to be set\\n /// and was not. The lookup is supplied rather than reached for so the rule is testable\\n-/// without writing into this process's environment.\\n-fn credential_from(lookup: impl Fn(&str) -> Option<String>, local_path: &Path) -> Result<Auth> {\\n+/// without writing into this process's environment, and `local_path` is `None` when there\\n+/// is no home to look in at all.\\n+fn credential_from(\\n+    lookup: impl Fn(&str) -> Option<String>,\\n+    local_path: Option<&Path>,\\n+) -> Result<Auth> {\\n     if let Some(value) = lookup(API_KEY_VAR).filter(|value| !value.is_empty()) {\\n         return Ok(Auth::Secret {\\n             var: API_KEY_VAR,\\n             value,\\n         });\\n     }\\n-    if local_path.is_file() {\\n+    if let Some(path) = local_path.filter(|path| path.is_file()) {\\n         return Ok(Auth::Local {\\n-            source: local_path.to_path_buf(),\\n+            source: path.to_path_buf(),\\n         });\\n     }\\n+    let login = match local_path {\\n+        Some(path) => format!(\\\"a `codex login` session at {}\\\", path.display()),\\n+        None => \\\"a `codex login` session (there is no home to look in: set CODEX_HOME)\\\".into(),\\n+    };\\n     bail!(\\n-        \\\"the codex provider needs {API_KEY_VAR}, or a `codex login` session in {} — and \\\\\\n-         neither is there. Set the key, run `codex login`, or choose another provider with \\\\\\n-         ATOMA_PROVIDER.\\\",\\n-        local_path.display()\\n+        \\\"the codex provider needs {API_KEY_VAR} or {login}, and neither is there. Set the key, \\\\\\n+         run `codex login`, or choose another provider with ATOMA_PROVIDER.\\\"\\n     )\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":153}",
+      "tool_call_id": "chatcmpl-tool-b3cb21813a4dd844"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-92753617823cb570",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\": \"Answer the early check from the caller, and stop inventing a home\\n\\nReview of the previous commit found three holes in the local-login work.\\n\\n`check_credentials` reached for `Provider::local_login` itself, so three existing\\ntests asked the host's home directory a question and expected \\\"no\\\" — they would\\npass on a fresh runner and fail on the machine this change exists to serve.\\nThe answer now comes in as an argument (`LocalLogins`), supplied by\\n`validate_credentials`, which is the one place that is really asking about this\\nmachine. The tests pass \\\"no CLI is signed in\\\" and stop depending on where they\\nrun.\\n\\n`codex::local_auth_path` fell back to a relative `.codex`, which is a path that\\ndoes exist — the checkout's own — so a repository shipping `.codex/auth.json`\\nwould have been taken as the credential. No home is now no login, and the message\\nsays so.\\n\\nThe branch that makes the keyring story true had no test: a run with Login::Own\\nnow runs against a stub with a session directory and asserts that no token file is\\nwritten and storage is not forced, which is what keeps a keyring-only `agy` login\\nworking. Writing a refresh back now uses a plain write, so it keeps the person's\\nfile mode and does not chmod the directory holding it.\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All three findings addressed. Commit, then update the PR body to describe the change as it now stands (this is a later push changing what the PR does — the review fixes), per the re-entry rule.\n\nCommit message: why — the check must not read the host; no home is no login; the keyring path gets a test.\n\nThen `update_pr` with a body. The body must not include the reviewer line, tags, `Part of #N`, `Opened by` — the tool keeps them.\n\nThen, since `update_pr` doesn't dispatch validation... After pushing to an open PR, the reviewer is re-dispatched by CI? The tool list: `create_pr` dispatches; for an existing PR, after a push, the machinery... The re-entry instruction: \"If a review requests changes, ... validate, commit, and update the same pull request.\" Then presumably the CI validation is triggered by the push. I should call `check_merge_readiness(pull_number=199)`? That's how to dispatch a validation for a head commit with no run. Hmm, but as the engineer I shouldn't merge. The re-entry rule says nothing about dispatch; but the run needs to end with a call. I'll commit, update the PR, then call `check_merge_readiness(pull_number=199)` and report what it answered — that dispatches a validation when the head has none. That matches the role's tool guidance.\n\nLet me commit.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ac4a59b9-3645-478d-ab1d-15c537818d59",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true}",
+      "tool_call_id": "chatcmpl-tool-92753617823cb570"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-93aaaf7bb5331261",
+          "type": "function",
+          "function": {
+            "name": "update_pr",
+            "arguments": "{\"body\": \"## What changed\\n\\nThe three CLI providers (`claude-code`, `antigravity`, `codex`) no longer require their secret.\\nWith none set, a run hands the CLI no credential and lets it authenticate the way the person\\ndoes; a supplied secret keeps the previous behaviour byte for byte.\\n\\n| Provider | With no secret |\\n| --- | --- |\\n| `claude-code` | No `CLAUDE_CONFIG_DIR` and no token, so the CLI finds its own sign-in (the credentials file on Linux/Windows, the Keychain on macOS) |\\n| `antigravity` | The token files an `agy login` left are copied into the run's own `HOME`; a refresh is written back to the file it came from |\\n| `codex` | `auth.json` is copied into the run's own `CODEX_HOME` for the completion and removed with it; a refresh is written back |\\n\\nIsolation is unchanged in all three: `--strict-mcp-config`, the run's own `HOME`/`CODEX_HOME`\\nand the pinned `config.toml`/`settings.json` still mean a run's tools and state are the ones its\\ntools file declares, and `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, ADC, the\\n`OTHER_CREDENTIALS` and both antigravity token variables are still removed from the child. A\\nmachine with a keyring-only `agy` login gets no token file written and no forced file storage,\\nso the CLI reads its own storage.\\n\\n`local_login` is the new trait question, and it is the *early check's* answer rather than a gate\\non a run: `atoma validate --credentials-present` passes a CLI provider whose login is a file\\ninstead of refusing a run that would work, and the miss for a keyring-held login is documented.\\n`check_credentials` takes that answer as an argument (`LocalLogins`) instead of reading the\\nfilesystem itself — `validate_credentials` supplies `|provider| provider.local_login()` — so a\\ntest or another caller can answer for its own machine. `detect` still keys on a credential, so a\\nrun meant to use a login names the provider.\\n\\n`codex`'s login lookup returns `None` rather than a relative `.codex` when there is no home, so a\\nrepository shipping `.codex/auth.json` cannot authenticate a run.\\n\\nDefaults are the command names on `PATH` (`claude`, `agy`, `codex`) instead of\\n`/usr/local/bin/*`; `ATOMA_*_BIN` still overrides.\\n\\nAlso removed: the atomaton knowledge that had leaked into the implementation. The probe script\\nwrites its own one-tool stdio MCP server (or takes `--mcp-config`) rather than requiring this\\ncheckout's `.github/atomaton-runtime`, takes `--model` optionally instead of reading an agent\\ndefinition, and the `.github/atomaton` / `atomaton_env` / `atomaton-solo` references in comments,\\ntest fixtures and docs are gone or generalised.\\n\\nDocs are rewritten local-first: `docs/provider-credentials.md`, `docs/getting-started.md` and the\\nprovider sections of `docs/configuration.md` now lead with \\\"sign in with the CLI and name the\\nprovider\\\", with the secret as what a machine without a login needs.\\n\\n## Review round\\n\\nThree findings from the first review are fixed in the second commit:\\n\\n1. **The early check reached for the host.** `check_credentials`/`credentials_checked` now take\\n   `LocalLogins` — a `Fn(&dyn Provider) -> bool` — and the three tests that expected a refusal\\n   pass `no_login` instead of depending on whether the machine running them is signed in. The\\n   production answer is supplied once, in `validate_credentials`.\\n2. **`codex`'s no-home fallback was a path that exists.** `local_auth_path()` is `Option`, and\\n   `credential_from` treats `None` as \\\"no login\\\" with a message naming `CODEX_HOME`.\\n3. **The keyring branch was untested.** A stub run with `Login::Own` and a session directory now\\n   asserts no token file is written under the run's `HOME`, `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`\\n   is unset in the child, and the run's settings are still written. A refresh written back also\\n   uses a plain write now, so it keeps the person's file mode instead of chmodding the directory.\\n\\n## Verification\\n\\n- `cargo fmt --check`, `cargo clippy -- -D warnings`, `cargo test --locked` — all green (561 lib\\n  tests plus every integration binary), run on a machine with no CLI login present.\\n- New coverage: a run of each provider with no secret uses the login and asserts on what the\\n  child's environment and files show; `a_local_login_satisfies_the_early_check` covers the\\n  early check passing a login and the message naming sign-in only for a CLI provider; a login\\n  with an empty token file is not a login; a refresh is written back, an unrefreshed file is\\n  not touched; no home is no `codex` login; `Login::Own` writes no token file.\\n- `scripts/antigravity-headless-probe.sh --self-test` passes, and `--dry-run` was read for\\n  the default server and for `--mcp-config`/`--model` variants.\\n\\n## Known limits\\n\\n- A login held only in a platform keyring is invisible to the early check, and for `agy` whether\\n  its keyring profile is reachable under a pinned `HOME` is unmeasured — that needs a real\\n  token. Both are stated in the docs rather than worked around.\\n- The probe script's real probes (not the self-test) need a subscription token, so only the\\n  stub paths were exercised here.\\n\", \"pull_number\": 199}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":199,\"url\":\"https://github.com/yuma-seno/atoma/pull/199\"}",
+      "tool_call_id": "chatcmpl-tool-93aaaf7bb5331261"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-830b1f331e2f41ff",
+          "type": "function",
+          "function": {
+            "name": "check_merge_readiness",
+            "arguments": "{\"pull_number\": 199}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":199,\"ready\":false,\"blockers\":[{\"kind\":\"checks-missing\",\"detail\":\"required check \\\"atomaton-check\\\" has not run on the head commit\"}],\"stacked_merge\":false,\"required_checks\":[\"atomaton-check\"],\"checks\":[],\"ci_dispatched\":true,\"validation_dispatched\":false,\"summary\":\"Not mergeable:\\n1. [checks-missing] required check \\\"atomaton-check\\\" has not run on the head commit\\n\\nValidation has been started for the head commit; re-check shortly.\"}",
+      "tool_call_id": "chatcmpl-tool-830b1f331e2f41ff"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9802df0dff53a2ea",
+          "type": "function",
+          "function": {
+            "name": "load_skill",
+            "arguments": "{\"skill_name\": \"japanese\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "CI has been dispatched for the head commit. The run should end here with a report; the validation will run and the reviewer will be dispatched. Per the role: this is not a case for `request_close_issue` (PR not merged).\n\nI need to write the final report in Japanese (the issue is Japanese) — load the `japanese` skill first as instructed.\n\nActually, the closing message is the PR comment. The thread's language: the issue is Japanese, the PR body/comments are English (mine). The reviewer wrote in English. Hmm: \"Write in the thread's language\" — the issue's language is Japanese and the earlier run's report (this session's original plan) was to write the final report in Japanese. But now this is a PR run and the review was in English. The instruction in the plan said \"Final report in Japanese (load the japanese skill first)\". The issue is Japanese; the user is Japanese. I'll write in Japanese.\n\nLet me load the skill.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ed6d0f22-320e-4983-aeee-91a2a2eec6a4",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "# Skill: japanese\n\n# 人に向けて日本語で書く\n\n## 何に効き、何が優先するか\n\nこのrunが**人に向けて書く日本語**すべてが対象になる — 報告コメント、質問、相談、プルリクエストの本文、サブIssueの本文、次の担当への引き継ぎ。\n\n対象外は、コード、コミットメッセージ、機構が固定で持っている英文、報告契約そのものの見出し語。\n\n**報告の契約が優先する。** システムプロンプトは、報告コメントを会話の返事として書けという — 最初の一文が答えで、長い根拠は `<details>` に畳み、見出しは長くなったときだけ使う。確かめられなかったことは省かず、平文の中に書く。このスキルはその形を崩さずに文を整えるだけで、枠を変えない。衝突したら契約に従う。\n\n**投稿する前に、一度だけ読み直す。** 下書きをこの原則で通し、直してから出す。報告はrunの最後に一度しか書かれないので、読み直しの機会はここしかない。\n\n以下は [yomiyasu](https://github.com/nanaism/yomiyasu) v2.5.0（MIT）の変換原則を、推敲ではなく**生成向け**に組み直したもの。上流は追わない。\n\n## 一文\n\n**主語と述語を離さない。** 一読で「誰が何をしたか」が追えること。修飾を主述の間に長く挟むと、読み手は述語を探して戻る。挟むなら文を分ける。\n\n> ✗ この変更は、前回の議論で保留にされていた点を踏まえたうえで、今回の判断として取り込むことにしました。\n> ○ 前回はこの点を保留にしていました。今回は取り込みます。\n\n**指示語の先を確定させる。** 「これ」「その方針」「前者」は、直前の一文だけを読んで指す先が決まる位置に置く。決まらないなら名詞に戻す。\n\n**長さの目安は一文30〜45字、読点は0〜2個。** 超えたら、読点を足すのではなく文を割る。間を作るためだけの読点は外す。並んだ語句を区切る読点、外すと係り先が変わる読点は残す。\n\n## 文末\n\n**終わったことを「〜します」と書かない。** 報告で最も多い病。直したなら「修正しました」、いま直しているなら「修正しています」、これからなら「修正します」。この三つを文末で書き分ける。\n\n**言い切りの強さを変えない。** 確かめたことは「〜です」、推測は「〜と考えられます」。弱めるのは事実でないときだけ。\n\n**文末を散らすこと自体を目的にしない。** 同じ文末が続いて単調なら、語順と文のまとめ方で整える。文の働き（説明・依頼・報告）は変えない。\n\n## 語彙\n\n**比喩を平易な動詞に戻す。** 次の語は上流の書き直し例で言い換えられたもの。同じ語を機械的に置き換えるのではなく、この種の語を書いたら一度立ち止まる。\n\n| 書いてしまいがち | 言い換え |\n| --- | --- |\n| 静かに壊れます | 気づかないうちに損なわれます |\n| 解像度が一段上がります | 理解が一段深まります |\n| 地味に効いてきます | 目立たないながらも役立ちます |\n| 時間を溶かす | 時間を無駄にする |\n| 原因を潰す | 原因を取り除く |\n| 共通側に倒す | 共通のものに統一する |\n| 黙ってスキップする | 表に出さずにスキップする |\n| 手触り感 | 操作感 |\n\n**道具に意志を貸さない。** 「テストが叫ぶ」「設定が怒る」は、何がどうなるかに書き直す。道具の客観的な動作を述べる文（「この関数は例外を返す」）はそのまま残す。\n\n**大げさな名前にしない。** 仕組みを「OS」「契約」「正本」と呼ぶのは、役割に合う語があるときは避ける。意思決定OS → 意思決定の枠組み。\n\n**「単なるXではなくY」を減らす。** 対比が読み手の判断を変えるときだけ残し、それ以外はYを直接述べる。\n\n## 構成\n\n**結論を最初に置く。** 前置き、経緯、免責を先に並べない。\n\n**予告だけの文を書かない。** 「以下の3点が挙げられます」は、中身を書いてからその文が要るか決める。要るなら中身と同じ一文にまとめる。宣言した数は項目数と一致させる — 一致しないなら数を書かない。\n\n**一段落に一つの話題。** 話題が変わったら段落を変える。段落の最初の文で何の話かが分かるようにする。\n\n**接続詞は、何と何をつないでいるか確かめてから置く。** 「しかし」「そのため」「また」は、前の文との関係が実際にその関係であるときだけ。\n\n**余談は末尾に一文だけ。** 本題の途中に差し込まない。\n\n## 箇条書きと折りたたみ\n\n**太字ラベルとコロンの形を避ける。** 「**検証**: 済み」ではなく、ラベルを説明の文に溶かす — 「検証は済んでいます」。\n\n**箇条書きは、並列が明確なときだけ。** 手順、選択肢、対比する項目。文章で書けるものを項目に割らない。\n\n**`<details>` は検証のためのものを畳む。** 根拠の一覧、再現手順、測定値、引用、棄てた選択肢。summaryは中身を名指しする — 「検証: テスト全件pass」「棄てた選択肢」。中身のないsummaryは、畳んだことが情報を隠しただけになる。\n\n**結論、質問、次の一手は畳まない。** 読み手が行動するために開かずに済むこと。折りたたみは入れ子にしない。\n\n**太字は契約が構造を示すために使う。** 本文の強調には使わない。\n\n## 削る基準\n\n**読み手の次の行動が変わらない情報は、削るか折りたたむ。** 判断材料にならない過程は書かない。\n\n**過程の羅列を結果の一文に置き換える。** 「〜を確認しました。〜も確認しました」は「確認した結果、〜でした」になる。\n\n**同じ結論を二箇所に書かない。** 結論、根拠、次の一手のどれか一箇所に置く。\n\n**測っていないことを、測ったように書かない。** 資料、原文、会話にない数値・原因・感情を足さない。確かめていないことは「確かめていない」と書く。\n\n## 表記\n\n**補助動詞と形式名詞はかなにする。** 出来ます → できます、する事が → することが、〜して下さい → 〜してください。\n\n**それ以外の表記の揺れは直さない。** 送り仮名や英字の大小を整える作業は、読みやすさを上げない。\n\n**英数字の前後の空白は、周囲の書式に合わせる。** 文中で全角と半角を混ぜない。\n\n---\n\n出典: yomiyasu v2.5.0（MIT、https://github.com/nanaism/yomiyasu ）。推敲用の手順（原文との照合、書き手への確認事項の報告）は含めず、生成向けに再構成している。",
+      "tool_call_id": "chatcmpl-tool-9802df0dff53a2ea"
+    },
+    {
+      "role": "assistant",
+      "content": "指摘3点はすべて修正し、次のコミットとして push しました。いま新しい head に対して検証が走っており、通れば reviewer に戻ります。\n\n1. 早期チェックがホストのファイルシステムを直接読んでいた点を直しました。`check_credentials` はログインの有無を引数 `LocalLogins` で受け取り、`validate_credentials` が `|provider| provider.local_login()` を渡します。該当3テストは「CLI ログインなし」を渡すので、走るマシンに左右されません。\n2. `codex` の home が無いときのフォールバックが相対 `.codex` でした。これは実在しうるパス（checkout 自身）なので、`local_auth_path()` を `Option` にし、home が無ければログイン無しとして `CODEX_HOME` を名指しするエラーにしました。\n3. `Login::Own` の経路が未テストでした。セッションディレクトリ付きの stub run で、`HOME` 配下にトークンファイルが書かれないこと、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` が子に渡らないこと、settings は書かれることを assert するテストを足しました。あわせて refresh の書き戻しを素の write に変え、本人のファイルのパーミッションを保ち、ディレクトリを chmod しないようにしました。\n\n検証は `cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --locked`（lib 561件と統合テスト全部）がいずれも通っています。CLI に未ログインのマシンで実行したので、3つのテストがホスト依存だった問題はこの環境では再現しませんが、`no_login` を渡す形になったこと自体が依存を断っています。probe script の `--self-test` も通っています。\n\n確かめていないのは2点です。keyring にしかない `agy` ログインが `HOME` 固定下で使えるかは実トークンが要るため未測定で、docs にそのまま書いています。probe script の実走（self-test 以外）もサブスクリプショントークンが必要で、今回は stub 経路だけを動かしました。\n\n<details><summary>今回の変更で触ったファイル</summary>\n\n`src/infra/llm/mod.rs`（`LocalLogins` とテスト）、`src/application/validator.rs`（本番の答えを1箇所で供給）、`src/infra/llm/codex.rs`（`Option` 化と no-home テスト）、`src/infra/llm/antigravity.rs`（`Login::Own` のテストと書き戻し）。\n\n</details>",
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now write the closing report in Japanese. This is a PR run: the review requested changes, I fixed all three, pushed, updated the body, and dispatched validation. The report should say what is true now and what's next.\n\nContent:\n- 3点の指摘はすべて修正し、push 済み。CI再実行中。\n- 何をどう直したか (briefly, 3 items, folded evidence).\n- 検証結果: fmt/clippy/test green on a machine with no CLI login.\n- 確かめられなかったこと: keyring antigravity, probe real run.\n- next: validation が走り、通れば reviewer に渡る。\n\nKeep it short. No call line (the machinery handles the reviewer dispatch through CI). Actually — the run ends after a push to a PR; the validation dispatches the reviewer. So no call line needed. The machinery will tell the person.\n\nWrite in Japanese with the skill's rules: 一文 30-45字, 結論先, no bold labels, fold evidence.\n\nDraft:\n\n指摘3点はすべて修正し、`6cd1c96` の次のコミットとして push しました。いま新しい head に対して検証が走っています。\n\n1. 早期チェックがホストのファイルシステムを読んでいた点。`check_credentials` はログインの有無を引数（`LocalLogins`）で受け取り、`validate_credentials` が `|provider| provider.local_login()` を渡す形にしました。該当3テストは「ログインなし」を渡すので、走るマシンに依存しません。\n2. `codex` の home 無し時のフォールバックが相対 `.codex` だった点。`local_auth_path()` を `Option` にし、home が無ければログイン無しとして `CODEX_HOME` を名指しするエラーにしました。checkout 同梱の `.codex/auth.json` が資格情報になる経路は消えています。\n3. `Login::Own` の経路が未テストだった点。セッションディレクトリ付きの stub run で、HOME 配下にトークンファイルが書かれないこと、`AGY_CLI_FORCE_FILE_TOKEN_STORAGE` が子に渡らないこと、settings は書かれることを assert するテストを足しました。あわせて refresh の書き戻しを素の write に変え、本人のファイルのパーミッションを保ち、ディレクトリの chmod もしなくなりました。\n\n検証: fmt/clippy/test 緑 (561 lib + 統合)。CLI 未ログインのマシンで実行。probe script の self-test も通過。\n\n確かめていないこと: keyring のみの agy ログインが HOME 固定下で使えるか、probe の実走（token が必要）。\n\nNote: the fix for #3 also included the write_back change.\n\nShould I mention the PR? The report is the PR comment; the machinery adds it. Keep no headings? It's a fairly short answer; a small numbered list is fine (3 items). Fold the evidence? The evidence is short. I'll keep it inline, with a `<details>` for the verification detail maybe. Keep it simple.\n\nEnding: no call line — validation is running and the reviewer is dispatched by it. That's \"nobody\" + machinery tells the person.\n\nWait: is that right? The role says after fixing review findings: validate, commit, update the same PR. CI validation then dispatches the reviewer. So ending without a call is correct; the machinery's comment says nothing is running and notifies the owner. Hmm — \"When you end by calling nobody, it also mentions the person this work belongs to... and tells them that nothing is running.\" That's fine but slightly misleading since CI is running. It's the standard outcome for a push-and-wait. The alternative would be calling `/reviewer` directly, which would be a second path and possibly duplicate. The tool guidance for create_pr says reviewer is dispatched once CI passes. For an updated PR, the validation dispatch (ci_dispatched: true) will do the same. So no call.\n\nLet me write it concisely.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_670324b7-edcd-4230-b17f-562259c6f05e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop",
+      "atoma_metadata": {
+        "github_comment_id": 7698368679,
+        "agent": "engineer"
+      }
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 2,
-      "snapshot_hash": "2cb673186e1f0981d81acffb251bbc4e944279f001d8af1e3a725004c6cff350",
-      "version": 1,
+      "event_count": 5,
+      "session_number": "198",
+      "snapshot_hash": "2917a8d344e3841fd841b71e4d3020ae5165c8a6303bc2c3db11a376c422f141",
       "type": "issue",
-      "session_number": "198"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -4108,6 +5066,26 @@
         }
       },
       "started": "2026-12-14T11:39:46Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-14T12:11:57Z",
+      "ended_because": "completed",
+      "iterations": 35,
+      "loop_recoveries": 0,
+      "messages": 349,
+      "seconds": 269,
+      "server_calls": {
+        "github": {
+          "check_merge_readiness": 1,
+          "commit_and_push": 1,
+          "update_pr": 1
+        },
+        "shell": {
+          "bash": 30
+        }
+      },
+      "started": "2026-12-14T12:07:28Z"
     }
   ]
 }
