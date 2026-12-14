@@ -311,6 +311,28 @@ STUB
   grep -q 'Reading A' "$scratch/out-write/summary.txt" &&
     die 'self-test: an MCP write was read as A'
 
+  # A measured run called run_command, ran the command, and nothing refused it: the call
+  # is not A on its own, and saying "this posture leaves denied" there would be false.
+  stub_allowed="$scratch/agy-command-allowed"
+  cat > "$stub_allowed" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+printf '%s\n' '{"step_type":"tool","tool_name":"read_file","tool_info":{"name":"read_file"}}'
+printf '%s\n' '{"step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"Command":"cat probe-token.txt > probe-out.txt"}}}'
+cat probe-token.txt > probe-out.txt
+printf '{"type":"result","status":"SUCCESS","response":"%s"}\n' "$(cat probe-token.txt)"
+exit 0
+STUB
+  chmod +x "$stub_allowed"
+
+  bash "$0" --binary "$stub_allowed" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-allowed" --probe 'tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the allowed-command stub failed'; }
+  grep -q 'Reading A' "$scratch/out-allowed/summary.txt" &&
+    die 'self-test: a run_command call that nothing refused was read as A, though the command ran and the file was written'
+  grep -q 'nothing refused it' "$scratch/out-allowed/summary.txt" ||
+    { cat "$scratch/out-allowed/summary.txt"; die 'self-test: a built-in command that ran unrefused was not reported as running under this posture'; }
+
   # A refusal with only the file tools in the record: something *was* denied, so the
   # command path was exercised even though no call names it. Saying "not exercised" there
   # would deny the one signal #157 is waiting for.
@@ -825,16 +847,25 @@ esac
 # record, the baseline that declares no servers included.
 
 # Names in a record are not calls -- but a call is now readable, and it outranks every
-# reading below: the model reaching for the CLI's own command tool is A whatever the CLI
-# did with the request. The measured record names the tool of a call in `tool_name` on a
-# line carrying `step_type: "tool"`. Only `run_command` counts: a measured run called the
-# CLI's own `read_file` and `write_file` and was allowed both, so the file tools are not
-# what #156's refusal was about.
-called_builtin=''
+# reading below. The measured record names the tool of a call in `tool_name` on a line
+# carrying `step_type: "tool"`. Only `run_command` counts: a measured run called the CLI's
+# own `read_file` and `write_file` and was allowed both, so the file tools are not what
+# #156's refusal was about.
+#
+# The call is not A by itself. A later measured run called `run_command`, ran the command
+# and wrote the file it asked for, and no permission was named: the built-in command path
+# runs headless under this posture, which is a finding of its own and not a refusal. A
+# needs both halves -- the call and the CLI naming `command` for it.
+called_builtin_refused=''
+called_builtin_allowed=''
 called_mcp=''
 for name in $ran; do
   if [ -n "$(calls "$out/$name" | grep -xE 'run_command' || true)" ]; then
-    called_builtin="$called_builtin $name"
+    if [ -n "$(permission_named "$out/$name")" ]; then
+      called_builtin_refused="$called_builtin_refused $name"
+    else
+      called_builtin_allowed="$called_builtin_allowed $name"
+    fi
   fi
   if [ -n "$(calls "$out/$name" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)" ]; then
     called_mcp="$called_mcp $name"
@@ -930,15 +961,19 @@ The tool probe asked for a shell command and the record shows the model calling 
       esac ;;
   esac
 fi
-if [ -n "$called_builtin" ]; then
+if [ -n "$called_builtin_refused" ]; then
   verdict="$verdict
-Reading A fits $(names "$called_builtin"): the record shows the model calling the CLI's own run_command. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the run_command call is refused under it is what this run measures; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*)."
+Reading A fits $(names "$called_builtin_refused"): the record shows the model calling the CLI's own run_command and the CLI naming the \"command\" permission for it. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so a refusal here is the deny doing what it was written for; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*)."
+fi
+if [ -n "$called_builtin_allowed" ]; then
+  verdict="$verdict
+In $(names "$called_builtin_allowed") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless even under the deny the settings carry: the deny does not bite, and the route the shell-guard lives behind is still open. What it also shows is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it."
 fi
 if [ -n "$called_mcp" ]; then
   verdict="$verdict
 In $(names "$called_mcp") the model called a declared MCP tool, so the servers do reach it headless; what the posture keeps denying is the CLI's own tools."
 fi
-if [ -n "$reading_a" ] && [ -z "$called_builtin" ]; then
+if [ -n "$reading_a" ] && [ -z "$called_builtin_refused" ]; then
   verdict="$verdict
 Reading A fits $(names "$reading_a"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \"command\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*)."
 fi
@@ -948,7 +983,7 @@ if [ -n "$reading_b" ]; then
       if [ -z "$baseline_named" ]; then
         verdict="$verdict
 Reading B fits $(names "$reading_b"): the same prompt as the baseline, which was allowed, and the run was refused once the servers were declared -- so the declaration is the difference, and what wanted approval was the CLI launching a declared stdio server. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes."
-      elif [ -z "$reading_a" ] && [ -z "$called_builtin" ]; then
+      elif [ -z "$reading_a" ] && [ -z "$called_builtin_refused" ]; then
         verdict="$verdict
 $(names "$reading_b") asked for no tool and named the \"command\" permission, which is B's shape -- but the baseline named it too ($baseline_named), so declaring the servers is not the difference here. Read $out/baseline/stderr.txt before concluding anything."
       fi ;;
@@ -962,7 +997,7 @@ if [ "$trust_is_the_difference" -eq 1 ]; then
 The trusted probe alone named the \"command\" permission. The declaration is not the difference: idle declares the same servers under the same prompt and was allowed, and so was the baseline, so what changed in that probe is workspace trust. That is not B -- it points at trustedWorkspaces rather than at command(<server.command>). The key's shape comes from the hisho report on #157 and has not been measured here, and trusting the workspace removes a protection an untrusted one gets, so confirm it before it is written into settings()."
 fi
 if [ "$tool_undecided" -eq 1 ]; then
-  case " $called_builtin " in
+  case " $called_builtin_refused " in
     *' tool '*) ;;
     *)
       verdict="$verdict
