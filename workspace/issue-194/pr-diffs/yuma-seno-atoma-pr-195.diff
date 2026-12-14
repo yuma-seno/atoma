@@ -1,0 +1,195 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 347c0b3e..038fe2c0 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -94,6 +94,11 @@ One provider, one credential, one endpoint, and one variable that moves it:
+ | `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
+ | `codex` | `CODEX_API_KEY` | `/usr/local/bin/codex` (a subprocess) | `ATOMA_CODEX_BIN` |
+ 
++The last three rows are a CLI subprocess rather than an endpoint, and how a person gets each
++credential is its own procedure: [provider-credentials.md](provider-credentials.md) has it —
++what to run, what it leaves on disk, and which secret takes which part of it. The rest of this
++section is what atoma does with the credential once it has one.
++
+ `openai` and `openai-responses` are one vendor reached two ways — chat completions
+ and the Responses API — so they share a credential and an endpoint. That pair is also
+ how to reach a provider with no row of its own: point `OPENAI_BASE_URL` at anything
+@@ -244,12 +249,14 @@ travel from. The settings, the MCP config and the token files are written before
+ completion and removed after it, so no credential outlives the turn. That is also the answer to which
+ configuration sources are excluded: the home holds only what this provider wrote, so there
+ is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
+-cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no
+-signed-in profile there, a developer's machine may, and whether
+-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps agy off the keyring in that case is a check
+-against a real token. The exception is the workspace's
+-own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for its
+-workspace: no flag turns it off, and a repository that carries one adds servers to the run.
++cannot exclude is the platform keyring, which lives outside `~`. Every completion therefore
++sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI keeps the token in the file this run
++wrote; what that switch does on a machine whose keyring already holds a signed-in profile,
++and the login procedure it belongs to, are in
++[provider-credentials.md](provider-credentials.md#antigravity). The exception is the
++workspace's own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for
++its workspace: no flag turns it off, and a repository that carries one adds servers to the
++run.
+ 
+ **Tools and permissions.** The CLI runs its own agent loop, so what atoma supplies is
+ where the servers are. The servers it resolved from the tools file are written into
+diff --git a/docs/getting-started.md b/docs/getting-started.md
+index 5688374a..60ea8b63 100644
+--- a/docs/getting-started.md
++++ b/docs/getting-started.md
+@@ -19,6 +19,13 @@ Setting two of them is an error rather than a precedence. Name the provider with
+ `ATOMA_PROVIDER` or an agent definition's `provider:` when more than one is
+ available.
+ 
++Three of those credentials belong to a provider that runs a CLI rather than calling an
++endpoint. `CLAUDE_CODE_OAUTH_TOKEN` and `ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys
++at all: each is produced by signing in with the provider's own CLI. `CODEX_API_KEY` is an API
++key issued on the OpenAI platform. [provider-credentials.md](provider-credentials.md) is the
++procedure for all three — what to run, what it leaves on disk, and which secret takes which
++part of it — and it names the CLI each provider spawns, none of which atoma ships.
++
+ `GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.
+ 
+ ## Install options
+@@ -99,6 +106,7 @@ Behavior:
+ ## Next steps
+ 
+ - Configure defaults and profiles: [configuration.md](configuration.md)
++- Get a CLI provider's credential: [provider-credentials.md](provider-credentials.md)
+ - Define multi-agent contracts: [agents.md](agents.md)
+ - Add MCP tools and dynamic skills: [tools-and-skills.md](tools-and-skills.md)
+ - Learn runtime failure handling: [runtime.md](runtime.md)
+diff --git a/docs/provider-credentials.md b/docs/provider-credentials.md
+new file mode 100644
+index 00000000..6bc4c342
+--- /dev/null
++++ b/docs/provider-credentials.md
+@@ -0,0 +1,126 @@
++# Credentials for the CLI providers
++
++Three providers do not call an endpoint: `claude-code`, `antigravity` and `codex` each run
++the vendor's own CLI as a subprocess, one process per completion. atoma does not ship those
++CLIs and does not create their credentials, so each is something a person produces once,
++outside atoma, and then hands to a run as an environment variable or a repository secret.
++
++| Provider | Variable | The value is | Produced by |
++| --- | --- | --- | --- |
++| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | a long-lived OAuth token for a Claude subscription | `claude setup-token` |
++| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | the *contents* of the token file `agy` wrote | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login` |
++| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` | the *contents* of the session file beside it, when the login wrote a pair | the same login |
++| `codex` | `CODEX_API_KEY` | an OpenAI API key | the OpenAI platform's API keys page |
++
++What atoma does with each of these once it has one — which provider it selects, what it
++removes from the CLI's environment, which directory the CLI's home becomes — is
++[configuration.md](configuration.md#provider-selection). This page stops at handing it over.
++
++The binary is a separate thing in all three cases. atoma spawns `/usr/local/bin/claude`,
++`/usr/local/bin/agy` and `/usr/local/bin/codex` unless `ATOMA_CLAUDE_BIN`,
++`ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another path, and installing it is the
++vendor's instructions rather than atoma's. This repository's runner installs `claude` and
++`agy` for its own runs and leaves `codex` to a person; the `codex` section below says where to
++put it.
++
++## `claude-code`
++
++The credential is the subscription's. `CLAUDE_CODE_OAUTH_TOKEN` is the token
++`claude setup-token` produces on a machine signed in to a Claude subscription, and it is what
++makes the CLI spend that subscription rather than an API account.
++
++1. On a machine where Claude Code is signed in with the subscription, run
++   `claude setup-token`. Its help describes it as "Set up a long-lived authentication token
++   (requires Claude subscription)", and it ends by printing the token once — "Store this token
++   securely. You won't be able to see it again." — with the line that says how to use it,
++   `export CLAUDE_CODE_OAUTH_TOKEN=<token>`. The token is valid for one year.
++2. Set `CLAUDE_CODE_OAUTH_TOKEN` to that token, in the environment of the run or in a
++   repository secret.
++
++No file has to be kept: the secret is the token itself. The machine that produced it may keep
++its own `claude` sign-in, but a run does not read it: this provider points `CLAUDE_CONFIG_DIR`
++at a directory of its own, so the token in the environment is the only thing that
++authenticates a run.
++
++`ANTHROPIC_API_KEY` is not a second way to do this. It is `anthropic`'s credential — an API
++account billed per token — and a run holding both it and `CLAUDE_CODE_OAUTH_TOKEN` is refused
++by auto-detection, which names both rather than choosing. Use one; if both have to be present
++in one environment, name the provider with `ATOMA_PROVIDER` or the agent's `provider:`.
++
++## `antigravity`
++
++This one is the subscription's too, and it travels as a file's *contents*:
++`ANTIGRAVITY_OAUTH_TOKEN_FILE` is the bytes of the OAuth token file `agy` writes under
++`~/.gemini/antigravity-cli/`, not a path to it. The variable is named after the file because
++that is how the person holding the value finds it.
++
++1. On the machine that produces the token, run the login with the file-storage switch:
++
++   ```bash
++   AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login
++   ```
++
++   A machine with no browser needs `--no-browser`: the login then prints the sign-in URL and
++   asks for the authorization code the browser gives you.
++
++   The switch is the login's half of what every run does for itself: the run sets
++   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the CLI's environment so `agy` keeps the token in
++   the file it writes under `~` rather than in the platform keyring.
++
++2. Look at what the login left:
++
++   ```bash
++   ls ~/.gemini/antigravity-cli/
++   ```
++
++   It is one of two shapes: `antigravity-oauth-token`, or the pair
++   `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session`.
++
++3. Put the contents of the token file in `ANTIGRAVITY_OAUTH_TOKEN_FILE` —
++   `antigravity-oauth-token`, or `antigravity-oauth-token-unified` if the login wrote the
++   pair. Which shape it was does not have to be recorded anywhere: a run writes the
++   credential under every name a login uses, so a CLI finds it under the name its own version
++   wrote.
++
++4. If you have the pair, put the contents of `antigravity-oauth-token-unified-session` in
++   `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`. If that file is empty — it was, on the machine this
++   shape was measured on — leave the secret unset instead of creating an empty one: GitHub
++   cannot store an empty secret, and a run given no session writes the empty file the login
++   itself would have left.
++
++`GEMINI_API_KEY` and Google Cloud ADC are not substitutes: this provider removes
++`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and `GOOGLE_APPLICATION_CREDENTIALS` from
++the CLI's environment, because each bills a different account from the subscription the
++provider exists to spend.
++
++**Rotation.** `agy` rewrites the token file when it refreshes the token, and a run cannot
++write a secret. The run that sees the rewrite warns that the value in
++`ANTIGRAVITY_OAUTH_TOKEN_FILE` is now stale and keeps using the rotated token for the rest of
++that run; the next run starts from the secret, which no longer authenticates. The only repair
++is this page's procedure again: log in, and replace the secret with the new file's contents.
++
++**Not verified.** Whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform
++keyring that already holds a signed-in profile. A headless runner has no such profile, and
++that is where these runs happen; a developer's machine may have one, and what the switch does
++there is a check that needs a real token. Everything else this page says about the token file
++comes from a real login — the two shapes and their names, and that a refresh rewrites one of
++them — and this provider's own side of it is tested against a stub.
++
++## `codex`
++
++The credential is an API key: `CODEX_API_KEY` holds an OpenAI API key, the name the CLI's own
++non-interactive documentation gives for a scripted run, and the run is billed per token
++against that account. Issue the key on the OpenAI platform, under API keys.
++
++A `codex login` session is not this. It is a ChatGPT subscription, kept in `auth.json` under
++the CLI's own directory, and this provider points `CODEX_HOME` at a directory of the run's
++own — so the saved login is not where a run looks, and atoma has no credential name of that
++shape to carry it under. A run takes the API key and nothing else.
++
++`OPENAI_API_KEY` is not a second way to do it either: that key is `openai`'s, and it is
++removed from the CLI's environment rather than spent here. A run holding both it and
++`CODEX_API_KEY` is the ambiguity auto-detection refuses, so name the provider that should win
++if both are present.
++
++The Codex CLI is the one atoma's own runner does not install, so put the binary at
++`/usr/local/bin/codex` or set `ATOMA_CODEX_BIN` to where it is.
