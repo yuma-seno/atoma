@@ -286,10 +286,10 @@ headless without ever asking, under exactly that posture — so the same file al
 `command(*)`: a command the run never declared must not route around the MCP `shell`
 server, where the shell-guard lives. The deny covers commands only: #157 measured the
 CLI's own `read_file` and `write_file` running headless under the same posture and no
-rule here names them. What any headless refusal looks like — a notice on stderr, exit 0
-and no answer — is measured; what the deny rule itself produces is not, which is why the
-probe script exists: the run continues, prints a notice to stderr and exits 0, so a
-`SUCCESS` answer with no
+rule here names them. What the deny rule itself produces headless is not measured; the
+probe script exists to measure it. A refusal that comes from an approval the run cannot
+obtain still exits 0 with a notice on stderr and no answer — the shape #156 measured —
+so a `SUCCESS` answer with no
 text is treated as an error here rather than as an empty answer, and a good answer that
 came with stderr output is logged.
 
