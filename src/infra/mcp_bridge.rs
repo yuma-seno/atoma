@@ -362,12 +362,7 @@ async fn read_chunked_body<R: AsyncRead + Unpin>(
         if n == 0 {
             return Err(("400 Bad Request", "unexpected EOF in chunked body"));
         }
-        let hex_len = size_line
-            .trim()
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
+        let hex_len = size_line.trim().split(';').next().unwrap_or("").trim();
         let chunk_len = usize::from_str_radix(hex_len, 16)
             .map_err(|_| ("400 Bad Request", "invalid chunk size"))?;
         if chunk_len == 0 {
@@ -404,10 +399,7 @@ async fn write_http_response(
     content_type: Option<&str>,
     body: &[u8],
 ) -> std::io::Result<()> {
-    let mut head = format!(
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n",
-        body.len()
-    );
+    let mut head = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\n", body.len());
     if let Some(ct) = content_type {
         head.push_str(&format!("Content-Type: {ct}\r\n"));
     }
@@ -508,8 +500,13 @@ async fn serve_connection(
         let authorized = req
             .headers
             .get("authorization")
-            .and_then(|val| val.strip_prefix("Bearer ").or_else(|| val.strip_prefix("bearer ")))
-            .is_some_and(|presented| constant_time_eq(presented.as_bytes(), shared.token.as_bytes()));
+            .and_then(|val| {
+                val.strip_prefix("Bearer ")
+                    .or_else(|| val.strip_prefix("bearer "))
+            })
+            .is_some_and(|presented| {
+                constant_time_eq(presented.as_bytes(), shared.token.as_bytes())
+            });
         if !authorized {
             let _ = write_http_response(
                 &mut write_half,
@@ -551,7 +548,8 @@ async fn serve_connection(
                 .await;
             }
             "DELETE" => {
-                let _ = write_http_response(&mut write_half, "204 No Content", &[], None, b"").await;
+                let _ =
+                    write_http_response(&mut write_half, "204 No Content", &[], None, b"").await;
             }
             "POST" => {
                 handle_jsonrpc_post(&req.body, route, &shared, &mut write_half).await;
@@ -589,23 +587,15 @@ async fn handle_jsonrpc_post(
                 "error": { "code": -32700, "message": format!("Parse error: {err}") }
             });
             let bytes = serde_json::to_vec(&resp).unwrap_or_default();
-            let _ = write_http_response(
-                write_half,
-                "200 OK",
-                &[],
-                Some("application/json"),
-                &bytes,
-            )
-            .await;
+            let _ =
+                write_http_response(write_half, "200 OK", &[], Some("application/json"), &bytes)
+                    .await;
             return;
         }
     };
 
     let id = payload.get("id").cloned();
-    let method = payload
-        .get("method")
-        .and_then(Value::as_str)
-        .unwrap_or("");
+    let method = payload.get("method").and_then(Value::as_str).unwrap_or("");
     let params = payload.get("params");
 
     // Notifications have no id (and `notifications/*` expects HTTP 202 empty body).
@@ -712,14 +702,7 @@ async fn handle_jsonrpc_post(
     };
 
     let bytes = serde_json::to_vec(&reply).unwrap_or_default();
-    let _ = write_http_response(
-        write_half,
-        "200 OK",
-        &[],
-        Some("application/json"),
-        &bytes,
-    )
-    .await;
+    let _ = write_http_response(write_half, "200 OK", &[], Some("application/json"), &bytes).await;
 
     // Flush completed strictly before signaling `on_response_flushed` so `session/cancel`
     // can never overtake the HTTP tool response.

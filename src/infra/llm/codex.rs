@@ -59,7 +59,10 @@ fn acp_binary_from(raw: Option<&str>) -> String {
 }
 
 pub fn auth(credentials: &Credentials) -> Result<Auth> {
-    if let Some(key) = credentials.get(API_KEY_VAR).filter(|s| !s.trim().is_empty()) {
+    if let Some(key) = credentials
+        .get(API_KEY_VAR)
+        .filter(|s| !s.trim().is_empty())
+    {
         return Ok(Auth::ApiKey(key));
     }
     if let Some(source) = codex_home_dir()
@@ -125,7 +128,10 @@ impl CodexClient {
         })
     }
 
-    fn build_launch_config(&self, resume_state: Option<&ProviderSession>) -> Result<AcpLaunchConfig> {
+    fn build_launch_config(
+        &self,
+        resume_state: Option<&ProviderSession>,
+    ) -> Result<AcpLaunchConfig> {
         let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
         let home = IsolatedHome::new()?;
 
@@ -137,7 +143,10 @@ impl CodexClient {
         );
         env.insert("INITIAL_AGENT_MODE".to_string(), "read-only".to_string());
         env.insert("NO_BROWSER".to_string(), "1".to_string());
-        env.insert("CODEX_CONFIG".to_string(), Self::codex_config_json().to_string());
+        env.insert(
+            "CODEX_CONFIG".to_string(),
+            Self::codex_config_json().to_string(),
+        );
 
         if self.binary != DEFAULT_BINARY {
             env.insert("CODEX_PATH".to_string(), self.binary.clone());
@@ -172,7 +181,11 @@ impl CodexClient {
                         cli_env::write_private(&home.path().join(rel), f.contents.as_bytes())?;
                     }
                 }
-                resume_session_id = ps.state.get(THREAD_KEY).and_then(Value::as_str).map(str::to_string);
+                resume_session_id = ps
+                    .state
+                    .get(THREAD_KEY)
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
             }
         }
 
@@ -231,7 +244,9 @@ fn walk_sessions(root: &Path, dir: &Path, thread_id: &str, found: &mut Vec<Threa
         if path.is_dir() {
             walk_sessions(root, &path, thread_id, found);
         } else if entry.file_name().to_string_lossy().contains(thread_id) {
-            if let (Ok(contents), Ok(rel)) = (std::fs::read_to_string(&path), path.strip_prefix(root)) {
+            if let (Ok(contents), Ok(rel)) =
+                (std::fs::read_to_string(&path), path.strip_prefix(root))
+            {
                 found.push(ThreadFile {
                     path: Path::new(SESSIONS_DIR)
                         .join(rel)

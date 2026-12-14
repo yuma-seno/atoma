@@ -627,12 +627,7 @@ async fn run_inner(
             // `completed`, because nothing gave up here. The mechanism did not stop this
             // run; the agent reached an outcome and said so with a tool.
             facts.conclude("completed");
-            save_whatever_was_reached(
-                &mut session,
-                out_path.as_deref(),
-                deps.session,
-                facts,
-            );
+            save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
             return Ok(RunOutcome::SessionEnded);
         }
         Err(e) => {
@@ -655,12 +650,7 @@ async fn run_inner(
                 tracing::error!("Run failed: {}", e);
             }
             facts.conclude(ending_of(&e));
-            save_whatever_was_reached(
-                &mut session,
-                out_path.as_deref(),
-                deps.session,
-                facts,
-            );
+            save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
             return Err(e);
         }
     };
@@ -691,12 +681,7 @@ async fn run_inner(
 
     // 8. Save session, through the helper the failing path already used -- which is what
     // puts every ending in `atoma_runs` rather than only the unhappy ones.
-    save_whatever_was_reached(
-        &mut session,
-        out_path.as_deref(),
-        deps.session,
-        facts,
-    );
+    save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
 
     Ok(RunOutcome::Completed {
         text: response_text,

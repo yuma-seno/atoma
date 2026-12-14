@@ -17,6 +17,7 @@ use crate::domain::session::{Message, ProviderSession};
 use crate::infra::cli_env::{self, IsolatedHome};
 use crate::infra::mcp_bridge::{BridgeEndpoint, McpHttpBridge};
 use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::util::MatchDispatch;
 use agent_client_protocol::v1::schema::{
     CancelNotification, ClientCapabilities, ContentBlock, ContentChunk, HttpHeader, ImageContent,
     InitializeRequest, InitializeResponse, LoadSessionRequest, McpServer, McpServerHttp, Meta,
@@ -27,7 +28,6 @@ use agent_client_protocol::v1::schema::{
     SetSessionConfigOptionRequest, StopReason, SystemPrompt, SystemPromptMode, TextContent,
     ToolCallStatus, Usage as AcpUsage,
 };
-use agent_client_protocol::util::MatchDispatch;
 use agent_client_protocol::v1::{ActiveSession, ConnectionTo, SessionMessage, SessionSetup};
 use agent_client_protocol::{Agent, ByteStreams, Client, ConnectTo};
 use anyhow::{Context, Result};
@@ -68,9 +68,8 @@ pub enum UsageReporting {
 
 /// Callback invoked at shutdown / export to capture updated native state
 /// (e.g. rotated OAuth tokens or thread files) before `IsolatedHome` is dropped.
-pub type StateSyncCallback = Arc<
-    dyn Fn(&str, Option<&Path>, usize) -> Option<ProviderSession> + Send + Sync,
->;
+pub type StateSyncCallback =
+    Arc<dyn Fn(&str, Option<&Path>, usize) -> Option<ProviderSession> + Send + Sync>;
 
 /// Plain data + callback configuration supplied by each separate CLI provider.
 pub struct AcpLaunchConfig {
@@ -360,7 +359,11 @@ where
             if let Some(tx) = ready_cell.lock().ok().and_then(|mut g| g.take()) {
                 let _ = tx.send(Err(anyhow::anyhow!("ACP connection failed: {err}")));
             } else {
-                tracing::debug!(provider = provider_name, "ACP connection terminated: {}", err);
+                tracing::debug!(
+                    provider = provider_name,
+                    "ACP connection terminated: {}",
+                    err
+                );
             }
         }
     });
@@ -474,8 +477,7 @@ impl AcpSessionHandle for LiveAcpSession {
     ) -> Result<AcpTurnOutcome> {
         let blocks: Vec<ContentBlock> = prompt.into_iter().map(to_acp_block).collect();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<TurnStreamEvent>();
-        let (combined_cancel_tx, combined_cancel_rx) =
-            watch::channel(*caller_cancel_rx.borrow());
+        let (combined_cancel_tx, combined_cancel_rx) = watch::channel(*caller_cancel_rx.borrow());
         let (reply_tx, mut reply_rx) = oneshot::channel::<Result<AcpTurnOutcome>>();
 
         self.cmd_tx
@@ -857,7 +859,9 @@ async fn execute_prompt_turn(
                                 text.push_str(&t.text);
                                 let _ = event_tx.send(TurnStreamEvent::TextDelta(t.text));
                             }
-                            SessionUpdate::AgentThoughtChunk(_) if saw_tool_activity_since_round => {
+                            SessionUpdate::AgentThoughtChunk(_)
+                                if saw_tool_activity_since_round =>
+                            {
                                 saw_tool_activity_since_round = false;
                                 let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
                             }
@@ -906,7 +910,8 @@ async fn execute_prompt_turn(
                                     saw_tool_activity_since_round = false;
                                     let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
                                 }
-                                let _ = event_tx.send(TurnStreamEvent::ContextUsage(usage_update.used));
+                                let _ =
+                                    event_tx.send(TurnStreamEvent::ContextUsage(usage_update.used));
                             }
                             _ => {}
                         }
@@ -979,7 +984,9 @@ fn normalize_usage(
 
     // ACP separates uncached `input_tokens` from `cached_read_tokens` and `cached_write_tokens`,
     // whereas Atoma's `LlmUsage::prompt_tokens` includes all prompt tokens.
-    let prompt_tokens = input.saturating_add(cached_read).saturating_add(cached_write);
+    let prompt_tokens = input
+        .saturating_add(cached_read)
+        .saturating_add(cached_write);
     let total_tokens = prompt_tokens.saturating_add(output);
 
     LlmUsage {
@@ -1051,9 +1058,15 @@ fn choose_permission_outcome(
     allowed: bool,
 ) -> RequestPermissionOutcome {
     let preferred_kinds = if allowed {
-        [PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]
+        [
+            PermissionOptionKind::AllowOnce,
+            PermissionOptionKind::AllowAlways,
+        ]
     } else {
-        [PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]
+        [
+            PermissionOptionKind::RejectOnce,
+            PermissionOptionKind::RejectAlways,
+        ]
     };
 
     for kind in preferred_kinds {
@@ -1149,7 +1162,9 @@ mod tests {
         assert!(is_mcp_permission_allowed(
             &perm_req(
                 Some("McpTool"),
-                Some(serde_json::json!({ "ServerName": "atoma_builtin", "ToolName": "load_skill" }))
+                Some(
+                    serde_json::json!({ "ServerName": "atoma_builtin", "ToolName": "load_skill" })
+                )
             ),
             &allowed,
             None

@@ -76,15 +76,12 @@ pub fn exposed_servers_from_tools(tools: &dyn ToolPort) -> Vec<AcpExposedServer>
                     .strip_prefix(&format!("{server}__"))
                     .unwrap_or(canonical_name)
                     .to_string();
-                externals
-                    .entry(server)
-                    .or_default()
-                    .push(AcpExposedTool {
-                        advertised_name: advertised,
-                        canonical_name: canonical_name.to_string(),
-                        description,
-                        input_schema,
-                    });
+                externals.entry(server).or_default().push(AcpExposedTool {
+                    advertised_name: advertised,
+                    canonical_name: canonical_name.to_string(),
+                    description,
+                    input_schema,
+                });
             }
         }
     }
@@ -318,9 +315,10 @@ impl AcpToolHost for AcpPolicyHost {
                 let tool_msg = Message::tool(&call_id, &err_text);
                 state.recorded_messages.push(assistant_msg);
                 state.recorded_messages.push(tool_msg);
-                state
-                    .server_calls
-                    .push((self.tools.server_for(canonical_name), canonical_name.to_string()));
+                state.server_calls.push((
+                    self.tools.server_for(canonical_name),
+                    canonical_name.to_string(),
+                ));
 
                 if let Some(verdict) = state.loop_tracker.record(&sig, CallOutcome::Failed) {
                     let verdict = verdict.with_last_error(err.to_string());
@@ -497,8 +495,9 @@ fn extract_blocks_and_text(msg: &Message) -> Vec<AcpPromptBlock> {
                         .and_then(|u| u.get("url"))
                         .and_then(Value::as_str)
                     {
-                        if let Some((meta, data)) =
-                            url.strip_prefix("data:").and_then(|s| s.split_once(";base64,"))
+                        if let Some((meta, data)) = url
+                            .strip_prefix("data:")
+                            .and_then(|s| s.split_once(";base64,"))
                         {
                             out.push(AcpPromptBlock::Image {
                                 data: data.to_string(),
@@ -735,7 +734,11 @@ pub async fn run_acp_loop(
         host.flush_partial_text(session);
     }
 
-    let covered = session.messages.iter().filter(|m| m.role != "system").count();
+    let covered = session
+        .messages
+        .iter()
+        .filter(|m| m.role != "system")
+        .count();
     if let Some(h) = handle.take() {
         if let Some(ps) = h.shutdown(covered).await {
             session.provider_session = Some(ps);
@@ -817,7 +820,11 @@ async fn drive_acp_turns(
             .await?;
 
             host.reset_after_compaction();
-            let covered_before = session.messages.iter().filter(|m| m.role != "system").count();
+            let covered_before = session
+                .messages
+                .iter()
+                .filter(|m| m.role != "system")
+                .count();
             if let Some(old) = handle_slot.take() {
                 let _ = old.shutdown(covered_before).await;
             }
@@ -958,8 +965,11 @@ async fn drive_acp_turns(
                 )
                 .await?;
                 host.reset_after_compaction();
-                let covered_before =
-                    session.messages.iter().filter(|m| m.role != "system").count();
+                let covered_before = session
+                    .messages
+                    .iter()
+                    .filter(|m| m.role != "system")
+                    .count();
                 if let Some(old) = handle_slot.take() {
                     let _ = old.shutdown(covered_before).await;
                 }

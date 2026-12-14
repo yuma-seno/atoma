@@ -2724,7 +2724,10 @@ type AcpTurnScript = Box<
             &mut dyn atoma::domain::ports::AcpTurnObserver,
             tokio::sync::watch::Receiver<bool>,
         ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<atoma::domain::ports::AcpTurnOutcome>> + Send>,
+            Box<
+                dyn std::future::Future<Output = Result<atoma::domain::ports::AcpTurnOutcome>>
+                    + Send,
+            >,
         > + Send,
 >;
 
@@ -2755,11 +2758,14 @@ impl MockAcpLlm {
             ) -> Fut
             + Send
             + 'static,
-        Fut: std::future::Future<Output = Result<atoma::domain::ports::AcpTurnOutcome>> + Send + 'static,
+        Fut: std::future::Future<Output = Result<atoma::domain::ports::AcpTurnOutcome>>
+            + Send
+            + 'static,
     {
-        self.scripts.lock().unwrap().push_back(Box::new(move |b, h, o, c| {
-            Box::pin(f(b, h, o, c))
-        }));
+        self.scripts
+            .lock()
+            .unwrap()
+            .push_back(Box::new(move |b, h, o, c| Box::pin(f(b, h, o, c))));
         self
     }
 }
@@ -2901,7 +2907,10 @@ async fn acp_session_saves_and_resumes_provider_session_across_runs() {
             match &prompt[0] {
                 atoma::domain::ports::AcpPromptBlock::Text(t) => {
                     assert!(t.contains("next step"), "got delta: {t}");
-                    assert!(!t.contains("first turn"), "resumed session shouldn't replay covered msg: {t}");
+                    assert!(
+                        !t.contains("first turn"),
+                        "resumed session shouldn't replay covered msg: {t}"
+                    );
                 }
                 _ => panic!("expected text prompt"),
             }
@@ -3024,9 +3033,15 @@ async fn acp_parallel_tool_calls_run_concurrently_and_session_ends_beats_loop() 
             );
             assert!(!r1.is_error && !r2.is_error);
             host.on_response_flushed(1);
-            assert!(!*cancel_rx.borrow(), "must NOT cancel before all in-flight finish");
+            assert!(
+                !*cancel_rx.borrow(),
+                "must NOT cancel before all in-flight finish"
+            );
             host.on_response_flushed(0);
-            assert!(*cancel_rx.borrow(), "must cancel once final in-flight flushes");
+            assert!(
+                *cancel_rx.borrow(),
+                "must cancel once final in-flight flushes"
+            );
             Ok(atoma::domain::ports::AcpTurnOutcome::Interrupted {
                 text: "ignored after session_ends".into(),
                 usage: None,
@@ -3067,7 +3082,10 @@ async fn acp_parallel_tool_calls_run_concurrently_and_session_ends_beats_loop() 
     )
     .await;
 
-    assert!(matches!(outcome, Ok(RunOutcome::SessionEnded)), "got {outcome:?}");
+    assert!(
+        matches!(outcome, Ok(RunOutcome::SessionEnded)),
+        "got {outcome:?}"
+    );
     assert_eq!(facts.server_calls["srv"]["srv__a"], 1);
     assert_eq!(facts.server_calls["srv"]["srv__finish"], 1);
 
@@ -3085,7 +3103,10 @@ async fn acp_parallel_tool_calls_run_concurrently_and_session_ends_beats_loop() 
     // Verify atomic non-interleaved pairing in saved session.
     let saved = file_session::load(&session_path).unwrap();
     let roles: Vec<&str> = saved.messages.iter().map(|m| m.role.as_str()).collect();
-    assert_eq!(roles, vec!["system", "assistant", "tool", "assistant", "tool"]);
+    assert_eq!(
+        roles,
+        vec!["system", "assistant", "tool", "assistant", "tool"]
+    );
 }
 
 #[tokio::test]
@@ -3094,7 +3115,9 @@ async fn acp_vision_false_withholds_images_from_cli_but_stores_them_in_session()
     #[async_trait]
     impl ToolPort for ImageToolPort {
         fn tool_definitions(&self) -> Vec<serde_json::Value> {
-            vec![serde_json::json!({"type":"function","function":{"name":"cam__snap","description":"snap","parameters":{"type":"object"}}})]
+            vec![
+                serde_json::json!({"type":"function","function":{"name":"cam__snap","description":"snap","parameters":{"type":"object"}}}),
+            ]
         }
         fn server_for(&self, name: &str) -> Option<String> {
             (name == "cam__snap").then(|| "cam".to_string())
@@ -3107,7 +3130,9 @@ async fn acp_vision_false_withholds_images_from_cli_but_stores_them_in_session()
         ) -> Result<atoma::domain::ports::ToolCallResult> {
             Ok(atoma::domain::ports::ToolCallResult {
                 content: "snapshot taken".to_string(),
-                images: vec![serde_json::json!({"type":"image","data":"QUFB","mimeType":"image/png"})],
+                images: vec![
+                    serde_json::json!({"type":"image","data":"QUFB","mimeType":"image/png"}),
+                ],
                 session_ends: false,
                 server: Some("cam".to_string()),
             })
@@ -3124,8 +3149,15 @@ async fn acp_vision_false_withholds_images_from_cli_but_stores_them_in_session()
     let llm = MockAcpLlm::new(serde_json::json!({})).enqueue_turn(
         |_prompt, host, _obs, _cancel| async move {
             let res = host.call_tool("cam__snap", &serde_json::json!({})).await;
-            assert!(res.images.is_empty(), "CLI must not receive images when vision=false");
-            assert!(res.content.contains("vision: true"), "notice missing: {}", res.content);
+            assert!(
+                res.images.is_empty(),
+                "CLI must not receive images when vision=false"
+            );
+            assert!(
+                res.content.contains("vision: true"),
+                "notice missing: {}",
+                res.content
+            );
             Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
                 text: "done".into(),
                 finish_reason: FinishReason::Stop,

@@ -87,7 +87,8 @@ pub fn inside_home(relative: &str) -> Result<PathBuf> {
     let Some(first) = components.next() else {
         anyhow::bail!("Session state path is empty");
     };
-    if !matches!(first, Component::Normal(_)) || !components.all(|c| matches!(c, Component::Normal(_)))
+    if !matches!(first, Component::Normal(_))
+        || !components.all(|c| matches!(c, Component::Normal(_)))
     {
         anyhow::bail!(
             "Session state path {relative:?} is outside the isolated CLI directory; refusing to write"
@@ -292,8 +293,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut extra = HashMap::new();
         extra.insert("CUSTOM_VAR".to_string(), "1".to_string());
-        let cmd = clean_child_command("agy", &["acp".into()], &["CODEX_API_KEY"], &extra, dir.path())
-            .unwrap();
+        let cmd = clean_child_command(
+            "agy",
+            &["acp".into()],
+            &["CODEX_API_KEY"],
+            &extra,
+            dir.path(),
+        )
+        .unwrap();
         let envs: HashMap<String, Option<String>> = cmd
             .as_std()
             .get_envs()

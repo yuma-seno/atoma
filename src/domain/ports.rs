@@ -429,10 +429,7 @@ pub struct AcpSessionSpec {
 #[derive(Debug, Clone)]
 pub enum AcpPromptBlock {
     Text(String),
-    Image {
-        data: String,
-        mime_type: String,
-    },
+    Image { data: String, mime_type: String },
 }
 
 /// Streaming callbacks received by the application runner during one ACP `session/prompt`.
@@ -490,11 +487,7 @@ pub trait AcpAgentPort: Send + Sync {
         host: std::sync::Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>>;
 
-    async fn summarize_compaction(
-        &self,
-        model: &str,
-        messages: &[Message],
-    ) -> Result<LlmResponse>;
+    async fn summarize_compaction(&self, model: &str, messages: &[Message]) -> Result<LlmResponse>;
 }
 
 #[cfg(test)]

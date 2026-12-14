@@ -311,6 +311,9 @@ mod tests {
     fn binary_defaults_and_honors_override() {
         assert_eq!(binary_from(None), DEFAULT_BINARY);
         assert_eq!(binary_from(Some("  ")), DEFAULT_BINARY);
-        assert_eq!(binary_from(Some("/usr/local/bin/claude")), "/usr/local/bin/claude");
+        assert_eq!(
+            binary_from(Some("/usr/local/bin/claude")),
+            "/usr/local/bin/claude"
+        );
     }
 }

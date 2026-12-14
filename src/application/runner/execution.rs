@@ -667,7 +667,10 @@ pub(super) async fn compact_session(
 ///
 /// Withholding belongs where messages LEAVE — see `messages_for_provider` — and having
 /// it in both places meant the earlier one only had side effects on disk.
-pub(super) fn accumulate_usage(total: &mut crate::domain::ports::LlmUsage, delta: &crate::domain::ports::LlmUsage) {
+pub(super) fn accumulate_usage(
+    total: &mut crate::domain::ports::LlmUsage,
+    delta: &crate::domain::ports::LlmUsage,
+) {
     total.prompt_tokens += delta.prompt_tokens;
     total.completion_tokens += delta.completion_tokens;
     total.total_tokens += delta.total_tokens;

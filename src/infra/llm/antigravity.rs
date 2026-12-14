@@ -121,9 +121,7 @@ pub fn auth(credentials: &Credentials) -> Result<Login> {
     let session = credentials.get(SESSION_VAR);
     if token.is_some() || session.is_some() {
         let Some(token) = token else {
-            bail!(
-                "{SESSION_VAR} is set without {TOKEN_VAR}. Set {TOKEN_VAR} as well."
-            );
+            bail!("{SESSION_VAR} is set without {TOKEN_VAR}. Set {TOKEN_VAR} as well.");
         };
         return Ok(Login::Secret(Credential {
             token,
@@ -175,7 +173,12 @@ impl AntigravityClient {
     pub fn new(binary: String, login: Login, effort: Option<String>, ceiling: Duration) -> Self {
         let (token, session, force_files, local_files) = match login {
             Login::Secret(cred) => (cred.token, cred.session, true, Vec::new()),
-            Login::Local(local) => (local.credential.token, local.credential.session, true, local.files),
+            Login::Local(local) => (
+                local.credential.token,
+                local.credential.session,
+                true,
+                local.files,
+            ),
             Login::Own => (String::new(), String::new(), false, Vec::new()),
         };
         Self {
@@ -223,7 +226,10 @@ impl AntigravityClient {
         })
     }
 
-    fn build_launch_config(&self, resume_state: Option<&ProviderSession>) -> Result<AcpLaunchConfig> {
+    fn build_launch_config(
+        &self,
+        resume_state: Option<&ProviderSession>,
+    ) -> Result<AcpLaunchConfig> {
         let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
         let home = IsolatedHome::new()?;
 
@@ -250,7 +256,11 @@ impl AntigravityClient {
 
         let mut resume_session_id = None;
         if let Some(ps) = resume_state.filter(|ps| ps.provider == NAME) {
-            if let Some(files) = ps.state.get(FILES_KEY).and_then(|v| serde_json::from_value::<Vec<ConversationFile>>(v.clone()).ok()) {
+            if let Some(files) = ps
+                .state
+                .get(FILES_KEY)
+                .and_then(|v| serde_json::from_value::<Vec<ConversationFile>>(v.clone()).ok())
+            {
                 for f in files {
                     let rel = cli_env::inside_home(&f.path)?;
                     if rel.starts_with(CONVERSATIONS_DIR) {
@@ -462,7 +472,12 @@ mod tests {
         let settings = AntigravityClient::builtin_deny_settings();
         let deny = settings["permissions"]["deny"].as_array().unwrap();
         let strings: Vec<&str> = deny.iter().filter_map(Value::as_str).collect();
-        for tool in ["read_file(*)", "write_file(*)", "run_command(*)", "grep_search(*)"] {
+        for tool in [
+            "read_file(*)",
+            "write_file(*)",
+            "run_command(*)",
+            "grep_search(*)",
+        ] {
             assert!(strings.contains(&tool), "missing deny rule {tool}");
         }
     }
