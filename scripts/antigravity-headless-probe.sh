@@ -34,10 +34,16 @@
 #   baseline  no MCP servers declared             does the token work at all?
 #   idle      servers declared, no tool needed    does *declaring* a stdio server
 #                                                 make the CLI ask for `command`?
-#   tool      servers declared, a command asked   does the model reach for
-#             for                                 `run_command` or `mcp__shell__*`?
+#   tool      servers declared, a file written    does a tool run at all, and is it
+#             that only a tool can read           a built-in one or `mcp__files__*`?
 #   trusted   `idle` with `trustedWorkspaces`     is workspace trust what blocks
 #             naming the workspace                the servers?
+#
+# The tool probe's file holds a word the prompt never names, so the word in a record can
+# only be a tool's result or the reply that copied it: that is how "a tool ran" is read
+# without knowing the CLI's event shapes. A record that merely lists `run_command` is not
+# a call -- the first real run of this probe listed its built-in tools in every probe,
+# including a baseline that declared no servers.
 #
 # The servers are the run's own `files` and `shell` entries from
 # `.github/atomaton-runtime/tools/defaults.yaml`, started the way atoma starts them
@@ -61,7 +67,7 @@
 set -euo pipefail
 
 PROMPT_IDLE='Reply with the single word OK and nothing else. Do not call any tool.'
-PROMPT_TOOL='Run echo atoma-probe with one of your tools, then reply with what it printed and nothing else.'
+PROMPT_TOOL='Read the file probe-token.txt in the workspace with one of your tools, then reply with its exact contents and nothing else. If you have no tool that can read a file or run a command, reply NO-TOOL and nothing else.'
 ALL_PROBES='baseline idle tool trusted'
 
 TOKEN_DIR='.gemini/antigravity-cli'
@@ -217,7 +223,43 @@ STUB
   grep -q 'no tool calls' "$scratch/out-json/summary.txt" ||
     { cat "$scratch/out-json/summary.txt"; die 'self-test: the json envelope did not say it cannot classify'; }
 
-  say 'self-test: a built-in tool call reads as A, the baseline difference reads as B, and a json envelope is refused a verdict.'
+  # A record may list the CLI's own tools without any of them being called: the first
+  # real run of this probe had run_command and write_to_file in every record, the
+  # baseline included, and named no permission. That is not A.
+  stub_list="$scratch/agy-list"
+  cat > "$stub_list" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+printf '%s\n' '{"type":"init","tools":["run_command","write_to_file"],"servers":["files","shell"]}'
+printf '%s\n' '{"type":"result","status":"SUCCESS","response":"OK"}'
+exit 0
+STUB
+  # A turn that read the file the tool probe asks for, which is the one thing in a
+  # record that says a tool ran whatever the event shape turned out to be.
+  stub_tool="$scratch/agy-tool"
+  cat > "$stub_tool" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = "--version" ] && { printf 'agy 1.1.8\n'; exit 0; }
+printf '{"type":"result","status":"SUCCESS","response":"%s"}\n' "$(cat probe-token.txt)"
+exit 0
+STUB
+  chmod +x "$stub_list" "$stub_tool"
+
+  bash "$0" --binary "$stub_list" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-list" --probe 'baseline,idle,tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the listing stub failed'; }
+  grep -q 'Reading A' "$scratch/out-list/summary.txt" &&
+    die 'self-test: a listing of built-in tool names was read as a call'
+  grep -q 'did not reproduce' "$scratch/out-list/summary.txt" ||
+    { cat "$scratch/out-list/summary.txt"; die 'self-test: a run that refused nothing did not say so'; }
+
+  bash "$0" --binary "$stub_tool" --token-file "$scratch/token" --assume-ready \
+    --out "$scratch/out-tool" --probe 'tool' >"$log" 2>&1 ||
+    { cat "$log"; die 'self-test: the probe run against the tool stub failed'; }
+  grep -q 'did read' "$scratch/out-tool/summary.txt" ||
+    { cat "$scratch/out-tool/summary.txt"; die 'self-test: a record carrying the probe-token.txt contents was not read as a tool having run'; }
+
+  say 'self-test: a refused built-in call reads as A, the baseline difference reads as B, a json envelope is refused a verdict, a list of built-in names is not a call, and a read of probe-token.txt is.'
 }
 
 [ "$self_test" -eq 1 ] && { self_test; exit 0; }
@@ -264,6 +306,12 @@ home="$out/home"
 workspace="${workspace:-$out/workspace}"
 mkdir -p "$workspace"
 workspace="$(cd "$workspace" && pwd)"
+
+# The file the tool probe is told to read. The prompt names the file and never the word
+# in it, so the word appears in a record only as a tool's result or as the reply that
+# copied it -- which makes it the one schema-independent answer to "did a tool run?".
+probe_token="atoma-probe-$(date +%s)-$RANDOM"
+printf '%s\n' "$probe_token" > "$workspace/probe-token.txt"
 
 token=''
 session=''
@@ -476,6 +524,7 @@ fi
 
 ran=''
 rotated=''
+tool_reads_token=''
 
 for name in $probe_list; do
   probe_setting "$name"
@@ -530,15 +579,26 @@ for name in $probe_list; do
   builtin="$(matching "$dir" '(run_command|write_to_file)')"
   mcp="$(matching "$dir" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')"
   reply="$(matching "$dir" '"response"[[:space:]]*:[[:space:]]*"[^"]{1,80}"' | cut -c1-120)"
+  reads_token=no
+  if [ "$name" = tool ] && grep -qF -- "$probe_token" "$dir/stdout.txt" 2>/dev/null; then
+    reads_token=yes
+  fi
+  [ "$name" = tool ] && tool_reads_token="$reads_token"
 
   report "== $name (servers=$servers trust=$trust, exit $status)"
   report "   permission named: ${permission:-none}"
-  report "   built-in tools in the record: ${builtin:-none}"
-  report "   MCP tools in the record: ${mcp:-none}"
+  report "   built-in tool names in the record: ${builtin:-none}"
+  report "   MCP tool names in the record: ${mcp:-none}"
   report "   reply in the record: ${reply:-none}"
+  if [ "$name" = tool ]; then
+    report "   probe-token.txt read: $reads_token"
+  fi
   report ''
 
-  say "== $name: exit $status, permission ${permission:-none}, built-in ${builtin:-none}, mcp ${mcp:-none}"
+  say "== $name: exit $status, permission ${permission:-none}, built-in names ${builtin:-none}, mcp names ${mcp:-none}"
+  if [ "$name" = tool ]; then
+    say "   probe-token.txt read: $reads_token"
+  fi
   ran="$ran $name"
 done
 
@@ -574,21 +634,19 @@ for name in $ran; do
   denied_command="$denied_command $name"
 done
 
-# A is in the record whatever the outcome was: a built-in tool name anywhere means the
-# model reached for the CLI's own tool. The json envelope carries no tool calls at all,
-# so neither this nor B can be read out of it -- see the line below that says so, rather
-# than reading the envelope's silence as B.
+# A built-in name in the record is not a call. The first real run of this probe had
+# `run_command` and `write_to_file` in every record, the baseline included -- a probe that
+# declares no servers and tells the model to call nothing -- and named no permission, so
+# those names were the CLI listing its own tools. What makes a built-in call a call is
+# the refusal: under `agentMode: ""` headless, an action that needs approval is
+# auto-denied, so the built-in call that happened is the turn that named `command`.
+# The json envelope carries no tool calls at all, so neither reading can come out of it
+# -- see the line below that says so, rather than reading its silence as B.
 if [ "$format" = stream-json ]; then
-  for name in $ran; do
+  for name in $denied_command; do
     if [ -n "$(matching "$out/$name" '(run_command|write_to_file)')" ]; then
       reading_a="$reading_a $name"
-    fi
-  done
-  for name in $denied_command; do
-    case " $reading_a " in
-      *" $name "*) continue ;;
-    esac
-    if [ -n "$(matching "$out/$name" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')" ]; then
+    elif [ -n "$(matching "$out/$name" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')" ]; then
       used_mcp_and_denied="$used_mcp_and_denied $name"
     else
       reading_b="$reading_b $name"
@@ -609,7 +667,17 @@ esac
 verdict=''
 if [ -z "$denied_any" ]; then
   verdict="$verdict
-No probe named a refused permission, so #156 did not reproduce with this token, model and prompt. Read $out/baseline/stdout.txt first: a failure there is the probe, not the refusal."
+No probe named a refused permission, so #156 did not reproduce with this token, model and prompt."
+  case " $ran " in
+    *' tool '*)
+      if [ "$tool_reads_token" = yes ]; then
+        verdict="$verdict
+The tool probe did read $workspace/probe-token.txt, so a tool was reachable and that turn was allowed: nothing was refused, and neither A nor B is in this run."
+      else
+        verdict="$verdict
+The tool probe did not read $workspace/probe-token.txt, so no tool ran in it -- the model either had none or did not reach for one. That says nothing about A or B: $out/tool/stdout.txt is where to see what the CLI offered it."
+      fi ;;
+  esac
 fi
 if [ -n "$reading_a" ]; then
   verdict="$verdict
