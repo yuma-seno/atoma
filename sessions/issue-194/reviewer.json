@@ -30,7 +30,7 @@
     },
     {
       "role": "user",
-      "content": "PR #195: docs: write down how the CLI providers' credentials are produced\n**Linked Issue:** #194\n\n/reviewer\n\nPart of #194\nThe three subprocess providers now have a procedure, not just a variable name, and both entry points point at it.\n\n## What changed\n\n`docs/provider-credentials.md` (new) is the one page for `claude-code`, `antigravity` and `codex`: what to run, what it leaves on disk, and which secret takes which part of it.\n\n- **`claude-code`** — `claude setup-token` on a machine signed in to a Claude subscription, its output quoted from the CLI's own messages (`Store this token securely…`, `export CLAUDE_CODE_OAUTH_TOKEN=<token>`, valid for one year) → `CLAUDE_CODE_OAUTH_TOKEN`. That `ANTHROPIC_API_KEY` is `anthropic`'s and that holding both is the ambiguity auto-detection refuses.\n- **`antigravity`** — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login` (`--no-browser` where there is no browser), the two login shapes, the token file's *contents* in `ANTIGRAVITY_OAUTH_TOKEN_FILE`, the pair's second half in `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` and why an empty one is left unset, what rotation costs, and the AWS-of-the-clearly-stated open question below.\n- **`codex`** — `CODEX_API_KEY` is an OpenAI platform API key, `codex login`'s session does not reach a run through `CODEX_HOME`, `OPENAI_API_KEY` is `openai`'s and is removed, and the binary is the one the runner does not install.\n\n`docs/configuration.md` gains a pointer after the provider table, and its antigravity paragraph changes: it now states the mechanism (every completion sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`) and hands the login procedure and its one unverified half to the new page, instead of describing the switch as an open check in the runtime prose. `docs/getting-started.md` gains the pointer in Prerequisites and a \"Next steps\" line.\n\nThe one thing still unverified — whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform keyring that already holds a signed-in profile — stays in the new page as a **Not verified** paragraph next to the login, which is what #194 asked for when a residue remains.\n\n**Alternative rejected:** writing the procedure inline in `configuration.md`'s provider section. That page is 650 lines about runtime configuration; the procedure is a one-off a person does outside atoma, and getting-started needs to link to three steps rather than into the middle of a long page.\n\n## Verification\n\n- `python3` check over every relative `.md` link and `#anchor` in `docs/*.md` and `README.md`: 0 broken, including the new `configuration.md#provider-selection` and `provider-credentials.md#antigravity` targets.\n- `cargo fmt --check` passes. The diff touches no Rust, so clippy and the test suite are not affected; I did not run them.\n- Facts cross-checked against the sources rather than recalled: `src/infra/llm/antigravity.rs` (the two shapes, `TOKEN_FILES`, `child_environment` setting the switch, the rotation warning text), `src/infra/llm/codex.rs` (the API key, the `auth.json` login that is not carried, `OPENAI_API_KEY` removed), `src/infra/llm/claude_code.rs` and `configuration.md`'s `CLAUDE_CONFIG_DIR` statement.\n- The quoted Claude Code messages and the 1-year validity are strings in the installed CLI (2.1.346), and `claude setup-token --help` prints the description quoted. `agy --version` is 1.5.30, its help table has `login --no-browser`, and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is a literal in that binary. The Codex CLI is not installed in this environment, so its section rests on the provider source and the existing docs, not on its own `--help`.\n- Not verified here, and said so on the page: the keyring question above; and anything that needs a real subscription token or an OpenAI account to exercise.\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/49219967952)_\n",
+      "content": "PR #195: docs: write down how the CLI providers' credentials are produced\n**Labels:** atomaton/waiting-for-person\n**Linked Issue:** #194\n\n/reviewer\n\nPart of #194\nThe three subprocess providers now have a procedure, not just a variable name, and both entry points point at it.\n\n## What changed\n\n`docs/provider-credentials.md` (new) is the one page for `claude-code`, `antigravity` and `codex`: what to run, what it leaves on disk, and which secret takes which part of it.\n\n- **`claude-code`** — `claude setup-token` on a machine signed in to a Claude subscription, its output quoted from the CLI's own messages (`Store this token securely…`, `export CLAUDE_CODE_OAUTH_TOKEN=<token>`, valid for one year) → `CLAUDE_CODE_OAUTH_TOKEN`. That `ANTHROPIC_API_KEY` is `anthropic`'s and that holding both is the ambiguity auto-detection refuses.\n- **`antigravity`** — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login` (`--no-browser` where there is no browser), the two login shapes, the token file's *contents* in `ANTIGRAVITY_OAUTH_TOKEN_FILE`, the pair's second half in `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` and why an empty one is left unset, what rotation costs, and the one open question below.\n- **`codex`** — `CODEX_API_KEY` is an OpenAI platform API key, `codex login`'s session does not reach a run through `CODEX_HOME`, `OPENAI_API_KEY` is `openai`'s and is removed, and the binary is the one the runner does not install.\n\n`docs/configuration.md` gains a pointer after the provider table, and its antigravity paragraph changes: it now states the mechanism (every completion sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`) and hands the login procedure and its one unverified half to the new page, instead of describing the switch as an open check in the runtime prose. `docs/getting-started.md` gains the pointer in Prerequisites and a \"Next steps\" line.\n\nThe one thing still unverified — whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform keyring that already holds a signed-in profile — stays in the new page as a **Not verified** paragraph next to the login, which is what #194 asked for when a residue remains.\n\n**Alternative rejected:** writing the procedure inline in `configuration.md`'s provider section. That page is 650 lines about runtime configuration; the procedure is a one-off a person does outside atoma, and getting-started needs to link to three steps rather than into the middle of a long page.\n\n**Branch state:** the first CI run failed on `tests/skill_catalog_test.rs`, whose expected list predates `reference-repos` — main had already fixed it in #193, and this branch was cut before that. `main` is now merged in (`d68a664`), so the branch carries the corrected list and the updated headless-probe script; the docs change itself is untouched by that merge.\n\n## Verification\n\n- The three checks this repository declares, run on the merged tree: `cargo fmt --check` (clean), `cargo clippy -- -D warnings` (no finding), `cargo test --locked` (every suite passes, including `tests/skill_catalog_test.rs`, which was the failing one).\n- `python3` check over every relative `.md` link and `#anchor` in `docs/*.md` and `README.md`: 0 broken, including `configuration.md#provider-selection` and `provider-credentials.md#antigravity`.\n- Facts cross-checked against the sources rather than recalled: `src/infra/llm/antigravity.rs` (the two shapes, `TOKEN_FILES`, `child_environment` setting the switch, the rotation warning text), `src/infra/llm/codex.rs` (the API key, the `auth.json` login that is not carried, `OPENAI_API_KEY` removed), `src/infra/llm/claude_code.rs` and `configuration.md`'s `CLAUDE_CONFIG_DIR` statement.\n- The quoted Claude Code messages and the 1-year validity are strings in the installed CLI (2.1.346), and `claude setup-token --help` prints the description quoted. `agy --version` is 1.5.30, its help table has `login --no-browser`, and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is a literal in that binary. The Codex CLI is not installed in this environment, so its section rests on the provider source and the existing docs, not on its own `--help`.\n- Not verified here, and said so on the page: the keyring question above, and anything that needs a real subscription token or an OpenAI account to exercise.\n---\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/49219967952)_\n",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-14T05:36:39Z",
@@ -45,17 +45,17 @@
       "content": "```diff\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex 347c0b3e..038fe2c0 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -94,6 +94,11 @@ One provider, one credential, one endpoint, and one variable that moves it:\n | `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |\n | `codex` | `CODEX_API_KEY` | `/usr/local/bin/codex` (a subprocess) | `ATOMA_CODEX_BIN` |\n \n+The last three rows are a CLI subprocess rather than an endpoint, and how a person gets each\n+credential is its own procedure: [provider-credentials.md](provider-credentials.md) has it —\n+what to run, what it leaves on disk, and which secret takes which part of it. The rest of this\n+section is what atoma does with the credential once it has one.\n+\n `openai` and `openai-responses` are one vendor reached two ways — chat completions\n and the Responses API — so they share a credential and an endpoint. That pair is also\n how to reach a provider with no row of its own: point `OPENAI_BASE_URL` at anything\n@@ -244,12 +249,14 @@ travel from. The settings, the MCP config and the token files are written before\n completion and removed after it, so no credential outlives the turn. That is also the answer to which\n configuration sources are excluded: the home holds only what this provider wrote, so there\n is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`\n-cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no\n-signed-in profile there, a developer's machine may, and whether\n-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps agy off the keyring in that case is a check\n-against a real token. The exception is the workspace's\n-own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for its\n-workspace: no flag turns it off, and a repository that carries one adds servers to the run.\n+cannot exclude is the platform keyring, which lives outside `~`. Every completion therefore\n+sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI keeps the token in the file this run\n+wrote; what that switch does on a machine whose keyring already holds a signed-in profile,\n+and the login procedure it belongs to, are in\n+[provider-credentials.md](provider-credentials.md#antigravity). The exception is the\n+workspace's own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for\n+its workspace: no flag turns it off, and a repository that carries one adds servers to the\n+run.\n \n **Tools and permissions.** The CLI runs its own agent loop, so what atoma supplies is\n where the servers are. The servers it resolved from the tools file are written into\ndiff --git a/docs/getting-started.md b/docs/getting-started.md\nindex 5688374a..60ea8b63 100644\n--- a/docs/getting-started.md\n+++ b/docs/getting-started.md\n@@ -19,6 +19,13 @@ Setting two of them is an error rather than a precedence. Name the provider with\n `ATOMA_PROVIDER` or an agent definition's `provider:` when more than one is\n available.\n \n+Three of those credentials belong to a provider that runs a CLI rather than calling an\n+endpoint. `CLAUDE_CODE_OAUTH_TOKEN` and `ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys\n+at all: each is produced by signing in with the provider's own CLI. `CODEX_API_KEY` is an API\n+key issued on the OpenAI platform. [provider-credentials.md](provider-credentials.md) is the\n+procedure for all three — what to run, what it leaves on disk, and which secret takes which\n+part of it — and it names the CLI each provider spawns, none of which atoma ships.\n+\n `GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.\n \n ## Install options\n@@ -99,6 +106,7 @@ Behavior:\n ## Next steps\n \n - Configure defaults and profiles: [configuration.md](configuration.md)\n+- Get a CLI provider's credential: [provider-credentials.md](provider-credentials.md)\n - Define multi-agent contracts: [agents.md](agents.md)\n - Add MCP tools and dynamic skills: [tools-and-skills.md](tools-and-skills.md)\n - Learn runtime failure handling: [runtime.md](runtime.md)\ndiff --git a/docs/provider-credentials.md b/docs/provider-credentials.md\nnew file mode 100644\nindex 00000000..6bc4c342\n--- /dev/null\n+++ b/docs/provider-credentials.md\n@@ -0,0 +1,126 @@\n+# Credentials for the CLI providers\n+\n+Three providers do not call an endpoint: `claude-code`, `antigravity` and `codex` each run\n+the vendor's own CLI as a subprocess, one process per completion. atoma does not ship those\n+CLIs and does not create their credentials, so each is something a person produces once,\n+outside atoma, and then hands to a run as an environment variable or a repository secret.\n+\n+| Provider | Variable | The value is | Produced by |\n+| --- | --- | --- | --- |\n+| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` | a long-lived OAuth token for a Claude subscription | `claude setup-token` |\n+| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | the *contents* of the token file `agy` wrote | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login` |\n+| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` | the *contents* of the session file beside it, when the login wrote a pair | the same login |\n+| `codex` | `CODEX_API_KEY` | an OpenAI API key | the OpenAI platform's API keys page |\n+\n+What atoma does with each of these once it has one — which provider it selects, what it\n+removes from the CLI's environment, which directory the CLI's home becomes — is\n+[configuration.md](configuration.md#provider-selection). This page stops at handing it over.\n+\n+The binary is a separate thing in all three cases. atoma spawns `/usr/local/bin/claude`,\n+`/usr/local/bin/agy` and `/usr/local/bin/codex` unless `ATOMA_CLAUDE_BIN`,\n+`ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another path, and installing it is the\n+vendor's instructions rather than atoma's. This repository's runner installs `claude` and\n+`agy` for its own runs and leaves `codex` to a person; the `codex` section below says where to\n+put it.\n+\n+## `claude-code`\n+\n+The credential is the subscription's. `CLAUDE_CODE_OAUTH_TOKEN` is the token\n+`claude setup-token` produces on a machine signed in to a Claude subscription, and it is what\n+makes the CLI spend that subscription rather than an API account.\n+\n+1. On a machine where Claude Code is signed in with the subscription, run\n+   `claude setup-token`. Its help describes it as \"Set up a long-lived authentication token\n+   (requires Claude subscription)\", and it ends by printing the token once — \"Store this token\n+   securely. You won't be able to see it again.\" — with the line that says how to use it,\n+   `export CLAUDE_CODE_OAUTH_TOKEN=<token>`. The token is valid for one year.\n+2. Set `CLAUDE_CODE_OAUTH_TOKEN` to that token, in the environment of the run or in a\n+   repository secret.\n+\n+No file has to be kept: the secret is the token itself. The machine that produced it may keep\n+its own `claude` sign-in, but a run does not read it: this provider points `CLAUDE_CONFIG_DIR`\n+at a directory of its own, so the token in the environment is the only thing that\n+authenticates a run.\n+\n+`ANTHROPIC_API_KEY` is not a second way to do this. It is `anthropic`'s credential — an API\n+account billed per token — and a run holding both it and `CLAUDE_CODE_OAUTH_TOKEN` is refused\n+by auto-detection, which names both rather than choosing. Use one; if both have to be present\n+in one environment, name the provider with `ATOMA_PROVIDER` or the agent's `provider:`.\n+\n+## `antigravity`\n+\n+This one is the subscription's too, and it travels as a file's *contents*:\n+`ANTIGRAVITY_OAUTH_TOKEN_FILE` is the bytes of the OAuth token file `agy` writes under\n+`~/.gemini/antigravity-cli/`, not a path to it. The variable is named after the file because\n+that is how the person holding the value finds it.\n+\n+1. On the machine that produces the token, run the login with the file-storage switch:\n+\n+   ```bash\n+   AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login\n+   ```\n+\n+   A machine with no browser needs `--no-browser`: the login then prints the sign-in URL and\n+   asks for the authorization code the browser gives you.\n+\n+   The switch is the login's half of what every run does for itself: the run sets\n+   `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the CLI's environment so `agy` keeps the token in\n+   the file it writes under `~` rather than in the platform keyring.\n+\n+2. Look at what the login left:\n+\n+   ```bash\n+   ls ~/.gemini/antigravity-cli/\n+   ```\n+\n+   It is one of two shapes: `antigravity-oauth-token`, or the pair\n+   `antigravity-oauth-token-unified` and `antigravity-oauth-token-unified-session`.\n+\n+3. Put the contents of the token file in `ANTIGRAVITY_OAUTH_TOKEN_FILE` —\n+   `antigravity-oauth-token`, or `antigravity-oauth-token-unified` if the login wrote the\n+   pair. Which shape it was does not have to be recorded anywhere: a run writes the\n+   credential under every name a login uses, so a CLI finds it under the name its own version\n+   wrote.\n+\n+4. If you have the pair, put the contents of `antigravity-oauth-token-unified-session` in\n+   `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`. If that file is empty — it was, on the machine this\n+   shape was measured on — leave the secret unset instead of creating an empty one: GitHub\n+   cannot store an empty secret, and a run given no session writes the empty file the login\n+   itself would have left.\n+\n+`GEMINI_API_KEY` and Google Cloud ADC are not substitutes: this provider removes\n+`GEMINI_API_KEY`, `GOOGLE_API_KEY`, `AGY_ADC_AUTH` and `GOOGLE_APPLICATION_CREDENTIALS` from\n+the CLI's environment, because each bills a different account from the subscription the\n+provider exists to spend.\n+\n+**Rotation.** `agy` rewrites the token file when it refreshes the token, and a run cannot\n+write a secret. The run that sees the rewrite warns that the value in\n+`ANTIGRAVITY_OAUTH_TOKEN_FILE` is now stale and keeps using the rotated token for the rest of\n+that run; the next run starts from the secret, which no longer authenticates. The only repair\n+is this page's procedure again: log in, and replace the secret with the new file's contents.\n+\n+**Not verified.** Whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform\n+keyring that already holds a signed-in profile. A headless runner has no such profile, and\n+that is where these runs happen; a developer's machine may have one, and what the switch does\n+there is a check that needs a real token. Everything else this page says about the token file\n+comes from a real login — the two shapes and their names, and that a refresh rewrites one of\n+them — and this provider's own side of it is tested against a stub.\n+\n+## `codex`\n+\n+The credential is an API key: `CODEX_API_KEY` holds an OpenAI API key, the name the CLI's own\n+non-interactive documentation gives for a scripted run, and the run is billed per token\n+against that account. Issue the key on the OpenAI platform, under API keys.\n+\n+A `codex login` session is not this. It is a ChatGPT subscription, kept in `auth.json` under\n+the CLI's own directory, and this provider points `CODEX_HOME` at a directory of the run's\n+own — so the saved login is not where a run looks, and atoma has no credential name of that\n+shape to carry it under. A run takes the API key and nothing else.\n+\n+`OPENAI_API_KEY` is not a second way to do it either: that key is `openai`'s, and it is\n+removed from the CLI's environment rather than spent here. A run holding both it and\n+`CODEX_API_KEY` is the ambiguity auto-detection refuses, so name the provider that should win\n+if both are present.\n+\n+The Codex CLI is the one atoma's own runner does not install, so put the binary at\n+`/usr/local/bin/codex` or set `ATOMA_CODEX_BIN` to where it is.\n```",
       "atoma_metadata": {
         "author": "github",
-        "created_at": "2026-12-14T05:39:28Z",
+        "created_at": "2026-12-14T05:49:22Z",
         "event_type": "pr_diff",
         "id": "pr-195-diff",
         "layer": "github-context",
-        "sha": "19827098",
+        "sha": "d68a664e",
         "source": "github"
       }
     },
     {
       "role": "user",
-      "content": "Atomaton: CI concluded failure.\nFailing run: https://github.com/yuma-seno/atoma/actions/runs/49220756074",
+      "content": "Atomaton: CI concluded failure. Nobody was dispatched to fix it. Comment /engineer on this pull request to ask for it.\nFailing run: https://github.com/yuma-seno/atoma/actions/runs/49221200891",
       "atoma_metadata": {
         "author": "github-actions[bot]",
         "created_at": "2026-12-14T05:39:28Z",
@@ -1181,6 +1181,10 @@
     {
       "role": "assistant",
       "content": "/engineer\n\nCI の必須チェック `atomaton-check` が落ちている原因はブランチが `main` に追いついていないことです。`merge_base_into_branch` で `main` を取り込み、push してください。docs の中身に直すところはありません。\n\n落ちているのは `checks-w1 (test)` の `cargo test --locked`（exit 1、run 49220756074）です。チェックは `inputs.pr_head` のツリーをそのまま検査するので（`.github/workflows/atomaton-check.yml:793`）、head 19827098 の `tests/skill_catalog_test.rs:22` の assertion が main では通るのに head では通らない状態になっています。\n\n- head の一覧は 12 件で `reference-repos` が無い（`tests/skill_catalog_test.rs:24-37`）。\n- 一方 `.github/atomaton/skills/research/reference-repos/SKILL.md` は head にあります。\n- main の同ファイルには `\"reference-repos\"` が入っています（main の内容を取得して確認）。#193 が同じ失敗を main 側で直したもので、このブランチはその修正より前に切られています。\n\n同じ head に対する再実行（run 49221200891）が走っていますが、ツリーが同じなので結果は変わりません。テストの一覧を手で足すと main 側の修正と重複するので、base の取り込みで揃えてください。\n\ndocs 側は欠陥を見つけられませんでした。3 プロバイダの手順は、記載した事実をソースと突き合わせて一致しています。\n\n<details><summary>突き合わせた箇所と、確かめられなかったこと</summary>\n\n一致を確認したもの:\n\n- 既定バイナリ `/usr/local/bin/claude` / `agy` / `codex` と `ATOMA_*_BIN`（`src/infra/llm/claude_code.rs:112`、`antigravity.rs:204`、`codex.rs:131`）。\n- トークンを「ログインが使う全ての名前」に書くこと、session 未指定なら空ファイルを書くこと（`antigravity.rs:295` の `TOKEN_FILES` と `write_token` の `antigravity.rs:889-914`）。\n- 毎回 `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を設定し、`GEMINI_API_KEY`・`GOOGLE_API_KEY`・`AGY_ADC_AUTH`・`GOOGLE_APPLICATION_CREDENTIALS` を除去すること（`antigravity.rs:1638-1647`、`OTHER_CREDENTIALS` は `antigravity.rs:235`）。\n- ローテーション警告の文面と「次回は secret から始まる」こと（`antigravity.rs:1883-1890`）。\n- `CODEX_API_KEY`、`OPENAI_API_KEY` の除去、`CODEX_HOME` 分離と `auth.json` を持ち込まないこと（`codex.rs:138-147`、`codex.rs:1104-1118`）。\n- `CLAUDE_CODE_OAUTH_TOKEN` と `CLAUDE_CONFIG_DIR` の分離（`claude_code.rs:123-126`、`claude_code.rs:61`）。\n- runner が `claude` と `agy` を入れ、`codex` は入れないこと（`.github/workflows/atomaton-runner.yml:254-280`）。\n\n確かめていないこと:\n\n- CI のログ本体は GitHub の認証が要るため読めていません。annotations が名指すのは `cargo test --locked` と exit 1 までで、落ちたテスト名は CI からは取れていません。上の `tests/skill_catalog_test.rs:22` は、head と main の差分から特定したものです。\n- `claude setup-token` の出力文言と 1 年という有効期間、Codex CLI 自身のドキュメントは、この環境では実行も参照もできていません（PR 本文でも同じ扱いになっています）。\n\n</details>",
+      "atoma_metadata": {
+        "agent": "reviewer",
+        "github_comment_id": 7688905517
+      },
       "provider_items": [
         {
           "content": [
@@ -1195,9 +1199,215 @@
           "type": "reasoning"
         }
       ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "ブランチに `main` を取り込み、CI が落ちていた原因は解消しました。`tests/skill_catalog_test.rs` の一覧が `reference-repos` を欠いていたのは #193 より前に切られたブランチだったためで、取り込みで main の一覧と headless-probe スクリプトが入りました。コンフリクトはなく、docs の内容には手を入れていません。head は `d68a664` です。\n\n必須チェックは取り込み後のツリーでローカルに実行し、3つとも通っています（`cargo fmt --check`、`cargo clippy -- -D warnings`、`cargo test --locked`。落ちていた `skill_catalog_test` を含みます）。PR 本文も、取り込み後の状態と実行した検証に合わせて更新しました。\n\nいまは `d68a664` に対して Atomaton Check が実行中で、その結果はまだ見ていません。完了後に reviewer へ渡ります。\n\n\n---\n_Tokens: 1167260 total (1161598 prompt + 5662 completion, 1040275 of the prompt cached)_\n_run by [engineer](https://github.com/yuma-seno/atoma/actions/runs/49221523654) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T05:46:37Z",
+        "event_type": "pr_comment",
+        "id": 7688987931,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/reviewer",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-14T05:49:22Z",
+        "event_type": "pr_comment",
+        "id": 7689036461,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-83880ac38e898d7b",
+          "type": "function",
+          "function": {
+            "name": "get_pr",
+            "arguments": "{}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-a9d459b41ae50d84",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"d68a664\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "I'm invoked again as reviewer on PR #195, after the engineer merged main into the branch (head d68a664) and CI is running / maybe completed. Let me check the PR state and check runs on the new head.\n\nSteps:\n1. get_pr(195) — head sha, body.\n2. get_check_runs for the new head.\n3. check_merge_readiness.\n4. Possibly get_pr_diff to confirm the diff is still docs-only (base merge brings main changes but diff vs main should still be docs-only).\n\nLet me do get_pr and check runs.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_3720739a-8f56-4c56-ade4-f7941b432399",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"baseRefName\":\"main\",\"createdAt\":\"2026-12-14T05:36:39Z\",\"headRefName\":\"atomaton/issue-194\",\"number\":195,\"state\":\"OPEN\",\"title\":\"docs: write down how the CLI providers' credentials are produced\",\"body\":\"/reviewer\\n\\nPart of #194\\nThe three subprocess providers now have a procedure, not just a variable name, and both entry points point at it.\\n\\n## What changed\\n\\n`docs/provider-credentials.md` (new) is the one page for `claude-code`, `antigravity` and `codex`: what to run, what it leaves on disk, and which secret takes which part of it.\\n\\n- **`claude-code`** — `claude setup-token` on a machine signed in to a Claude subscription, its output quoted from the CLI's own messages (`Store this token securely…`, `export CLAUDE_CODE_OAUTH_TOKEN=<token>`, valid for one year) → `CLAUDE_CODE_OAUTH_TOKEN`. That `ANTHROPIC_API_KEY` is `anthropic`'s and that holding both is the ambiguity auto-detection refuses.\\n- **`antigravity`** — `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login` (`--no-browser` where there is no browser), the two login shapes, the token file's *contents* in `ANTIGRAVITY_OAUTH_TOKEN_FILE`, the pair's second half in `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` and why an empty one is left unset, what rotation costs, and the one open question below.\\n- **`codex`** — `CODEX_API_KEY` is an OpenAI platform API key, `codex login`'s session does not reach a run through `CODEX_HOME`, `OPENAI_API_KEY` is `openai`'s and is removed, and the binary is the one the runner does not install.\\n\\n`docs/configuration.md` gains a pointer after the provider table, and its antigravity paragraph changes: it now states the mechanism (every completion sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`) and hands the login procedure and its one unverified half to the new page, instead of describing the switch as an open check in the runtime prose. `docs/getting-started.md` gains the pointer in Prerequisites and a \\\"Next steps\\\" line.\\n\\nThe one thing still unverified — whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform keyring that already holds a signed-in profile — stays in the new page as a **Not verified** paragraph next to the login, which is what #194 asked for when a residue remains.\\n\\n**Alternative rejected:** writing the procedure inline in `configuration.md`'s provider section. That page is 650 lines about runtime configuration; the procedure is a one-off a person does outside atoma, and getting-started needs to link to three steps rather than into the middle of a long page.\\n\\n**Branch state:** the first CI run failed on `tests/skill_catalog_test.rs`, whose expected list predates `reference-repos` — main had already fixed it in #193, and this branch was cut before that. `main` is now merged in (`d68a664`), so the branch carries the corrected list and the updated headless-probe script; the docs change itself is untouched by that merge.\\n\\n## Verification\\n\\n- The three checks this repository declares, run on the merged tree: `cargo fmt --check` (clean), `cargo clippy -- -D warnings` (no finding), `cargo test --locked` (every suite passes, including `tests/skill_catalog_test.rs`, which was the failing one).\\n- `python3` check over every relative `.md` link and `#anchor` in `docs/*.md` and `README.md`: 0 broken, including `configuration.md#provider-selection` and `provider-credentials.md#antigravity`.\\n- Facts cross-checked against the sources rather than recalled: `src/infra/llm/antigravity.rs` (the two shapes, `TOKEN_FILES`, `child_environment` setting the switch, the rotation warning text), `src/infra/llm/codex.rs` (the API key, the `auth.json` login that is not carried, `OPENAI_API_KEY` removed), `src/infra/llm/claude_code.rs` and `configuration.md`'s `CLAUDE_CONFIG_DIR` statement.\\n- The quoted Claude Code messages and the 1-year validity are strings in the installed CLI (2.1.346), and `claude setup-token --help` prints the description quoted. `agy --version` is 1.5.30, its help table has `login --no-browser`, and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is a literal in that binary. The Codex CLI is not installed in this environment, so its section rests on the provider source and the existing docs, not on its own `--help`.\\n- Not verified here, and said so on the page: the keyring question above, and anything that needs a real subscription token or an OpenAI account to exercise.\\n---\\n_Opened by [`engineer`](https://github.com/yuma-seno/atoma/actions/runs/49219967952)_\\n\"}",
+      "tool_call_id": "chatcmpl-tool-83880ac38e898d7b"
+    },
+    {
+      "role": "tool",
+      "content": "[{\"name\":\"atomaton-check\",\"status\":\"completed\",\"conclusion\":\"success\",\"html_url\":\"https://github.com/yuma-seno/atoma/runs/151425583399\"}]",
+      "tool_call_id": "chatcmpl-tool-a9d459b41ae50d84"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-acc3d4db06c239f6",
+          "type": "function",
+          "function": {
+            "name": "get_pr_diff",
+            "arguments": "{}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-bc58bf6a0fe3e326",
+          "type": "function",
+          "function": {
+            "name": "check_merge_readiness",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The required check now passes on the new head d68a664. The body mentions the merge.\n\nNow: my verdict from the previous round was docs content sound. The diff should still be docs-only vs main. Let me confirm the diff (get_pr_diff) and maybe verify the worktree is at d68a664 and the docs unchanged. Also confirm that no new changes crept in with the merge (e.g., the merge brought the test list fix, which shouldn't appear in the PR diff vs main since main has it — diff vs base main should be exactly 3 docs files).\n\nThen check_merge_readiness and merge_pr if ready.\n\nLet me get the diff and check readiness in parallel. Actually check_merge_readiness first? It's fine, calls are independent enough. Let me get diff and readiness.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_1948f6f0-02ca-48c5-a858-4f93e20029dd",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"saved_to\":\"/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff\",\"files_changed\":3,\"insertions\":147,\"deletions\":6,\"truncated\":false,\"dropped\":0}",
+      "tool_call_id": "chatcmpl-tool-acc3d4db06c239f6"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":195,\"ready\":true,\"blockers\":[],\"stacked_merge\":false,\"required_checks\":[\"atomaton-check\"],\"checks\":[{\"name\":\"atomaton-check\",\"status\":\"completed\",\"conclusion\":\"success\"}],\"ci_dispatched\":false,\"validation_dispatched\":false,\"summary\":\"Ready to merge.\"}",
+      "tool_call_id": "chatcmpl-tool-bc58bf6a0fe3e326"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a99feb774658217f",
+          "type": "function",
+          "function": {
+            "name": "grep",
+            "arguments": "{\"path\": \"/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff\", \"pattern\": \"^diff --git|^\\\\+\\\\+\\\\+|^---\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The diff is still 3 files, 147 insertions, 6 deletions — same as before. Merge readiness: ready. So merge.\n\nBut wait: the merge policy and governed paths — `.github/**` governed; docs not. merge policy auto. Ready says yes.\n\nBefore merging, should I re-verify the docs content? It's unchanged (same diff stats). I already reviewed it thoroughly. The merge brought main in, which didn't change docs.\n\nLet me confirm the diff file sections are the same 3 files: grep '^diff --git'.\n\nThen merge_pr.\n\nNote: merge_pr merges and continues the handoff. The call ends the run and its argument carries no report (merge_pr takes no arguments). The review comment... Hmm: \"The comment you end on is the review. There is no separate one to submit and no tool that would submit it, so a comment saying LGTM without making the merge call merges nothing.\" So I should include my report in the closing message and make the merge call in the same message. merge_pr takes no arguments, so the report text is the message body; the call is the last thing in the message. But \"A message that calls no tool ends the run\" — a message that calls merge_pr ends with the merge. Good: I write the review prose and call merge_pr in the same message.\n\nLet me first verify the diff file quickly (one grep) to ensure it's the same three files, then write the final message + merge call.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_fd34039d-95e6-4b15-aadd-156016056eb4",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "9 matching line(s) under /tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff (case-sensitive):\n\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:1:diff --git a/docs/configuration.md b/docs/configuration.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:3:--- a/docs/configuration.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:4:+++ b/docs/configuration.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:38:diff --git a/docs/getting-started.md b/docs/getting-started.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:40:--- a/docs/getting-started.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:41:+++ b/docs/getting-started.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:64:diff --git a/docs/provider-credentials.md b/docs/provider-credentials.md\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:67:--- /dev/null\n/tmp/atomaton-workspace/pr-diffs/yuma-seno-atoma-pr-195.diff:68:+++ b/docs/provider-credentials.md",
+      "tool_call_id": "chatcmpl-tool-a99feb774658217f"
+    },
+    {
+      "role": "assistant",
+      "content": "中身は前回レビューした3ファイル（`docs/configuration.md`、`docs/getting-started.md`、`docs/provider-credentials.md`）のままで、取り込みで変わっていません。必須チェック `atomaton-check` も `d68a664` で success になり、マージを妨げるものはありません。マージします。\n\n3プロバイダの手順は `src/infra/llm/` の実装と一致していることを確認済みです（既定バイナリ、`TOKEN_FILES` の3名への書き込み、`child_environment` の `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` と4つの資格情報の除去、`CODEX_HOME` 分離と `OPENAI_API_KEY` 除去、`CLAUDE_CONFIG_DIR` 分離）。`claude setup-token` の文言と1年の有効期間、および Codex CLI 自身のドキュメントはこの環境では実行できておらず、ページでも未確認として残っています。\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8dfcd5adf0d7c45a",
+          "type": "function",
+          "function": {
+            "name": "merge_pr",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Same three docs files, byte-identical to what I reviewed (147/6). The required check passes on d68a664. Readiness says ready.\n\nMerge it. Report in Japanese (thread language: issue Japanese; engineer's PR body English but the issue is Japanese, and my previous report was Japanese — keep Japanese).\n\nWrite the message: first sentence is the answer (merging / the work is done). Keep it short: content unchanged from what I reviewed, required check green on d68a664, merging.\n\nThen call merge_pr in the same message.\n\nMention what was verified and what remains unverified? I already reported that last round; the answer now is short. Per the guidance, don't repeat the machinery's comment. Say: 3 プロバイダの手順はソースと一致しており、必須チェックも d68a664 で success。マージします。And maybe note what stays unverified on the page (keyring) — already on the page; one sentence.\n\nThe merge call is the last thing in the message.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_3e3e8397-f7d9-4214-a3b3-911c4c3a59fd",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"merged\":true,\"closed_issue\":null,\"parent_issue\":194,\"parent_outcome\":\"reinvoked\",\"reinvoked_agent\":\"engineer\",\"stacked_merge\":false}",
+      "tool_call_id": "chatcmpl-tool-8dfcd5adf0d7c45a"
+    },
+    {
+      "role": "assistant",
+      "content": "マージしました。`atomaton-check` は `d68a664` で success、マージを妨げるブロッカーはありませんでした。\n\n変更は docs の3ファイル（`docs/configuration.md`、`docs/getting-started.md`、新規 `docs/provider-credentials.md`）のみで、取り込みでこの内容は変わっていません。3プロバイダの手順は実装と一致していることを確認しています — 既定バイナリの3つのパス、`antigravity` の `TOKEN_FILES` が3名すべてに書くこと、`child_environment` が `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` を設定し4つの資格情報を除去すること、`CODEX_HOME` 分離と `OPENAI_API_KEY` の除去、`CLAUDE_CONFIG_DIR` の分離。\n\nページに残した未確認は2つで、変わりません。`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` が、すでにサインイン済みプロファイルを持つ keyring のあるマシンで効くか。`claude setup-token` の文言と1年の有効期間、および Codex CLI 自身のドキュメントは、この環境では実行も参照もできていません（PR 本文でも同じ扱いです）。",
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Merged successfully. The tool returned merged:true, and it says parent_outcome: reinvoked engineer on parent issue 194? Actually \"parent_issue\":194, \"parent_outcome\":\"reinvoked\",\"reinvoked_agent\":\"engineer\" — hmm, merging PR into main for issue 194 — since the PR is linked to issue #194, the machinery reinvoked the engineer on the issue? Interesting.\n\nBut my message already went with the merge call. The merge call ended the session presumably. The comment posted is my message. Since merge_pr returned after my message... wait, the message with the call was posted as the comment and the tool ran. Now I have a turn after the tool result? Apparently yes, I'm getting the result. But the machinery said some outcomes end the session inside a tool call. Since I got the result, I can decide whether to add anything. The guidance: \"Some outcomes end the session inside a tool call, because something else starts the moment it returns. There is no turn after one of those\". I got a result, so there is a turn. But my report was already written in the merge message. Should I write another message? That would be a second comment on the thread. Hmm — if I write a message now with no tool call, it becomes the comment... Actually the machinery posts \"your last message\" as the comment. The merge message was already the comment? Possibly the comment is only posted at the end of the run, using the last message.\n\nIf my last message becomes the comment, then the merge message might not be posted — the last message would be this one. That's a risk: the run's comment might be my new message, and the merge message lost. But the machinery records the merge itself (\"whether the run pushed a commit, opened a pull request or merged one\").\n\nBest: end with a brief final message that stands on its own as the review, noting the merge happened. Since merge_pr returned merged:true, I should say so. But duplicating the same content twice is bad. I'll write a short closing that includes the verdict and confirmation the merge succeeded, and that the next step is the parent issue's engineer being re-invoked... wait, \"reinvoked_agent: engineer\" on parent issue 194 — meaning the machinery started the engineer on #194 after this merge. Hmm, but #194 is the issue this PR closes. Interesting: \"parent_outcome\":\"reinvoked\".\n\nActually, since I already got the result, and per instructions \"After a pull request you opened has merged, you are started again...\" — not applicable.\n\nThe closing message: keep it as the review with the merge outcome. Nobody needs calling; the machinery handles the issue. I'll write a concise final message.\n\nActually — careful. The rules say a message that calls no tool ends the run, and it becomes the comment. So my final message will be the comment. It should be the review answer. Let me restate briefly: merged, content verified, what remains unverified on the page.\n\nHmm, but is the merge message already posted as a comment? The framework: the model's message accompanying the tool call is commentary; the comment is the final message. The instruction says \"When this run ends, the machinery posts a comment ... and your last message is that comment's body.\" So only the last message becomes the comment. My previous message with the merge call might not appear. To be safe, the final message must carry the answer.\n\nWrite it: 「マージしました。」then brief verification summary and the unverified residue. Keep short, no directive line (nothing to hand off; machinery handles the issue handoff).",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_53e7b3cf-1b48-4292-90cb-937e78047bab",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
       "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7688905517,
+        "github_comment_id": 7689077480,
         "agent": "reviewer"
       }
     }
@@ -1205,11 +1415,11 @@
   "metadata": {
     "github_context": {
       "agent": "reviewer",
-      "event_count": 5,
-      "snapshot_hash": "a9c09ef96821ecb094e2faf150baf18b850c4637bd103975b2147d7de15c7e3c",
-      "version": 1,
+      "event_count": 7,
+      "session_number": "194",
+      "snapshot_hash": "a40aa4b83dce6cde0ab35f7c2e5271d5111753fb9cd8e8d3c6b4ce28bb9db3c6",
       "type": "issue",
-      "session_number": "194"
+      "version": 1
     }
   },
   "atoma_runs": [
@@ -1243,6 +1453,28 @@
         }
       },
       "started": "2026-12-14T05:40:24Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-14T05:51:29Z",
+      "ended_because": "completed",
+      "iterations": 5,
+      "loop_recoveries": 0,
+      "messages": 96,
+      "seconds": 35,
+      "server_calls": {
+        "files_readonly": {
+          "grep": 1
+        },
+        "github": {
+          "check_merge_readiness": 1,
+          "get_check_runs": 1,
+          "get_pr": 1,
+          "get_pr_diff": 1,
+          "merge_pr": 1
+        }
+      },
+      "started": "2026-12-14T05:50:54Z"
     }
   ]
 }
