@@ -94,6 +94,11 @@ One provider, one credential, one endpoint, and one variable that moves it:
 | `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` | `/usr/local/bin/agy` (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
 | `codex` | `CODEX_API_KEY` | `/usr/local/bin/codex` (a subprocess) | `ATOMA_CODEX_BIN` |
 
+The last three rows are a CLI subprocess rather than an endpoint, and how a person gets each
+credential is its own procedure: [provider-credentials.md](provider-credentials.md) has it —
+what to run, what it leaves on disk, and which secret takes which part of it. The rest of this
+section is what atoma does with the credential once it has one.
+
 `openai` and `openai-responses` are one vendor reached two ways — chat completions
 and the Responses API — so they share a credential and an endpoint. That pair is also
 how to reach a provider with no row of its own: point `OPENAI_BASE_URL` at anything
@@ -244,12 +249,14 @@ travel from. The settings, the MCP config and the token files are written before
 completion and removed after it, so no credential outlives the turn. That is also the answer to which
 configuration sources are excluded: the home holds only what this provider wrote, so there
 is no global MCP config, `settings.json` or saved conversation to inherit. What `HOME`
-cannot exclude is the platform keyring, which lives outside `~`: a headless runner has no
-signed-in profile there, a developer's machine may, and whether
-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps agy off the keyring in that case is a check
-against a real token. The exception is the workspace's
-own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for its
-workspace: no flag turns it off, and a repository that carries one adds servers to the run.
+cannot exclude is the platform keyring, which lives outside `~`. Every completion therefore
+sets `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI keeps the token in the file this run
+wrote; what that switch does on a machine whose keyring already holds a signed-in profile,
+and the login procedure it belongs to, are in
+[provider-credentials.md](provider-credentials.md#antigravity). The exception is the
+workspace's own `<repository>/.agents/mcp_config.json`, which the CLI documents and loads for
+its workspace: no flag turns it off, and a repository that carries one adds servers to the
+run.
 
 **Tools and permissions.** The CLI runs its own agent loop, so what atoma supplies is
 where the servers are. The servers it resolved from the tools file are written into

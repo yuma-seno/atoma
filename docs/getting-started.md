@@ -19,6 +19,13 @@ Setting two of them is an error rather than a precedence. Name the provider with
 `ATOMA_PROVIDER` or an agent definition's `provider:` when more than one is
 available.
 
+Three of those credentials belong to a provider that runs a CLI rather than calling an
+endpoint. `CLAUDE_CODE_OAUTH_TOKEN` and `ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys
+at all: each is produced by signing in with the provider's own CLI. `CODEX_API_KEY` is an API
+key issued on the OpenAI platform. [provider-credentials.md](provider-credentials.md) is the
+procedure for all three — what to run, what it leaves on disk, and which secret takes which
+part of it — and it names the CLI each provider spawns, none of which atoma ships.
+
 `GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.
 
 ## Install options
@@ -99,6 +106,7 @@ Behavior:
 ## Next steps
 
 - Configure defaults and profiles: [configuration.md](configuration.md)
+- Get a CLI provider's credential: [provider-credentials.md](provider-credentials.md)
 - Define multi-agent contracts: [agents.md](agents.md)
 - Add MCP tools and dynamic skills: [tools-and-skills.md](tools-and-skills.md)
 - Learn runtime failure handling: [runtime.md](runtime.md)
