@@ -28,11 +28,19 @@ toml = "0.8"
 # grow.
 base64 = "0.22"
 
-# `join_all`, and nothing else: the tool calls of one turn are polled together, and
-# tokio has no combinator for a list of futures whose length is only known at run time.
-# `default-features = false` keeps the rest of the crate out of the build -- `join_all`
-# needs `alloc`, which `std` implies.
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# `join_all` plus `futures_util::io` traits used to bridge Tokio child stdio streams
+# into ACP's `ByteStreams`. `default-features = false` keeps the rest of the crate
+# out of the build; both features are already in the tree transitively.
+futures-util = { version = "0.3", default-features = false, features = ["std", "io"] }
+
+# ACP client SDK for driving external CLI agents (`antigravity`, `codex`,
+# `claude-code`) over stdio JSON-RPC. `unstable_end_turn_token_usage` surfaces
+# per-turn token accounting on `PromptResponse`.
+agent-client-protocol = { version = "5.9", features = ["unstable_end_turn_token_usage"] }
+
+# CSPRNG token generation for the loopback HTTP MCP bridge bearer token. Already
+# in the tree transitively via `agent-client-protocol` / `uuid`.
+getrandom = "0.4"
 
 # Linux only, and only for `prctl(PR_SET_DUMPABLE)` -- see
 # infra/process_protection.rs. Target-scoped so a macOS or Windows build does not

@@ -20,7 +20,7 @@ pub struct LlmResponse {
     ///
     /// atoma's own providers always leave this false: the inference loop reads
     /// `_meta.session_ends` off every tool result it executes and ends there, so it never
-    /// has to ask. An external CLI provider is the other case — the tools run inside the
+    /// has to ask. An external CLI provider is the other case  Ethe tools run inside the
     /// CLI's own agent loop, no result comes back through `ToolPort`, and the CLI is the
     /// only party that saw the declaration. So it reports the ending on the completion
     /// it happened in.
@@ -152,7 +152,7 @@ pub trait LlmPort: Send + Sync {
     /// Compaction's summary is the one caller: a fresh inference over the part of the
     /// conversation being replaced, whose answer becomes a message in place of that part
     /// rather than an answer to it. A provider that keeps session state must leave it alone
-    /// here — the request is a different message list, and its answer is not the session's
+    /// here  Ethe request is a different message list, and its answer is not the session's
     /// next turn. `claude-code` runs the CLI with no `--resume`, `antigravity` with no
     /// `--conversation` and `codex` with no `resume`, and none of them touches its record: recording the summary's own
     /// transcript would make a summary of part of the
@@ -173,82 +173,11 @@ pub trait LlmPort: Send + Sync {
             .await
     }
 
-    /// Hand this run's MCP servers to a provider that runs the tool calls itself.
+    /// Returns an `AcpAgentPort` if this provider executes as a stateful ACP session.
     ///
-    /// A provider reached over HTTP needs nothing here: the tool *definitions* are in
-    /// each request, and which process serves them is not its business. So the default
-    /// does nothing, which is the whole answer for every provider reached over HTTP.
-    ///
-    /// The CLI providers are the ones it is not. Each runs its CLI's own agent loop, so it
-    /// offers the tools and executes the calls, and the only thing it can be told is where
-    /// the servers are (`--mcp-config` for one, `mcp_config.json` for another, `config.toml`
-    /// for the third).
-    /// The runner owns the answer to "which servers does this run have" — it resolved them
-    /// from the tools file and the agent's `mcp_servers` — so it hands them over here,
-    /// once, before the first turn.
-    ///
-    /// Failure is the provider saying it cannot represent one of them. That belongs
-    /// before the run starts rather than at its first completion, which is why this is
-    /// a call of its own rather than something read out of a request.
-    fn use_tool_servers(&self, servers: &[ToolDef]) -> Result<()> {
-        let _ = servers;
-        Ok(())
-    }
-
-    /// Hand this run's session directory to a provider that keeps state beside it.
-    ///
-    /// A provider reached over HTTP keeps nothing here: its history is the `messages` it
-    /// is given, and a run that lost them has nothing left to resume from. The default
-    /// therefore does nothing.
-    ///
-    /// The CLI providers are the ones it is not. Each writes state of its own — a
-    /// transcript in one case, the conversations `--conversation` resumes in another, the
-    /// threads `resume` continues in the third — so the run says where it may write rather
-    /// than leaving it to `$HOME`,
-    /// where it would not travel with the session it belongs to. `dir` is the directory
-    /// the run's session file lives in, and a run with no session file passes nothing: the
-    /// provider then keeps nothing and starts fresh at its first completion.
-    fn use_session_dir(&self, dir: &Path) -> Result<()> {
-        let _ = dir;
-        Ok(())
-    }
-
-    /// Take this session's provider record out before the first turn.
-    ///
-    /// The CLI providers are the ones this exists for, and the reason is the shape of what
-    /// they keep. Their history is the CLI's own — a transcript, a conversation id, a
-    /// thread id — a format atoma does not read and must not translate, so it travels in [`Session::provider_session`] — inside
-    /// `session.json`, the one file a save and a restore carries. A run handed such a
-    /// session calls this before its first completion: the provider validates the record,
-    /// puts whatever it needs on disk for this process, and remembers what the record
-    /// already covers so the first turn sends only the rest.
-    ///
-    /// The default does nothing, which is the whole answer for every provider reached over
-    /// HTTP: its history is the `messages` it is given.
-    ///
-    /// Failure is a record naming a transcript that is gone or unreadable. That is raised
-    /// here, before the run spends a turn, and it is an error rather than a fresh start: a
-    /// session that says it continues elsewhere and cannot is somebody losing history, and
-    /// a run that quietly began a new conversation would be the cover-up. A record written
-    /// by another provider is not this provider's to read and is not a failure.
-    fn resume_session(&self, session: &mut Session) -> Result<()> {
-        let _ = session;
-        Ok(())
-    }
-
-    /// Put back what this run's provider keeps for the session, before it is saved.
-    ///
-    /// The CLI providers write their record here, for the reason given on
-    /// [`LlmPort::resume_session`]. The default leaves the session alone, which is the
-    /// whole answer for every provider reached over HTTP.
-    ///
-    /// Called on every path that saves — a finished run and a failed one — and it cannot
-    /// fail it: a session that could not be described is still worth keeping, and the
-    /// messages are the part every provider reads. A record that covers more of the
-    /// conversation than the session now holds is dropped here rather than written, so no
-    /// run saves a record the next one would only discard.
-    fn keep_session_state(&self, session: &mut Session) {
-        let _ = session;
+    /// Stateless HTTP API providers and mock LLMs return `None`.
+    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
+        None
     }
 }
 
@@ -259,7 +188,7 @@ pub trait LlmPort: Send + Sync {
 /// Two consequences, both reachable:
 ///
 /// - the Anthropic adapter passed unmapped stop reasons through as-is, so an agent with
-///   `extra_body: stop_sequences: [...]` — which that adapter does not reserve — got a
+///   `extra_body: stop_sequences: [...]`  Ewhich that adapter does not reserve  Egot a
 ///   perfectly good completion turned into "LLM returned unexpected finish_reason:
 ///   stop_sequence", and the text was discarded;
 /// - the Responses adapter collapsed every `incomplete` reason except
@@ -272,8 +201,8 @@ pub trait LlmPort: Send + Sync {
 /// is the only place that knows.
 ///
 /// Serialized under the same spelling [`FinishReason::as_str`] prints, so a session on
-/// disk names a reason exactly as a log line does. The naming is written twice — once in
-/// the attribute and once in `as_str` — and the test
+/// disk names a reason exactly as a log line does. The naming is written twice  Eonce in
+/// the attribute and once in `as_str`  Eand the test
 /// `a_session_spelling_and_a_log_spelling_agree` holds the two together: serde derives
 /// from the variant names, `as_str` is what a person reads, and a rename that moved one
 /// without the other would otherwise be invisible on disk.
@@ -332,7 +261,7 @@ pub struct ToolCallResult {
     /// (`{"type":"image","data":"<base64>","mimeType":"image/png"}`).
     ///
     /// Kept beside `content` rather than folded into it because every consumer
-    /// of a tool result reads text — logs, hooks, the built-in skill tool — and
+    /// of a tool result reads text  Elogs, hooks, the built-in skill tool  Eand
     /// only the message the model receives cares about pictures. MCP's shape is
     /// stored as-is so nothing here has to pick a provider's; each LLM adapter
     /// maps it to its own, which is where that knowledge already lives.
@@ -341,7 +270,7 @@ pub struct ToolCallResult {
     /// The server that answered, when one did.
     ///
     /// Carried out of the registry because it is the one fact a call cannot be asked
-    /// for afterwards. A tool name reaches the model bare — `read`, `bash` — with the
+    /// for afterwards. A tool name reaches the model bare  E`read`, `bash`  Ewith the
     /// server stripped off, deliberately: that is what `unprefixed` buys. So a reader
     /// holding only the session sees a call and cannot say which server made it, and
     /// two servers may legitimately offer one name to two different agents. This is the
@@ -425,7 +354,7 @@ pub trait TemplatePort: Send + Sync {
 /// Everything the prompt is built from.
 ///
 /// A struct because it was six positional parameters, four of them strings or slices of
-/// strings — an order a caller can get wrong silently.
+/// strings  Ean order a caller can get wrong silently.
 pub struct PromptContext<'a> {
     pub agent: &'a ParsedAgentDef,
     /// Overrides the built-in template entirely when present.
@@ -441,6 +370,131 @@ pub struct PromptContext<'a> {
 #[async_trait]
 pub trait McpFactory: Send + Sync {
     async fn build(&self, tool_defs: &[ToolDef]) -> Result<Box<dyn ToolPort>>;
+}
+
+// ── ACP session ports ─────────────────────────────────────────────────────────
+
+/// A tool advertised on an ACP session's local tool bridge.
+#[derive(Debug, Clone)]
+pub struct AcpExposedTool {
+    /// Name advertised to the ACP agent (`"read_file"` on an external server endpoint,
+    /// `"load_skill"` on the built-in skills endpoint).
+    pub advertised_name: String,
+    /// Canonical tool key understood by `ToolPort` (`"<server>__<tool>"`, bare name if
+    /// `unprefixed: true`, or `"load_skill"`).
+    pub canonical_name: String,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+/// Group of tools belonging to either Atoma's built-in skills (`server_name: None`)
+/// or one named MCP server from `tools.yaml` (`server_name: Some(name)`).
+#[derive(Debug, Clone)]
+pub struct AcpExposedServer {
+    pub server_name: Option<String>,
+    pub tools: Vec<AcpExposedTool>,
+}
+
+/// Output of a single bridged tool execution returned back to the ACP CLI.
+#[derive(Debug, Clone)]
+pub struct BridgedToolResult {
+    pub content: String,
+    pub images: Vec<Value>,
+    pub is_error: bool,
+}
+
+/// Domain/application-owned tool execution host passed into `AcpAgentPort::start_session`.
+///
+/// Transport-agnostic: `infra::acp` exposes these groups over a loopback HTTP MCP bridge,
+/// while `application::runner` owns access policy, loop detection, `session_ends`, `vision`
+/// withholding, and atomic `session.messages` bookkeeping.
+#[async_trait]
+pub trait AcpToolHost: Send + Sync {
+    fn servers(&self) -> Vec<AcpExposedServer>;
+    async fn call_tool(&self, canonical_name: &str, arguments: &Value) -> BridgedToolResult;
+    /// Invoked strictly after the HTTP tool response has been flushed to the CLI peer.
+    fn on_response_flushed(&self, in_flight_remaining: usize);
+}
+
+/// Parameters for opening or resuming an ACP agent session.
+#[derive(Debug, Clone)]
+pub struct AcpSessionSpec {
+    pub model: String,
+    pub system_prompt: String,
+    pub resume_state: Option<crate::domain::session::ProviderSession>,
+}
+
+/// Content block supplied to an ACP `session/prompt` turn without leaking ACP SDK types
+/// into `domain` or `application`.
+#[derive(Debug, Clone)]
+pub enum AcpPromptBlock {
+    Text(String),
+    Image {
+        data: String,
+        mime_type: String,
+    },
+}
+
+/// Streaming callbacks received by the application runner during one ACP `session/prompt`.
+pub trait AcpTurnObserver: Send {
+    fn on_text_delta(&mut self, delta: &str) -> std::ops::ControlFlow<()>;
+    fn on_context_usage(&mut self, used_prompt_tokens: u64);
+    fn on_model_round_started(&mut self);
+}
+
+/// Result of one ACP `session/prompt` turn.
+#[derive(Debug, Clone)]
+pub enum AcpTurnOutcome {
+    Completed {
+        text: String,
+        finish_reason: FinishReason,
+        usage: Option<LlmUsage>,
+    },
+    Interrupted {
+        text: String,
+        usage: Option<LlmUsage>,
+    },
+}
+
+/// Handle to a live ACP agent session subprocess and its attached tool bridge.
+#[async_trait]
+pub trait AcpSessionHandle: Send + Sync {
+    /// Whether this handle successfully resumed an existing native CLI session.
+    ///
+    /// When `false` despite `spec.resume_state` being provided (for example if the
+    /// remote session expired), the caller re-seeds full message history.
+    fn did_resume(&self) -> bool;
+
+    async fn run_prompt(
+        &mut self,
+        prompt: Vec<AcpPromptBlock>,
+        observer: &mut dyn AcpTurnObserver,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome>;
+
+    async fn shutdown(
+        self: Box<Self>,
+        covered_non_system_messages: usize,
+    ) -> Option<crate::domain::session::ProviderSession>;
+}
+
+/// Port for CLI providers executed through the Agent Client Protocol (`agy`, `codex`,
+/// `claude-code`).
+#[async_trait]
+pub trait AcpAgentPort: Send + Sync {
+    fn provider_name(&self) -> &'static str;
+
+    async fn start_session(
+        &self,
+        spec: AcpSessionSpec,
+        host: std::sync::Arc<dyn AcpToolHost>,
+    ) -> Result<Box<dyn AcpSessionHandle>>;
+
+    async fn summarize_compaction(
+        &self,
+        model: &str,
+        messages: &[Message],
+    ) -> Result<LlmResponse>;
 }
 
 #[cfg(test)]

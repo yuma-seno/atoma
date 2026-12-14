@@ -23,27 +23,16 @@ nothing for it to key on — so a run that is meant to use a login says which pr
 The CLI itself decides whether it is signed in; atoma does not refuse before it has asked. What
 "using the login" means differs a little per CLI, because each keeps its state in its own way:
 
-- **`claude-code`** — the run sets no `CLAUDE_CONFIG_DIR` and passes no token, so the CLI finds
-  its own sign-in, exactly as it does when you run it. Where that is (a file under the CLI's
-  config directory, the Keychain on macOS) is the CLI's business.
-- **`antigravity`** — the token files a login left are copied into the run's own `HOME`, and a
-  token the CLI refreshes during the run is copied back to the file it came from. Your own
-  `agy`, and the next run, then start from the token the provider currently accepts. When there
-  is no token file at all, none is written and file storage is not forced: a login the
-  platform keyring holds is read by the CLI itself.
-- **`codex`** — `auth.json` is copied into the run's own `CODEX_HOME` for the completion that
-  needs it and removed with it, and a refresh is written back to your file. `CODEX_HOME` is
-  still a directory of the run's own, because that is what keeps a user's or a repository's
-  other MCP servers out of a run whose tools are the ones its tools file declares.
+- **`claude-code`** — runs `claude-agent-acp` with an isolated `CLAUDE_CONFIG_DIR` per run; if no token is passed and your local config directory has `.credentials.json`, that credential file is copied into the run's isolated config without inheriting your personal `CLAUDE.md`, hooks, plugins, or MCP servers.
+- **`antigravity`** — runs `agy acp --stdio`; token files from a local login are copied into the run's isolated `HOME`, and any refresh is copied back to the source file. When there is no token file, file storage is not forced so platform keyring auth remains available.
+- **`codex`** — runs `codex-acp` with an isolated `CODEX_HOME` per run; `auth.json` is copied in and any refresh is written back, keeping personal `config.toml` and MCP servers isolated.
 
 `atoma validate --credentials-present` is the early check, and it counts these logins: it
 answers that the run can authenticate rather than demanding a variable. The login it can see is
 the one in files; a login the platform keeps outside the filesystem (the macOS Keychain, an
 `agy` profile in the keyring) is invisible to that check, which still does not stop the run.
 
-The binary is a separate thing in all three cases. atoma runs `claude`, `agy` and `codex` from
-`PATH` unless `ATOMA_CLAUDE_BIN`, `ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another
-one. Installing the CLI is the vendor's instructions rather than atoma's.
+The CLI binaries run over ACP: atoma spawns `claude-agent-acp` (`ATOMA_CLAUDE_ACP_BIN`, with `ATOMA_CLAUDE_BIN` setting `CLAUDE_CODE_EXECUTABLE`), `agy acp --stdio` (`ATOMA_ANTIGRAVITY_BIN`), and `codex-acp` (`ATOMA_CODEX_ACP_BIN`, alongside `ATOMA_CODEX_BIN`). Installing the CLIs and ACP adapters follows each vendor's instructions rather than atoma's.
 
 ## Passing a credential instead
 

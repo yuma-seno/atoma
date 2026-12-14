@@ -1,0 +1,1376 @@
+//! Shared ACP v1 client engine for external CLI agents (`antigravity`,
+//! `codex`, `claude-code`).
+//!
+//! Spawns the configured CLI via `cli_env::clean_child_command` (or connects over
+//! an in-memory duplex transport in unit tests), attaches
+//! `infra::mcp_bridge::McpHttpBridge` for `AcpToolHost`, filters
+//! `session/request_permission` fail-closed so only Atoma-registered MCP servers
+//! are ever permitted, tracks context fill & token usage, and enforces cancellation
+//! via `session/cancel`.
+
+use crate::domain::ports::{
+    AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec, AcpToolHost,
+    AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice, LlmResponse,
+    LlmUsage,
+};
+use crate::domain::session::{Message, ProviderSession};
+use crate::infra::cli_env::{self, IsolatedHome};
+use crate::infra::mcp_bridge::{BridgeEndpoint, McpHttpBridge};
+use agent_client_protocol::schema::ProtocolVersion;
+use agent_client_protocol::v1::schema::{
+    CancelNotification, ClientCapabilities, ContentBlock, ContentChunk, HttpHeader, ImageContent,
+    InitializeRequest, InitializeResponse, LoadSessionRequest, McpServer, McpServerHttp, Meta,
+    NewSessionRequest, NewSessionResponse, PermissionOptionKind, PromptResponse,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    ResumeSessionRequest, SelectedPermissionOutcome, SessionConfigId, SessionConfigOption,
+    SessionConfigOptionValue, SessionConfigValueId, SessionNotification, SessionUpdate,
+    SetSessionConfigOptionRequest, StopReason, SystemPrompt, SystemPromptMode, TextContent,
+    ToolCallStatus, Usage as AcpUsage,
+};
+use agent_client_protocol::util::MatchDispatch;
+use agent_client_protocol::v1::{ActiveSession, ConnectionTo, SessionMessage, SessionSetup};
+use agent_client_protocol::{Agent, ByteStreams, Client, ConnectTo};
+use anyhow::{Context, Result};
+use async_trait::async_trait;
+use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::process::Child;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+
+/// How a CLI provider carries Atoma's rendered system prompt during `session/new`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemPromptWiring {
+    /// Standard ACP `NewSessionRequest.system_prompt` (`mode: "append"`).
+    Append,
+    /// Standard ACP `NewSessionRequest.system_prompt` (`mode: "override"`).
+    Override,
+    /// Antigravity-specific `_meta.antigravity.systemPrompt.append`.
+    MetaAntigravityAppend,
+    /// Omit system prompt (used by tool-less compaction summary sessions).
+    None,
+}
+
+/// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
+/// running cumulative total across turns within the same session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum UsageReporting {
+    PerTurn,
+    Cumulative,
+}
+
+/// Callback invoked at shutdown / export to capture updated native state
+/// (e.g. rotated OAuth tokens or thread files) before `IsolatedHome` is dropped.
+pub type StateSyncCallback = Arc<
+    dyn Fn(&str, Option<&Path>, usize) -> Option<ProviderSession> + Send + Sync,
+>;
+
+/// Plain data + callback configuration supplied by each separate CLI provider.
+pub struct AcpLaunchConfig {
+    pub provider_name: &'static str,
+    pub binary: String,
+    pub args: Vec<String>,
+    pub allowed_credential_vars: Vec<&'static str>,
+    pub extra_env: HashMap<String, String>,
+    pub cwd: PathBuf,
+    pub system_prompt_wiring: SystemPromptWiring,
+    /// Extra `_meta` entries merged into `NewSessionRequest._meta`.
+    pub new_session_meta: Meta,
+    /// Additional session config options (e.g. `thought_level`, `mode`) applied if
+    /// advertised in the agent's `configOptions`.
+    pub extra_config_options: Vec<(String, String)>,
+    pub usage_reporting: UsageReporting,
+    /// Whether a provider's env/`_meta` already handles custom gateway model IDs
+    /// so an unrecognized `"model"` config option error is logged rather than fatal.
+    pub tolerate_unlisted_model_option: bool,
+    pub isolated_home: Option<IsolatedHome>,
+    pub resume_session_id: Option<String>,
+    pub state_sync: Option<StateSyncCallback>,
+}
+
+/// Spawn the configured CLI subprocess, bring up `McpHttpBridge` for `host`, and
+/// establish an initialized ACP session.
+pub async fn start_subprocess_session(
+    config: AcpLaunchConfig,
+    spec: AcpSessionSpec,
+    host: Arc<dyn AcpToolHost>,
+) -> Result<Box<dyn AcpSessionHandle>> {
+    let bridge = McpHttpBridge::start(host).await?;
+
+    let mut cmd = cli_env::clean_child_command(
+        &config.binary,
+        &config.args,
+        &config.allowed_credential_vars,
+        &config.extra_env,
+        &config.cwd,
+    )?;
+
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "Failed to spawn {} ACP binary '{}'",
+            config.provider_name, config.binary
+        )
+    })?;
+
+    let stdin = child
+        .stdin
+        .take()
+        .context("ACP child missing piped stdin")?;
+    let stdout = child
+        .stdout
+        .take()
+        .context("ACP child missing piped stdout")?;
+    let stderr = child
+        .stderr
+        .take()
+        .context("ACP child missing piped stderr")?;
+    let stderr_task = cli_env::spawn_stderr_drainer(stderr, config.provider_name);
+
+    let transport = ByteStreams::new(TokioWriteCompat(stdin), TokioReadCompat(stdout));
+
+    connect_over_transport(
+        config,
+        spec,
+        bridge,
+        Some(ChildProcess { child, stderr_task }),
+        transport,
+    )
+    .await
+}
+
+struct NoopHost;
+
+#[async_trait]
+impl AcpToolHost for NoopHost {
+    fn servers(&self) -> Vec<AcpExposedServer> {
+        Vec::new()
+    }
+    async fn call_tool(&self, _name: &str, _args: &Value) -> BridgedToolResult {
+        BridgedToolResult {
+            content: "No tools are available in summarization mode.".to_string(),
+            images: Vec::new(),
+            is_error: true,
+        }
+    }
+    fn on_response_flushed(&self, _remaining: usize) {}
+}
+
+struct SummaryObserver;
+
+impl AcpTurnObserver for SummaryObserver {
+    fn on_text_delta(&mut self, _delta: &str) -> ControlFlow<()> {
+        ControlFlow::Continue(())
+    }
+    fn on_context_usage(&mut self, _used: u64) {}
+    fn on_model_round_started(&mut self) {}
+}
+
+/// Execute a stateless, tool-less ACP turn (used for `compact_session` summaries).
+pub async fn summarize_outside_session(
+    config: AcpLaunchConfig,
+    model: &str,
+    messages: &[Message],
+) -> Result<LlmResponse> {
+    let mut handle = start_subprocess_session(
+        config,
+        AcpSessionSpec {
+            model: model.to_string(),
+            system_prompt: String::new(),
+            resume_state: None,
+        },
+        Arc::new(NoopHost),
+    )
+    .await?;
+
+    let mut prompt_text = String::new();
+    for msg in messages {
+        if let Some(content) = &msg.content {
+            let body = match content {
+                Value::String(s) => s.clone(),
+                other => other.to_string(),
+            };
+            if !body.trim().is_empty() {
+                prompt_text.push_str(&format!("[{}]\n{}\n\n", msg.role, body));
+            }
+        }
+    }
+
+    let (_tx, rx) = watch::channel(false);
+    let mut obs = SummaryObserver;
+    let outcome = handle
+        .run_prompt(vec![AcpPromptBlock::Text(prompt_text)], &mut obs, rx)
+        .await;
+    let _ = handle.shutdown(0).await;
+
+    match outcome? {
+        AcpTurnOutcome::Completed { text, usage, .. }
+        | AcpTurnOutcome::Interrupted { text, usage } => Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some(&text), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage,
+            request_id: None,
+        }),
+    }
+}
+
+/// Transport-generic launcher so unit tests can inject `tokio::io::duplex` streams
+/// backed by an in-process mock ACP agent.
+pub async fn connect_over_transport<T>(
+    config: AcpLaunchConfig,
+    spec: AcpSessionSpec,
+    bridge: McpHttpBridge,
+    process: Option<ChildProcess>,
+    transport: T,
+) -> Result<Box<dyn AcpSessionHandle>>
+where
+    T: ConnectTo<Client> + Send + 'static,
+{
+    let allowed_servers: HashSet<String> = bridge
+        .endpoints()
+        .iter()
+        .map(|ep| ep.display_name.clone())
+        .collect();
+    let mcp_servers = build_mcp_servers(bridge.endpoints(), bridge.bearer_token());
+    let cwd = cli_env::strip_unc_prefix(&config.cwd);
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<ActorCommand>();
+    let (ready_tx, ready_rx) = oneshot::channel::<Result<(String, bool)>>();
+
+    let provider_name = config.provider_name;
+    let system_prompt_wiring = config.system_prompt_wiring;
+    let new_session_meta = config.new_session_meta.clone();
+    let extra_config_options = config.extra_config_options.clone();
+    let usage_reporting = config.usage_reporting;
+    let tolerate_unlisted_model = config.tolerate_unlisted_model_option;
+    let resume_session_id = config.resume_session_id.clone();
+
+    let driver_task = tokio::spawn(async move {
+        let ready_cell = Arc::new(std::sync::Mutex::new(Some(ready_tx)));
+        let ready_in_conn = ready_cell.clone();
+        let allowed_for_perm = allowed_servers.clone();
+        let tool_call_servers: Arc<std::sync::Mutex<HashMap<String, String>>> =
+            Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let tool_call_servers_for_perm = tool_call_servers.clone();
+
+        let run_result = Client
+            .v1()
+            .name(format!("atoma-{provider_name}"))
+            .on_receive_request(
+                async move |req: RequestPermissionRequest, responder, _cx| {
+                    let correlated_server = tool_call_servers_for_perm
+                        .lock()
+                        .ok()
+                        .and_then(|map| map.get(&*req.tool_call.tool_call_id.0).cloned());
+                    let allowed = is_mcp_permission_allowed(
+                        &req,
+                        &allowed_for_perm,
+                        correlated_server.as_deref(),
+                    );
+                    if !allowed {
+                        tracing::warn!(
+                            provider = provider_name,
+                            tool_call_id = %req.tool_call.tool_call_id.0,
+                            title = ?req.tool_call.fields.title,
+                            name = ?req.tool_call.fields.name,
+                            raw_input = ?req.tool_call.fields.raw_input,
+                            "Rejected non-Atoma ACP permission request"
+                        );
+                    }
+                    let outcome = choose_permission_outcome(&req, allowed);
+                    responder.respond(RequestPermissionResponse::new(outcome))
+                },
+                agent_client_protocol::on_receive_request!(),
+            )
+            .connect_with(transport, async move |cx: ConnectionTo<Agent>| {
+                let setup = initialize_and_open_session(
+                    &cx,
+                    &cwd,
+                    mcp_servers,
+                    &spec,
+                    system_prompt_wiring,
+                    new_session_meta,
+                    &extra_config_options,
+                    resume_session_id.as_deref(),
+                    tolerate_unlisted_model,
+                )
+                .await;
+
+                match setup {
+                    Err(err) => {
+                        if let Some(tx) = ready_in_conn.lock().ok().and_then(|mut g| g.take()) {
+                            let _ = tx.send(Err(err));
+                        }
+                        Ok(())
+                    }
+                    Ok((mut active_session, resumed)) => {
+                        let session_id = active_session.session_id().0.to_string();
+                        if let Some(tx) = ready_in_conn.lock().ok().and_then(|mut g| g.take()) {
+                            let _ = tx.send(Ok((session_id.clone(), resumed)));
+                        }
+
+                        let mut cum_baseline = CumUsageBaseline::default();
+                        while let Some(cmd) = cmd_rx.recv().await {
+                            match cmd {
+                                ActorCommand::Prompt {
+                                    blocks,
+                                    event_tx,
+                                    cancel_rx,
+                                    reply_tx,
+                                } => {
+                                    let mut turn_ctx = TurnContext {
+                                        usage_reporting,
+                                        cum_baseline: &mut cum_baseline,
+                                        tool_call_servers: &tool_call_servers,
+                                    };
+                                    let res = execute_prompt_turn(
+                                        &cx,
+                                        &mut active_session,
+                                        blocks,
+                                        event_tx,
+                                        cancel_rx,
+                                        &mut turn_ctx,
+                                    )
+                                    .await;
+                                    let _ = reply_tx.send(res);
+                                }
+                                ActorCommand::Shutdown(done_tx) => {
+                                    drop(active_session);
+                                    let _ = done_tx.send(());
+                                    break;
+                                }
+                            }
+                        }
+                        Ok(())
+                    }
+                }
+            })
+            .await;
+
+        if let Err(err) = run_result {
+            if let Some(tx) = ready_cell.lock().ok().and_then(|mut g| g.take()) {
+                let _ = tx.send(Err(anyhow::anyhow!("ACP connection failed: {err}")));
+            } else {
+                tracing::debug!(provider = provider_name, "ACP connection terminated: {}", err);
+            }
+        }
+    });
+
+    let (session_id, resumed) = match ready_rx.await {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(err)) => {
+            driver_task.abort();
+            let _ = driver_task.await;
+            bridge.shutdown().await;
+            if let Some(proc_handle) = process {
+                let tail = proc_handle.terminate_and_drain().await;
+                if !tail.is_empty() {
+                    return Err(err.context(format!("ACP stderr:\n{tail}")));
+                }
+            }
+            return Err(err);
+        }
+        Err(_) => {
+            driver_task.abort();
+            let _ = driver_task.await;
+            bridge.shutdown().await;
+            let tail = if let Some(proc_handle) = process {
+                proc_handle.terminate_and_drain().await
+            } else {
+                String::new()
+            };
+            anyhow::bail!(
+                "{} ACP initialization terminated unexpectedly{}",
+                config.provider_name,
+                if tail.is_empty() {
+                    String::new()
+                } else {
+                    format!(":\n{tail}")
+                }
+            );
+        }
+    };
+
+    Ok(Box::new(LiveAcpSession {
+        session_id,
+        resumed,
+        cmd_tx,
+        driver_task: Some(driver_task),
+        bridge: Some(bridge),
+        process,
+        isolated_home: config.isolated_home,
+        state_sync: config.state_sync,
+    }))
+}
+
+pub struct ChildProcess {
+    child: Child,
+    stderr_task: JoinHandle<String>,
+}
+
+impl ChildProcess {
+    async fn terminate_and_drain(mut self) -> String {
+        let wait =
+            tokio::time::timeout(std::time::Duration::from_millis(750), self.child.wait()).await;
+        if wait.is_err() {
+            let _ = self.child.kill().await;
+            let _ = self.child.wait().await;
+        }
+        tokio::time::timeout(std::time::Duration::from_millis(500), self.stderr_task)
+            .await
+            .ok()
+            .and_then(|r| r.ok())
+            .unwrap_or_default()
+    }
+}
+
+enum TurnStreamEvent {
+    TextDelta(String),
+    ContextUsage(u64),
+    ModelRoundStarted,
+}
+
+enum ActorCommand {
+    Prompt {
+        blocks: Vec<ContentBlock>,
+        event_tx: mpsc::UnboundedSender<TurnStreamEvent>,
+        cancel_rx: watch::Receiver<bool>,
+        reply_tx: oneshot::Sender<Result<AcpTurnOutcome>>,
+    },
+    Shutdown(oneshot::Sender<()>),
+}
+
+struct LiveAcpSession {
+    session_id: String,
+    resumed: bool,
+    cmd_tx: mpsc::UnboundedSender<ActorCommand>,
+    driver_task: Option<JoinHandle<()>>,
+    bridge: Option<McpHttpBridge>,
+    process: Option<ChildProcess>,
+    isolated_home: Option<IsolatedHome>,
+    state_sync: Option<StateSyncCallback>,
+}
+
+#[async_trait]
+impl AcpSessionHandle for LiveAcpSession {
+    fn did_resume(&self) -> bool {
+        self.resumed
+    }
+
+    async fn run_prompt(
+        &mut self,
+        prompt: Vec<AcpPromptBlock>,
+        observer: &mut dyn AcpTurnObserver,
+        mut caller_cancel_rx: watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome> {
+        let blocks: Vec<ContentBlock> = prompt.into_iter().map(to_acp_block).collect();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<TurnStreamEvent>();
+        let (combined_cancel_tx, combined_cancel_rx) =
+            watch::channel(*caller_cancel_rx.borrow());
+        let (reply_tx, mut reply_rx) = oneshot::channel::<Result<AcpTurnOutcome>>();
+
+        self.cmd_tx
+            .send(ActorCommand::Prompt {
+                blocks,
+                event_tx,
+                cancel_rx: combined_cancel_rx,
+                reply_tx,
+            })
+            .map_err(|_| anyhow::anyhow!("ACP session actor terminated"))?;
+
+        loop {
+            tokio::select! {
+                biased;
+                maybe_ev = event_rx.recv() => {
+                    match maybe_ev {
+                        Some(TurnStreamEvent::TextDelta(chunk)) => {
+                            if let ControlFlow::Break(()) = observer.on_text_delta(&chunk) {
+                                let _ = combined_cancel_tx.send(true);
+                            }
+                        }
+                        Some(TurnStreamEvent::ContextUsage(used)) => {
+                            observer.on_context_usage(used);
+                        }
+                        Some(TurnStreamEvent::ModelRoundStarted) => {
+                            observer.on_model_round_started();
+                        }
+                        None => {
+                            return reply_rx
+                                .await
+                                .map_err(|_| anyhow::anyhow!("ACP turn actor dropped reply"))?;
+                        }
+                    }
+                }
+                changed = caller_cancel_rx.changed() => {
+                    if changed.is_ok() && *caller_cancel_rx.borrow() {
+                        let _ = combined_cancel_tx.send(true);
+                    }
+                }
+                reply = &mut reply_rx => {
+                    // Drain any remaining buffered stream events before returning outcome.
+                    while let Ok(ev) = event_rx.try_recv() {
+                        match ev {
+                            TurnStreamEvent::TextDelta(chunk) => {
+                                let _ = observer.on_text_delta(&chunk);
+                            }
+                            TurnStreamEvent::ContextUsage(used) => {
+                                observer.on_context_usage(used);
+                            }
+                            TurnStreamEvent::ModelRoundStarted => {
+                                observer.on_model_round_started();
+                            }
+                        }
+                    }
+                    return reply.map_err(|_| anyhow::anyhow!("ACP turn actor dropped reply"))?;
+                }
+            }
+        }
+    }
+
+    async fn shutdown(
+        mut self: Box<Self>,
+        covered_non_system_messages: usize,
+    ) -> Option<ProviderSession> {
+        let (done_tx, done_rx) = oneshot::channel();
+        if self.cmd_tx.send(ActorCommand::Shutdown(done_tx)).is_ok() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), done_rx).await;
+        }
+        if let Some(driver) = self.driver_task.take() {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), driver).await;
+        }
+        if let Some(bridge) = self.bridge.take() {
+            bridge.shutdown().await;
+        }
+        if let Some(proc_handle) = self.process.take() {
+            let _ = proc_handle.terminate_and_drain().await;
+        }
+        let home_path = self.isolated_home.as_ref().map(IsolatedHome::path);
+        let state = self
+            .state_sync
+            .as_ref()
+            .and_then(|cb| cb(&self.session_id, home_path, covered_non_system_messages));
+        drop(self.isolated_home.take());
+        state
+    }
+}
+
+fn to_acp_block(block: AcpPromptBlock) -> ContentBlock {
+    match block {
+        AcpPromptBlock::Text(text) => ContentBlock::Text(TextContent::new(text)),
+        AcpPromptBlock::Image { data, mime_type } => {
+            ContentBlock::Image(ImageContent::new(data, mime_type))
+        }
+    }
+}
+
+fn build_mcp_servers(endpoints: &[BridgeEndpoint], bearer_token: &str) -> Vec<McpServer> {
+    let auth_header = HttpHeader::new("Authorization", format!("Bearer {bearer_token}"));
+    endpoints
+        .iter()
+        .map(|ep| {
+            McpServer::Http(
+                McpServerHttp::new(&ep.display_name, &ep.url).headers(vec![auth_header.clone()]),
+            )
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn initialize_and_open_session<'a>(
+    cx: &'a ConnectionTo<Agent>,
+    cwd: &Path,
+    mcp_servers: Vec<McpServer>,
+    spec: &AcpSessionSpec,
+    system_prompt_wiring: SystemPromptWiring,
+    mut new_session_meta: Meta,
+    extra_config_options: &[(String, String)],
+    resume_session_id: Option<&str>,
+    tolerate_unlisted_model: bool,
+) -> Result<(ActiveSession<'a, Agent>, bool)> {
+    let init_resp: InitializeResponse = cx
+        .send_request(
+            InitializeRequest::new(ProtocolVersion::V1)
+                .client_capabilities(ClientCapabilities::default()),
+        )
+        .block_task()
+        .await
+        .map_err(|e| anyhow::anyhow!("ACP initialize failed: {e}"))?;
+
+    // Attempt native resume if a session id was supplied and agent supports it.
+    if let Some(sid) = resume_session_id {
+        if init_resp.agent_capabilities.load_session {
+            let req = LoadSessionRequest::new(sid.to_string(), cwd.to_path_buf())
+                .mcp_servers(mcp_servers.clone());
+            match cx.load_session_from(req).block_task().start_session().await {
+                Ok(SessionSetup {
+                    session, response, ..
+                }) => {
+                    apply_session_config(
+                        cx,
+                        session.session_id(),
+                        response.config_options.as_deref(),
+                        &spec.model,
+                        extra_config_options,
+                        tolerate_unlisted_model,
+                    )
+                    .await?;
+                    return Ok((session, true));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = sid,
+                        "ACP session/load failed; starting fresh session with full history: {}",
+                        err
+                    );
+                }
+            }
+        } else if init_resp
+            .agent_capabilities
+            .session_capabilities
+            .resume
+            .is_some()
+        {
+            let req = ResumeSessionRequest::new(sid.to_string(), cwd.to_path_buf())
+                .mcp_servers(mcp_servers.clone());
+            match cx
+                .resume_session_from(req)
+                .block_task()
+                .start_session()
+                .await
+            {
+                Ok(SessionSetup {
+                    session, response, ..
+                }) => {
+                    apply_session_config(
+                        cx,
+                        session.session_id(),
+                        response.config_options.as_deref(),
+                        &spec.model,
+                        extra_config_options,
+                        tolerate_unlisted_model,
+                    )
+                    .await?;
+                    return Ok((session, true));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = sid,
+                        "ACP session/resume failed; starting fresh session with full history: {}",
+                        err
+                    );
+                }
+            }
+        }
+    }
+
+    let mut req = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(mcp_servers);
+    match system_prompt_wiring {
+        SystemPromptWiring::Append if !spec.system_prompt.is_empty() => {
+            req = req.system_prompt(
+                SystemPrompt::new(vec![ContentBlock::from(spec.system_prompt.clone())])
+                    .mode(SystemPromptMode::Append),
+            );
+        }
+        SystemPromptWiring::Override if !spec.system_prompt.is_empty() => {
+            req = req.system_prompt(
+                SystemPrompt::new(vec![ContentBlock::from(spec.system_prompt.clone())])
+                    .mode(SystemPromptMode::Override),
+            );
+        }
+        SystemPromptWiring::MetaAntigravityAppend if !spec.system_prompt.is_empty() => {
+            let entry = new_session_meta
+                .entry("antigravity".to_string())
+                .or_insert_with(|| serde_json::json!({}));
+            if let Some(obj) = entry.as_object_mut() {
+                obj.insert(
+                    "systemPrompt".to_string(),
+                    serde_json::json!({ "append": spec.system_prompt }),
+                );
+            }
+        }
+        _ => {}
+    }
+
+    if !new_session_meta.is_empty() {
+        req = req.meta(new_session_meta);
+    }
+
+    let SessionSetup {
+        session,
+        response: NewSessionResponse { config_options, .. },
+        ..
+    } = cx
+        .build_session_from(req)
+        .block_task()
+        .start_session()
+        .await
+        .map_err(|e| anyhow::anyhow!("ACP session/new failed: {e}"))?;
+
+    apply_session_config(
+        cx,
+        session.session_id(),
+        config_options.as_deref(),
+        &spec.model,
+        extra_config_options,
+        tolerate_unlisted_model,
+    )
+    .await?;
+
+    Ok((session, false))
+}
+
+async fn apply_session_config(
+    cx: &ConnectionTo<Agent>,
+    session_id: &agent_client_protocol::v1::schema::SessionId,
+    config_options: Option<&[SessionConfigOption]>,
+    model: &str,
+    extra_options: &[(String, String)],
+    tolerate_unlisted_model: bool,
+) -> Result<()> {
+    let available: HashSet<&str> = config_options
+        .unwrap_or_default()
+        .iter()
+        .map(|opt| opt.id.0.as_ref())
+        .collect();
+
+    if !model.is_empty() && available.contains("model") {
+        let req = SetSessionConfigOptionRequest::new(
+            session_id.clone(),
+            SessionConfigId::new("model"),
+            SessionConfigOptionValue::value_id(SessionConfigValueId::new(model)),
+        );
+        if let Err(err) = cx.send_request(req).block_task().await {
+            if tolerate_unlisted_model {
+                tracing::debug!(
+                    model,
+                    "ACP session/set_config_option(model) declined for custom gateway model: {}",
+                    err
+                );
+            } else {
+                anyhow::bail!("Failed to select ACP model '{model}': {err}");
+            }
+        }
+    }
+
+    for (key, value) in extra_options {
+        if available.contains(key.as_str()) {
+            let req = SetSessionConfigOptionRequest::new(
+                session_id.clone(),
+                SessionConfigId::new(key.as_str()),
+                SessionConfigOptionValue::value_id(SessionConfigValueId::new(value.as_str())),
+            );
+            if let Err(err) = cx.send_request(req).block_task().await {
+                anyhow::bail!("Failed to set ACP config option '{key}={value}': {err}");
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct CumUsageBaseline {
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_read_tokens: u64,
+    cached_write_tokens: u64,
+}
+
+struct TurnContext<'a> {
+    usage_reporting: UsageReporting,
+    cum_baseline: &'a mut CumUsageBaseline,
+    tool_call_servers: &'a std::sync::Mutex<HashMap<String, String>>,
+}
+
+fn track_tool_call_server(
+    tool_call_servers: &std::sync::Mutex<HashMap<String, String>>,
+    tool_call_id: &str,
+    server: Option<String>,
+    finished: bool,
+) {
+    if let Ok(mut map) = tool_call_servers.lock() {
+        if let Some(srv) = server {
+            map.insert(tool_call_id.to_string(), srv);
+        }
+        if finished {
+            map.remove(tool_call_id);
+        }
+    }
+}
+
+async fn execute_prompt_turn(
+    cx: &ConnectionTo<Agent>,
+    session: &mut ActiveSession<'_, Agent>,
+    blocks: Vec<ContentBlock>,
+    event_tx: mpsc::UnboundedSender<TurnStreamEvent>,
+    mut cancel_rx: watch::Receiver<bool>,
+    turn_ctx: &mut TurnContext<'_>,
+) -> Result<AcpTurnOutcome> {
+    session
+        .send_prompt_blocks(blocks)
+        .map_err(|e| anyhow::anyhow!("Failed to send ACP prompt: {e}"))?;
+
+    let mut text = String::new();
+    let mut saw_tool_activity_since_round = false;
+    let mut cancel_sent = *cancel_rx.borrow();
+    if cancel_sent {
+        let _ = cx.send_notification(CancelNotification::new(session.session_id().clone()));
+    }
+
+    loop {
+        let msg = tokio::select! {
+            biased;
+            changed = cancel_rx.changed(), if !cancel_sent => {
+                if changed.is_ok() && *cancel_rx.borrow() {
+                    cancel_sent = true;
+                    let _ = cx.send_notification(CancelNotification::new(session.session_id().clone()));
+                }
+                continue;
+            }
+            next = session.read_update() => {
+                next.map_err(|e| anyhow::anyhow!("ACP update stream error: {e}"))?
+            }
+        };
+
+        match msg {
+            SessionMessage::Message(dispatch) => {
+                MatchDispatch::new(dispatch.into_raw())
+                    .if_notification(async |notif: SessionNotification| {
+                        match notif.update {
+                            SessionUpdate::AgentMessageChunk(ContentChunk {
+                                content: ContentBlock::Text(t),
+                                ..
+                            }) => {
+                                if saw_tool_activity_since_round {
+                                    saw_tool_activity_since_round = false;
+                                    let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
+                                }
+                                text.push_str(&t.text);
+                                let _ = event_tx.send(TurnStreamEvent::TextDelta(t.text));
+                            }
+                            SessionUpdate::AgentThoughtChunk(_) if saw_tool_activity_since_round => {
+                                saw_tool_activity_since_round = false;
+                                let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
+                            }
+                            SessionUpdate::ToolCall(tc) => {
+                                let finished = matches!(
+                                    tc.status,
+                                    ToolCallStatus::Completed | ToolCallStatus::Failed
+                                );
+                                let server = extract_mcp_server_from_fields(
+                                    tc.raw_input.as_ref(),
+                                    tc.name.as_deref(),
+                                    Some(tc.title.as_str()),
+                                );
+                                track_tool_call_server(
+                                    turn_ctx.tool_call_servers,
+                                    &tc.tool_call_id.0,
+                                    server,
+                                    finished,
+                                );
+                                if finished {
+                                    saw_tool_activity_since_round = true;
+                                }
+                            }
+                            SessionUpdate::ToolCallUpdate(update) => {
+                                let finished = matches!(
+                                    update.fields.status,
+                                    Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
+                                );
+                                let server = extract_mcp_server_from_fields(
+                                    update.fields.raw_input.as_ref(),
+                                    update.fields.name.as_deref(),
+                                    update.fields.title.as_deref(),
+                                );
+                                track_tool_call_server(
+                                    turn_ctx.tool_call_servers,
+                                    &update.tool_call_id.0,
+                                    server,
+                                    finished,
+                                );
+                                if finished {
+                                    saw_tool_activity_since_round = true;
+                                }
+                            }
+                            SessionUpdate::UsageUpdate(usage_update) => {
+                                if saw_tool_activity_since_round {
+                                    saw_tool_activity_since_round = false;
+                                    let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
+                                }
+                                let _ = event_tx.send(TurnStreamEvent::ContextUsage(usage_update.used));
+                            }
+                            _ => {}
+                        }
+                        Ok(())
+                    })
+                    .await
+                    .otherwise_ignore()
+                    .map_err(|e| anyhow::anyhow!("ACP notification dispatch error: {e}"))?;
+            }
+            SessionMessage::PromptResponse(res) => {
+                let PromptResponse {
+                    stop_reason, usage, ..
+                } = res.map_err(|e| anyhow::anyhow!("ACP prompt failed: {e}"))?;
+
+                let llm_usage = usage
+                    .map(|u| normalize_usage(&u, turn_ctx.usage_reporting, turn_ctx.cum_baseline));
+
+                if cancel_sent || stop_reason == StopReason::Cancelled {
+                    return Ok(AcpTurnOutcome::Interrupted {
+                        text,
+                        usage: llm_usage,
+                    });
+                }
+
+                let finish_reason = match stop_reason {
+                    StopReason::EndTurn => FinishReason::Stop,
+                    StopReason::MaxTokens | StopReason::MaxTurnRequests => FinishReason::Length,
+                    StopReason::Refusal => FinishReason::ContentFilter,
+                    StopReason::Cancelled => unreachable!(),
+                    _ => FinishReason::Stop,
+                };
+
+                return Ok(AcpTurnOutcome::Completed {
+                    text,
+                    finish_reason,
+                    usage: llm_usage,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn normalize_usage(
+    raw: &AcpUsage,
+    reporting: UsageReporting,
+    baseline: &mut CumUsageBaseline,
+) -> LlmUsage {
+    let (input, output, cached_read, cached_write) = match reporting {
+        UsageReporting::PerTurn => (
+            raw.input_tokens,
+            raw.output_tokens,
+            raw.cached_read_tokens.unwrap_or(0),
+            raw.cached_write_tokens.unwrap_or(0),
+        ),
+        UsageReporting::Cumulative => {
+            let cr = raw.cached_read_tokens.unwrap_or(0);
+            let cw = raw.cached_write_tokens.unwrap_or(0);
+            let d_in = raw.input_tokens.saturating_sub(baseline.input_tokens);
+            let d_out = raw.output_tokens.saturating_sub(baseline.output_tokens);
+            let d_cr = cr.saturating_sub(baseline.cached_read_tokens);
+            let d_cw = cw.saturating_sub(baseline.cached_write_tokens);
+            baseline.input_tokens = raw.input_tokens;
+            baseline.output_tokens = raw.output_tokens;
+            baseline.cached_read_tokens = cr;
+            baseline.cached_write_tokens = cw;
+            (d_in, d_out, d_cr, d_cw)
+        }
+    };
+
+    // ACP separates uncached `input_tokens` from `cached_read_tokens` and `cached_write_tokens`,
+    // whereas Atoma's `LlmUsage::prompt_tokens` includes all prompt tokens.
+    let prompt_tokens = input.saturating_add(cached_read).saturating_add(cached_write);
+    let total_tokens = prompt_tokens.saturating_add(output);
+
+    LlmUsage {
+        prompt_tokens,
+        completion_tokens: output,
+        total_tokens,
+        cached_prompt_tokens: (cached_read > 0).then_some(cached_read),
+        written_prompt_tokens: (cached_write > 0).then_some(cached_write),
+    }
+}
+
+/// Fail-closed check verifying that an incoming ACP permission request targets an
+/// allowed MCP server either from fields on the permission request itself or via a
+/// `toolCallId` previously announced by an MCP `SessionUpdate::ToolCall`.
+pub fn is_mcp_permission_allowed(
+    req: &RequestPermissionRequest,
+    allowed_servers: &HashSet<String>,
+    correlated_server: Option<&str>,
+) -> bool {
+    if allowed_servers.is_empty() {
+        return false;
+    }
+
+    if let Some(server) = extract_mcp_server_from_fields(
+        req.tool_call.fields.raw_input.as_ref(),
+        req.tool_call.fields.name.as_deref(),
+        req.tool_call.fields.title.as_deref(),
+    ) {
+        return allowed_servers.contains(&server);
+    }
+
+    if let Some(server) = correlated_server {
+        return allowed_servers.contains(server);
+    }
+
+    false
+}
+
+fn extract_mcp_server_from_fields(
+    raw_input: Option<&Value>,
+    name: Option<&str>,
+    title: Option<&str>,
+) -> Option<String> {
+    if let Some(raw) = raw_input {
+        for key in ["ServerName", "serverName", "server", "mcp_server"] {
+            if let Some(srv) = raw.get(key).and_then(Value::as_str) {
+                return (!srv.is_empty()).then(|| srv.to_string());
+            }
+        }
+    }
+
+    for candidate in [name, title].into_iter().flatten() {
+        if let Some(server) = extract_mcp_server_name(candidate) {
+            return Some(server.to_string());
+        }
+    }
+
+    None
+}
+
+fn extract_mcp_server_name(tool_name: &str) -> Option<&str> {
+    let rest = tool_name.strip_prefix("mcp__")?;
+    let (server, _tool) = rest.split_once("__")?;
+    (!server.is_empty()).then_some(server)
+}
+
+fn choose_permission_outcome(
+    req: &RequestPermissionRequest,
+    allowed: bool,
+) -> RequestPermissionOutcome {
+    let preferred_kinds = if allowed {
+        [PermissionOptionKind::AllowOnce, PermissionOptionKind::AllowAlways]
+    } else {
+        [PermissionOptionKind::RejectOnce, PermissionOptionKind::RejectAlways]
+    };
+
+    for kind in preferred_kinds {
+        if let Some(opt) = req.options.iter().find(|o| o.kind == kind) {
+            return RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                opt.option_id.clone(),
+            ));
+        }
+    }
+    RequestPermissionOutcome::Cancelled
+}
+
+// ── Tokio <-> Futures IO adapters ────────────────────────────────────────────
+
+struct TokioReadCompat<R>(R);
+
+impl<R: AsyncRead + Unpin> futures_util::io::AsyncRead for TokioReadCompat<R> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &mut [u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let mut read_buf = ReadBuf::new(buf);
+        match Pin::new(&mut self.0).poll_read(cx, &mut read_buf) {
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(read_buf.filled().len())),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+struct TokioWriteCompat<W>(W);
+
+impl<W: AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioWriteCompat<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_close(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
+    use agent_client_protocol::v1::schema::{
+        AgentCapabilities, InitializeResponse as AgentInitResp, McpCapabilities, PermissionOption,
+        PromptCapabilities, PromptRequest, RequestPermissionRequest, ToolCallId, ToolCallUpdate,
+        ToolCallUpdateFields,
+    };
+    use agent_client_protocol::Agent;
+
+    fn perm_req(name: Option<&str>, raw_input: Option<Value>) -> RequestPermissionRequest {
+        let mut fields = ToolCallUpdateFields::new();
+        if let Some(n) = name {
+            fields = fields.name(n.to_string());
+        }
+        if let Some(raw) = raw_input {
+            fields = fields.raw_input(raw);
+        }
+        RequestPermissionRequest::new(
+            "sess-1",
+            ToolCallUpdate::new(ToolCallId::new("call-1"), fields),
+            vec![
+                PermissionOption::new("allow_once", "Allow once", PermissionOptionKind::AllowOnce),
+                PermissionOption::new(
+                    "reject_once",
+                    "Reject once",
+                    PermissionOptionKind::RejectOnce,
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn permission_filter_allows_registered_mcp_and_rejects_builtins() {
+        let allowed = HashSet::from(["atoma_builtin".to_string(), "filesystem".to_string()]);
+        assert!(is_mcp_permission_allowed(
+            &perm_req(Some("mcp__filesystem__read_file"), None),
+            &allowed,
+            None
+        ));
+        assert!(is_mcp_permission_allowed(
+            &perm_req(
+                Some("McpTool"),
+                Some(serde_json::json!({ "ServerName": "atoma_builtin", "ToolName": "load_skill" }))
+            ),
+            &allowed,
+            None
+        ));
+        assert!(!is_mcp_permission_allowed(
+            &perm_req(Some("mcp__rogue__exec"), None),
+            &allowed,
+            None
+        ));
+        assert!(!is_mcp_permission_allowed(
+            &perm_req(Some("Bash"), None),
+            &allowed,
+            None
+        ));
+        assert!(!is_mcp_permission_allowed(
+            &perm_req(Some("read_file"), None),
+            &allowed,
+            None
+        ));
+        assert!(is_mcp_permission_allowed(
+            &perm_req(None, None),
+            &allowed,
+            Some("filesystem")
+        ));
+        assert!(!is_mcp_permission_allowed(
+            &perm_req(None, None),
+            &allowed,
+            Some("rogue")
+        ));
+    }
+
+    #[test]
+    fn usage_normalization_handles_per_turn_and_cumulative_reporting() {
+        let mut baseline = CumUsageBaseline::default();
+        let u1 = AcpUsage::new(150, 100, 20)
+            .cached_read_tokens(30)
+            .cached_write_tokens(10);
+        let mapped1 = normalize_usage(&u1, UsageReporting::Cumulative, &mut baseline);
+        assert_eq!(mapped1.prompt_tokens, 140);
+        assert_eq!(mapped1.completion_tokens, 20);
+        assert_eq!(mapped1.total_tokens, 160);
+        assert_eq!(mapped1.cached_prompt_tokens, Some(30));
+        assert_eq!(mapped1.written_prompt_tokens, Some(10));
+
+        let u2 = AcpUsage::new(260, 150, 35)
+            .cached_read_tokens(50)
+            .cached_write_tokens(10);
+        let mapped2 = normalize_usage(&u2, UsageReporting::Cumulative, &mut baseline);
+        assert_eq!(mapped2.prompt_tokens, 70);
+        assert_eq!(mapped2.completion_tokens, 15);
+        assert_eq!(mapped2.total_tokens, 85);
+        assert_eq!(mapped2.cached_prompt_tokens, Some(20));
+        assert_eq!(mapped2.written_prompt_tokens, None);
+    }
+
+    struct DummyHost;
+    #[async_trait]
+    impl AcpToolHost for DummyHost {
+        fn servers(&self) -> Vec<AcpExposedServer> {
+            vec![AcpExposedServer {
+                server_name: Some("fs".into()),
+                tools: vec![AcpExposedTool {
+                    advertised_name: "read".into(),
+                    canonical_name: "fs__read".into(),
+                    description: "read".into(),
+                    input_schema: serde_json::json!({"type":"object"}),
+                }],
+            }]
+        }
+        async fn call_tool(&self, _name: &str, _args: &Value) -> BridgedToolResult {
+            BridgedToolResult {
+                content: "ok".into(),
+                images: vec![],
+                is_error: false,
+            }
+        }
+        fn on_response_flushed(&self, _remaining: usize) {}
+    }
+
+    struct StubObserver {
+        deltas: Vec<String>,
+        rounds: usize,
+        last_context: Option<u64>,
+    }
+
+    impl AcpTurnObserver for StubObserver {
+        fn on_text_delta(&mut self, delta: &str) -> ControlFlow<()> {
+            self.deltas.push(delta.to_string());
+            ControlFlow::Continue(())
+        }
+        fn on_context_usage(&mut self, used: u64) {
+            self.last_context = Some(used);
+        }
+        fn on_model_round_started(&mut self) {
+            self.rounds += 1;
+        }
+    }
+
+    #[tokio::test]
+    async fn connects_over_duplex_runs_prompt_and_observes_usage_and_rounds() {
+        let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
+        let (c_read, c_write) = tokio::io::split(client_io);
+        let (a_read, a_write) = tokio::io::split(agent_io);
+
+        let agent_task = tokio::spawn(async move {
+            let transport = ByteStreams::new(TokioWriteCompat(a_write), TokioReadCompat(a_read));
+            Agent
+                .v1()
+                .name("mock-agent")
+                .on_receive_request(
+                    async move |_req: InitializeRequest, responder, _cx| {
+                        responder.respond(
+                            AgentInitResp::new(ProtocolVersion::V1).agent_capabilities(
+                                AgentCapabilities::new()
+                                    .load_session(true)
+                                    .mcp_capabilities(McpCapabilities::new().http(true))
+                                    .prompt_capabilities(PromptCapabilities::new()),
+                            ),
+                        )
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |_req: NewSessionRequest, responder, _cx| {
+                        responder.respond(NewSessionResponse::new("sess-mock-1"))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: PromptRequest, responder, cx| {
+                        let _ = cx.send_notification(SessionNotification::new(
+                            req.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::from("Hello "),
+                            )),
+                        ));
+                        let _ = cx.send_notification(SessionNotification::new(
+                            req.session_id.clone(),
+                            SessionUpdate::UsageUpdate(
+                                agent_client_protocol::v1::schema::UsageUpdate::new(42, 1000),
+                            ),
+                        ));
+                        let _ = cx.send_notification(SessionNotification::new(
+                            req.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::from("world"),
+                            )),
+                        ));
+                        let usage = AcpUsage::new(42, 40, 2);
+                        let mut resp = PromptResponse::new(StopReason::EndTurn);
+                        resp.usage = Some(usage);
+                        responder.respond(resp)
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(transport, async move |cx| {
+                    cx.incoming_closed().await;
+                    Ok(())
+                })
+                .await
+        });
+
+        let host = Arc::new(DummyHost);
+        let bridge = McpHttpBridge::start(host).await.unwrap();
+        let config = AcpLaunchConfig {
+            provider_name: "mock",
+            binary: "mock".into(),
+            args: vec![],
+            allowed_credential_vars: vec![],
+            extra_env: HashMap::new(),
+            cwd: std::env::current_dir().unwrap(),
+            system_prompt_wiring: SystemPromptWiring::Append,
+            new_session_meta: serde_json::Map::new(),
+            extra_config_options: vec![],
+            usage_reporting: UsageReporting::PerTurn,
+            tolerate_unlisted_model_option: true,
+            isolated_home: None,
+            resume_session_id: None,
+            state_sync: None,
+        };
+        let spec = AcpSessionSpec {
+            model: String::new(),
+            system_prompt: "Be helpful.".into(),
+            resume_state: None,
+        };
+        let transport = ByteStreams::new(TokioWriteCompat(c_write), TokioReadCompat(c_read));
+        let mut handle = connect_over_transport(config, spec, bridge, None, transport)
+            .await
+            .unwrap();
+
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let mut observer = StubObserver {
+            deltas: vec![],
+            rounds: 0,
+            last_context: None,
+        };
+        let outcome = handle
+            .run_prompt(
+                vec![AcpPromptBlock::Text("Hi".into())],
+                &mut observer,
+                cancel_rx,
+            )
+            .await
+            .unwrap();
+
+        match outcome {
+            AcpTurnOutcome::Completed {
+                text,
+                finish_reason,
+                usage,
+            } => {
+                assert_eq!(text, "Hello world");
+                assert_eq!(finish_reason, FinishReason::Stop);
+                assert_eq!(usage.unwrap().prompt_tokens, 40);
+            }
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(observer.deltas, vec!["Hello ", "world"]);
+        assert_eq!(observer.last_context, Some(42));
+
+        let _ = handle.shutdown(1).await;
+        let _ = agent_task.await;
+    }
+}

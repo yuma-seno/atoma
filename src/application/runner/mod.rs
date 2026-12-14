@@ -1,13 +1,14 @@
 //! Agent runner — orchestrates agent definition loading, session management,
 //! MCP connection, and the inference loop.
 
+mod acp;
 mod execution;
 mod report;
 
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::io::{IsTerminal, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::application::tools::RuntimeTools;
@@ -257,18 +258,11 @@ fn save_whatever_was_reached(
     session: &mut Session,
     out_path: Option<&std::path::Path>,
     port: &dyn SessionPort,
-    llm: &dyn LlmPort,
     facts: &RunFacts,
 ) {
     let Some(path) = out_path else { return };
 
     record_run(session, facts);
-
-    // Before the write: a provider that keeps its own state for the session puts it back
-    // now, which is what makes the file saved here the whole of a resumable session.
-    // Here rather than at the end of the loop because every ending comes through this
-    // function, including the ones a provider never got to describe itself on.
-    llm.keep_session_state(session);
 
     let repaired = answer_unanswered_tool_calls(session, TOOL_CALL_UNANSWERED);
     if repaired > 0 {
@@ -425,16 +419,6 @@ async fn run_inner(
     // that belongs to this session. Every other provider does nothing here. A run with
     // no session file hands nothing over, because there is nowhere a transcript could
     // be kept that would travel with the session.
-    if let Some(dir) = out_path.as_deref().and_then(Path::parent) {
-        deps.llm.use_session_dir(dir)?;
-    }
-
-    // Then the session itself, before the prompt is appended and before the first turn: a
-    // provider that keeps a record inside the session reads it here, and raises a record it
-    // cannot use now rather than after the run has spent a completion. Nothing is done for
-    // a provider that keeps no such record.
-    deps.llm.resume_session(&mut session)?;
-
     // 3. Connect to MCP servers and discover tools
     //
     // The compaction hooks (#12) live in the tools file, so they are gathered here,
@@ -472,10 +456,6 @@ async fn run_inner(
         // tool calls itself (`claude-code`) writes these out for its subprocess, and
         // one that does not has nothing to do -- the definitions in each request are
         // its whole view of the tools. Here rather than at the first completion
-        // because a server the provider cannot represent is a configuration defect,
-        // and a run should say so before it spends a turn.
-        deps.llm.use_tool_servers(&tool_defs)?;
-
         // The compaction hooks (#12): the tools file's file-wide
         // `before_compaction` scripts. A session is the run's, not one server's,
         // so the scripts are gathered once here and de-duplicated -- a delivery
@@ -504,8 +484,8 @@ async fn run_inner(
         None => SkillCatalog::default(),
     };
     let skill_metadata = skill_catalog.metadata();
-    let runtime_tools: Box<dyn ToolPort> =
-        Box::new(RuntimeTools::new(skill_catalog, external_tools)?);
+    let runtime_tools: std::sync::Arc<dyn ToolPort> =
+        std::sync::Arc::new(RuntimeTools::new(skill_catalog, external_tools)?);
 
     let tool_definitions = runtime_tools.tool_definitions();
 
@@ -591,28 +571,47 @@ async fn run_inner(
     // reached, a stop file, a provider hanging up. Zero is the honest starting value --
     // a run that fails before its first response really did make no round trip and
     // really was billed for nothing.
-    let inference_result = inference_loop(
-        deps.llm,
-        &agent.name,
-        &agent.model,
-        &mut session,
-        tools.as_deref(),
-        &agent.extra_body,
-        runtime_tools.as_ref(),
-        max_iterations,
-        max_runtime,
-        stop_file.as_deref(),
-        agent.vision,
-        loop_retries,
-        // The context budget (#12): the limit is the definition's, the hooks are
-        // the tools file's file-wide `before_compaction` list, and the path the
-        // hooks are told is the one this run saves to.
-        agent.context_limit,
-        &compaction_hooks,
-        out_path.as_deref(),
-        facts,
-    )
-    .await;
+    let inference_result = if let Some(acp_agent) = deps.llm.as_acp_agent() {
+        acp::run_acp_loop(
+            agent,
+            acp_agent,
+            deps.llm,
+            &mut session,
+            std::sync::Arc::clone(&runtime_tools),
+            &system_prompt,
+            max_iterations,
+            max_runtime,
+            stop_file.as_deref(),
+            loop_retries,
+            &compaction_hooks,
+            out_path.as_deref(),
+            facts,
+        )
+        .await
+    } else {
+        inference_loop(
+            deps.llm,
+            &agent.name,
+            &agent.model,
+            &mut session,
+            tools.as_deref(),
+            &agent.extra_body,
+            runtime_tools.as_ref(),
+            max_iterations,
+            max_runtime,
+            stop_file.as_deref(),
+            agent.vision,
+            loop_retries,
+            // The context budget (#12): the limit is the definition's, the hooks are
+            // the tools file's file-wide `before_compaction` list, and the path the
+            // hooks are told is the one this run saves to.
+            agent.context_limit,
+            &compaction_hooks,
+            out_path.as_deref(),
+            facts,
+        )
+        .await
+    };
     let (response_text, completion_reason) = match inference_result {
         Ok(InferenceResult::Completed { text, reason }) => (text, reason),
         Ok(InferenceResult::SessionEnded) => {
@@ -632,7 +631,6 @@ async fn run_inner(
                 &mut session,
                 out_path.as_deref(),
                 deps.session,
-                deps.llm,
                 facts,
             );
             return Ok(RunOutcome::SessionEnded);
@@ -661,7 +659,6 @@ async fn run_inner(
                 &mut session,
                 out_path.as_deref(),
                 deps.session,
-                deps.llm,
                 facts,
             );
             return Err(e);
@@ -698,7 +695,6 @@ async fn run_inner(
         &mut session,
         out_path.as_deref(),
         deps.session,
-        deps.llm,
         facts,
     );
 

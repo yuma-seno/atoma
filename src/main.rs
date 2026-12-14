@@ -8,42 +8,9 @@ use clap::Parser;
 use tracing_subscriber::EnvFilter;
 
 use crate::application::runner::{envelope, RunDeps, RunFacts, RunOutcome, RunSettings};
-use crate::cli::{ClaudeHookArgs, Cli, CodexHookArgs, Command, RunArgs};
+use crate::cli::{Cli, Command, RunArgs};
 use crate::domain::ports::AgentDefPort;
 use crate::infra::config::{self as config_module, CliOverrides, OutputFormat};
-
-/// Answer one hook event the claude-code provider's generated settings registered, and
-/// return the exit status (always 0 — see `infra::claude_hooks`).
-///
-/// Built here rather than in `cli.rs` so the arguments stay description and the decision
-/// stays in its own module.
-async fn answer_hook(args: &ClaudeHookArgs) -> i32 {
-    let shim = infra::claude_hooks::Shim {
-        // `--phase` names one of those two; falling back to the refusing half keeps an
-        // unreadable argument on the side that stops a call rather than the one that
-        // lets it through.
-        phase: infra::claude_hooks::Phase::from_arg(&args.phase)
-            .unwrap_or(infra::claude_hooks::Phase::Before),
-        server: args.server.clone(),
-        unprefixed: args.unprefixed,
-        deny: args.deny.clone(),
-        allow: args.allow.clone(),
-        before: args.before.clone(),
-        after: args.after.clone(),
-        ended_marker: args.ended_marker.clone(),
-    };
-    shim.run().await
-}
-
-/// Answer one hook event the codex provider's generated `config.toml` registered, and return
-/// the exit status (always 0 — see `infra::codex_hooks`).
-async fn answer_codex_hook(args: &CodexHookArgs) -> i32 {
-    infra::codex_hooks::Shim {
-        marker: args.marker.clone(),
-    }
-    .run()
-    .await
-}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -55,17 +22,6 @@ async fn main() -> Result<()> {
         .init();
 
     let cli = Cli::parse();
-
-    // A hook event is answered before anything else this process does: no credential is
-    // read, no tool server is started, and nothing is written. The generated handler runs
-    // this binary in the middle of a tool call the CLI is making, so the only work it may
-    // do is the hook's own — see `infra::claude_hooks` and `infra::codex_hooks` for the
-    // contracts they answer in.
-    match &cli.command {
-        Command::ClaudeHook(args) => std::process::exit(answer_hook(args).await),
-        Command::CodexHook(args) => std::process::exit(answer_codex_hook(args).await),
-        _ => {}
-    }
 
     // Before anything reads a credential, and before any tool server exists to
     // read this process. See infra/process_protection.rs for what it closes and
@@ -283,10 +239,6 @@ async fn main() -> Result<()> {
             println!("{}", template);
             Ok(())
         }
-        // Answered before any credential was read, so these arms cannot run; they are here
-        // because `Command` gained variants and this match has to say what they mean.
-        Command::ClaudeHook(args) => std::process::exit(answer_hook(&args).await),
-        Command::CodexHook(args) => std::process::exit(answer_codex_hook(&args).await),
     }
 }
 
