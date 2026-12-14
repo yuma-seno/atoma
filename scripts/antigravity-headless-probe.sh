@@ -25,9 +25,9 @@
 # removals and the same argv -- and it asks for `--output-format stream-json` so a
 # refusal is in the record instead of collapsing into an empty answer. (`stream-json`
 # is the reading this provider does not parse; whether `-p` accepts it is one of the
-# things the run shows. If it does not, `--output-format json` gives the envelope
-# #156 already saw: a worse record, which holds no tool call at all, so the report
-# says it cannot classify rather than reading that emptiness as B.)
+# things the run shows. If it does not, `--output-format json` still classifies: that
+# rests on which probe was refused and never on the record. What is poorer there is the
+# transcript.)
 #
 # One `agy -p` per probe, and each costs a turn on the subscription:
 #
@@ -213,15 +213,16 @@ STUB
     { cat "$scratch/out-b/summary.txt"; die 'self-test: a baseline that was allowed against a refused servers-declared turn did not read as B'; }
   grep -q 'Reading A' "$scratch/out-b/summary.txt" &&
     die 'self-test: the reading-B run was also read as A'
+  grep -q 'nothing in that record says what asked' "$scratch/out-b/summary.txt" ||
+    { cat "$scratch/out-b/summary.txt"; die 'self-test: a refused tool probe, which no record here can classify, was not reported as undecidable'; }
 
-  # The json envelope holds no tool calls, so it may not be read as B.
+  # The classification rests on which probe was refused, not on the record, so a json
+  # run reads the same: the refusal is on stderr there too.
   bash "$0" --binary "$stub_b" --token-file "$scratch/token" --assume-ready \
     --output-format json --out "$scratch/out-json" --probe 'baseline,idle' >"$log" 2>&1 ||
     { cat "$log"; die 'self-test: the json-format probe run failed'; }
-  grep -q 'Reading B' "$scratch/out-json/summary.txt" &&
-    die 'self-test: a json envelope was read as B'
-  grep -q 'no tool calls' "$scratch/out-json/summary.txt" ||
-    { cat "$scratch/out-json/summary.txt"; die 'self-test: the json envelope did not say it cannot classify'; }
+  grep -q 'Reading B' "$scratch/out-json/summary.txt" ||
+    { cat "$scratch/out-json/summary.txt"; die 'self-test: a json run did not classify, though the refusal is on stderr there too'; }
 
   # A record may list the CLI's own tools without any of them being called: the first
   # real run of this probe had run_command and write_to_file in every record, the
@@ -259,7 +260,7 @@ STUB
   grep -q 'did read' "$scratch/out-tool/summary.txt" ||
     { cat "$scratch/out-tool/summary.txt"; die 'self-test: a record carrying the probe-token.txt contents was not read as a tool having run'; }
 
-  say 'self-test: a refused built-in call reads as A, the baseline difference reads as B, a json envelope is refused a verdict, a list of built-in names is not a call, and a read of probe-token.txt is.'
+  say 'self-test: a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a listed built-in name is not a call, and a read of probe-token.txt is.'
 }
 
 [ "$self_test" -eq 1 ] && { self_test; exit 0; }
@@ -617,9 +618,6 @@ say '== reading'
 report '== reading'
 
 denied_command=''
-reading_a=''
-reading_b=''
-used_mcp_and_denied=''
 other_permissions=''
 denied_any=''
 for name in $ran; do
@@ -634,29 +632,35 @@ for name in $ran; do
   denied_command="$denied_command $name"
 done
 
-# A built-in name in the record is not a call. The first real run of this probe had
-# `run_command` and `write_to_file` in every record, the baseline included -- a probe that
-# declares no servers and tells the model to call nothing -- and named no permission, so
-# those names were the CLI listing its own tools. What makes a built-in call a call is
-# the refusal: under `agentMode: ""` headless, an action that needs approval is
-# auto-denied, so the built-in call that happened is the turn that named `command`.
-# The json envelope carries no tool calls at all, so neither reading can come out of it
-# -- see the line below that says so, rather than reading its silence as B.
-if [ "$format" = stream-json ]; then
+# What a `command` refusal means is decided by what the probe asked for, and by the one
+# probe that declares no servers -- never by the names in a record, which a listing
+# shares with a call. The first real run listed `run_command` and `write_to_file` in every
+# record, the baseline that declares no servers included.
+#
+#   baseline       no servers of ours, no tool asked for: there was nothing for the CLI to
+#                  launch, so the call that needed approval was the model reaching for the
+#                  CLI's own tool. A.
+#   idle, trusted  servers declared, no tool asked for: with the baseline allowed, the
+#                  declaration is the only difference, so the CLI wanted `command` to
+#                  launch a declared server. B.
+#   tool           a tool was asked for, so both readings are live and no record here
+#                  separates them: reported as undecidable, with the transcript.
+reading_a=''
+reading_b=''
+tool_undecided=0
+workspace_servers=no
+[ -f "$workspace/.agents/mcp_config.json" ] && workspace_servers=yes
+if [ "$workspace_servers" = no ]; then
   for name in $denied_command; do
-    if [ -n "$(matching "$out/$name" '(run_command|write_to_file)')" ]; then
-      reading_a="$reading_a $name"
-    elif [ -n "$(matching "$out/$name" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')" ]; then
-      used_mcp_and_denied="$used_mcp_and_denied $name"
-    else
-      reading_b="$reading_b $name"
-    fi
+    case "$name" in
+      baseline) reading_a="$reading_a $name" ;;
+      idle|trusted) reading_b="$reading_b $name" ;;
+      tool) tool_undecided=1 ;;
+    esac
   done
 fi
 
-# B is a difference, not an absence: a turn with no servers declared that was allowed,
-# against one with them declared that was refused for `command`. The baseline is what
-# takes that difference, so B is only claimed when one ran and was not refused itself.
+# B rests on the baseline having been allowed: the same prompt, no servers, no refusal.
 baseline_named=''
 case " $ran " in
   *' baseline '*) baseline_named="$(permission_named "$out/baseline")" ;;
@@ -679,32 +683,32 @@ The tool probe did not read $workspace/probe-token.txt, so no tool ran in it -- 
       fi ;;
   esac
 fi
+if [ "$workspace_servers" = yes ]; then
+  verdict="$verdict
+The workspace carries its own .agents/mcp_config.json, so even the baseline had servers to launch; A and B are not claimed from this run."
+fi
 if [ -n "$reading_a" ]; then
   verdict="$verdict
-Reading A fits $(names "$reading_a"): their record names run_command or write_to_file, so the model reached for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*)."
+Reading A fits $(names "$reading_a"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \"command\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*)."
 fi
 if [ -n "$reading_b" ]; then
   case " $ran " in
     *' baseline '*)
       if [ -z "$baseline_named" ]; then
         verdict="$verdict
-Reading B fits $(names "$reading_b"): the baseline named no permission and these did, and their record holds no tool call at all, so declaring a stdio server was enough to make the CLI ask for the \"command\" permission. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes."
+Reading B fits $(names "$reading_b"): the same prompt as the baseline, which was allowed, and the run was refused once the servers were declared -- so the declaration is the difference, and what wanted approval was the CLI launching a declared stdio server. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes."
       else
         verdict="$verdict
-$(names "$reading_b") named the \"command\" permission with no tool call in the record, which is B's shape -- but the baseline named it too ($baseline_named), so the difference B rests on was not taken. Read $out/baseline/stderr.txt before concluding anything."
+$(names "$reading_b") asked for no tool and named the \"command\" permission, which is B's shape -- but the baseline named it too ($baseline_named), so declaring the servers is not the difference here. Read $out/baseline/stderr.txt before concluding anything."
       fi ;;
     *)
       verdict="$verdict
-$(names "$reading_b") named the \"command\" permission with no tool call in the record, which is B's shape, but this run took no baseline. B is a difference -- a turn with no servers declared that was allowed, against one with them declared that was refused -- so it is not claimed here. Re-run with --probe baseline,idle." ;;
+$(names "$reading_b") asked for no tool and named the \"command\" permission, which is B's shape, but this run took no baseline. B is a difference -- the same prompt with no servers allowed, against servers declared and refused -- so it is not claimed here. Re-run with --probe baseline,idle." ;;
   esac
 fi
-if [ -n "$denied_command" ] && [ "$format" != stream-json ]; then
+if [ "$tool_undecided" -eq 1 ]; then
   verdict="$verdict
-This run asked for --output-format json, whose record is one envelope and carries no tool calls, so A cannot be seen and B cannot be told from it. The permission named above still stands; re-run with --output-format stream-json to classify $(names "$denied_command")."
-fi
-if [ -n "$used_mcp_and_denied" ]; then
-  verdict="$verdict
-Neither reading, for $(names "$used_mcp_and_denied"): the model reached a declared server and the turn still named the \"command\" permission. That is a third thing, and the transcript is the place to see it."
+The tool probe named the \"command\" permission, and nothing in that record says what asked for it: the model may have reached for the CLI's own tool (A), or the CLI may have wanted approval to launch a server (B). probe-token.txt read: $tool_reads_token. Read $out/tool/stdout.txt -- a run with --output-format stream-json is the record that could show which."
 fi
 if [ -n "$other_permissions" ]; then
   verdict="$verdict
