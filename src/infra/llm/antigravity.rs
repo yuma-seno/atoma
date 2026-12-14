@@ -89,14 +89,20 @@
 //! `command(*)`. That last rule is load-bearing: #201 measured that the mode pin alone
 //! does not hold the CLI's built-in `run_command` back — headless, it executed a shell
 //! command without ever asking — and a command the run never declared must not route
-//! around the MCP `shell` server where the shell-guard lives. So the tools that can act
-//! are the ones the tools file declared. A deny rule soft-denies headless like any other
-//! approval it cannot get: the run continues, and it exits 0. That is the failure this
-//! provider has a `SUCCESS` envelope with no
+//! around the MCP `shell` server where the shell-guard lives. The claim stops at
+//! commands: #157 measured the CLI's own `read_file` and `write_file` running headless
+//! under the same posture too, and no rule here denies them — a file edit bypasses no
+//! shell-guard, but it is not atoma's tool layer either, and that gap is open until it
+//! is measured into a rule or accepted in writing. What a deny rule does at run time
+//! headless is not claimed here either: a *refusal* headless exits 0 with a notice on
+//! stderr and no answer, which is the failure this provider has to make audible rather
+//! than mistake for an empty answer — a `SUCCESS` envelope with no
 //! response is an error here, carrying the whole of stderr and leading with the permission
 //! the refusal's notice names, because that notice is printed there and is the only account
 //! of the refusal a headless run gets. A run that answered while writing to stderr is logged
-//! for the same reason.
+//! for the same reason. Whether the deny rule itself produces that shape is what
+//! scripts/antigravity-headless-probe.sh measures with a real token, not something this
+//! comment asserts.
 //!
 //! There is no `--settings` flag — the CLI's own flag table has none — so `settings.json`
 //! in the home this run owns is where those rules go. Its `toolPermission` key is left at
