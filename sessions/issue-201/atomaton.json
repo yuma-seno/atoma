@@ -884,14 +884,14 @@
     },
     {
       "role": "user",
-      "content": "```diff\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex c56b3c5..7557077 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -280,12 +280,16 @@ where the servers are. The servers it resolved from the tools file are written i\n `serverUrl`/`headers` for one already running — and `settings.json` grants exactly those\n servers with `mcp(<server>/*)` permission rules. `--dangerously-skip-permissions` is not\n used, and neither is the CLI's `auto` mode left alone: `settings.json` pins\n-`\"agentMode\": \"\"`, the mode where an action that needs approval asks, so the CLI's own\n-`run_command` and `write_to_file` cannot act on the checkout. Its `toolPermission` key is\n-left at the `request-review` default for the same reason — the home is empty, so the\n-default is in force, and the other values either approve everything or grant sandboxed\n-commands nobody declared. Headless, an action that cannot get approval is *soft-denied*:\n-the run continues, prints a notice to stderr and exits 0, so a `SUCCESS` answer with no\n+`\"agentMode\": \"\"`, the mode where an action that needs approval asks. The mode pin alone\n+is not enough — #201 measured the CLI's own `run_command` executing a shell command\n+headless without ever asking, under exactly that posture — so the same file also denies\n+`command(*)`: a command the run never declared must not route around the MCP `shell`\n+server, where the shell-guard lives. The deny covers commands only: #157 measured the\n+CLI's own `read_file` and `write_file` running headless under the same posture and no\n+rule here names them. What any headless refusal looks like — a notice on stderr, exit 0\n+and no answer — is measured; what the deny rule itself produces is not, which is why the\n+probe script exists: the run continues, prints a notice to stderr and exits 0, so a\n+`SUCCESS` answer with no\n text is treated as an error here rather than as an empty answer, and a good answer that\n came with stderr output is logged.\n \ndiff --git a/scripts/antigravity-headless-probe.sh b/scripts/antigravity-headless-probe.sh\nindex 3005624..7d27a6c 100755\n--- a/scripts/antigravity-headless-probe.sh\n+++ b/scripts/antigravity-headless-probe.sh\n@@ -8,15 +8,16 @@\n # (#163), but the CLI names a permission and never a target, so #159 could not tell\n # which of two readings is true and left both open:\n #\n-#   A. the model called the CLI's own `run_command` / `write_to_file`, which this\n-#      provider's posture deliberately leaves denied;\n+#   A. the model called the CLI's own `run_command` (and its file tools, `read_file`\n+#      and `write_file`, which a measured run used headless unrefused), which this\n+#      provider's posture now denies for commands;\n #   B. the CLI asked for `command` permission only to launch a declared stdio MCP\n #      server, which would leave the `mcp(<server>/*)` grants useless on their own.\n #\n-# The difference decides the fix, and it decides it before any code changes: A wants\n-# `permissions.deny` for `command(*)` and `write_to_file` plus a prompt that names\n-# the model's tools, B wants `command(<server.command>)` derived from the same\n-# `ToolDef`s `mcp_config()` writes.\n+# The difference decided the fix, and #157 decided it: A is what happened, and the\n+# provider's `settings()` now writes `permissions.deny` for `command(*)` plus a prompt\n+# that names the tools the model does have (mcp__<server>__*); B would have wanted\n+# `command(<server.command>)` derived from the same `ToolDef`s `mcp_config()` writes.\n #\n # This script is not the provider, and deliberately does not wrap the CLI in the\n # provider's error: the raw output is the evidence. What it does reproduce is\n@@ -458,8 +459,10 @@ fi\n # workspace is to be trusted.\n #\n # The allow rules are the ones `settings()` builds -- one `mcp(<server>/*)` per\n-# declared server, sorted -- and the agentMode pin is the whole posture under test, so\n-# it is written here rather than defaulted.\n+# declared server, sorted -- and the deny rule is the other half of that posture:\n+# #201 measured the built-in run_command executing headless with only the allow\n+# list in place, so `settings()` denies `command(*)` and the posture under test is\n+# both halves. The agentMode pin is written here rather than defaulted.\n write_settings() {\n   local servers=\"$1\" trust=\"$2\" rules\n   if [ \"$servers\" = yes ]; then\n@@ -469,9 +472,9 @@ write_settings() {\n   fi\n   if [ \"$trust\" = yes ]; then\n     jq -nc --argjson allow \"$rules\" --arg workspace \"$workspace\" \\\n-      '{agentMode: \"\", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'\n+      '{agentMode: \"\", permissions: {allow: $allow, deny: [\"command(*)\"]}, trustedWorkspaces: [$workspace]}'\n   else\n-    jq -nc --argjson allow \"$rules\" '{agentMode: \"\", permissions: {allow: $allow}}'\n+    jq -nc --argjson allow \"$rules\" '{agentMode: \"\", permissions: {allow: $allow, deny: [\"command(*)\"]}}'\n   fi\n }\n \n@@ -929,7 +932,7 @@ The tool probe asked for a shell command and the record shows the model calling\n fi\n if [ -n \"$called_builtin\" ]; then\n   verdict=\"$verdict\n-Reading A fits $(names \"$called_builtin\"): the record shows the model calling the CLI's own run_command, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\"\n+Reading A fits $(names \"$called_builtin\"): the record shows the model calling the CLI's own run_command. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the run_command call is refused under it is what this run measures; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\"\n fi\n if [ -n \"$called_mcp\" ]; then\n   verdict=\"$verdict\n@@ -937,7 +940,7 @@ In $(names \"$called_mcp\") the model called a declared MCP tool, so the servers d\n fi\n if [ -n \"$reading_a\" ] && [ -z \"$called_builtin\" ]; then\n   verdict=\"$verdict\n-Reading A fits $(names \"$reading_a\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\"command\\\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\"\n+Reading A fits $(names \"$reading_a\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\"command\\\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\"\n fi\n if [ -n \"$reading_b\" ]; then\n   case \" $ran \" in\ndiff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs\nindex d5fd07c..a39e1af 100644\n--- a/src/infra/llm/antigravity.rs\n+++ b/src/infra/llm/antigravity.rs\n@@ -84,16 +84,25 @@\n //! alone either: `agy -p` runs in `auto` mode where that is available, which approves\n //! workspace file edits and safe commands — the CLI's own built-in tools acting on the\n //! checkout with atoma's tool layer out of the way. `settings.json` therefore pins\n-//! `\"agentMode\": \"\"` (the CLI's default mode, where an action that needs approval asks)\n-//! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that\n-//! can act are the ones the tools file declared, and the CLI's `run_command` /\n-//! `write_to_file` cannot: headless, an action that needs an approval it cannot get is\n-//! soft-denied, the run continues, and it exits 0. That is the failure this provider has\n-//! to make audible rather than mistake for an empty answer: a `SUCCESS` envelope with no\n+//! `\"agentMode\": \"\"` (the CLI's default mode, where an action that needs approval asks),\n+//! grants exactly the run's servers with `mcp(<server>/*)` rules, and denies\n+//! `command(*)`. That last rule is load-bearing: #201 measured that the mode pin alone\n+//! does not hold the CLI's built-in `run_command` back — headless, it executed a shell\n+//! command without ever asking — and a command the run never declared must not route\n+//! around the MCP `shell` server where the shell-guard lives. The claim stops at\n+//! commands: #157 measured the CLI's own `read_file` and `write_file` running headless\n+//! under the same posture too, and no rule here denies them — a file edit bypasses no\n+//! shell-guard, but it is not atoma's tool layer either, and that gap is open until it\n+//! is measured into a rule or accepted in writing. What a deny rule does at run time\n+//! headless is not claimed here either: a *refusal* headless exits 0 with a notice on\n+//! stderr and no answer, which is the failure this provider has to make audible rather\n+//! than mistake for an empty answer — a `SUCCESS` envelope with no\n //! response is an error here, carrying the whole of stderr and leading with the permission\n //! the refusal's notice names, because that notice is printed there and is the only account\n //! of the refusal a headless run gets. A run that answered while writing to stderr is logged\n-//! for the same reason.\n+//! for the same reason. Whether the deny rule itself produces that shape is what\n+//! scripts/antigravity-headless-probe.sh measures with a real token, not something this\n+//! comment asserts.\n //!\n //! There is no `--settings` flag — the CLI's own flag table has none — so `settings.json`\n //! in the home this run owns is where those rules go. Its `toolPermission` key is left at\n@@ -945,11 +954,11 @@ impl AntigravityClient {\n \n     /// The `settings.json` body: the run's permission posture.\n     ///\n-    /// `agentMode` is pinned to the CLI's default mode (the empty string) so its own\n-    /// `run_command` and `write_to_file` cannot act without an approval headless cannot\n-    /// give, and each declared server is granted with an `mcp(<server>/*)` rule, which is\n-    /// the action-and-target form the CLI's permission engine documents. Written even when\n-    /// the run has no servers: the built-in tools exist either way.\n+    /// `agentMode` is pinned to the CLI's default mode (the empty string), each declared\n+    /// server is granted with an `mcp(<server>/*)` rule — the action-and-target form the\n+    /// CLI's permission engine documents — and the built-in `command` tool is denied\n+    /// outright, because the mode pin alone measurably does not hold it back (#201).\n+    /// Written even when the run has no servers: the built-in tools exist either way.\n     fn settings(&self) -> Value {\n         let servers: &[ToolDef] = self\n             .servers\n@@ -961,9 +970,17 @@ impl AntigravityClient {\n             .map(|server| format!(\"mcp({}/*)\", server.name))\n             .collect();\n         allow.sort();\n+        // `agentMode: \"\"` alone does not hold the built-in tools back: #201 measured a run\n+        // where the CLI's own `run_command` executed a shell command headless without ever\n+        // asking, with exactly this allow list. The deny rule is what names it: `command(*)`\n+        // is the rule form the CLI documents for commands (`command(git status)` et al.),\n+        // and no run grants `command` on purpose, so denying it takes away only the route\n+        // nothing declared. Whether a deny rule bites headless is a probe's measurement,\n+        // not this comment's claim: scripts/antigravity-headless-probe.sh writes the same\n+        // rule for exactly that check.\n         serde_json::json!({\n             \"agentMode\": \"\",\n-            \"permissions\": { \"allow\": allow },\n+            \"permissions\": { \"allow\": allow, \"deny\": [\"command(*)\"] },\n         })\n     }\n \n@@ -3006,10 +3023,15 @@ warehouse:\n             serde_json::json!([\"mcp(stub/*)\", \"mcp(warehouse/*)\"]),\n             \"each declared server, and nothing else\"\n         );\n+        assert_eq!(\n+            settings[\"permissions\"][\"deny\"],\n+            serde_json::json!([\"command(*)\"]),\n+            \"the built-in command tool is named denied: the mode pin alone does not \\\n+             hold it back headless (#201)\"\n+        );\n         assert_eq!(\n             settings[\"agentMode\"], \"\",\n-            \"the CLI's default mode, so its own tools cannot act without an approval \\\n-             headless cannot give\"\n+            \"the CLI's default mode, backing the deny rule\"\n         );\n     }\n \n@@ -3033,6 +3055,12 @@ warehouse:\n         let settings: Value =\n             serde_json::from_str(&recorded(dir.path(), SETTINGS_RECORDED)).expect(\"json\");\n         assert_eq!(settings[\"permissions\"][\"allow\"], serde_json::json!([]));\n+        assert_eq!(\n+            settings[\"permissions\"][\"deny\"],\n+            serde_json::json!([\"command(*)\"]),\n+            \"the posture is pinned even with no servers: the built-in tools exist either \\\n+             way (#201)\"\n+        );\n     }\n \n     /// The CLI's state lives under the run's session directory, the credential is where the\n```",
+      "content": "```diff\ndiff --git a/docs/configuration.md b/docs/configuration.md\nindex c56b3c5..33501c6 100644\n--- a/docs/configuration.md\n+++ b/docs/configuration.md\n@@ -280,12 +280,16 @@ where the servers are. The servers it resolved from the tools file are written i\n `serverUrl`/`headers` for one already running — and `settings.json` grants exactly those\n servers with `mcp(<server>/*)` permission rules. `--dangerously-skip-permissions` is not\n used, and neither is the CLI's `auto` mode left alone: `settings.json` pins\n-`\"agentMode\": \"\"`, the mode where an action that needs approval asks, so the CLI's own\n-`run_command` and `write_to_file` cannot act on the checkout. Its `toolPermission` key is\n-left at the `request-review` default for the same reason — the home is empty, so the\n-default is in force, and the other values either approve everything or grant sandboxed\n-commands nobody declared. Headless, an action that cannot get approval is *soft-denied*:\n-the run continues, prints a notice to stderr and exits 0, so a `SUCCESS` answer with no\n+`\"agentMode\": \"\"`, the mode where an action that needs approval asks. The mode pin alone\n+is not enough — #201 measured the CLI's own `run_command` executing a shell command\n+headless without ever asking, under exactly that posture — so the same file also denies\n+`command(*)`: a command the run never declared must not route around the MCP `shell`\n+server, where the shell-guard lives. The deny covers commands only: #157 measured the\n+CLI's own `read_file` and `write_file` running headless under the same posture and no\n+rule here names them. What the deny rule itself produces headless is not measured; the\n+probe script exists to measure it. A refusal that comes from an approval the run cannot\n+obtain still exits 0 with a notice on stderr and no answer — the shape #156 measured —\n+so a `SUCCESS` answer with no\n text is treated as an error here rather than as an empty answer, and a good answer that\n came with stderr output is logged.\n \ndiff --git a/scripts/antigravity-headless-probe.sh b/scripts/antigravity-headless-probe.sh\nindex 3005624..7d27a6c 100755\n--- a/scripts/antigravity-headless-probe.sh\n+++ b/scripts/antigravity-headless-probe.sh\n@@ -8,15 +8,16 @@\n # (#163), but the CLI names a permission and never a target, so #159 could not tell\n # which of two readings is true and left both open:\n #\n-#   A. the model called the CLI's own `run_command` / `write_to_file`, which this\n-#      provider's posture deliberately leaves denied;\n+#   A. the model called the CLI's own `run_command` (and its file tools, `read_file`\n+#      and `write_file`, which a measured run used headless unrefused), which this\n+#      provider's posture now denies for commands;\n #   B. the CLI asked for `command` permission only to launch a declared stdio MCP\n #      server, which would leave the `mcp(<server>/*)` grants useless on their own.\n #\n-# The difference decides the fix, and it decides it before any code changes: A wants\n-# `permissions.deny` for `command(*)` and `write_to_file` plus a prompt that names\n-# the model's tools, B wants `command(<server.command>)` derived from the same\n-# `ToolDef`s `mcp_config()` writes.\n+# The difference decided the fix, and #157 decided it: A is what happened, and the\n+# provider's `settings()` now writes `permissions.deny` for `command(*)` plus a prompt\n+# that names the tools the model does have (mcp__<server>__*); B would have wanted\n+# `command(<server.command>)` derived from the same `ToolDef`s `mcp_config()` writes.\n #\n # This script is not the provider, and deliberately does not wrap the CLI in the\n # provider's error: the raw output is the evidence. What it does reproduce is\n@@ -458,8 +459,10 @@ fi\n # workspace is to be trusted.\n #\n # The allow rules are the ones `settings()` builds -- one `mcp(<server>/*)` per\n-# declared server, sorted -- and the agentMode pin is the whole posture under test, so\n-# it is written here rather than defaulted.\n+# declared server, sorted -- and the deny rule is the other half of that posture:\n+# #201 measured the built-in run_command executing headless with only the allow\n+# list in place, so `settings()` denies `command(*)` and the posture under test is\n+# both halves. The agentMode pin is written here rather than defaulted.\n write_settings() {\n   local servers=\"$1\" trust=\"$2\" rules\n   if [ \"$servers\" = yes ]; then\n@@ -469,9 +472,9 @@ write_settings() {\n   fi\n   if [ \"$trust\" = yes ]; then\n     jq -nc --argjson allow \"$rules\" --arg workspace \"$workspace\" \\\n-      '{agentMode: \"\", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'\n+      '{agentMode: \"\", permissions: {allow: $allow, deny: [\"command(*)\"]}, trustedWorkspaces: [$workspace]}'\n   else\n-    jq -nc --argjson allow \"$rules\" '{agentMode: \"\", permissions: {allow: $allow}}'\n+    jq -nc --argjson allow \"$rules\" '{agentMode: \"\", permissions: {allow: $allow, deny: [\"command(*)\"]}}'\n   fi\n }\n \n@@ -929,7 +932,7 @@ The tool probe asked for a shell command and the record shows the model calling\n fi\n if [ -n \"$called_builtin\" ]; then\n   verdict=\"$verdict\n-Reading A fits $(names \"$called_builtin\"): the record shows the model calling the CLI's own run_command, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\"\n+Reading A fits $(names \"$called_builtin\"): the record shows the model calling the CLI's own run_command. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the run_command call is refused under it is what this run measures; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\"\n fi\n if [ -n \"$called_mcp\" ]; then\n   verdict=\"$verdict\n@@ -937,7 +940,7 @@ In $(names \"$called_mcp\") the model called a declared MCP tool, so the servers d\n fi\n if [ -n \"$reading_a\" ] && [ -z \"$called_builtin\" ]; then\n   verdict=\"$verdict\n-Reading A fits $(names \"$reading_a\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\"command\\\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\"\n+Reading A fits $(names \"$reading_a\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\"command\\\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\"\n fi\n if [ -n \"$reading_b\" ]; then\n   case \" $ran \" in\ndiff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs\nindex d5fd07c..a39e1af 100644\n--- a/src/infra/llm/antigravity.rs\n+++ b/src/infra/llm/antigravity.rs\n@@ -84,16 +84,25 @@\n //! alone either: `agy -p` runs in `auto` mode where that is available, which approves\n //! workspace file edits and safe commands — the CLI's own built-in tools acting on the\n //! checkout with atoma's tool layer out of the way. `settings.json` therefore pins\n-//! `\"agentMode\": \"\"` (the CLI's default mode, where an action that needs approval asks)\n-//! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that\n-//! can act are the ones the tools file declared, and the CLI's `run_command` /\n-//! `write_to_file` cannot: headless, an action that needs an approval it cannot get is\n-//! soft-denied, the run continues, and it exits 0. That is the failure this provider has\n-//! to make audible rather than mistake for an empty answer: a `SUCCESS` envelope with no\n+//! `\"agentMode\": \"\"` (the CLI's default mode, where an action that needs approval asks),\n+//! grants exactly the run's servers with `mcp(<server>/*)` rules, and denies\n+//! `command(*)`. That last rule is load-bearing: #201 measured that the mode pin alone\n+//! does not hold the CLI's built-in `run_command` back — headless, it executed a shell\n+//! command without ever asking — and a command the run never declared must not route\n+//! around the MCP `shell` server where the shell-guard lives. The claim stops at\n+//! commands: #157 measured the CLI's own `read_file` and `write_file` running headless\n+//! under the same posture too, and no rule here denies them — a file edit bypasses no\n+//! shell-guard, but it is not atoma's tool layer either, and that gap is open until it\n+//! is measured into a rule or accepted in writing. What a deny rule does at run time\n+//! headless is not claimed here either: a *refusal* headless exits 0 with a notice on\n+//! stderr and no answer, which is the failure this provider has to make audible rather\n+//! than mistake for an empty answer — a `SUCCESS` envelope with no\n //! response is an error here, carrying the whole of stderr and leading with the permission\n //! the refusal's notice names, because that notice is printed there and is the only account\n //! of the refusal a headless run gets. A run that answered while writing to stderr is logged\n-//! for the same reason.\n+//! for the same reason. Whether the deny rule itself produces that shape is what\n+//! scripts/antigravity-headless-probe.sh measures with a real token, not something this\n+//! comment asserts.\n //!\n //! There is no `--settings` flag — the CLI's own flag table has none — so `settings.json`\n //! in the home this run owns is where those rules go. Its `toolPermission` key is left at\n@@ -945,11 +954,11 @@ impl AntigravityClient {\n \n     /// The `settings.json` body: the run's permission posture.\n     ///\n-    /// `agentMode` is pinned to the CLI's default mode (the empty string) so its own\n-    /// `run_command` and `write_to_file` cannot act without an approval headless cannot\n-    /// give, and each declared server is granted with an `mcp(<server>/*)` rule, which is\n-    /// the action-and-target form the CLI's permission engine documents. Written even when\n-    /// the run has no servers: the built-in tools exist either way.\n+    /// `agentMode` is pinned to the CLI's default mode (the empty string), each declared\n+    /// server is granted with an `mcp(<server>/*)` rule — the action-and-target form the\n+    /// CLI's permission engine documents — and the built-in `command` tool is denied\n+    /// outright, because the mode pin alone measurably does not hold it back (#201).\n+    /// Written even when the run has no servers: the built-in tools exist either way.\n     fn settings(&self) -> Value {\n         let servers: &[ToolDef] = self\n             .servers\n@@ -961,9 +970,17 @@ impl AntigravityClient {\n             .map(|server| format!(\"mcp({}/*)\", server.name))\n             .collect();\n         allow.sort();\n+        // `agentMode: \"\"` alone does not hold the built-in tools back: #201 measured a run\n+        // where the CLI's own `run_command` executed a shell command headless without ever\n+        // asking, with exactly this allow list. The deny rule is what names it: `command(*)`\n+        // is the rule form the CLI documents for commands (`command(git status)` et al.),\n+        // and no run grants `command` on purpose, so denying it takes away only the route\n+        // nothing declared. Whether a deny rule bites headless is a probe's measurement,\n+        // not this comment's claim: scripts/antigravity-headless-probe.sh writes the same\n+        // rule for exactly that check.\n         serde_json::json!({\n             \"agentMode\": \"\",\n-            \"permissions\": { \"allow\": allow },\n+            \"permissions\": { \"allow\": allow, \"deny\": [\"command(*)\"] },\n         })\n     }\n \n@@ -3006,10 +3023,15 @@ warehouse:\n             serde_json::json!([\"mcp(stub/*)\", \"mcp(warehouse/*)\"]),\n             \"each declared server, and nothing else\"\n         );\n+        assert_eq!(\n+            settings[\"permissions\"][\"deny\"],\n+            serde_json::json!([\"command(*)\"]),\n+            \"the built-in command tool is named denied: the mode pin alone does not \\\n+             hold it back headless (#201)\"\n+        );\n         assert_eq!(\n             settings[\"agentMode\"], \"\",\n-            \"the CLI's default mode, so its own tools cannot act without an approval \\\n-             headless cannot give\"\n+            \"the CLI's default mode, backing the deny rule\"\n         );\n     }\n \n@@ -3033,6 +3055,12 @@ warehouse:\n         let settings: Value =\n             serde_json::from_str(&recorded(dir.path(), SETTINGS_RECORDED)).expect(\"json\");\n         assert_eq!(settings[\"permissions\"][\"allow\"], serde_json::json!([]));\n+        assert_eq!(\n+            settings[\"permissions\"][\"deny\"],\n+            serde_json::json!([\"command(*)\"]),\n+            \"the posture is pinned even with no servers: the built-in tools exist either \\\n+             way (#201)\"\n+        );\n     }\n \n     /// The CLI's state lives under the run's session directory, the credential is where the\n```",
       "atoma_metadata": {
         "author": "github",
-        "created_at": "2026-12-14T13:54:00Z",
+        "created_at": "2026-12-14T13:58:43Z",
         "event_type": "pr_diff",
         "id": "pr-203-diff",
         "layer": "github-context",
-        "sha": "5298b693",
+        "sha": "73ae7277",
         "source": "github"
       }
     },
@@ -1209,9 +1209,529 @@
     {
       "role": "assistant",
       "content": "/reviewer\n\n残っていた `docs/configuration.md` の1文を分割しました。deny の挙動が未測定であることと、#156 で実測された拒否の挙動（exit 0、stderr の通知、回答なし）を別の文に分けたものです。モジュールコメントに合わせています。PR #203 を再レビューしてください。\n\nPart of #201",
+      "atoma_metadata": {
+        "agent": "atomaton",
+        "github_comment_id": 7701284075
+      },
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "レビューは通りました。指摘していた `docs/configuration.md` の文は、未測定の断りと #156 で測った拒否の形を別の文に分けた形になっており、これ以上の欠陥は見つかりませんでした。ただし、いまの head `73ae727` は base と衝突しており、マージできません。まず衝突を解消してください。\n\n`check_merge_readiness` の blocker は `conflicting` の1件だけです（「branch conflicts with the base; call merge_base_into_branch, resolve the conflicts it leaves, then commit_and_push before merging」）。必須チェック `atomaton-check` は `73ae727` で成功しています。\n\nやることは1つです。`merge_base_into_branch` を呼んで base を取り込み、残った衝突を解消して `commit_and_push` し、その head でまた reviewer を呼んでください。base を取り込むと 3ファイルの diff も変わりうるので、再レビューはその新しい head に対して行います。\n\n/atomaton\n\nbase（`main`）との衝突を解消してください。`merge_base_into_branch` で base を取り込み、conflict が残ったら各パスを解消して `commit_and_push` の `resolved_paths` で閉じ、その head で再レビューを依頼してください。レビュー側の指摘は残っていません（`docs/configuration.md:289-294` の分割は確認済み、CI は `73ae727` で成功）。\n\n\n---\n_Tokens: 421853 total (419752 prompt + 2101 completion, 331164 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/atoma/actions/runs/49302721240) · [metrics](https://github.com/yuma-seno/atoma/blob/atomaton-data/metrics/report.md) · [dashboard](https://github.com/yuma-seno/atoma/blob/atomaton-dashboard/index.html)_",
+      "atoma_metadata": {
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-14T13:58:00Z",
+        "event_type": "pr_comment",
+        "id": 7701351508,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_33a60cad10ea41f0a27d7d04",
+          "type": "function",
+          "function": {
+            "name": "merge_base_into_branch",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"conflicts\",\"branch\":\"atomaton/issue-201\",\"base\":\"main\",\"base_sha\":\"6f4f322cb33d0b2d1b18d07607c61726d0fc4584\",\"files\":[\"scripts/antigravity-headless-probe.sh\"],\"note\":\"Nothing was committed. The conflicts are in the worktree: a text file with git's markers, and every one of them with both sides in the index (`git show :2:<path>` for this branch, `git show :3:<path>` for the base). Resolve each and declare it in resolved_paths on commit_and_push, which closes the merge.\"}",
+      "tool_call_id": "call_33a60cad10ea41f0a27d7d04"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_429e549c1bb04fa1ab879b4d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"^<<<<<<<\\\\|^=======\\\\|^>>>>>>>\\\" scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"966:<<<<<<< HEAD\\n968:=======\\n974:>>>>>>> refs/remotes/origin/main\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":787}",
+      "tool_call_id": "call_429e549c1bb04fa1ab879b4d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d07b0324dd7c426e87cb8e51",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"limit\":30,\"offset\":955,\"path\":\"scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "scripts/antigravity-headless-probe.sh lines 955-984 of 1057\n\n955\t          case \" $denied_command \" in\n956\t            *' tool '*) ;;\n957\t            *)\n958\t              verdict=\"$verdict\n959\tThe tool probe asked for a shell command and the record shows the model calling only $tool_called: the CLI's own file tools finished the job without one, so this run still has not exercised the command path #156 failed on. Read $out/tool/stdout.txt to see what it was offered.\" ;;\n960\t          esac ;;\n961\t      esac ;;\n962\t  esac\n963\tfi\n964\tif [ -n \"$called_builtin_refused\" ]; then\n965\t  verdict=\"$verdict\n966\t<<<<<<< HEAD\n967\tReading A fits $(names \"$called_builtin\"): the record shows the model calling the CLI's own run_command. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the run_command call is refused under it is what this run measures; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\"\n968\t=======\n969\tReading A fits $(names \"$called_builtin_refused\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\"command\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\"\n970\tfi\n971\tif [ -n \"$called_builtin_allowed\" ]; then\n972\t  verdict=\"$verdict\n973\tIn $(names \"$called_builtin_allowed\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\"\n974\t>>>>>>> refs/remotes/origin/main\n975\tfi\n976\tif [ -n \"$called_mcp\" ]; then\n977\t  verdict=\"$verdict\n978\tIn $(names \"$called_mcp\") the model called a declared MCP tool, so the servers do reach it headless; what the posture keeps denying is the CLI's own tools.\"\n979\tfi\n980\tif [ -n \"$reading_a\" ] && [ -z \"$called_builtin_refused\" ]; then\n981\t  verdict=\"$verdict\n982\tReading A fits $(names \"$reading_a\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\"command\\\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\"\n983\tfi\n984\tif [ -n \"$reading_b\" ]; then\n\n[73 more lines. Continue with read(path: \"scripts/antigravity-headless-probe.sh:985\"), or add offset: 985 to this call.]",
+      "tool_call_id": "call_d07b0324dd7c426e87cb8e51"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_21a7809bff48429baa4fab52",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"called_builtin_refused\\\\|called_builtin_allowed\\\" scripts/antigravity-headless-probe.sh | grep -v verdict\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"859:called_builtin_refused=''\\n860:called_builtin_allowed=''\\n865:      called_builtin_refused=\\\"$called_builtin_refused $name\\\"\\n867:      called_builtin_allowed=\\\"$called_builtin_allowed $name\\\"\\n964:if [ -n \\\"$called_builtin_refused\\\" ]; then\\n969:Reading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n971:if [ -n \\\"$called_builtin_allowed\\\" ]; then\\n973:In $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\n980:if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n990:      elif [ -z \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n1004:  case \\\" $called_builtin_refused \\\" in\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":196}",
+      "tool_call_id": "call_21a7809bff48429baa4fab52"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_86dcc254dd004adba69f921a",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"limit\":30,\"offset\":845,\"path\":\"scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "scripts/antigravity-headless-probe.sh lines 845-874 of 1057\n\n845\t# probe that declares no servers -- never by the names in a record, which a listing\n846\t# shares with a call. The first real run listed `run_command` and `write_to_file` in every\n847\t# record, the baseline that declares no servers included.\n848\t\n849\t# Names in a record are not calls -- but a call is now readable, and it outranks every\n850\t# reading below. The measured record names the tool of a call in `tool_name` on a line\n851\t# carrying `step_type: \"tool\"`. Only `run_command` counts: a measured run called the CLI's\n852\t# own `read_file` and `write_file` and was allowed both, so the file tools are not what\n853\t# #156's refusal was about.\n854\t#\n855\t# The call is not A by itself. A later measured run called `run_command`, ran the command\n856\t# and wrote the file it asked for, and no permission was named: the built-in command path\n857\t# runs headless under this posture, which is a finding of its own and not a refusal. A\n858\t# needs both halves -- the call and the CLI naming `command` for it.\n859\tcalled_builtin_refused=''\n860\tcalled_builtin_allowed=''\n861\tcalled_mcp=''\n862\tfor name in $ran; do\n863\t  if [ -n \"$(calls \"$out/$name\" | grep -xE 'run_command' || true)\" ]; then\n864\t    if [ -n \"$(permission_named \"$out/$name\")\" ]; then\n865\t      called_builtin_refused=\"$called_builtin_refused $name\"\n866\t    else\n867\t      called_builtin_allowed=\"$called_builtin_allowed $name\"\n868\t    fi\n869\t  fi\n870\t  if [ -n \"$(calls \"$out/$name\" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)\" ]; then\n871\t    called_mcp=\"$called_mcp $name\"\n872\t  fi\n873\tdone\n874\t#\n\n[183 more lines. Continue with read(path: \"scripts/antigravity-headless-probe.sh:875\"), or add offset: 875 to this call.]",
+      "tool_call_id": "call_86dcc254dd004adba69f921a"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_bf0e2db698934632b9aa2622",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git log --oneline -3 main -- scripts/antigravity-headless-probe.sh; git show :1:scripts/antigravity-headless-probe.sh | sed -n '895,905p' >/dev/null; git show origin/main:scripts/antigravity-headless-probe.sh | grep -n \\\"called_builtin_refused\\\\|denied_command\\\" | head\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"820:denied_command=''\\n832:  denied_command=\\\"$denied_command $name\\\"\\n856:called_builtin_refused=''\\n862:      called_builtin_refused=\\\"$called_builtin_refused $name\\\"\\n890:  for name in $denied_command; do\\n906:        case \\\" $denied_command \\\" in\\n952:          case \\\" $denied_command \\\" in\\n961:if [ -n \\\"$called_builtin_refused\\\" ]; then\\n963:Reading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n973:if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n\",\"stderr\":\"fatal: bad revision 'main'\\n\",\"output_truncated\":false,\"execution_time_ms\":206}",
+      "tool_call_id": "call_bf0e2db698934632b9aa2622"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_8797f0e86c414ac5a7aa56fe",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git show origin/main:scripts/antigravity-headless-probe.sh | sed -n '955,975p'\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"              verdict=\\\"$verdict\\nThe tool probe asked for a shell command and the record shows the model calling only $tool_called: the CLI's own file tools finished the job without one, so this run still has not exercised the command path #156 failed on. Read $out/tool/stdout.txt to see what it was offered.\\\" ;;\\n          esac ;;\\n      esac ;;\\n  esac\\nfi\\nif [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\nfi\\nif [ -n \\\"$called_builtin_allowed\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\nfi\\nif [ -n \\\"$called_mcp\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_mcp\\\") the model called a declared MCP tool, so the servers do reach it headless; what the posture keeps denying is the CLI's own tools.\\\"\\nfi\\nif [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\\\\\"command\\\\\\\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":194}",
+      "tool_call_id": "call_8797f0e86c414ac5a7aa56fe"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_17f33cf7358844e6bb6e39e1",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git show origin/main:scripts/antigravity-headless-probe.sh | sed -n '830,960p' | grep -n \\\"self-test\\\\|self_test\\\" | head; git diff origin/main...HEAD --stat -- scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\" scripts/antigravity-headless-probe.sh | 27 +++++++++++++++------------\\n 1 file changed, 15 insertions(+), 12 deletions(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":205}",
+      "tool_call_id": "call_17f33cf7358844e6bb6e39e1"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_b067a46dd031464cbc9ae759",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git show origin/main:scripts/antigravity-headless-probe.sh > /tmp/base-probe.sh; git show :2:scripts/antigravity-headless-probe.sh > /tmp/head-probe.sh; diff /tmp/base-probe.sh /tmp/head-probe.sh | head -80\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"11,12c11,13\\n< #   A. the model called the CLI's own `run_command` / `write_to_file`, which this\\n< #      provider's posture deliberately leaves denied;\\n---\\n> #   A. the model called the CLI's own `run_command` (and its file tools, `read_file`\\n> #      and `write_file`, which a measured run used headless unrefused), which this\\n> #      provider's posture now denies for commands;\\n16,19c17,20\\n< # The difference decides the fix, and it decides it before any code changes: A wants\\n< # `permissions.deny` for `command(*)` and `write_to_file` plus a prompt that names\\n< # the model's tools, B wants `command(<server.command>)` derived from the same\\n< # `ToolDef`s `mcp_config()` writes.\\n---\\n> # The difference decided the fix, and #157 decided it: A is what happened, and the\\n> # provider's `settings()` now writes `permissions.deny` for `command(*)` plus a prompt\\n> # that names the tools the model does have (mcp__<server>__*); B would have wanted\\n> # `command(<server.command>)` derived from the same `ToolDef`s `mcp_config()` writes.\\n313,334d313\\n<   # A measured run called run_command, ran the command, and nothing refused it: the call\\n<   # is not A on its own, and saying \\\"this posture leaves denied\\\" there would be false.\\n<   stub_allowed=\\\"$scratch/agy-command-allowed\\\"\\n<   cat > \\\"$stub_allowed\\\" <<'STUB'\\n< #!/usr/bin/env bash\\n< [ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\n< printf '%s\\\\n' '{\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"read_file\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"read_file\\\"}}'\\n< printf '%s\\\\n' '{\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"run_command\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"run_command\\\",\\\"parameters\\\":{\\\"Command\\\":\\\"cat probe-token.txt > probe-out.txt\\\"}}}'\\n< cat probe-token.txt > probe-out.txt\\n< printf '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"%s\\\"}\\\\n' \\\"$(cat probe-token.txt)\\\"\\n< exit 0\\n< STUB\\n<   chmod +x \\\"$stub_allowed\\\"\\n< \\n<   bash \\\"$0\\\" --binary \\\"$stub_allowed\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n<     --out \\\"$scratch/out-allowed\\\" --probe 'tool' >\\\"$log\\\" 2>&1 ||\\n<     { cat \\\"$log\\\"; die 'self-test: the probe run against the allowed-command stub failed'; }\\n<   grep -q 'Reading A' \\\"$scratch/out-allowed/summary.txt\\\" &&\\n<     die 'self-test: a run_command call that nothing refused was read as A, though the command ran and the file was written'\\n<   grep -q 'nothing refused it' \\\"$scratch/out-allowed/summary.txt\\\" ||\\n<     { cat \\\"$scratch/out-allowed/summary.txt\\\"; die 'self-test: a built-in command that ran unrefused was not reported as running under this posture'; }\\n< \\n483,484c462,465\\n< # declared server, sorted -- and the agentMode pin is the whole posture under test, so\\n< # it is written here rather than defaulted.\\n---\\n> # declared server, sorted -- and the deny rule is the other half of that posture:\\n> # #201 measured the built-in run_command executing headless with only the allow\\n> # list in place, so `settings()` denies `command(*)` and the posture under test is\\n> # both halves. The agentMode pin is written here rather than defaulted.\\n494c475\\n<       '{agentMode: \\\"\\\", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'\\n---\\n>       '{agentMode: \\\"\\\", permissions: {allow: $allow, deny: [\\\"command(*)\\\"]}, trustedWorkspaces: [$workspace]}'\\n496c477\\n<     jq -nc --argjson allow \\\"$rules\\\" '{agentMode: \\\"\\\", permissions: {allow: $allow}}'\\n---\\n>     jq -nc --argjson allow \\\"$rules\\\" '{agentMode: \\\"\\\", permissions: {allow: $allow, deny: [\\\"command(*)\\\"]}}'\\n847,857c828,833\\n< # reading below. The measured record names the tool of a call in `tool_name` on a line\\n< # carrying `step_type: \\\"tool\\\"`. Only `run_command` counts: a measured run called the CLI's\\n< # own `read_file` and `write_file` and was allowed both, so the file tools are not what\\n< # #156's refusal was about.\\n< #\\n< # The call is not A by itself. A later measured run called `run_command`, ran the command\\n< # and wrote the file it asked for, and no permission was named: the built-in command path\\n< # runs headless under this posture, which is a finding of its own and not a refusal. A\\n< # needs both halves -- the call and the CLI naming `command` for it.\\n< called_builtin_refused=''\\n< called_builtin_allowed=''\\n---\\n> # reading below: the model reaching for the CLI's own command tool is A whatever the CLI\\n> # did with the request. The measured record names the tool of a call in `tool_name` on a\\n> # line carrying `step_type: \\\"tool\\\"`. Only `run_command` counts: a measured run called the\\n> # CLI's own `read_file` and `write_file` and was allowed both, so the file tools are not\\n> # what #156's refusal was about.\\n> called_builtin=''\\n861,865c837\\n<     if [ -n \\\"$(permission_named \\\"$out/$name\\\")\\\" ]; then\\n<       called_builtin_refused=\\\"$called_builtin_refused $name\\\"\\n<     else\\n<       called_builtin_allowed=\\\"$called_builtin_allowed $name\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":208}",
+      "tool_call_id": "call_b067a46dd031464cbc9ae759"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_12aca7ff9d884b178a599275",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"diff /tmp/base-probe.sh /tmp/head-probe.sh | sed -n '80,160p'\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"<       called_builtin_allowed=\\\"$called_builtin_allowed $name\\\"\\n<     fi\\n---\\n>     called_builtin=\\\"$called_builtin $name\\\"\\n961,965c933\\n< if [ -n \\\"$called_builtin_refused\\\" ]; then\\n<   verdict=\\\"$verdict\\n< Reading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n< fi\\n< if [ -n \\\"$called_builtin_allowed\\\" ]; then\\n---\\n> if [ -n \\\"$called_builtin\\\" ]; then\\n967c935\\n< In $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\n---\\n> Reading A fits $(names \\\"$called_builtin\\\"): the record shows the model calling the CLI's own run_command. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the run_command call is refused under it is what this run measures; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\n973c941\\n< if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n---\\n> if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin\\\" ]; then\\n975c943\\n< Reading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\\\\\"command\\\\\\\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n---\\n> Reading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\\\\\"command\\\\\\\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\n983c951\\n<       elif [ -z \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n---\\n>       elif [ -z \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin\\\" ]; then\\n997c965\\n<   case \\\" $called_builtin_refused \\\" in\\n---\\n>   case \\\" $called_builtin \\\" in\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":193}",
+      "tool_call_id": "call_12aca7ff9d884b178a599275"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_e37b2416567949eabf735aff",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git log --oneline origin/main -5; git log --oneline -8\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"6f4f322 Merge pull request #202 from yuma-seno/atomaton/issue-157-2\\n3724f00 probe: A needs the refusal, not just the call\\nee9ab43 Merge pull request #199 from yuma-seno/atomaton/issue-198\\n7203365 Answer the early check from the caller, and stop inventing a home\\n6cd1c96 Make a CLI's own login the default way in, and drop atomaton from the implementation\\n73ae727 configuration.md: split the unmeasured deny from the measured refusal shape (#201)\\n5298b69 antigravity: keep the deny claim at commands and stop asserting its run-time shape (#201)\\n613328b antigravity: deny command(*) in settings.json (#201)\\nee9ab43 Merge pull request #199 from yuma-seno/atomaton/issue-198\\n7203365 Answer the early check from the caller, and stop inventing a home\\n6cd1c96 Make a CLI's own login the default way in, and drop atomaton from the implementation\\ne65ffb4 Merge pull request #197 from yuma-seno/atomaton/issue-157\\n8af48c7 probe: a refusal is the command path, so it is not \\\"never tried\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":196}",
+      "tool_call_id": "call_e37b2416567949eabf735aff"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_8fbd2c3716484503b3b50bf0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git show 3724f00 --stat; git show 3724f00 -- scripts/antigravity-headless-probe.sh | head -120\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"commit 3724f00c4153a8f3ba85a8d5b21667f9e7911e3c\\nAuthor: GitHub Actions <action@github.com>\\nDate:   Mon Dec 14 13:26:51 2026 +0000\\n\\n    probe: A needs the refusal, not just the call\\n    \\n    A measured run called `run_command`, ran the command, wrote the file it was asked for, and\\n    named no permission: the built-in command path runs headless under this posture. The\\n    script answered \\\"Reading A fits tool ... which this posture leaves denied\\\", which that\\n    output contradicts -- and it would answer that for any run reaching the built-in, refused\\n    or not, so the one reading it exists to report was being claimed from half the evidence.\\n    \\n    A now needs both halves: the call recorded and the CLI naming `command` for it. A call\\n    that nothing refused is reported as what it is -- the built-in command path works here, so\\n    #156's refusal is not what the run shows, and agy's own tool is not behind atoma's\\n    shell-guard, which belongs to the MCP shell server (#201).\\n    \\n    The self-test gains the arrangement that was misread: read_file and run_command recorded,\\n    the command allowed, the file written, which must not read as A.\\n\\n scripts/antigravity-headless-probe.sh | 59 ++++++++++++++++++++++++++++-------\\n 1 file changed, 47 insertions(+), 12 deletions(-)\\ncommit 3724f00c4153a8f3ba85a8d5b21667f9e7911e3c\\nAuthor: GitHub Actions <action@github.com>\\nDate:   Mon Dec 14 13:26:51 2026 +0000\\n\\n    probe: A needs the refusal, not just the call\\n    \\n    A meas\\n\\n[3865 characters dropped from the middle; 6000 shown]\\n\\nis not A by itself. A later measured run called `run_command`, ran the command\\n+# and wrote the file it asked for, and no permission was named: the built-in command path\\n+# runs headless under this posture, which is a finding of its own and not a refusal. A\\n+# needs both halves -- the call and the CLI naming `command` for it.\\n+called_builtin_refused=''\\n+called_builtin_allowed=''\\n called_mcp=''\\n for name in $ran; do\\n   if [ -n \\\"$(calls \\\"$out/$name\\\" | grep -xE 'run_command' || true)\\\" ]; then\\n-    called_builtin=\\\"$called_builtin $name\\\"\\n+    if [ -n \\\"$(permission_named \\\"$out/$name\\\")\\\" ]; then\\n+      called_builtin_refused=\\\"$called_builtin_refused $name\\\"\\n+    else\\n+      called_builtin_allowed=\\\"$called_builtin_allowed $name\\\"\\n+    fi\\n   fi\\n   if [ -n \\\"$(calls \\\"$out/$name\\\" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)\\\" ]; then\\n     called_mcp=\\\"$called_mcp $name\\\"\\n@@ -927,15 +958,19 @@ The tool probe asked for a shell command and the record shows the model calling\\n       esac ;;\\n   esac\\n fi\\n-if [ -n \\\"$called_builtin\\\" ]; then\\n+if [ -n \\\"$called_builtin_refused\\\" ]; then\\n+  verdict=\\\"$verdict\\n+Reading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n+fi\\n+if [ -n \\\"$called_builtin_allowed\\\" ]; then\\n   verdict=\\\"$verdict\\n-Reading A fits $(names \\\"$called_builtin\\\"): the record shows the model calling the CLI's own run_command, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n+In $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\n fi\\n if [ -n \\\"$called_mcp\\\" ]; then\\n   verdict=\\\"$verdict\\n In $(names \\\"$called_mcp\\\") the model called a declared MCP tool, so the servers do reach it headless; what the posture keeps denying is the CLI's own tools.\\\"\\n fi\\n-if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin\\\" ]; then\\n+if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n   verdict=\\\"$verdict\\n Reading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\\\\\"command\\\\\\\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\n fi\\n@@ -945,7 +980,7 @@ if [ -n \\\"$reading_b\\\" ]; then\\n       if [ -z \\\"$baseline_named\\\" ]; then\\n         verdict=\\\"$verdict\\n Reading B fits $(names \\\"$reading_b\\\"): the same prompt as the baseline, which was allowed, and the run was refused once the servers were declared -- so the declaration is the difference, and what wanted approval was the CLI launching a declared stdio server. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes.\\\"\\n-      elif [ -z \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin\\\" ]; then\\n+      elif [ -z \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n         verdict=\\\"$verdict\\n $(names \\\"$reading_b\\\") asked for no tool and named the \\\\\\\"command\\\\\\\" permission, which is B's shape -- but the baseline named it too ($baseline_named), so declaring the servers is not the difference here. Read $out/baseline/stderr.txt before concluding anything.\\\"\\n       fi ;;\\n@@ -959,7 +994,7 @@ if [ \\\"$trust_is_the_difference\\\" -eq 1 ]; then\\n The trusted probe alone named the \\\\\\\"command\\\\\\\" permission. The declaration is not the difference: idle declares the same servers under the same prompt and was allowed, and so was the baseline, so what changed in that probe is workspace trust. That is not B -- it points at trustedWorkspaces rather than at command(<server.command>). The key's shape comes from the hisho report on #157 and has not been measured here, and trusting the workspace removes a protection an untrusted one gets, so confirm it before it is written into settings().\\\"\\n\",\"stderr\":\"\",\"output_truncated\":true,\"execution_time_ms\":204}",
+      "tool_call_id": "call_8fbd2c3716484503b3b50bf0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_6d0fde69a97944f9af702918",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git show 3724f00 -- scripts/antigravity-headless-probe.sh | grep -n \\\"^+\\\" | grep -iE \\\"allowed-command|stub_allowed|allowed\\\" | head; grep -n \\\"permission_named\\\" /tmp/base-probe.sh | head -5\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"31:+  stub_allowed=\\\"$scratch/agy-command-allowed\\\"\\n32:+  cat > \\\"$stub_allowed\\\" <<'STUB'\\n41:+  chmod +x \\\"$stub_allowed\\\"\\n43:+  bash \\\"$0\\\" --binary \\\"$stub_allowed\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n44:+    --out \\\"$scratch/out-allowed\\\" --probe 'tool' >\\\"$log\\\" 2>&1 ||\\n45:+    { cat \\\"$log\\\"; die 'self-test: the probe run against the allowed-command stub failed'; }\\n46:+  grep -q 'Reading A' \\\"$scratch/out-allowed/summary.txt\\\" &&\\n48:+  grep -q 'nothing refused it' \\\"$scratch/out-allowed/summary.txt\\\" ||\\n49:+    { cat \\\"$scratch/out-allowed/summary.txt\\\"; die 'self-test: a built-in command that ran unrefused was not reported as running under this posture'; }\\n66:+# own `read_file` and `write_file` and was allowed both, so the file tools are not what\\n654:permission_named() {  # $1 probe directory\\n768:  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n825:  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n838:  *' baseline '*) baseline_named=\\\"$(permission_named \\\"$out/baseline\\\")\\\" ;;\\n861:    if [ -n \\\"$(permission_named \\\"$out/$name\\\")\\\" ]; then\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":205}",
+      "tool_call_id": "call_6d0fde69a97944f9af702918"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_0de05a77e3eb489396ae83ab",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git show origin/main:scripts/antigravity-headless-probe.sh | sed -n '645,670p'\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"# ---------------------------------------------------------------------------\\n\\nmatching() {  # $1 probe directory, $2 extended regex -> unique matches, comma-joined\\n  { grep -hoE \\\"$2\\\" \\\"$1/stdout.txt\\\" \\\"$1/stderr.txt\\\" 2>/dev/null || true; } |\\n    sort -u | paste -sd, -\\n}\\n\\n# The permission the CLI said a tool required, out of its own notice. It names the\\n# permission and never the target, which is the whole reason this script exists.\\npermission_named() {  # $1 probe directory\\n  { grep -hoE 'required the \\\\\\\\?\\\"[A-Za-z_]+\\\\\\\\?\\\" permission' \\\\\\n      \\\"$1/stdout.txt\\\" \\\"$1/stderr.txt\\\" 2>/dev/null || true; } |\\n    head -n 1 |\\n    sed -E 's/.*\\\\\\\\?\\\"([A-Za-z_]+)\\\\\\\\?\\\" permission.*/\\\\1/'\\n}\\n\\n# The tools the CLI recorded as *called*. A listing and a call share the tool's name, so\\n# the name alone is not evidence -- the one real record has\\n# `\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"read_file\\\"` on the line of a call, and the same names\\n# on lines that carry no `step_type`. That difference is what keeps a list from reading\\n# as a call.\\ncalls() {  # $1 probe directory -> the tool names called, one per line\\n  { grep -E '\\\"step_type\\\"[[:space:]]*:[[:space:]]*\\\"tool\\\"' \\\"$1/stdout.txt\\\" 2>/dev/null || true; } |\\n    grep -oE '\\\"tool_name\\\"[[:space:]]*:[[:space:]]*\\\"[^\\\"]+\\\"' |\\n    sed -E 's/.*\\\"([^\\\"]+)\\\"$/\\\\1/' |\\n    sort -u || true\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":199}",
+      "tool_call_id": "call_0de05a77e3eb489396ae83ab"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_99a9797fc86a4498ab0e0e55",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"permission_named\\\" scripts/antigravity-headless-probe.sh | head -3\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"657:permission_named() {  # $1 probe directory\\n771:  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n828:  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":195}",
+      "tool_call_id": "call_99a9797fc86a4498ab0e0e55"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_776506862f3640e097628b70",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\":\"if [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so a refusal here is the deny doing what it was written for; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\nfi\\nif [ -n \\\"$called_builtin_allowed\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless even under the deny the settings carry: the deny does not bite, and the route the shell-guard lives behind is still open. What it also shows is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\nfi\",\"old_string\":\"<<<<<<< HEAD\\nReading A fits $(names \\\"$called_builtin\\\"): the record shows the model calling the CLI's own run_command. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the run_command call is refused under it is what this run measures; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\n=======\\nReading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\nfi\\nif [ -n \\\"$called_builtin_allowed\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\n>>>>>>> refs/remotes/origin/main\\nfi\",\"path\":\"scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in scripts/antigravity-headless-probe.sh.",
+      "tool_call_id": "call_776506862f3640e097628b70"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_473e8a0ecf47495ab2b1d850",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"Reading A fits \\\\$(names \\\\\\\"\\\\$reading_a\\\\\\\")\\\" scripts/antigravity-headless-probe.sh; sed -n '840,860p' scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"980:Reading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\\\\\"command\\\\\\\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\ncase \\\" $ran \\\" in\\n  *' baseline '*) baseline_named=\\\"$(permission_named \\\"$out/baseline\\\")\\\" ;;\\nesac\\n\\n# What a `command` refusal means is decided by what the probe asked for, and by the one\\n# probe that declares no servers -- never by the names in a record, which a listing\\n# shares with a call. The first real run listed `run_command` and `write_to_file` in every\\n# record, the baseline that declares no servers included.\\n\\n# Names in a record are not calls -- but a call is now readable, and it outranks every\\n# reading below. The measured record names the tool of a call in `tool_name` on a line\\n# carrying `step_type: \\\"tool\\\"`. Only `run_command` counts: a measured run called the CLI's\\n# own `read_file` and `write_file` and was allowed both, so the file tools are not what\\n# #156's refusal was about.\\n#\\n# The call is not A by itself. A later measured run called `run_command`, ran the command\\n# and wrote the file it asked for, and no permission was named: the built-in command path\\n# runs headless under this posture, which is a finding of its own and not a refusal. A\\n# needs both halves -- the call and the CLI naming `command` for it.\\ncalled_builtin_refused=''\\ncalled_builtin_allowed=''\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":199}",
+      "tool_call_id": "call_473e8a0ecf47495ab2b1d850"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_08e901b9d029469ca07208cc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"sed -n '870,905p' scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"  if [ -n \\\"$(calls \\\"$out/$name\\\" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)\\\" ]; then\\n    called_mcp=\\\"$called_mcp $name\\\"\\n  fi\\ndone\\n#\\n#   baseline       no servers of ours, no tool asked for: there was nothing for the CLI to\\n#                  launch, so the call that needed approval was the model reaching for the\\n#                  CLI's own tool. A.\\n#   idle           servers declared, no tool asked for: with the baseline allowed, the\\n#                  declaration is the only difference, so the CLI wanted `command` to\\n#                  launch a declared server. B.\\n#   tool           a tool was asked for, so both readings are live and no record here\\n#                  separates them: reported as undecidable, with the transcript.\\n#\\n# `trusted` is none of these: it differs from the baseline in two ways, the declaration\\n# and the trust, so a refusal there alone says only that trust changed something -- the\\n# declaration was already allowed in `idle`.\\nreading_a=''\\nreading_b=''\\ntool_undecided=0\\nworkspace_servers=no\\n[ -f \\\"$workspace/.agents/mcp_config.json\\\" ] && workspace_servers=yes\\nif [ \\\"$workspace_servers\\\" = no ]; then\\n  for name in $denied_command; do\\n    case \\\"$name\\\" in\\n      baseline) reading_a=\\\"$reading_a $name\\\" ;;\\n      idle) reading_b=\\\"$reading_b $name\\\" ;;\\n      tool) tool_undecided=1 ;;\\n    esac\\n  done\\nfi\\n\\n# Trust as the difference: the trusted probe refused while the idle probe -- the same\\n# servers, the same prompt -- was allowed, and the baseline was too.\\ntrust_is_the_difference=0\\ncase \\\" $ran \\\" in\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":201}",
+      "tool_call_id": "call_08e901b9d029469ca07208cc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d83df80de5d84c239eceb065",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"grep -n \\\"self-test\\\\|out-allowed\\\\|denied_command=\\\" scripts/antigravity-headless-probe.sh | head -15; grep -n \\\"denied_command\\\" scripts/antigravity-headless-probe.sh | head\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"118:  --self-test             check the scan against a stub CLI; no token, no network\\n142:    --self-test)     self_test=1; shift ;;\\n163:# self-test: the scan, against a stub CLI\\n209:    { cat \\\"$log\\\"; die 'self-test: the probe run against the reading-A stub failed'; }\\n211:    { cat \\\"$scratch/out-a/summary.txt\\\"; die 'self-test: a built-in run_command recorded as a call did not read as A'; }\\n213:    die 'self-test: the reading-A run was also read as B'\\n233:    { cat \\\"$log\\\"; die 'self-test: the probe run against the refused-baseline stub failed'; }\\n235:    { cat \\\"$scratch/out-base/summary.txt\\\"; die 'self-test: a refused baseline with nothing called did not read as A'; }\\n239:    { cat \\\"$log\\\"; die 'self-test: the probe run against the reading-B stub failed'; }\\n241:    { cat \\\"$scratch/out-b/summary.txt\\\"; die 'self-test: a baseline that was allowed against a refused servers-declared turn did not read as B'; }\\n243:    die 'self-test: the reading-B run was also read as A'\\n245:    { cat \\\"$scratch/out-b/summary.txt\\\"; die 'self-test: a refused tool probe, which no record here can classify, was not reported as undecidable'; }\\n251:    { cat \\\"$log\\\"; die 'self-test: the json-format probe run failed'; }\\n253:    { cat \\\"$scratch/out-json/summary.txt\\\"; die 'self-test: a json run did not classify, though the refusal is on stderr there too'; }\\n279:    { cat \\\"$log\\\"; die 'self-test: the probe run against the listing stub failed'; }\\n823:denied_command=''\\n835:  denied_command=\\\"$denied_command $name\\\"\\n893:  for name in $denied_command; do\\n909:        case \\\" $denied_command \\\" in\\n955:          case \\\" $denied_command \\\" in\\n1015:    case \\\" $denied_command \\\" in\\n1017:        case \\\" $denied_command \\\" in\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":198}",
+      "tool_call_id": "call_d83df80de5d84c239eceb065"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_9666f7d1bd8d44ed9b126261",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"sed -n '163,290p' scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"# self-test: the scan, against a stub CLI\\n#\\n# The stub's lines are invented -- they are not the CLI's event shapes, which is the\\n# one thing nobody here has seen. They exist to prove that a built-in tool name and an\\n# MCP tool name are found where the scan looks, and that the reading printed is the one\\n# the evidence supports. It needs no token, no `agy` and no network, which is what\\n# makes it the only part of this script that can be run before a person spends a turn.\\n# ---------------------------------------------------------------------------\\nself_test() {\\n  local stub_a stub_b log\\n  # Not `local`: the trap runs after this function has returned, where a local is gone.\\n  self_test_scratch=\\\"$(mktemp -d)\\\"\\n  local scratch=\\\"$self_test_scratch\\\"\\n  trap 'rm -rf \\\"$self_test_scratch\\\"' EXIT\\n  printf 'not-a-real-token' > \\\"$scratch/token\\\"\\n\\n  # A: the model reaches for the CLI's own run_command, and it is refused.\\n  stub_a=\\\"$scratch/agy-a\\\"\\n  cat > \\\"$stub_a\\\" <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\nprintf '%s\\\\n' '{\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"run_command\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"run_command\\\",\\\"parameters\\\":{\\\"Command\\\":\\\"echo atoma-probe\\\"}}}'\\nprintf '%s\\\\n' '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"\\\"}'\\nprintf '%s\\\\n' 'a tool required the \\\"command\\\" permission that headless mode cannot prompt for, so it was auto-denied' >&2\\nexit 0\\nSTUB\\n  # B: refused for `command` only once the servers are declared, and calling nothing --\\n \\n\\n[1201 characters dropped from the middle; 6000 shown]\\n\\neline with nothing called: there was no server of ours to launch, so the\\n  # call that needed approval was the model's own -- the rule that needs no call to show.\\n  stub_baseline=\\\"$scratch/agy-refused-baseline\\\"\\n  cat > \\\"$stub_baseline\\\" <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\nif [ -f \\\"$HOME/.gemini/config/mcp_config.json\\\" ]; then\\n  printf '%s\\\\n' '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"OK\\\"}'\\nelse\\n  printf '%s\\\\n' '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"\\\"}'\\n  printf '%s\\\\n' 'a tool required the \\\"command\\\" permission that headless mode cannot prompt for' >&2\\nfi\\nexit 0\\nSTUB\\n  chmod +x \\\"$stub_baseline\\\"\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_baseline\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n    --out \\\"$scratch/out-base\\\" --probe 'baseline,idle' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the probe run against the refused-baseline stub failed'; }\\n  grep -q 'Reading A fits baseline' \\\"$scratch/out-base/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-base/summary.txt\\\"; die 'self-test: a refused baseline with nothing called did not read as A'; }\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_b\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n    --out \\\"$scratch/out-b\\\" --probe 'baseline,idle,tool' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the probe run against the reading-B stub failed'; }\\n  grep -q 'Reading B' \\\"$scratch/out-b/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-b/summary.txt\\\"; die 'self-test: a baseline that was allowed against a refused servers-declared turn did not read as B'; }\\n  grep -q 'Reading A' \\\"$scratch/out-b/summary.txt\\\" &&\\n    die 'self-test: the reading-B run was also read as A'\\n  grep -q 'nothing in that record says what asked' \\\"$scratch/out-b/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-b/summary.txt\\\"; die 'self-test: a refused tool probe, which no record here can classify, was not reported as undecidable'; }\\n\\n  # The classification rests on which probe was refused, not on the record, so a json\\n  # run reads the same: the refusal is on stderr there too.\\n  bash \\\"$0\\\" --binary \\\"$stub_b\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n    --output-format json --out \\\"$scratch/out-json\\\" --probe 'baseline,idle' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the json-format probe run failed'; }\\n  grep -q 'Reading B' \\\"$scratch/out-json/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-json/summary.txt\\\"; die 'self-test: a json run did not classify, though the refusal is on stderr there too'; }\\n\\n  # A record may list the CLI's own tools without any of them being called: the first\\n  # real run of this probe had run_command and write_to_file in every record, the\\n  # baseline included, and named no permission. That is not A.\\n  stub_list=\\\"$scratch/agy-list\\\"\\n  cat > \\\"$stub_list\\\" <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\nprintf '%s\\\\n' '{\\\"type\\\":\\\"init\\\",\\\"tools\\\":[\\\"run_command\\\",\\\"write_to_file\\\"],\\\"servers\\\":[\\\"files\\\",\\\"shell\\\"]}'\\nprintf '%s\\\\n' '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"OK\\\"}'\\nexit 0\\nSTUB\\n  # A turn that read the file the tool probe asks for, which is the one thing in a\\n  # record that says a tool ran whatever the event shape turned out to be.\\n  stub_tool=\\\"$scratch/agy-tool\\\"\\n  cat > \\\"$stub_tool\\\" <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\nprintf '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"%s\\\"}\\\\n' \\\"$(cat probe-token.txt)\\\"\\nexit 0\\nSTUB\\n  chmod +x \\\"$stub_list\\\" \\\"$stub_tool\\\"\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_list\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n    --out \\\"$scratch/out-list\\\" --probe 'baseline,idle,tool' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the probe run against the listing stub failed'; }\\n  grep -q 'Reading A' \\\"$scratch/out-list/summary.txt\\\" &&\\n    die 'self-test: a listing of built-in tool names was read as a call'\\n  grep -q 'did not reproduce' \\\"$scratch/out-list/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-list/summary.txt\\\"; die 'self-test: a run that refused nothing did not say so'; }\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_tool\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\n    --out \\\"$scratch/out-tool\\\" --probe 'tool' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the probe run against the tool stub failed'; }\\n  grep -q 'only a read ran' \\\"$scratch/out-tool/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-tool/summary.txt\\\"; die 'self-test: a record carrying the probe-token.txt contents but no write was not read as a read having run'; }\\n\\n\",\"stderr\":\"\",\"output_truncated\":true,\"execution_time_ms\":192}",
+      "tool_call_id": "call_9666f7d1bd8d44ed9b126261"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_53a219d2696f4747a5a52736",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"diff /tmp/base-probe.sh scripts/antigravity-headless-probe.sh | grep -E \\\"^[0-9]\\\" | head -20\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"11,12c11,13\\n16,19c17,20\\n483,484c484,487\\n494c497\\n496c499\\n963c966,968\\n967c972\\n975c980\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":199}",
+      "tool_call_id": "call_53a219d2696f4747a5a52736"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d39e9cc9e4a14638b49c54c3",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"sed -n '960,985p' scripts/antigravity-headless-probe.sh; bash -n scripts/antigravity-headless-probe.sh && echo SYNTAX_OK; grep -c \\\"self-test: the probe run against the allowed-command stub failed\\\" scripts/antigravity-headless-probe.sh; grep -n \\\"stub_allowed\\\" scripts/antigravity-headless-probe.sh | head -3\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"          esac ;;\\n      esac ;;\\n  esac\\nfi\\nif [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nif [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so a refusal here is the deny doing what it was written for; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\nfi\\nif [ -n \\\"$called_builtin_allowed\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_builtin_allowed\\\") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless even under the deny the settings carry: the deny does not bite, and the route the shell-guard lives behind is still open. What it also shows is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it.\\\"\\nfi\\nif [ -n \\\"$called_mcp\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_mcp\\\") the model called a declared MCP tool, so the servers do reach it headless; what the posture keeps denying is the CLI's own tools.\\\"\\nfi\\nif [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\\\\\"command\\\\\\\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"\\nfi\\nif [ -n \\\"$reading_b\\\" ]; then\\n  case \\\" $ran \\\" in\\n    *' baseline '*)\\n      if [ -z \\\"$baseline_named\\\" ]; then\\n1\\n316:  stub_allowed=\\\"$scratch/agy-command-allowed\\\"\\n317:  cat > \\\"$stub_allowed\\\" <<'STUB'\\n326:  chmod +x \\\"$stub_allowed\\\"\\n\",\"stderr\":\"scripts/antigravity-headless-probe.sh: line 968: syntax error near unexpected token `('\\nscripts/antigravity-headless-probe.sh: line 968: `Reading A fits $(names \\\"$called_builtin_refused\\\"): the record shows the model calling the CLI's own run_command and the CLI naming the \\\\\\\"command\\\\\\\" permission for it. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so a refusal here is the deny doing what it was written for; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*).\\\"'\\n\",\"output_truncated\":false,\"execution_time_ms\":202}",
+      "tool_call_id": "call_d39e9cc9e4a14638b49c54c3"
+    },
+    {
+      "role": "assistant",
+      "content": "私の編集で重複した `if` ヘッダーが残ってしまいました（競合コンテキストから `if [ -n \"$called_builtin_refused\" ]; then verdict=\"$verdict` が2回現れています）。修正します：",
+      "tool_calls": [
+        {
+          "id": "call_6eb024917b75468cb489c580",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\":\"if [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$called_builtin_refused\\\")\",\"old_string\":\"if [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nif [ -n \\\"$called_builtin_refused\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$called_builtin_refused\\\")\",\"path\":\"scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in scripts/antigravity-headless-probe.sh.",
+      "tool_call_id": "call_6eb024917b75468cb489c580"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_d6a8f7bec5dd4bcebfe85756",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"bash -n scripts/antigravity-headless-probe.sh && echo SYNTAX_OK && bash scripts/antigravity-headless-probe.sh --self-test 2>&1 | tail -2\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"SYNTAX_OK\\nself-test: a built-in run_command in a call reads as A, a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read or a write of probe-token.txt is.\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2447}",
+      "tool_call_id": "call_d6a8f7bec5dd4bcebfe85756"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_001952f17fc5465ca2179acc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\":\"git diff origin/main -- scripts/antigravity-headless-probe.sh | grep \\\"^-\\\" | grep -vE \\\"^---\\\" | head; git status --short\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"-#   A. the model called the CLI's own `run_command` / `write_to_file`, which this\\n-#      provider's posture deliberately leaves denied;\\n-# The difference decides the fix, and it decides it before any code changes: A wants\\n-# `permissions.deny` for `command(*)` and `write_to_file` plus a prompt that names\\n-# the model's tools, B wants `command(<server.command>)` derived from the same\\n-# `ToolDef`s `mcp_config()` writes.\\n-# declared server, sorted -- and the agentMode pin is the whole posture under test, so\\n-# it is written here rather than defaulted.\\n-      '{agentMode: \\\"\\\", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'\\n-    jq -nc --argjson allow \\\"$rules\\\" '{agentMode: \\\"\\\", permissions: {allow: $allow}}'\\nUU scripts/antigravity-headless-probe.sh\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":201}",
+      "tool_call_id": "call_001952f17fc5465ca2179acc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "call_1ef25f4bcce949108ac526bc",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\":\"Merge main: carry the refusal split into the deny-carrying probe verdicts\\n\\nBase took #202, which split called_builtin into refused/allowed by whether the\\nCLI named a permission -- a call alone is not A. The two verdicts now read as\\nmeasurements under the deny this PR's settings carry: a refusal is the deny\\ndoing what it was written for; an unrefused call is the deny not biting, with\\nthe shell-guard route still open.\",\"resolved_paths\":[\"scripts/antigravity-headless-probe.sh\"]}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true,\"merge_head\":\"6f4f322cb33d0b2d1b18d07607c61726d0fc4584\"}",
+      "tool_call_id": "call_1ef25f4bcce949108ac526bc"
+    },
+    {
+      "role": "assistant",
+      "content": "/reviewer\n\n衝突を解消しました。新しい head をレビューしてください。\n\nbase（#202 の「A needs the refusal, not just the call」）が probe を `called_builtin_refused` / `called_builtin_allowed` に分けていたので、衝突箇所はその分岐を保持したまま、PR の deny を前提にした2つの判定文に書き直しました。refused は「deny が書いたとおりに効いていることの計測」、allowed は「deny が効いておらず shell-guard の経路が開いたまま」として読める形です。ヘッダ・`write_settings`・self-test（allowed-command stub を含む）は両側の変更を取り込み済みで、`bash -n` と `--self-test` は通っています。\n\nPart of #201",
       "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7701284075,
+        "github_comment_id": 7701483030,
         "agent": "atomaton"
       }
     }
@@ -1219,9 +1739,9 @@
   "metadata": {
     "github_context": {
       "agent": "atomaton",
-      "event_count": 7,
+      "event_count": 8,
       "session_number": "201",
-      "snapshot_hash": "44fd18ab0db692439ccf24377abb6fdba61b6e9c71311ef3b4b2563322e36c2f",
+      "snapshot_hash": "057aa0ce18bed4ed88f7f03aa9dffdeb1137fade504c370c772e6fc00939fa8d",
       "type": "issue",
       "version": 1
     }
@@ -1290,6 +1810,29 @@
         }
       },
       "started": "2026-12-14T13:55:03Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-14T14:02:16Z",
+      "ended_because": "completed",
+      "iterations": 27,
+      "loop_recoveries": 0,
+      "messages": 180,
+      "seconds": 156,
+      "server_calls": {
+        "files": {
+          "edit": 2,
+          "read": 2
+        },
+        "github": {
+          "commit_and_push": 1,
+          "merge_base_into_branch": 1
+        },
+        "shell": {
+          "bash": 20
+        }
+      },
+      "started": "2026-12-14T13:59:40Z"
     }
   ]
 }
