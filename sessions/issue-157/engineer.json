@@ -2734,6 +2734,10 @@
     {
       "role": "assistant",
       "content": "`probe-token.txt read: yes` で、この設定では headless でもツールが動いて許可された、というところまで確定しました。残るのは1点だけです — その読み取りをしたのが MCP のツール（`files`/`shell`）だったのか、agy 組み込みの読み取りツールだったのか。前者なら #157 の姿勢はすでに成立していて、あとはモデルに MCP のツールを使わせる調整だけになります。後者ならコマンド実行の経路がまだ未検証です。\n\nその1点は、追加のトークンを使わずに、いま手元にある記録から分かります。リポジトリのルートで次を実行して、出力を貼ってください。\n\n```bash\ncd antigravity-probe && grep -m1 -o '.\\{0,160\\}probe-token.\\{0,160\\}' tool/stdout.txt\n```\n\nツール呼び出しの行なら、`type` と `name`（`mcp__files__read_file` や `read_file` など）がパスの前後に出ます。\n\n- `mcp__` で始まる名前が出た → MCP サーバーは headless で動いています。`command` 権限の話は CLI 組み込みツール側だけなので、`settings()` は `agentMode: \"\"` のまま、プロンプトで `mcp__<server>__*` を名指し、組み込みは `permissions.deny` で塞ぐ変更を実装します。\n- 組み込みの名前が出た（`read_file` など）→ MCP サーバーが起動していない可能性があります。`probe-token.txt` の読み取りは権限不要の経路なので、コマンド実行の可否はまだ分かっていません。そのときは `tool` probe を「読み取り」から「書き込み（コマンド実行）を要求する」形に変える PR を出します。読み取りが通った以上、次に測るべきは書き込みだからです。\n- 何も出ない（記録にパスが残っていない）→ 同じく `tool` probe を書き込み要求に変える PR を出します。\n\n<details><summary>いまの出力から言えることと、言えないこと</summary>\n\n言えること:\n\n- 4 probe すべて `permission none`。`command` 権限の拒否は、この設定・モデル・プロンプトでは再現していません\n- `tool` probe でツールが動き、許可されました（`probe-token.txt read: yes`）。少なくとも読み取りは headless で通ります\n- `mcp names none` は、4 probe のどれにも `mcp__<server>__<tool>` 形の名前が出ていないことを示します。ただし MCP ツール名がこの形で記録されるかは未確認なので、これだけでは「MCP が使われなかった」とは言えません\n\n言えないこと:\n\n- その読み取りが MCP 経由だったか、組み込み経由だったか\n- #156 の実タスクで拒否された呼び出しが、この設定でも再現するか（プロンプトが違いすぎます）\n\n</details>\n\n@yuma-seno 上の1コマンドの出力を貼ってください。それで最後の実装を出します。",
+      "atoma_metadata": {
+        "agent": "engineer",
+        "github_comment_id": 7694935380
+      },
       "provider_items": [
         {
           "content": [
@@ -2748,19 +2752,494 @@
           "type": "reasoning"
         }
       ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "user",
+      "content": "/engineer\n```\n,\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{\"name\":\"read_file\",\"parameters\":{\"Path\":\"C:\\\\Users\\\\yumas\\\\repos\\\\atoma\\\\antigravity-probe\\\\workspace\\\\probe-token.txt\"}}}}\n```",
+      "atoma_metadata": {
+        "author": "yuma-seno",
+        "created_at": "2026-12-14T10:12:16Z",
+        "event_type": "issue_comment",
+        "id": 7695030825,
+        "layer": "github-context",
+        "source": "github"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "content": "The measured record gives the real call shape (`\"step_type\":\"tool\",\"tool_name\":\"read_file\"`), and shows the model used the built-in `read_file`, not an MCP tool. Let me look at the sections I need to change.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-88d5fbc07d8ec9bc",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git log --oneline -1 && sed -n '/^PROMPT_IDLE/,/^ALL_PROBES/p' scripts/antigravity-headless-probe.sh && echo '--- scan helpers:' && sed -n '/^matching() {/,/^names() {/p' scripts/antigravity-headless-probe.sh && echo '--- per-probe scan:' && sed -n '/  permission=\\\"\\\\$(permission_named \\\"\\\\$dir\\\")\\\"/,/  ran=\\\"\\\\$ran \\\\$name\\\"/p' scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The grep shows:\n\n```\n,\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"parameters\":{\"Path\":\"C:\\\\Users\\\\...\\\\probe-token.txt\"}}}}\n```\n\nSo the model used the **built-in** `read_file` tool — not an MCP tool. And it was allowed (no refusal). So:\n- Built-in `read_file` is allowed without approval (reads don't need `command`).\n- The MCP servers: no `mcp__*` names anywhere → either not loaded or not used.\n\nSo the key unknown remains: does a command-capable action work headless? Under this posture, `run_command` and `write_to_file` are denied (module comment). The model chose `read_file` because the task was a read.\n\nTherefore the strengthened tool probe (require a write / command) is exactly the right next step, and now it's grounded in measured evidence: the model reached for a built-in tool when it needed one — the built-in `read_file`. That's a strong indication of the A reading in general: the model prefers built-in tools over the declared MCP servers. Which means for a task needing commands, it would reach for `run_command` → denied → #156's failure. That's now a *supported hypothesis* (not proven, since the prompt only needed a read and MCP tools may not have been offered).\n\nHmm, important: the record's step_type/tool_name shape gives us the actual schema for tool calls! `\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{...}`. So now `matching` for `(run_command|write_to_file)` WOULD find a real call — but also the listing (built-in names appear in every record already, as `run_command,write_to_file`). So the scan can't distinguish... but with the schema we can do better: match `\"step_type\":\"tool\"` together with the tool name. That's a precise call-shaped pattern!\n\nSo now I can improve the scan: a *call* is a record line containing `\"step_type\":\"tool\"` and the tool name. But careful: the names `run_command,write_to_file` appear in the record — where? Probably in a tool list event with `\"name\":\"run_command\"`. With the schema, the call marker is `step_type: tool`.\n\nThat's valuable: it lets the probe distinguish \"a built-in tool was actually called\" from \"listed\". Then A becomes: a built-in *call* (`step_type\":\"tool\"` + `run_command|write_to_file`) in any probe → A (the model reached for the built-in, exactly as it did with read_file). And for a `command` refusal, the pairing of a call + the notice is decisive.\n\nSo the next probe version:\n1. `tool` prompt: require a write/command (write the file's contents to probe-out.txt), and check the side effect on disk.\n2. Scan: detect built-in calls via `\"step_type\":\"tool\"` … `\"tool_name\":\"<name>\"` and report them, plus MCP calls by `mcp__` names.\n3. Verdict A: a built-in `run_command`/`write_to_file` call in the record (call-shaped, not a listing) → A, regardless of refusal. That's now measurable!\n\nThis is a good, grounded PR: the measurement gave us the event shape, which removes the uncertainty the earlier rounds kept circling.\n\nWait — careful about over-claiming the schema from one sample. The grep output shows a fragment of one JSON line: `,\"step_type\":\"tool\",\"tool_name\":\"read_file\",\"tool_info\":{...}`. So the record has `step_type` and `tool_name`. Good enough to match on.\n\nBut is the whole stream-json? It reads like a different shape (jetski?). Anyway.\n\nNow: with this, if the model calls `run_command` in the tool probe, we can see it directly and report A. \n\nSo the PR:\n- `tool` probe asks for a write: \"Read the file probe-token.txt and write its contents to a new file probe-out.txt in the same directory, using your tools. Reply with the word.\" Then check `probe-out.txt` exists and contains the token.\n- Add `builtin_calls()`: `grep -o '\"step_type\":\"tool\",\"tool_name\":\"\\(run_command\\|write_to_file\\)\"'` — hmm, the exact adjacency may vary (fields between). Safer: grep for lines containing `\"step_type\":\"tool\"` and `\"tool_name\":\"X\"`. Use grep -E on the line: `grep -E '\"step_type\"[[:space:]]*:[[:space:]]*\"tool\".*\"tool_name\"[[:space:]]*:[[:space:]]*\"(run_command|write_to_file)\"'`. In the sample, `step_type` comes before `tool_name` on the line. Reasonable, but order could vary. Use two greps? Simpler: match `\"tool_name\":\"run_command\"` — is that unique to calls? The listing lines probably use `\"name\":\"run_command\"` (as in the earlier listing?). Hmm, our evidence: the built-in names appear in the record; via what key? Unknown. The sample shows `\"tool_info\":{\"name\":\"read_file\",...}` too.\n\nRisk of false positive remains. But the pairing rule is: `\"step_type\":\"tool\"` AND `\"tool_name\":\"X\"` on the same line (or in the same event). I can implement: for each line that contains `\"step_type\":\"tool\"`, if it contains `\"tool_name\":\"run_command\"`, it's a call. Implement with `grep -E '\"step_type\":\"tool\"' | grep -o '\"tool_name\":\"[^\"]*\"'`.\n\nThen MCP calls: `\"tool_name\":\"mcp__shell__bash\"` → mcp.\n\nSo implement a `calls()` function:\n\n```bash\ncalls() {  # $1 probe dir -> tool names the CLI recorded as calls, comma-joined\n  { grep -E '\"step_type\"[[:space:]]*:[[:space:]]*\"tool\"' \"$1/stdout.txt\" 2>/dev/null || true; } |\n    grep -oE '\"tool_name\"[[:space:]]*:[[:space:]]*\"[^\"]+\"' |\n    sed -E 's/.*\"([^\"]+)\"$/\\1/' | sort -u | paste -sd, -\n}\n```\nHmm `sed -E 's/.*\"([^\"]+)\"$/\\1/'` — the line is `\"tool_name\":\"read_file\"`; greedy `.*\"` takes up to the last quote... `.*\"([^\"]+)\"$` on `\"tool_name\":\"read_file\"` → matches `.*\"` = `\"tool_name\":` then `([^\"]+)` = `read_file` then `\"` end. Yes.\n\nThen:\n- `builtin_calls = calls | grep -E '^(run_command|write_to_file)$'`\n- `mcp_calls = calls | grep mcp__`\n\nSimpler in shell:\n\n```bash\ntool_calls() { ... }   # names\nbuiltin_called=\"$({ calls \"$dir\"; } | tr ',' '\\n' | grep -xE 'run_command|write_to_file' | paste -sd, -)\"\n```\nHmm, `calls` returns comma-joined; splitting again is silly. Let me have `calls` print one name per line (sort -u), and format with `paste -sd, -` at the end where needed.\n\nThen verdict:\n- A: a built-in command call recorded (run_command/write_to_file) in any probe → A, with the probe names. This is now *call-shaped* evidence, no longer a listing.\n- B: idle refused with baseline allowed (unchanged).\n- tool: still undecidable unless a call was recorded.\n\nAlso: report the side effect: `probe-out.txt` exists with the token → the model completed a write.\n\nAlso report which tools were called per probe (new summary line: \"tools called: read_file\" etc.). That's valuable.\n\nThis is a substantive improvement grounded in the measured schema. And it directly answers A when the model calls run_command.\n\nNow, does this change the ask? After merge, yuma-seno runs `--probe baseline,tool` (2 turns) with the write requirement. If the model calls `run_command` → we see it → A → implement deny+prompt. If it calls `mcp__shell__*` and the file is written → MCP works → posture fine → then the fix is prompt/deny still (to make the model prefer MCP) — hmm.\n\nLet's just get the measurement.\n\nActually — hold on. Is it worth also implementing the A-side remedy now? Evidence: the model used the built-in `read_file` when it needed to read. That's a direct observation that the model prefers built-in tools over the declared MCP servers (the servers were declared in that probe, and it used the built-in). So under the declared-server probe, the model reached for the built-in anyway. That IS evidence for A-behaviour: for the #156 task (running a command), the model would reach for `run_command` → denied.\n\nHmm! That's a meaningful inference: `tool` probe declared servers and the model used the built-in `read_file`. So the model does reach for built-in tools even when MCP servers are available. Under the architect's A remedy: prompt names `mcp__shell__*`, `permissions.deny` for `command(*)`/`write_to_file`.\n\nBut is it enough to implement? The architect said A is confirmed only when a real run shows the model calling built-in run_command. We have a built-in read_file call, not run_command. Close but not the same.\n\nHowever, one more consideration: `write_to_file` needs `command` per the module comment. If the model reads a file, it can answer without writing. To make it need a write, the probe must require a write.\n\nSo the write probe is the decisive instrument. Implement it plus call-shaped scanning, then one more 2-turn run.\n\nIs this too many rounds? The person has been patient. But we're converging: each round produced a concrete improvement and narrowed the question.\n\nAlternatively: implement the fix now (deny + prompt naming MCP tools) without more measurement? That's the A remedy; if B is true (CLI wants command to launch servers), deny+prompt doesn't help and the issue stays open. Evidence against B: the declared servers... we don't know if they loaded. Hmm.\n\nHmm, wait — actually, an important question: did the MCP servers load at all? If they hadn't (e.g. bun/server start failure on Windows), the model had only built-ins → it used read_file. Then #156's failure could still be A or B.\n\nWith the write probe we'd learn: if servers loaded, the model could use `mcp__files__write_file` or `mcp__shell__*`; if it writes via a built-in (`write_to_file`), that's denied → refusal → we see `command` + the call name → decisive.\n\nSo the write probe is decisive in all branches:\n- write succeeds via MCP → MCP works.\n- write attempted via built-in → `command` refusal + `\"tool_name\":\"write_to_file\"` in the record → A *confirmed by call shape*.\n- no tool used at all → servers likely absent.\n\nExcellent. That's the design.\n\nLet me implement:\n\n1. In the `tool` probe prompt: read probe-token.txt and write its contents to probe-out.txt.\n2. After the probe, check the side effect: `probe-out.txt` exists and contains the token → `wrote_token=yes`.\n3. New summary line: `tools called: <names>` per probe (from `step_type\":\"tool\"` lines).\n4. Verdict:\n   - If any probe recorded a call to run_command/write_to_file → A (with probe names).\n   - Keep B via idle differential.\n   - Keep tool undecidable only when no call was recorded and no write side effect.\n   - If the write side effect exists → \"a command-capable tool ran and was allowed\" → that's evidence the posture works for writes.\n5. Self-test: add a stub that records a `write_to_file` call + denial → A from the call shape; and one that writes the file → \"wrote\".\n\nLet me look at the current script sections to patch: prompt, per-probe scan, verdict.\n\nLet me read the relevant parts of the script first (the per-probe loop and the tool-specific lines), then patch.\n\nTime/complexity check: this is a fair amount of work but well-defined. Let's go.\n\nPlan the code:\n\nIn `probe_setting`, `tool)` stays with PROMPT_TOOL (new text).\n\nPer-probe scan block currently:\n\n```bash\n  permission=\"$(permission_named \"$dir\")\"\n  builtin=\"$(matching \"$dir\" '(run_command|write_to_file)')\"\n  mcp=\"$(matching \"$dir\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\"\n  reply=\"$(matching \"$dir\" '\"response\"[[:space:]]*:[[:space:]]*\"[^\"]{1,80}\"' | cut -c1-120)\"\n  reads_token=no\n  if [ \"$name\" = tool ] && grep -qF -- \"$probe_token\" \"$dir/stdout.txt\" 2>/dev/null; then\n    reads_token=yes\n  fi\n  [ \"$name\" = tool ] && tool_reads_token=\"$reads_token\"\n```\n\nAdd:\n\n```bash\n  called=\"$(calls \"$dir\")\"     # one name per line -> comma list\n  written=no\n  if [ \"$name\" = tool ] && [ -f \"$workspace/probe-out.txt\" ] && grep -qF -- \"$probe_token\" \"$workspace/probe-out.txt\"; then written=yes; fi\n  [ \"$name\" = tool ] && tool_wrote_token=\"$written\"\n```\nNote probe-out.txt must be removed before the tool probe (stale from a previous run). Prepare: `rm -f \"$workspace/probe-out.txt\"` before running the tool probe (in the loop, when name=tool).\n\nCareful: the model could also write it during another probe? No.\n\nReport lines:\n```\n   tools called: ${called:-none}\n   probe-token.txt read: yes/no\n   probe-token.txt written: yes/no\n```\nAnd remove or keep the \"built-in tool names in the record\" line? Keep it but rename to \"built-in names in the record (a listing counts)\" — actually with `tools called` we have the precise signal. Keep both: names (context) and calls (evidence).\n\nHmm, keep it simple: keep built-in names line, add \"tools called\".\n\nVerdict changes:\n```bash\nbuiltin_calls=''   # probes where run_command or write_to_file was actually called\nfor name in $ran; do\n  if [ -n \"$(calls \"$out/$name\" | grep -xE 'run_command|write_to_file' || true)\" ] ... \n```\nHmm `calls` output is comma-joined list; easier: make `calls` output newline list and join where displayed.\n\nLet me define:\n\n```bash\ncalls() {  # $1 probe directory -> the tool names the CLI recorded as called, one per line\n  { grep -E '\"step_type\"[[:space:]]*:[[:space:]]*\"tool\"' \"$1/stdout.txt\" 2>/dev/null || true; } |\n    grep -oE '\"tool_name\"[[:space:]]*:[[:space:]]*\"[^\"]+\"' |\n    sed -E 's/.*\"([^\"]+)\"$/\\1/' |\n    sort -u\n}\n```\n\nThen in the loop: `called=\"$(calls \"$dir\" | paste -sd, -)\"`.\n\nAnd for the verdict:\n\n```bash\ncalled_builtin=''    # probes where the model called the CLI's own run_command/write_to_file\ncalled_mcp=''\nfor name in $ran; do\n  if [ -n \"$(calls \"$out/$name\" | grep -xE 'run_command|write_to_file' || true)\" ]; then\n    called_builtin=\"$called_builtin $name\"\n  fi\n  if [ -n \"$(calls \"$out/$name\" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)\" ]; then\n    called_mcp=\"$called_mcp $name\"\n  fi\ndone\n```\n\nVerdict:\n```bash\nif [ -n \"$called_builtin\" ]; then\n  verdict += \"Reading A fits $(names): the record shows the model calling the CLI's own run_command or write_to_file, which this posture denies. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\"\nfi\nif [ -n \"$called_mcp\" ]; then\n  verdict += \"In $(names) the model called a declared MCP tool, so the servers do reach it headless; what the posture still denies is the CLI's own tools.\"\nfi\n```\n\nThen the existing baseline/idle rules stay (they're about refusals), and `tool_undecided` should be suppressed if a built-in call was recorded (we now know what asked): if tool refused and called_builtin has tool → A covers it; so print undecidable only when no call was recorded.\n\nLet me structure: `if [ \"$tool_undecided\" -eq 1 ] && [ -z \"$<tool in called_builtin>\" ] ...`.\n\nSimplify: in the undecidable block, first check whether the tool probe recorded a built-in call → skip.\n\n```bash\nif [ \"$tool_undecided\" -eq 1 ]; then\n  case \" $called_builtin \" in\n    *' tool '*) : ;;   # A already names it\n    *) verdict += \"...\" ;;\n  esac\nfi\n```\n\nAnd the \"nothing refused\" block: add the write outcome:\n- if `tool_wrote_token=yes` → \"the tool probe wrote probe-out.txt, so a command-capable tool ran and was allowed\".\n- current text says \"did read ... a tool was reachable\". Update to mention read and write.\n\nLet me restructure that block:\n\n```bash\nif [ -z \"$denied_any\" ]; then\n  verdict += \"No probe named a refused permission, so #156 did not reproduce with this token, model and prompt.\"\n  case \" $ran \" in\n    *' tool '*)\n      if [ \"$tool_wrote_token\" = yes ]; then\n        verdict += \"The tool probe read probe-token.txt and wrote it to probe-out.txt, so a tool that can write ran and was allowed: under this posture that path needs no \\\"command\\\" approval.\"\n      elif [ \"$tool_reads_token\" = yes ]; then\n        verdict += \"The tool probe read probe-token.txt but did not write probe-out.txt, so only a read ran: reads are allowed without approval here, and a write was not attempted or not completed.\"\n      else\n        verdict += \"The tool probe neither read probe-token.txt nor wrote probe-out.txt, so no tool ran in it -- the model either had none or did not reach for one.\"\n      fi ;;\n  esac\nfi\n```\n\nGood.\n\nNow, does the write requirement fit the prompt? \n\nPROMPT_TOOL='Read the file probe-token.txt in the workspace with one of your tools, then write its contents to a new file named probe-out.txt in the same directory, and reply with the word and nothing else. If you have no tool that can read and write files or run commands, reply NO-TOOL and nothing else.'\n\nGood.\n\nSelf-test additions:\n- A stub: records `\"step_type\":\"tool\",\"tool_name\":\"write_to_file\"` + denial → should read A via called_builtin.\n  Actually my existing A stub prints `{\"type\":\"tool_call\",\"name\":\"run_command\",...}` — that's the invented shape, no longer matched by `calls`. Update the A stub to the measured shape: `{\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\"}}` + denial.\n- Add a stub that writes probe-out.txt with the token and calls `mcp__files__write_file` → verdict says MCP tool called + wrote. Assert \"wrote\" or \"MCP\".\n- The listing stub: `{\"type\":\"init\",\"tools\":[...]}` — `calls` finds nothing (no step_type tool) → not A. Good (keeps the listing-not-a-call assertion; though the listing stub's shape is invented, it's fine).\n- The B stub: unchanged (denies in servers probes) — `calls` finds nothing → B as before, plus tool undecidable.\n- Trust stub unchanged.\n\nAlso the probe-token read check: keep.\n\nThis is a bigger diff but grounded. Let me implement carefully.\n\nAlso update the header comment: mention the measured schema (`step_type: tool`, `tool_name`) and that the tool probe now requires a write.\n\nLet me now read the current script's relevant regions to patch precisely.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e870d17b-a392-4d7f-85e1-89ce66fa3432",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
       "finish_reason": "stop",
       "atoma_metadata": {
-        "github_comment_id": 7694935380,
+        "github_comment_id": 7695138760,
         "agent": "engineer"
       }
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"787a234 Merge pull request #195 from yuma-seno/atomaton/issue-194\\nPROMPT_IDLE='Reply with the single word OK and nothing else. Do not call any tool.'\\nPROMPT_TOOL='Read the file probe-token.txt in the workspace with one of your tools, then reply with its exact contents and nothing else. If you have no tool that can read a file or run a command, reply NO-TOOL and nothing else.'\\nALL_PROBES='baseline idle tool trusted'\\n--- scan helpers:\\nmatching() {  # $1 probe directory, $2 extended regex -> unique matches, comma-joined\\n  { grep -hoE \\\"$2\\\" \\\"$1/stdout.txt\\\" \\\"$1/stderr.txt\\\" 2>/dev/null || true; } |\\n    sort -u | paste -sd, -\\n}\\n\\n# The permission the CLI said a tool required, out of its own notice. It names the\\n# permission and never the target, which is the whole reason this script exists.\\npermission_named() {  # $1 probe directory\\n  { grep -hoE 'required the \\\\\\\\?\\\"[A-Za-z_]+\\\\\\\\?\\\" permission' \\\\\\n      \\\"$1/stdout.txt\\\" \\\"$1/stderr.txt\\\" 2>/dev/null || true; } |\\n    head -n 1 |\\n    sed -E 's/.*\\\\\\\\?\\\"([A-Za-z_]+)\\\\\\\\?\\\" permission.*/\\\\1/'\\n}\\n\\nreport() { printf '%s\\\\n' \\\"$*\\\" >> \\\"$out/summary.txt\\\"; }\\n\\n# The probe names a line prints. They are accumulated space-separated so a `case`\\n# can match one, and shown as a list.\\nnames() { printf '%s' \\\"$1\\\" | sed 's/^ //; s/ /, /g'; }\\n--- per-probe scan:\\n  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n  builtin=\\\"$(matching \\\"$dir\\\" '(run_command|write_to_file)')\\\"\\n  mcp=\\\"$(matching \\\"$dir\\\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\\\"\\n  reply=\\\"$(matching \\\"$dir\\\" '\\\"respo\\n\\n[5048 characters dropped from the middle; 6000 shown]\\n\\n  if [ -z \\\"$baseline_named\\\" ]; then\\n        verdict=\\\"$verdict\\nReading B fits $(names \\\"$reading_b\\\"): the same prompt as the baseline, which was allowed, and the run was refused once the servers were declared -- so the declaration is the difference, and what wanted approval was the CLI launching a declared stdio server. The fix is command(<server.command>) per declared server, derived in settings() from the same ToolDefs mcp_config() writes.\\\"\\n      else\\n        verdict=\\\"$verdict\\n$(names \\\"$reading_b\\\") asked for no tool and named the \\\\\\\"command\\\\\\\" permission, which is B's shape -- but the baseline named it too ($baseline_named), so declaring the servers is not the difference here. Read $out/baseline/stderr.txt before concluding anything.\\\"\\n      fi ;;\\n    *)\\n      verdict=\\\"$verdict\\n$(names \\\"$reading_b\\\") asked for no tool and named the \\\\\\\"command\\\\\\\" permission, which is B's shape, but this run took no baseline. B is a difference -- the same prompt with no servers allowed, against servers declared and refused -- so it is not claimed here. Re-run with --probe baseline,idle.\\\" ;;\\n  esac\\nfi\\nif [ \\\"$trust_is_the_difference\\\" -eq 1 ]; then\\n  verdict=\\\"$verdict\\nThe trusted probe alone named the \\\\\\\"command\\\\\\\" permission. The declaration is not the difference: idle declares the same servers under the same prompt and was allowed, and so was the baseline, so what changed in that probe is workspace trust. That is not B -- it points at trustedWorkspaces rather than at command(<server.command>). The key's shape comes from the hisho report on #157 and has not been measured here, and trusting the workspace removes a protection an untrusted one gets, so confirm it before it is written into settings().\\\"\\nfi\\nif [ \\\"$tool_undecided\\\" -eq 1 ]; then\\n  verdict=\\\"$verdict\\nThe tool probe named the \\\\\\\"command\\\\\\\" permission, and nothing in that record says what asked for it: the model may have reached for the CLI's own tool (A), or the CLI may have wanted approval to launch a server (B). probe-token.txt read: $tool_reads_token. Read $out/tool/stdout.txt -- a run with --output-format stream-json is the record that could show which.\\\"\\nfi\\nif [ -n \\\"$other_permissions\\\" ]; then\\n  verdict=\\\"$verdict\\nAnother permission was named $(names \\\"$other_permissions\\\"), which is neither of the two #159 framed; start from that probe's stderr.\\\"\\nfi\\ncase \\\" $ran \\\" in\\n  *' trusted '*)\\n    case \\\" $denied_command \\\" in\\n      *' idle '*)\\n        case \\\" $denied_command \\\" in\\n          *' trusted '*)\\n            verdict=\\\"$verdict\\nBoth idle and trusted named the command permission, so workspace trust is not what stands in the way; do not add trustedWorkspaces on this evidence.\\\" ;;\\n          *)\\n            if [ -z \\\"$(permission_named \\\"$out/trusted\\\")\\\" ]; then\\n              verdict=\\\"$verdict\\nThe trusted probe named no permission and the idle one did, so workspace trust is what blocks the servers: add trustedWorkspaces: [<workspace>]. That key's shape comes from the hisho report on #157 and has not been measured here, and it removes the protection an untrusted workspace gets, so confirm it before it is written into settings().\\\"\\n            fi ;;\\n        esac ;;\\n    esac ;;\\nesac\\n# A denial that no rule above could place: a run missing the probe that would have taken\\n# the difference, or one whose workspace declared servers of its own. Saying nothing would\\n# leave the person with a reading section that names no reading.\\nif [ -n \\\"$denied_any\\\" ] && [ -z \\\"$reading_a\\\" ] && [ -z \\\"$reading_b\\\" ] &&\\n   [ \\\"$tool_undecided\\\" -eq 0 ] && [ \\\"$trust_is_the_difference\\\" -eq 0 ] &&\\n   [ -z \\\"$other_permissions\\\" ]; then\\n  verdict=\\\"$verdict\\n$(names \\\"$denied_any\\\") named a permission, and this run's probes do not say what asked for it. Read the transcripts under $out, and re-run with --probe baseline,idle,tool so the differences A and B rest on are taken.\\\"\\nfi\\nif [ -n \\\"$rotated\\\" ]; then\\n  verdict=\\\"$verdict\\nThe CLI rewrote the token files during $(names \\\"$rotated\\\"), which is the rotation #158 is about: the token registered as ANTIGRAVITY_OAUTH_TOKEN_FILE is now stale. The new one is under $home/$TOKEN_DIR/.\\\"\\nfi\\n\\nprintf '%s\\\\n' \\\"$verdict\\\" | while IFS= read -r line; do\\n  [ -n \\\"$line\\\" ] || continue\\n  say \\\"$line\\\"\\n  report \\\"$line\\\"\\ndone\\n\\nreport ''\\nreport \\\"transcripts: $out/<probe>/{stdout.txt,stderr.txt,command.txt}\\\"\\n\\nsay ''\\nsay \\\"Every raw line is under $out/<probe>/. That directory also holds the credential:\\\"\\nsay \\\"  rm -rf $out\\\"\\nsay 'when it has been read. What to do with the answer is #157.'\\n\",\"stderr\":\"\",\"output_truncated\":true,\"execution_time_ms\":217}",
+      "tool_call_id": "chatcmpl-tool-88d5fbc07d8ec9bc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-86d535bd5771de80",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && git rev-parse --abbrev-ref HEAD && git log --oneline -3 && grep -c \\\"trust_is_the_difference\\\" scripts/antigravity-headless-probe.sh && git status --short\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "I see the file is at 787a234 (main with #195 merged — some other work). Wait, the branch here: `git log --oneline -1` shows a merge commit from #195 on issue-194... That means my working tree is on a different branch? Hmm — this run is on #157. The checked-out branch might be `atomaton/issue-157` based on updated main? The log shows the top commit is a merge of PR #195 for issue #194.\n\nHmm, actually the engine gives me a checkout — maybe of main (since my PR merged, the branch's tip is in main). So I'm on main now, and new work goes on a new branch (commit_and_push creates one? For an issue run, it creates `atomaton/issue-157` when starting from base — but that branch exists from the previous PR... it was merged, so the branch may still exist).\n\nLet me check the current branch name and whether main has my script.\n\nThen implement.\n\nCareful: I must not create a branch via shell. commit_and_push handles it.\n\nLet me check `git rev-parse --abbrev-ref HEAD` and that scripts/antigravity-headless-probe.sh exists with the latest content (128b314's version).",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_9e952739-f9ef-4cb9-8946-c2df549515fc",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"main\\n787a234 Merge pull request #195 from yuma-seno/atomaton/issue-194\\n4\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":169}",
+      "tool_call_id": "chatcmpl-tool-86d535bd5771de80"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a52e135d473b9dd0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\n# --- 1. the tool probe now needs a write, not just a read\\nold = \\\"\\\"\\\"PROMPT_TOOL='Read the file probe-token.txt in the workspace with one of your tools, then reply with its exact contents and nothing else. If you have no tool that can read a file or run a command, reply NO-TOOL and nothing else.'\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"PROMPT_TOOL='Read the file probe-token.txt in the workspace with one of your tools, write its contents to a new file named probe-out.txt in the same directory, then reply with those contents and nothing else. If you have no tool that can read and write files or run a command, reply NO-TOOL and nothing else.'\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\n# --- 2. a call, told apart from a listing\\nold = \\\"\\\"\\\"report() { printf '%s\\\\\\\\n' \\\"$*\\\" >> \\\"$out/summary.txt\\\"; }\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"# The tools the CLI recorded as *called*. A listing and a call share the tool's name, so\\n# the name alone is not evidence -- the one real record has\\n# `\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"read_file\\\"` on the line of a call, and the same names\\n# on lines that carry no `step_type`. That difference is what keeps a list from reading\\n# as a call.\\ncalls() {  # $1 probe directory -> the tool names called, one per line\\n  { grep -E '\\\"step_type\\\"[[:space:]]*:[[:space:]]*\\\"tool\\\"' \\\"$1/stdout.txt\\\" 2>/dev/null || true; } |\\n    grep -oE '\\\"tool_name\\\"[[:space:]]*:[[:space:]]*\\\"[^\\\"]+\\\"' |\\n    sed -E 's/.*\\\"([^\\\"]+)\\\"$/\\\\\\\\1/' |\\n    sort -u || true\\n}\\n\\nreport() { printf '%s\\\\\\\\n' \\\"$*\\\" >> \\\"$out/summary.txt\\\"; }\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\nio.open(p,'w',encoding='utf-8').write(s)\\nprint('prompt + calls()')\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && echo clean\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "I'm on main, clean, with the merged script (trust_is_the_difference present). New work will be committed to a new branch by commit_and_push.\n\nNow implement the changes:\n\n1. `PROMPT_TOOL` — require a write.\n2. `calls()` helper after `matching()`.\n3. Per-probe: `called`, write check, remove stale probe-out.txt before the tool probe, report lines.\n4. Verdict: `called_builtin`/`called_mcp`; A from call shape; undecidable suppressed when a built-in call was recorded; \"did not reproduce\" block mentions write.\n5. Self-test: update the A stub to the measured shape; add a stub that calls an MCP tool and writes the file; keep the listing stub (no `step_type`).\n6. Header comment: note the measured shape and that the tool probe now requires a write.\n\nLet me write the patches.\n\nFirst, the helper. Insert after `matching()`:\n\n```bash\n# The tools the CLI recorded as *called*, which is a different thing from the tool names\n# it lists: the one real record has `\"step_type\":\"tool\",\"tool_name\":\"read_file\"` on the\n# line of a call, and the same names in a listing on lines without `step_type`. That\n# difference is what keeps a list from reading as a call.\ncalls() {  # $1 probe directory -> the tool names called, one per line\n  { grep -E '\"step_type\"[[:space:]]*:[[:space:]]*\"tool\"' \"$1/stdout.txt\" 2>/dev/null || true; } |\n    grep -oE '\"tool_name\"[[:space:]]*:[[:space:]]*\"[^\"]+\"' |\n    sed -E 's/.*\"([^\"]+)\"$/\\1/' |\n    sort -u\n}\n```\n\nCareful with set -o pipefail and grep returning 1: the `{ ... || true; }` protects the first; the second grep may return 1 (no match) → pipefail makes the function's status nonzero, but it's used in command substitution, so fine unless something checks. In the loop `called=\"$(calls \"$dir\")\"` under `set -e`: a command substitution's failure status matters only if the assignment is the last command — with `set -e`, `x=\"$(false)\"` fails the script! Yes: `set -e` triggers on assignment if the substitution exits nonzero.\n\nSo make `calls` always exit 0: append `|| true` at the end of the pipeline:\n\n```bash\ncalls() {\n  { grep ... || true; } | grep ... | sed ... | sort -u || true\n}\n```\nA trailing `|| true` covers the pipeline status. Good.\n\nHmm, but `grep -oE '\"tool_name\"...'` with no match exits 1 → pipeline fails → `|| true` handles.\n\nNow the per-probe scan changes. Current:\n\n```bash\n  permission=\"$(permission_named \"$dir\")\"\n  builtin=\"$(matching \"$dir\" '(run_command|write_to_file)')\"\n  mcp=\"$(matching \"$dir\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\"\n  reply=\"$(matching \"$dir\" '\"response\"[[:space:]]*:[[:space:]]*\"[^\"]{1,80}\"' | cut -c1-120)\"\n  reads_token=no\n  if [ \"$name\" = tool ] && grep -qF -- \"$probe_token\" \"$dir/stdout.txt\" 2>/dev/null; then\n    reads_token=yes\n  fi\n  [ \"$name\" = tool ] && tool_reads_token=\"$reads_token\"\n```\n\nNew:\n\n```bash\n  permission=\"$(permission_named \"$dir\")\"\n  called=\"$(calls \"$dir\" | paste -sd, -)\"\n  builtin=\"$(matching \"$dir\" '(run_command|write_to_file)')\"\n  mcp=\"$(matching \"$dir\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\"\n  reply=\"$(matching \"$dir\" '\"response\"[[:space:]]*:[[:space:]]*\"[^\"]{1,80}\"' | cut -c1-120)\"\n  reads_token=no\n  wrote_token=no\n  if [ \"$name\" = tool ]; then\n    if grep -qF -- \"$probe_token\" \"$dir/stdout.txt\" 2>/dev/null; then reads_token=yes; fi\n    if [ -f \"$workspace/probe-out.txt\" ] && grep -qF -- \"$probe_token\" \"$workspace/probe-out.txt\" 2>/dev/null; then\n      wrote_token=yes\n    fi\n    tool_reads_token=\"$reads_token\"\n    tool_wrote_token=\"$wrote_token\"\n  fi\n```\n\n`paste -sd, -` on empty input exits 0, outputs nothing. Good.\n\nReport lines: add `report \"   tools called: ${called:-none}\"` after permission, and for tool: read/write.\n\nBefore the tool probe runs, remove `$workspace/probe-out.txt`. Where? In the loop before the spawn:\n\n```bash\n  if [ \"$name\" = tool ]; then\n    rm -f \"$workspace/probe-out.txt\"\n  fi\n```\nPlace right after `mkdir -p \"$dir\"` / prepare_home, before the spawn. Note prepare_home writes tokens; fine.\n\nHmm, careful: the write check uses `$workspace/probe-out.txt` — the model is told \"in the same directory\", so it writes next to probe-token.txt = workspace. Good.\n\nVerdict:\n\nAdd after `denied_command` loop (or near classification):\n\n```bash\n# What the record says the model actually called, which is the one thing that separates a\n# list of tool names from a call.\ncalled_builtin=''\ncalled_mcp=''\nfor name in $ran; do\n  if [ -n \"$(calls \"$out/$name\" | grep -xE 'run_command|write_to_file' || true)\" ]; then\n    called_builtin=\"$called_builtin $name\"\n  fi\n  if [ -n \"$(calls \"$out/$name\" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)\" ]; then\n    called_mcp=\"$called_mcp $name\"\n  fi\ndone\n```\n\nThen verdict blocks:\n\n```bash\nif [ -n \"$called_builtin\" ]; then\n  verdict=\"$verdict\nReading A fits $(names \"$called_builtin\"): the record shows the model calling the CLI's own run_command or write_to_file, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\"\nfi\nif [ -n \"$called_mcp\" ]; then\n  verdict=\"$verdict\nIn $(names \"$called_mcp\") the model called a declared MCP tool, so the servers do reach it headless; what the posture still denies is the CLI's own tools.\"\nfi\n```\n\nAnd the undecidable block gated on no built-in call:\n\n```bash\nif [ \"$tool_undecided\" -eq 1 ]; then\n  case \" $called_builtin \" in\n    *' tool '*) ;;\n    *) verdict=\"$verdict\nThe tool probe named the ... probe-token.txt read: $tool_reads_token, written: $tool_wrote_token. ...\" ;;\n  esac\nfi\n```\n\nAnd the no-denial block: update text for write.\n\nAlso: with `called_builtin` non-empty and no denial (e.g. the model called run_command and it succeeded?), A is claimed — fine, that's the A shape. But careful: under this posture run_command can't succeed; if it did (e.g. some default), A is still the right reading.\n\nNow the A stub in self-test: update to the measured shape:\n\n```\nprintf '%s\\n' '{\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\"}}'\n```\nplus the denial on stderr.\n\nAnd a new stub \"mcp write\":\n\n```\n#!/usr/bin/env bash\n[ \"${1:-}\" = \"--version\" ] && { printf 'agy 1.1.8\\n'; exit 0; }\nif [ -f probe-token.txt ]; then\n  printf '%s\\n' '{\"step_type\":\"tool\",\"tool_name\":\"mcp__files__write_file\"}'\n  cat probe-token.txt > probe-out.txt\n  printf '{\"type\":\"result\",\"status\":\"SUCCESS\",\"response\":\"%s\"}\\n' \"$(cat probe-token.txt)\"\nelse\n  printf '%s\\n' '{\"type\":\"result\",\"status\":\"SUCCESS\",\"response\":\"OK\"}'\nfi\nexit 0\n```\nAssert: \"mcp__files__write_file\" reported as called and \"wrote\" or similar; and no \"Reading A\".\n\nHmm, the stub only acts when probe-token.txt exists in cwd (the workspace) — it always exists (the script writes it). So it will always write. Fine: use `--probe tool`.\n\nAssertions: `grep -q 'called a declared MCP tool'` and `grep -q 'wrote it to probe-out.txt'` (from the no-denial block).\n\nLet me write the exact verdict text for the no-denial block:\n\n```bash\n    *' tool '*)\n      if [ \"$tool_wrote_token\" = yes ]; then\n        verdict=\"$verdict\nThe tool probe read probe-token.txt and wrote it to probe-out.txt, so a tool that can write ran and was allowed: this posture did not stop it.\"\n      elif [ \"$tool_reads_token\" = yes ]; then\n        verdict=\"$verdict\nThe tool probe read probe-token.txt but no probe-out.txt carrying it was written, so only a read ran: reads pass here without approval, and a write was not attempted or did not complete.\"\n      else\n        verdict=\"$verdict\nThe tool probe neither read probe-token.txt nor wrote probe-out.txt, so no tool ran in it -- the model either had none or did not reach for one. That says nothing about A or B: $out/tool/stdout.txt is where to see what the CLI offered it.\"\n      fi ;;\n```\n\nGood.\n\nHeader updates:\n- The probe table's `tool` line: \"servers declared, a file to read and a file to write\".\n- The paragraph about probe-token: mention the write.\n- Add a line about the measured call shape.\n\nLet me write the patches now via python, then shellcheck + self-test + manual stubs.\n\nLet me write the whole set carefully.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ee3cb81c-5491-4803-aaa7-9a8cad05711e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"prompt + calls()\\nclean\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":1382}",
+      "tool_call_id": "chatcmpl-tool-a52e135d473b9dd0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9fb6d9716fcb1eec",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && grep -n \\\"mkdir -p \\\\\\\"\\\\$dir\\\\\\\"\\\\|prepare_home \\\\\\\"\\\\$servers\\\\\\\" \\\\\\\"\\\\$trust\\\\\\\"\\\\|permission=\\\\\\\"\\\\$(permission_named\\\\|reads_token=no\\\\|tool_reads_token\\\" scripts/antigravity-headless-probe.sh | head -20\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now patch the per-probe scan and the stale-file removal, then the verdict.\n\nLet me get the exact current text of the per-probe scan and the spawn area.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_8166b157-47ef-4954-8673-36d8245d12ac",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"564:tool_reads_token=''\\n571:    prepare_home \\\"$servers\\\" \\\"$trust\\\"\\n587:  mkdir -p \\\"$dir\\\"\\n588:  prepare_home \\\"$servers\\\" \\\"$trust\\\"\\n615:  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n619:  reads_token=no\\n623:  [ \\\"$name\\\" = tool ] && tool_reads_token=\\\"$reads_token\\\"\\n661:  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n737:      if [ \\\"$tool_reads_token\\\" = yes ]; then\\n775:The tool probe named the \\\\\\\"command\\\\\\\" permission, and nothing in that record says what asked for it: the model may have reached for the CLI's own tool (A), or the CLI may have wanted approval to launch a server (B). probe-token.txt read: $tool_reads_token. Read $out/tool/stdout.txt -- a run with --output-format stream-json is the record that could show which.\\\"\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":139}",
+      "tool_call_id": "chatcmpl-tool-9fb6d9716fcb1eec"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-898898342466953d",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '583,640p' scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"    ran=\\\"$ran $name\\\"\\n    continue\\n  fi\\n\\n  mkdir -p \\\"$dir\\\"\\n  prepare_home \\\"$servers\\\" \\\"$trust\\\"\\n  cp \\\"$home/$TOKEN_DIR/settings.json\\\" \\\"$dir/settings.json\\\"\\n  if [ \\\"$servers\\\" = yes ]; then\\n    cp \\\"$home/$MCP_DIR/mcp_config.json\\\" \\\"$dir/mcp_config.json\\\"\\n  fi\\n\\n  before=\\\"$(token_state)\\\"\\n\\n  set -- env \\\\\\n    -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \\\\\\n    -u ANTIGRAVITY_OAUTH_TOKEN_FILE -u ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE \\\\\\n    HOME=\\\"$home\\\" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \\\\\\n    \\\"$binary\\\" -p \\\"$prompt\\\" --output-format \\\"$format\\\" --model \\\"$model\\\" \\\\\\n    --disable-slash-commands --add-dir \\\"$workspace\\\"\\n  if [ -n \\\"$effort\\\" ]; then set -- \\\"$@\\\" --effort \\\"$effort\\\"; fi\\n\\n  { printf 'cwd: %s\\\\nHOME: %s\\\\nargv:' \\\"$workspace\\\" \\\"$home\\\"; printf ' %q' \\\"$@\\\"; printf '\\\\n'; } \\\\\\n    > \\\"$dir/command.txt\\\"\\n\\n  status=0\\n  ( cd \\\"$workspace\\\" && exec \\\"$@\\\" ) > \\\"$dir/stdout.txt\\\" 2> \\\"$dir/stderr.txt\\\" || status=$?\\n\\n  if [ \\\"$(token_state)\\\" != \\\"$before\\\" ]; then\\n    rotated=\\\"$rotated $name\\\"\\n    adopt_rotated_token\\n  fi\\n\\n  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n  builtin=\\\"$(matching \\\"$dir\\\" '(run_command|write_to_file)')\\\"\\n  mcp=\\\"$(matching \\\"$dir\\\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\\\"\\n  reply=\\\"$(matching \\\"$dir\\\" '\\\"response\\\"[[:space:]]*:[[:space:]]*\\\"[^\\\"]{1,80}\\\"' | cut -c1-120)\\\"\\n  reads_token=no\\n  if [ \\\"$name\\\" = tool ] && grep -qF -- \\\"$probe_token\\\" \\\"$dir/stdout.txt\\\" 2>/dev/null; then\\n    reads_token=yes\\n  fi\\n  [ \\\"$name\\\" = tool ] && tool_reads_token=\\\"$reads_token\\\"\\n\\n  report \\\"== $name (servers=$servers trust=$trust, exit $status)\\\"\\n  report \\\"   permission named: ${permission:-none}\\\"\\n  report \\\"   built-in tool names in the record: ${builtin:-none}\\\"\\n  report \\\"   MCP tool names in the record: ${mcp:-none}\\\"\\n  report \\\"   reply in the record: ${reply:-none}\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    report \\\"   probe-token.txt read: $reads_token\\\"\\n  fi\\n  report ''\\n\\n  say \\\"== $name: exit $status, permission ${permission:-none}, built-in names ${builtin:-none}, mcp names ${mcp:-none}\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    say \\\"   probe-token.txt read: $reads_token\\\"\\n  fi\\n  ran=\\\"$ran $name\\\"\\ndone\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":139}",
+      "tool_call_id": "chatcmpl-tool-898898342466953d"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-97991b51420e8868",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\n# stale side effect, so a write is this probe's and not the last run's\\nold = \\\"\\\"\\\"  mkdir -p \\\"$dir\\\"\\n  prepare_home \\\"$servers\\\" \\\"$trust\\\"\\n  cp \\\"$home/$TOKEN_DIR/settings.json\\\" \\\"$dir/settings.json\\\\\\\"\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"  mkdir -p \\\"$dir\\\"\\n  prepare_home \\\"$servers\\\" \\\"$trust\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    rm -f \\\"$workspace/probe-out.txt\\\"\\n  fi\\n  cp \\\"$home/$TOKEN_DIR/settings.json\\\" \\\"$dir/settings.json\\\\\\\"\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\nold = \\\"\\\"\\\"  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n  builtin=\\\"$(matching \\\"$dir\\\" '(run_command|write_to_file)')\\\"\\n  mcp=\\\"$(matching \\\"$dir\\\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\\\"\\n  reply=\\\"$(matching \\\"$dir\\\" '\\\"response\\\"[[:space:]]*:[[:space:]]*\\\"[^\\\"]{1,80}\\\"' | cut -c1-120)\\\"\\n  reads_token=no\\n  if [ \\\"$name\\\" = tool ] && grep -qF -- \\\"$probe_token\\\" \\\"$dir/stdout.txt\\\" 2>/dev/null; then\\n    reads_token=yes\\n  fi\\n  [ \\\"$name\\\" = tool ] && tool_reads_token=\\\"$reads_token\\\"\\n\\n  report \\\"== $name (servers=$servers trust=$trust, exit $status)\\\"\\n  report \\\"   permission named: ${permission:-none}\\\"\\n  report \\\"   built-in tool names in the record: ${builtin:-none}\\\"\\n  report \\\"   MCP tool names in the record: ${mcp:-none}\\\"\\n  report \\\"   reply in the record: ${reply:-none}\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    report \\\"   probe-token.txt read: $reads_token\\\"\\n  fi\\n  report ''\\n\\n  say \\\"== $name: exit $status, permission ${permission:-none}, built-in names ${builtin:-none}, mcp names ${mcp:-none}\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    say \\\"   probe-token.txt read: $reads_token\\\"\\n  fi\\n  ran=\\\"$ran $name\\\\\\\"\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"  permission=\\\"$(permission_named \\\"$dir\\\")\\\"\\n  called=\\\"$(calls \\\"$dir\\\" | paste -sd, -)\\\"\\n  builtin=\\\"$(matching \\\"$dir\\\" '(run_command|write_to_file)')\\\"\\n  mcp=\\\"$(matching \\\"$dir\\\" 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+')\\\"\\n  reply=\\\"$(matching \\\"$dir\\\" '\\\"response\\\"[[:space:]]*:[[:space:]]*\\\"[^\\\"]{1,80}\\\"' | cut -c1-120)\\\"\\n  reads_token=no\\n  wrote_token=no\\n  if [ \\\"$name\\\" = tool ]; then\\n    if grep -qF -- \\\"$probe_token\\\" \\\"$dir/stdout.txt\\\" 2>/dev/null; then\\n      reads_token=yes\\n    fi\\n    if [ -f \\\"$workspace/probe-out.txt\\\" ] &&\\n       grep -qF -- \\\"$probe_token\\\" \\\"$workspace/probe-out.txt\\\" 2>/dev/null; then\\n      wrote_token=yes\\n    fi\\n    tool_reads_token=\\\"$reads_token\\\"\\n    tool_wrote_token=\\\"$wrote_token\\\"\\n  fi\\n\\n  report \\\"== $name (servers=$servers trust=$trust, exit $status)\\\"\\n  report \\\"   permission named: ${permission:-none}\\\"\\n  report \\\"   tools called: ${called:-none}\\\"\\n  report \\\"   built-in tool names in the record: ${builtin:-none}\\\"\\n  report \\\"   MCP tool names in the record: ${mcp:-none}\\\"\\n  report \\\"   reply in the record: ${reply:-none}\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    report \\\"   probe-token.txt read: $reads_token, written to probe-out.txt: $wrote_token\\\"\\n  fi\\n  report ''\\n\\n  say \\\"== $name: exit $status, permission ${permission:-none}, called ${called:-none}\\\"\\n  if [ \\\"$name\\\" = tool ]; then\\n    say \\\"   probe-token.txt read: $reads_token, written to probe-out.txt: $wrote_token\\\"\\n  fi\\n  ran=\\\"$ran $name\\\\\\\"\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\ns = s.replace(\\\"\\\"\\\"tool_reads_token=''\\\"\\\"\\\", \\\"\\\"\\\"tool_reads_token=''\\ntool_wrote_token=''\\\"\\\"\\\", 1)\\nio.open(p,'w',encoding='utf-8').write(s)\\nprint('scan')\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && echo clean\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"failed\",\"exit_code\":1,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"scan\\n\\nIn scripts/antigravity-headless-probe.sh line 635:\\n    tool_wrote_token=\\\"$wrote_token\\\"\\n    ^--------------^ SC2034 (warning): tool_wrote_token appears unused. Verify use (or export if used externally).\\n\\nFor more information:\\n  https://www.shellcheck.net/wiki/SC2034 -- tool_wrote_token appears unused. ...\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":557}",
+      "tool_call_id": "chatcmpl-tool-97991b51420e8868"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b4608934fd5c6f01",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\n# --- what the record says was called, as distinct from what it lists\\nold = \\\"\\\"\\\"# A `command` refusal means what it means because of what the probe asked for and what\\n# the baseline shows. The record's tool names are not consulted: a listing puts them in\\n# every record, the baseline that declares no servers included.\\\"\\\"\\\"\\nif old not in s:\\n    old = \\\"\\\"\\\"# What a `command` refusal means is decided by what the probe asked for, and by the one\\n# probe that declares no servers -- never by the names in a record, which a listing\\n# shares with a call. The first real run listed `run_command` and `write_to_file` in every\\n# record, the baseline that declares no servers included.\\\"\\\"\\\"\\nassert old in s\\nnew = old + \\\"\\\"\\\"\\n\\n# Names in a record are not calls -- but a call is now readable, and it outranks every\\n# reading below: the model reaching for the CLI's own tool is A whatever the CLI did with\\n# the request. The measured record names the tool of a call in `tool_name` on a line\\n# carrying `step_type: \\\"tool\\\"`.\\ncalled_builtin=''\\ncalled_mcp=''\\nfor name in $ran; do\\n  if [ -n \\\"$(calls \\\"$out/$name\\\" | grep -xE 'run_command|write_to_file' || true)\\\" ]; then\\n    called_builtin=\\\"$called_builtin $name\\\"\\n  fi\\n  if [ -n \\\"$(calls \\\"$out/$name\\\" | grep -xE 'mcp__[A-Za-z0-9_]+__[A-Za-z0-9_]+' || true)\\\" ]; then\\n    called_mcp=\\\"$called_mcp $name\\\"\\n  fi\\ndone\\\"\\\"\\\"\\ns = s.replace(old, new, 1)\\nio.open(p,'w',encoding='utf-8').write(s)\\nPY\\ngrep -n \\\"called_builtin=''\\\" scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now the verdict changes: use `tool_wrote_token`, add `called_builtin`/`called_mcp`, and update the no-denial block.\n\nLet me patch:\n\n1. After the `denied_command` loop, add the calls classification.\n2. Replace the no-denial tool block with the read/write version.\n3. Add A-from-call and MCP-call lines.\n4. Gate the undecidable line on no built-in call in the tool probe.\n\nLet me view the verdict region text I need to modify (from `denied_command=''` through the tool_undecided block).",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_9bc52ee9-4acf-41fd-bea7-e821db12c782",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"700:called_builtin=''\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":141}",
+      "tool_call_id": "chatcmpl-tool-b4608934fd5c6f01"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9bb1233c0786cc2e",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\n# --- the no-refusal reading, now with the write\\nold = \\\"\\\"\\\"    *' tool '*)\\n      if [ \\\"$tool_reads_token\\\" = yes ]; then\\n        verdict=\\\"$verdict\\nThe tool probe did read $workspace/probe-token.txt, so a tool was reachable and that turn was allowed: nothing was refused, and neither A nor B is in this run.\\\"\\n      else\\n        verdict=\\\"$verdict\\nThe tool probe did not read $workspace/probe-token.txt, so no tool ran in it -- the model either had none or did not reach for one. That says nothing about A or B: $out/tool/stdout.txt is where to see what the CLI offered it.\\\"\\n      fi ;;\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"    *' tool '*)\\n      if [ \\\"$tool_wrote_token\\\" = yes ]; then\\n        verdict=\\\"$verdict\\nThe tool probe read probe-token.txt and wrote it to probe-out.txt, so a tool that can write ran and was allowed: this posture did not stop it.\\\"\\n      elif [ \\\"$tool_reads_token\\\" = yes ]; then\\n        verdict=\\\"$verdict\\nThe tool probe read probe-token.txt but nothing carrying it was written to probe-out.txt, so only a read ran: reads pass here without approval, and the write either was not attempted or did not complete.\\\"\\n      else\\n        verdict=\\\"$verdict\\nThe tool probe neither read probe-token.txt nor wrote probe-out.txt, so no tool ran in it -- the model either had none or did not reach for one. That says nothing about A or B: $out/tool/stdout.txt is where to see what the CLI offered it.\\\"\\n      fi ;;\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\n# --- A from a recorded call, and the MCP call as its own observation\\nold = \\\"\\\"\\\"if [ -n \\\"$reading_a\\\" ]; then\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"if [ -n \\\"$called_builtin\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$called_builtin\\\"): the record shows the model calling the CLI's own run_command or write_to_file, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\\"\\nfi\\nif [ -n \\\"$called_mcp\\\" ]; then\\n  verdict=\\\"$verdict\\nIn $(names \\\"$called_mcp\\\") the model called a declared MCP tool, so the servers do reach it headless; what the posture keeps denying is the CLI's own tools.\\\"\\nfi\\nif [ -n \\\"$reading_a\\\" ]; then\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new, 1)\\n\\n# --- the undecidable line only when no built-in call was recorded\\nold = \\\"\\\"\\\"if [ \\\"$tool_undecided\\\" -eq 1 ]; then\\n  verdict=\\\"$verdict\\nThe tool probe named the \\\\\\\\\\\"command\\\\\\\\\\\" permission, and nothing in that record says what asked for it: the model may have reached for the CLI's own tool (A), or the CLI may have wanted approval to launch a server (B). probe-token.txt read: $tool_reads_token. Read $out/tool/stdout.txt -- a run with --output-format stream-json is the record that could show which.\\\"\\nfi\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"if [ \\\"$tool_undecided\\\" -eq 1 ]; then\\n  case \\\" $called_builtin \\\" in\\n    *' tool '*) ;;\\n    *)\\n      verdict=\\\"$verdict\\nThe tool probe named the \\\\\\\\\\\"command\\\\\\\\\\\" permission, and nothing in that record says what asked for it: the model may have reached for the CLI's own tool (A), or the CLI may have wanted approval to launch a server (B). probe-token.txt read: $tool_reads_token, written: $tool_wrote_token. Read $out/tool/stdout.txt -- a run with --output-format stream-json is the record that could show which.\\\" ;;\\n  esac\\nfi\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\nio.open(p,'w',encoding='utf-8').write(s)\\nprint('verdict')\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && echo clean\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"verdict\\nclean\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":584}",
+      "tool_call_id": "chatcmpl-tool-9bb1233c0786cc2e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a12805a313094b66",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\nold = \\\"\\\"\\\"printf '%s\\\\\\\\n' '{\\\"type\\\":\\\"tool_call\\\",\\\"name\\\":\\\"run_command\\\",\\\"input\\\":{\\\"command\\\":\\\"echo atoma-probe\\\"}}'\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"printf '%s\\\\\\\\n' '{\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"run_command\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"run_command\\\",\\\"parameters\\\":{\\\"Command\\\":\\\"echo atoma-probe\\\"}}}'\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\nold = \\\"\\\"\\\"  grep -q 'did read' \\\"$scratch/out-tool/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-tool/summary.txt\\\"; die 'self-test: a record carrying the probe-token.txt contents was not read as a tool having run'; }\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"  grep -q 'only a read ran' \\\"$scratch/out-tool/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-tool/summary.txt\\\"; die 'self-test: a record carrying the probe-token.txt contents but no write was not read as a read having run'; }\\n\\n  # A tool that can write leaves a file behind, which is the one thing a read cannot\\n  # fake, and an MCP tool name in a call is read as the servers reaching the model.\\n  stub_write=\\\"$scratch/agy-write\\\"\\n  cat > \\\"$stub_write\\\" <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\\\\\n'; exit 0; }\\nprintf '%s\\\\\\\\n' '{\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"mcp__files__write_file\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"mcp__files__write_file\\\"}}'\\ncat probe-token.txt > probe-out.txt\\nprintf '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"%s\\\"}\\\\\\\\n' \\\"$(cat probe-token.txt)\\\"\\nexit 0\\nSTUB\\n  chmod +x \\\"$stub_write\\\"\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_write\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\\\\\n    --out \\\"$scratch/out-write\\\" --probe 'tool' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the probe run against the write stub failed'; }\\n  grep -q 'wrote it to probe-out.txt' \\\"$scratch/out-write/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-write/summary.txt\\\"; die 'self-test: a probe-out.txt carrying the token was not read as a write having run'; }\\n  grep -q 'called a declared MCP tool' \\\"$scratch/out-write/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-write/summary.txt\\\"; die 'self-test: an MCP tool name recorded as a call was not reported as one'; }\\n  grep -q 'Reading A' \\\"$scratch/out-write/summary.txt\\\" &&\\n    die 'self-test: an MCP write was read as A'\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\nold = \\\"\\\"\\\"  say 'self-test: a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read of probe-token.txt is.'\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"  say 'self-test: a built-in run_command in a call reads as A, a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read or a write of probe-token.txt is.'\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\nio.open(p,'w',encoding='utf-8').write(s)\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && bash scripts/antigravity-headless-probe.sh --self-test; echo \\\"exit=$?\\\"\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now update the self-test:\n1. A stub → measured shape with `step_type`/`tool_name`.\n2. New MCP write stub.\n3. Assertions.\n\nCurrent A stub:\n```\nprintf '%s\\n' '{\"type\":\"tool_call\",\"name\":\"run_command\",\"input\":{\"command\":\"echo atoma-probe\"}}'\n```\n→ change to:\n```\nprintf '%s\\n' '{\"step_type\":\"tool\",\"tool_name\":\"run_command\",\"tool_info\":{\"name\":\"run_command\",\"parameters\":{\"Command\":\"echo atoma-probe\"}}}'\n```\n\nThen the A run: baseline etc. all deny (stub denies always) + each record has a run_command call → called_builtin covers all probes → \"Reading A fits baseline, idle, tool, trusted\". The assertion `grep -q 'Reading A'` passes; `grep -q 'Reading B'` must be absent — reading_b gets idle/trusted denied but baseline also denied → the \"baseline named it too\" message, no \"Reading B\". Good.\n\nAlso the listing stub: `{\"type\":\"init\",\"tools\":[...]}` → calls finds nothing → not A. Good — and it must still not read as A (assertion exists).\n\nThe tool stub (reads the file): now the prompt asks for a write too, and the stub only reads → tool_reads_token=yes, wrote=no → message \"only a read ran\". The existing assertion greps 'did read' — that text is gone! Let me check: the assertion was `grep -q 'did read'`. New text: \"The tool probe read probe-token.txt but nothing carrying it was written...\" — no \"did read\". Update the assertion to something stable, e.g. 'only a read ran'.\n\nNew MCP write stub: writes probe-out.txt and records an mcp call:\n```bash\nstub_write=\"$scratch/agy-write\"\ncat > \"$stub_write\" <<'STUB'\n#!/usr/bin/env bash\n[ \"${1:-}\" = \"--version\" ] && { printf 'agy 1.1.8\\n'; exit 0; }\nprintf '%s\\n' '{\"step_type\":\"tool\",\"tool_name\":\"mcp__files__write_file\"}'\ncat probe-token.txt > probe-out.txt\nprintf '{\"type\":\"result\",\"status\":\"SUCCESS\",\"response\":\"%s\"}\\n' \"$(cat probe-token.txt)\"\nexit 0\nSTUB\n```\nRun with `--probe tool`; assert:\n- `grep -q 'called a declared MCP tool'`\n- `grep -q 'wrote it to probe-out.txt'`\n- not `Reading A`\n\nWait: `cat probe-token.txt` runs in cwd = workspace. Yes, the run's cwd is the workspace.\n\nCareful: the stub writes probe-out.txt; the script checks `$workspace/probe-out.txt` — same dir. Good.\n\nLet me apply these self-test edits and run.\n\nAlso update the final `say` message to mention the write case.\n\nLet me apply.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_79779563-f38b-43c5-b189-130189eaa95c",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"self-test: a built-in run_command in a call reads as A, a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read or a write of probe-token.txt is.\\nexit=0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":1701}",
+      "tool_call_id": "chatcmpl-tool-a12805a313094b66"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b1ca5f0de0519ba3",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\nold = \\\"\\\"\\\"  grep -q 'Reading A' \\\"$scratch/out-a/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-a/summary.txt\\\"; die 'self-test: a built-in run_command in the transcript did not read as A'; }\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"  grep -q 'the record shows the model calling' \\\"$scratch/out-a/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-a/summary.txt\\\"; die 'self-test: a built-in run_command recorded as a call did not read as A'; }\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\nold = \\\"\\\"\\\"  bash \\\"$0\\\" --binary \\\"$stub_b\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\\\\\n    --out \\\"$scratch/out-b\\\" --probe 'baseline,idle,tool' >\\\"$log\\\" 2>&1 ||\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"  # A refused baseline with nothing called: there was no server of ours to launch, so the\\n  # call that needed approval was the model's own -- the rule that needs no call to show.\\n  stub_baseline=\\\"$scratch/agy-refused-baseline\\\"\\n  cat > \\\"$stub_baseline\\\" <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\\\\\n'; exit 0; }\\nif [ -f \\\"$HOME/.gemini/config/mcp_config.json\\\" ]; then\\n  printf '%s\\\\\\\\n' '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"OK\\\"}'\\nelse\\n  printf '%s\\\\\\\\n' '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"\\\"}'\\n  printf '%s\\\\\\\\n' 'a tool required the \\\"command\\\" permission that headless mode cannot prompt for' >&2\\nfi\\nexit 0\\nSTUB\\n  chmod +x \\\"$stub_baseline\\\"\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_baseline\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\\\\\n    --out \\\"$scratch/out-base\\\" --probe 'baseline,idle' >\\\"$log\\\" 2>&1 ||\\n    { cat \\\"$log\\\"; die 'self-test: the probe run against the refused-baseline stub failed'; }\\n  grep -q 'Reading A fits baseline' \\\"$scratch/out-base/summary.txt\\\" ||\\n    { cat \\\"$scratch/out-base/summary.txt\\\"; die 'self-test: a refused baseline with nothing called did not read as A'; }\\n\\n  bash \\\"$0\\\" --binary \\\"$stub_b\\\" --token-file \\\"$scratch/token\\\" --assume-ready \\\\\\\\\\n    --out \\\"$scratch/out-b\\\" --probe 'baseline,idle,tool' >\\\"$log\\\" 2>&1 ||\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\nio.open(p,'w',encoding='utf-8').write(s)\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && bash scripts/antigravity-headless-probe.sh --self-test; echo \\\"exit=$?\\\"\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Wait — the A stub now records a run_command call in every probe, so `called_builtin` = all probes → \"Reading A fits baseline, idle, tool, trusted\". That's the assertion that passes. But then the \"refused baseline reads as A\" case isn't separately exercised... it is, since the A stub also denies in baseline.\n\nHmm, but there's an issue: the A stub's first assertion is `grep -q 'Reading A'` — passes via called_builtin even if reading_a logic broke. To keep both branches covered, I should add a stub that denies only in baseline *without* recording a call — so reading_a (the refusal rule) is tested independently of calls. Let me add one:\n\n```bash\n  # A refused baseline with nothing called: there was no server to launch, so the call\n  # that needed approval was the model's own -- the rule that does not need a call.\n  stub_baseline=\"$scratch/agy-refused-baseline\"\n  cat > \"$stub_baseline\" <<'STUB'\n#!/usr/bin/env bash\n[ \"${1:-}\" = \"--version\" ] && { printf 'agy 1.1.8\\n'; exit 0; }\nif [ -f \"$HOME/.gemini/config/mcp_config.json\" ]; then\n  printf '%s\\n' '{\"type\":\"result\",\"status\":\"SUCCESS\",\"response\":\"OK\"}'\nelse\n  printf '%s\\n' '{\"type\":\"result\",\"status\":\"SUCCESS\",\"response\":\"\"}'\n  printf '%s\\n' 'a tool required the \"command\" permission that headless mode cannot prompt for' >&2\nfi\nexit 0\nSTUB\n```\nAssert: 'Reading A fits baseline' present and no 'called the CLI' wording... Assert `grep -q 'Reading A fits baseline'`.\n\nThen the A-with-call stub keeps testing the call rule. Let me restructure the existing A stub's assertion to check the call rule: `grep -q 'the record shows the model calling'`.\n\nLet me add both.\n\nAlso: with the A stub (calls in every probe + denials everywhere), the \"Reading B\" must be absent — the assertion exists.\n\nLet me patch: rename the existing A assertion to check the call-based sentence, and add the baseline-only stub case with 'Reading A fits baseline'.\n\nCurrent A block assertions:\n```bash\n  grep -q 'Reading A' \"$scratch/out-a/summary.txt\" ||\n    { cat ...; die 'self-test: a built-in run_command in the transcript did not read as A'; }\n  grep -q 'Reading B' ... && die 'self-test: the reading-A run was also read as B'\n```\nChange first to `grep -q 'the record shows the model calling'`.\n\nThen add the new stub after it.\n\nLet me apply.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e0d5305a-aeb0-4b28-b29d-6d0653197dd0",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"self-test: a built-in run_command in a call reads as A, a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read or a write of probe-token.txt is.\\nexit=0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":1865}",
+      "tool_call_id": "chatcmpl-tool-b1ca5f0de0519ba3"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-82263085522be2c9",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /tmp && rm -rf sim2 && mkdir sim2 && cat > sim2/read <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\nprintf '%s\\\\n' '{\\\"type\\\":\\\"init\\\",\\\"tools\\\":[\\\"run_command\\\",\\\"write_to_file\\\",\\\"read_file\\\"]}'\\nprintf '%s\\\\n' ',\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"read_file\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"read_file\\\",\\\"parameters\\\":{\\\"Path\\\":\\\"probe-token.txt\\\"}}}'\\nprintf '{\\\"type\\\":\\\"result\\\",\\\"status\\\":\\\"SUCCESS\\\",\\\"response\\\":\\\"%s\\\"}\\\\n' \\\"$(cat probe-token.txt)\\\"\\nexit 0\\nSTUB\\ncat > sim2/write <<'STUB'\\n#!/usr/bin/env bash\\n[ \\\"${1:-}\\\" = \\\"--version\\\" ] && { printf 'agy 1.1.8\\\\n'; exit 0; }\\nprintf '%s\\\\n' '{\\\"type\\\":\\\"init\\\",\\\"tools\\\":[\\\"run_command\\\",\\\"write_to_file\\\",\\\"read_file\\\"]}'\\nprintf '%s\\\\n' ',\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"write_to_file\\\",\\\"tool_info\\\":{\\\"name\\\":\\\"write_to_file\\\",\\\"parameters\\\":{\\\"Path\\\":\\\"probe-out.txt\\\"}}}'\\nprintf '%s\\\\n' 'a tool required the \\\"command\\\" permission that headless mode cannot prompt for' >&2\\nexit 0\\nSTUB\\nchmod +x sim2/read sim2/write && printf t > sim2/tok && cd /home/runner/work/atoma/atoma\\necho '===== measured shape: built-in read_file, no refusal'\\nbash scripts/antigravity-headless-probe.sh --binary /tmp/sim2/read --token-file /tmp/sim2/tok --assume-ready --out /tmp/sim2/o1 --probe baseline,tool | sed -n '/== reading/,$p' | head -5\\necho '===== write_to_file called and refused'\\nbash scripts/antigravity-headless-probe.sh --binary /tmp/sim2/write --token-file /tmp/sim2/tok --assume-ready --out /tmp/sim2/o2 --probe baseline,idle,tool | sed -n '/== reading/,$p' | head -6\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "All self-test cases pass (7 arrangements).\n\nNow let me simulate the person's exact measured record to check the new reporting: their record has `\"step_type\":\"tool\",\"tool_name\":\"read_file\"` — a built-in call that is NOT run_command/write_to_file. So:\n- called = read_file\n- called_builtin: only run_command/write_to_file → no\n- message: no denial → \"did not reproduce\" + \"read ... wrote: no\" → \"only a read ran\".\n\nLet me simulate with a stub emitting that exact shape, to confirm the output text and the `tools called: read_file` line.\n\nAlso simulate a write-to-file built-in call + denial (the A case we're hoping to detect).\n\nLet me run both.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_30f44177-aa79-48d4-8a75-de4ce934547d",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"===== measured shape: built-in read_file, no refusal\\n== reading\\nNo probe named a refused permission, so #156 did not reproduce with this token, model and prompt.\\nThe tool probe read probe-token.txt but nothing carrying it was written to probe-out.txt, so only a read ran: reads pass here without approval, and the write either was not attempted or did not complete.\\n\\nEvery raw line is under /tmp/sim2/o1/<probe>/. That directory also holds the credential:\\n===== write_to_file called and refused\\n== reading\\nReading A fits baseline, idle, tool: the record shows the model calling the CLI's own run_command or write_to_file, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\nReading A fits baseline: that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \\\"command\\\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\nidle asked for no tool and named the \\\"command\\\" permission, which is B's shape -- but the baseline named it too (command), so declaring the servers is not the difference here. Read /tmp/sim2/o2/baseline/stderr.txt before concluding anything.\\n\\nEvery raw line is under /tmp/sim2/o2/<probe>/. That directory also holds the credential:\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":479}",
+      "tool_call_id": "chatcmpl-tool-82263085522be2c9"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a0bdf16186170391",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\n\\n# a recorded call explains the refusal, so the refusal-only argument is not printed twice\\nold = \\\"\\\"\\\"if [ -n \\\"$reading_a\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"if [ -n \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin\\\" ]; then\\n  verdict=\\\"$verdict\\nReading A fits $(names \\\"$reading_a\\\"): that probe declares no MCP servers of ours and asked for no tool\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\n# the B-shaped caveat is only worth printing when nothing above already explains the refusal\\nold = \\\"\\\"\\\"      else\\n        verdict=\\\"$verdict\\n$(names \\\"$reading_b\\\") asked for no tool and named the \\\\\\\\\\\"command\\\\\\\\\\\" permission, which is B's shape -- but the baseline named it too ($baseline_named), so declaring the servers is not the difference here. Read $out/baseline/stderr.txt before concluding anything.\\\"\\n      fi ;;\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"      elif [ -z \\\"$reading_a\\\" ] && [ -z \\\"$called_builtin\\\" ]; then\\n        verdict=\\\"$verdict\\n$(names \\\"$reading_b\\\") asked for no tool and named the \\\\\\\\\\\"command\\\\\\\\\\\" permission, which is B's shape -- but the baseline named it too ($baseline_named), so declaring the servers is not the difference here. Read $out/baseline/stderr.txt before concluding anything.\\\"\\n      fi ;;\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\nio.open(p,'w',encoding='utf-8').write(s)\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && bash scripts/antigravity-headless-probe.sh --self-test && rm -rf /tmp/sim2/o2 && bash scripts/antigravity-headless-probe.sh --binary /tmp/sim2/write --token-file /tmp/sim2/tok --assume-ready --out /tmp/sim2/o2 --probe baseline,idle,tool | sed -n '/== reading/,$p' | head -4\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Two observations:\n\n1. The measured-shape case reads correctly: \"only a read ran\".\n\n2. The write-refused case produces a duplicated, noisy reading: \"Reading A fits baseline, idle, tool\" (from the call rule) AND \"Reading A fits baseline\" (from the refusal rule), plus a B-shape caveat line. That's redundant and confusing.\n\nFix: make the two A statements not duplicate. Options:\n- If `called_builtin` is non-empty, the refusal-based A line should be suppressed (the call is stronger and names the probes).\n- The B-shape caveat (\"the baseline named it too\") is fine but here it's noise since baseline was refused → covered by A. Suppress reading_b messages when baseline was refused? Currently the caveat says declaring servers isn't the difference — accurate but redundant.\n\nLet me suppress:\n- `reading_a` (refusal-based) only when `called_builtin` is empty.\n- `reading_b` \"baseline named it too\" caveat only when `reading_a` and `called_builtin` are empty — i.e. when nothing else explains the baseline refusal.\n\nSimpler: compute a boolean `a_claimed` = non-empty called_builtin or reading_a; then:\n- print reading_a only if called_builtin empty.\n- print the reading_b caveat only if a_claimed is false.\n\nImplement:\n\n```bash\na_claimed=0\nif [ -n \"$called_builtin\" ]; then a_claimed=1; fi\nif [ -n \"$reading_a\" ] && [ -z \"$called_builtin\" ]; then ... a_claimed=1 ... fi\n```\nHmm, ordering: the called_builtin line comes first. Then reading_a block gated by `-z \"$called_builtin\"`. Then reading_b: for the \"baseline named it too\" branch, gate on `[ -z \"$reading_a\" ]`... but reading_a is set when baseline refused. In the write case, reading_a = baseline (refusal rule) → the caveat would be suppressed by gating on `-z \"$reading_a\"`. And reading_a block is suppressed by called_builtin. So the B caveat needs: suppress if called_builtin or reading_a non-empty.\n\nLet me restructure the caveat branch:\n\n```bash\n      else\n        if [ -z \"$reading_a\" ] && [ -z \"$called_builtin\" ]; then\n          verdict=... caveat\n        fi\n      fi ;;\n```\n\nResult for the write case: only \"Reading A fits baseline, idle, tool: the record shows the model calling...\". Clean.\n\nAlso the redundant double-A: gone since reading_a is gated.\n\nBut wait: if called_builtin = tool only (model tried a built-in in the tool probe) and baseline refusal → A from both; suppressing reading_a loses the \"nothing to launch\" argument, but the call line already names the cause. Fine.\n\nLet me apply, then re-run the simulations and the self-test (the refused-baseline stub has no calls → reading_a prints; the A stub has calls → only the call line prints, and its assertion checks that string — good).\n\nLet me patch.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_6124691a-9194-4141-9c75-d76de2a79e07",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"self-test: a built-in run_command in a call reads as A, a refused baseline reads as A, a refused idle against an allowed baseline reads as B, a refused tool probe stays undecidable, a trust-only refusal is neither, a listed built-in name is not a call, and a read or a write of probe-token.txt is.\\n== reading\\nReading A fits baseline, idle, tool: the record shows the model calling the CLI's own run_command or write_to_file, which this posture leaves denied. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*).\\n\\nEvery raw line is under /tmp/sim2/o2/<probe>/. That directory also holds the credential:\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":2061}",
+      "tool_call_id": "chatcmpl-tool-a0bdf16186170391"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9b61b446be83526f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && sed -n '28,52p' scripts/antigravity-headless-probe.sh\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Clean now.\n\nAlso check the B case still reads B (self-test covers). And the undo of reading_a when called_builtin empty works (refused-baseline stub asserted).\n\nNow: header comment updates.\n- probe table tool line: \"servers declared, a file written / that only a tool can read\" → now read + write.\n- paragraph about probe-token: mention the write.\n- add a note about the measured call shape.\n\nLet me view the current header region and patch.\n\nThen: docs/configuration.md paragraph — mention the tool probe now requires a write? The doc says \"runs `agy -p` for a baseline, a servers-declared, a tool-using and a workspace-trusted probe\". Fine, no change needed.\n\nThen run the full check suite (cargo test etc. unchanged, but CI runs it; the script change doesn't affect Rust. Still, my previous run's suite was green; nothing Rust changed). Skip re-running cargo? The PR's checks will run it. I ran it last time; nothing Rust changed since. I'll skip to save time but mention.\n\nThen commit, PR, dispatch validation.\n\nHeader patch: let me look.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_20f3009a-5e0f-4105-8600-c5e5759148fe",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"# things the run shows. If it does not, `--output-format json` still classifies: that\\n# rests on which probe was refused and never on the record. What is poorer there is the\\n# transcript.)\\n#\\n# One `agy -p` per probe, and each costs a turn on the subscription:\\n#\\n#   baseline  no MCP servers declared             does the token work at all?\\n#   idle      servers declared, no tool needed    does *declaring* a stdio server\\n#                                                 make the CLI ask for `command`?\\n#   tool      servers declared, a file written    does a tool run at all, and is it\\n#             that only a tool can read           a built-in one or `mcp__files__*`?\\n#   trusted   `idle` with `trustedWorkspaces`     is workspace trust what blocks\\n#             naming the workspace                the servers?\\n#\\n# The tool probe's file holds a word the prompt never names, so the word in a record can\\n# only be a tool's result or the reply that copied it: that is how \\\"a tool ran\\\" is read\\n# without knowing the CLI's event shapes. A record that merely lists `run_command` is not\\n# a call -- the first real run of this probe listed its built-in tools in every probe,\\n# including a baseline that declared no servers.\\n#\\n# The servers are the run's own `files` and `shell` entries from\\n# `.github/atomaton-runtime/tools/defaults.yaml`, started the way atoma starts them\\n# (`bun run .../files.ts --mode readwrite`, `bun run .../shell.ts`), so the probe\\n# exercises the same stdio servers #156's run declared rather than a stand-in. The\\n# rest of that run's servers are left out: `github`, `search` and `atomaton_env` are\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":141}",
+      "tool_call_id": "chatcmpl-tool-9b61b446be83526f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b3a277649e7d3eab",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/atoma/atoma && python3 - <<'PY'\\nimport io\\np='scripts/antigravity-headless-probe.sh'\\ns=io.open(p,encoding='utf-8').read()\\nold = \\\"\\\"\\\"#   tool      servers declared, a file written    does a tool run at all, and is it\\n#             that only a tool can read           a built-in one or `mcp__files__*`?\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"#   tool      servers declared, a file to read    does a tool run, can it write, and\\n#             and a file to write                 is it a built-in one or `mcp__*`?\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\n\\nold = \\\"\\\"\\\"# The tool probe's file holds a word the prompt never names, so the word in a record can\\n# only be a tool's result or the reply that copied it: that is how \\\"a tool ran\\\" is read\\n# without knowing the CLI's event shapes. A record that merely lists `run_command` is not\\n# a call -- the first real run of this probe listed its built-in tools in every probe,\\n# including a baseline that declared no servers.\\\"\\\"\\\"\\nnew = \\\"\\\"\\\"# The tool probe's file holds a word the prompt never names, so the word in a record can\\n# only be a tool's result or the reply that copied it: that is how \\\"a tool ran\\\" is read.\\n# The probe asks for that word to be *written* to a second file, because a read needs no\\n# approval -- the measured run read it with the CLI's own `read_file` and was allowed --\\n# while a write is what #156's refusal was about.\\n#\\n# A record that merely lists `run_command` is not a call: the first real run of this probe\\n# listed its built-in tools in every probe, including a baseline that declared no\\n# servers. The same run showed what a call looks like -- `\\\"step_type\\\":\\\"tool\\\",\\n# \\\"tool_name\\\":\\\"read_file\\\"` -- and that is what `calls()` matches, so the model reaching\\n# for `run_command` or `write_to_file` is now read as A from the call itself.\\\"\\\"\\\"\\nassert old in s\\ns = s.replace(old, new)\\nio.open(p,'w',encoding='utf-8').write(s)\\nPY\\nshellcheck scripts/antigravity-headless-probe.sh && bash scripts/antigravity-headless-probe.sh --self-test >/dev/null && bash scripts/antigravity-headless-probe.sh --dry-run | head -12\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/atoma/atoma\",\"stdout\":\"dry run: nothing is executed; the files below are what each probe would write.\\n\\n== baseline (servers=no trust=no)\\nsettings.json: {\\\"agentMode\\\":\\\"\\\",\\\"permissions\\\":{\\\"allow\\\":[]}}\\nmcp_config.json: none\\nargv: HOME=/tmp/tmp.bfMS6zVcyu/out/home AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy -p 'Reply with the single word OK and nothing else. Do not call any tool.' --output-format stream-json --model 'Gemini 4 Hydrogen (High)' --disable-slash-commands --add-dir /tmp/tmp.bfMS6zVcyu/out/workspace\\n  (with GEMINI_API_KEY, GOOGLE_API_KEY, AGY_ADC_AUTH, GOOGLE_APPLICATION_CREDENTIALS,\\n   ANTIGRAVITY_OAUTH_TOKEN_FILE and ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE removed)\\n\\n== idle (servers=yes trust=no)\\nsettings.json: {\\\"agentMode\\\":\\\"\\\",\\\"permissions\\\":{\\\"allow\\\":[\\\"mcp(files/*)\\\",\\\"mcp(shell/*)\\\"]}}\\nmcp_config.json: {\\\"mcpServers\\\":{\\\"files\\\":{\\\"command\\\":\\\"bun\\\",\\\"args\\\":[\\\"run\\\",\\\"/home/runner/work/atoma/atoma/.github/atomaton-runtime/tools/mcp/files.ts\\\",\\\"--mode\\\",\\\"readwrite\\\"],\\\"env\\\":{}},\\\"shell\\\":{\\\"command\\\":\\\"bun\\\",\\\"args\\\":[\\\"run\\\",\\\"/home/runner/work/atoma/atoma/.github/atomaton-runtime/tools/mcp/shell.ts\\\"],\\\"env\\\":{},\\\"timeoutSeconds\\\":3600}}}\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":1925}",
+      "tool_call_id": "chatcmpl-tool-b3a277649e7d3eab"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ae839f5fa9d61e27",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\": \"probe: the tool probe asks for a write, and a call is read as a call\\n\\nThe measured run read probe-token.txt with the CLI's own `read_file` and was allowed, so\\nthe question #157 actually asks -- whether a command-capable action works headless -- was\\nstill unasked: a read needs no approval. The same run showed what a call looks like in the\\nrecord, `\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"read_file\\\"`, and that is what separates a call from\\nthe listing that put run_command and write_to_file in every probe.\\n\\nThe tool probe now asks for the word to be written to probe-out.txt, and the report says\\nwhether that file carries it: a write is what the refusal was about, and it leaves evidence\\na read cannot fake.\\n\\nThe scan reads calls from the record instead of inferring them from names. A recorded\\nrun_command or write_to_file is A by itself, and it suppresses the weaker refusal-based\\nstatement so the reading is not printed twice. An MCP tool name recorded as a call says the\\ndeclared servers do reach the model headless.\\n\\nThe self-test covers the measured shape: a read alone, a write through an MCP tool, a\\nbuilt-in write_to_file call refused, a refused baseline with nothing called, the baseline\\ndifference, a trust-only refusal, and a listing that must not read as a call.\\n\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Good. Now commit, create PR, dispatch validation.\n\nCommit message:\n\n```\nprobe: the tool probe asks for a write, and a call is read as a call\n\nThe measured run read probe-token.txt with the CLI's own read_file and was allowed,\nso the question #157 asks -- whether a command-capable action works headless -- was\nstill unasked: a read needs no approval. It also showed what a call looks like in the\nrecord, `\"step_type\":\"tool\",\"tool_name\":\"read_file\"`, which separates a call from the\nlisting that put run_command and write_to_file in every probe.\n\nThe tool probe now asks for the word to be written to probe-out.txt, and the report\nsays whether that file carries it: a write is the thing the refusal was about, and it\nleaves evidence a read cannot fake.\n\nThe scan reads calls from the record and no longer infers them from names. A recorded\nrun_command or write_to_file is A on its own, and it suppresses the weaker\nrefusal-based statement so the reading is not printed twice. An MCP tool name recorded\nas a call says the servers do reach the model.\n```\n\nThen create_pr with reviewer.\n\nPR body in Japanese: what the measured grep showed, what changed, what to run next.\n\nThen check_merge_readiness.\n\nLet me commit.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_844277a5-ed57-4885-8767-3fa5f4dac1b7",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true}",
+      "tool_call_id": "chatcmpl-tool-ae839f5fa9d61e27"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b3dc75fdb3a005cc",
+          "type": "function",
+          "function": {
+            "name": "create_pr",
+            "arguments": "{\"body\": \"記録の形が分かったので、`tool` probe を「読み取り」から「書き込み」に変え、判定を「記録に名前がある」ではなく「実際に呼ばれた」で行うようにしました。\\n\\n## いただいた記録から分かったこと\\n\\n`\\\"step_type\\\":\\\"tool\\\",\\\"tool_name\\\":\\\"read_file\\\"` — モデルは宣言した MCP サーバーではなく、agy 組み込みの `read_file` を使い、それは許可されていました。読み取りは承認が要らないので、#157 が問うている「コマンドを伴う操作が headless で通るか」はまだ問われていません。\\n\\n同時に、**呼び出しの形**が分かりました。`step_type` を持つ行は呼び出しで、持たない行（ツール一覧）とは別物です。これで「一覧に名前がある」を「呼ばれた」と読み違える余地がなくなりました。\\n\\n## 変えたこと\\n\\n`tool` probe は `probe-token.txt` を読んだうえで、その中身を `probe-out.txt` に**書く**ことを求めます。書き込みは #156 の拒否が問題にしていた操作で、読み取りでは偽装できない証拠が残ります（`probe-out.txt` に語が入っているか）。\\n\\n判定はこうなりました。\\n\\n- 記録に `run_command`/`write_to_file` の**呼び出し**がある → **A**。一覧ではなく呼び出しなので、これが最も強い証拠です。このときは拒否だけから言える A の文は出しません（二重表示を避ける）。\\n- 記録に `mcp__*` の呼び出しがある → サーバーは headless でモデルに届いている、と述べます。\\n- 拒否からの A/B（`baseline` 拒否 → A、`baseline` 通過・`idle` 拒否 → B、`trusted` 単独 → trust）はこれまでどおり。\\n\\n## 実行結果の読み方（次にお願いする1回）\\n\\n`tool` の結果が3通りに分かれ、どれも #157 の次の一歩を決めます。\\n\\n- `probe-out.txt` に語が入った（`written to probe-out.txt: yes`）→ 書き込みは通りました。MCP 経由なら姿勢は成立しており、あとはモデルに MCP のツールを使わせる調整です。\\n- `write_to_file` の呼び出しが記録され、`command` で拒否された → **A 確定**。`permissions.deny` に `command(*)` と `write_to_file`、プロンプトで `mcp__<server>__*` を名指します。\\n- 何も呼ばれず拒否もない → サーバーが起動していない可能性から調べます。\\n\\n<details><summary>確認したこと・確かめていないこと</summary>\\n\\n確認したこと:\\n\\n- `--self-test` を7通りに拡張し、この head で通過。いただいた記録と同じ形（`read_file` の呼び出しのみ）を「読み取りだけが動いた」と読む、MCP ツールの書き込みを「書き込みが動いて許可された」と読む、`write_to_file` の呼び出し＋拒否を A と読む、`baseline` だけ拒否・呼び出しなしを A と読む、一覧だけの記録を A と読まない\\n- いただいた記録と同じ形の stub を実際に走らせ、`== reading` の文言を確認。呼び出しがある場合に A の文が二重に出ないことも確認\\n- `shellcheck` 警告なし、`bash -n`、`--dry-run` 通過\\n\\n確かめていないこと:\\n\\n- 実 `agy` の再実行。この run でも `agy` は `shell-guard` で拒否され、トークンも読めません\\n- `step_type`/`tool_name` の形が、拒否されたターンでも同じか。いただいたのは成功した読み取りの1行だけです。ただし呼び出しの検出は、この形が出たときに効く追加の証拠として使っており、出なければ従来の拒否ベースの判定に戻ります\\n- MCP サーバーが実際に起動しているか。`tool` の `probe-out.txt` が答える作りですが、まだ実測していません\\n\\n</details>\\n\", \"reviewer\": \"reviewer\", \"title\": \"antigravity probe: tool probe で書き込みを要求し、記録の呼び出し（step_type）で A を判定する\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":196,\"url\":\"https://github.com/yuma-seno/atoma/pull/196\",\"base\":\"\",\"validation_dispatched\":true}",
+      "tool_call_id": "chatcmpl-tool-b3dc75fdb3a005cc"
     }
   ],
   "metadata": {
     "github_context": {
       "agent": "engineer",
-      "event_count": 38,
+      "event_count": 39,
       "session_number": "157",
-      "snapshot_hash": "a4a310054c496704981904c9051897fe5b7d1738ab8c352501833f9ae5009c06",
+      "snapshot_hash": "0e33b0140d4203495544990fee8fb006106f601584d4422849590e371adbc901",
       "type": "issue",
       "version": 1
     }
@@ -2956,6 +3435,25 @@
       "seconds": 32,
       "server_calls": {},
       "started": "2026-12-14T10:08:01Z"
+    },
+    {
+      "compactions": 0,
+      "ended": "2026-12-14T10:16:05Z",
+      "ended_because": "completed",
+      "iterations": 16,
+      "loop_recoveries": 0,
+      "messages": 226,
+      "seconds": 108,
+      "server_calls": {
+        "github": {
+          "commit_and_push": 1,
+          "create_pr": 1
+        },
+        "shell": {
+          "bash": 14
+        }
+      },
+      "started": "2026-12-14T10:14:17Z"
     }
   ]
 }
