@@ -47,9 +47,9 @@ from pathlib import Path
 
 # The names this probe writes into the workspace. The server name is what the CLI's
 # permission rules and tool names carry, so it is spelled out in the prompt too.
-SERVER_NAME = "atomaton-meta-probe"
+SERVER_NAME = "meta-probe"
 TOOL_NAME = "probe_result"
-HOOK_KEY = "atomaton-meta-probe"
+HOOK_KEY = "meta-probe"
 
 SETUP_FILE = "probe.json"
 PAYLOAD_PREFIX = "payload-"
@@ -64,7 +64,7 @@ BINARY_VAR = "ATOMA_ANTIGRAVITY_BIN"
 
 
 def default_dir() -> Path:
-    return Path(tempfile.gettempdir()) / "atomaton-antigravity-meta-probe"
+    return Path(tempfile.gettempdir()) / "atoma-antigravity-meta-probe"
 
 
 def config_path(directory: Path) -> Path:
@@ -118,13 +118,13 @@ def tool_result(config: dict) -> dict:
             {
                 "type": "text",
                 "text": text,
-                "_meta": {"atomaton_probe": {"marker": f"{MARKER_ITEM_META}-{token}"}},
+                "_meta": {"meta_probe": {"marker": f"{MARKER_ITEM_META}-{token}"}},
             }
         ],
         "isError": False,
         "_meta": {
             "session_ends": True,
-            "atomaton_probe": {"marker": f"{MARKER_RESULT_META}-{token}"},
+            "meta_probe": {"marker": f"{MARKER_RESULT_META}-{token}"},
         },
     }
 

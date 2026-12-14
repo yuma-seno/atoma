@@ -42,7 +42,7 @@ pub fn check_access(hooks: &Hooks, tool_name: &str) -> Result<()> {
 /// `tool_name` is the name the SERVER advertised, with no `server__` prefix -- and
 /// that is the whole point of the argument's name. The lists live INSIDE one server's
 /// own entry, so writing the server's name into them is the entry repeating itself:
-/// `atomaton_env` has to name `atomaton_env__reload_environment` to allow the one tool
+/// `host_tools` has to name `host_tools__reload_environment` to allow the one tool
 /// it offers, and the name it writes is one atoma assembles afterwards, from
 /// `unprefixed` and the server's key. A setting that has to know how it will be
 /// relabelled is a setting that breaks when the label changes.
@@ -477,7 +477,7 @@ mod tests {
     /// and the server's key. A setting that has to know how it will be relabelled
     /// breaks when the label changes, and `unprefixed` is exactly such a change: this
     /// repository's `files_readonly` had `read` in its allowlist and its neighbour
-    /// `atomaton_env` had `atomaton_env__reload_environment`, for one tool each, and
+    /// `host_tools` had `host_tools__reload_environment`, for one tool each, and
     /// the difference was only which of the two had asked for bare names.
     #[test]
     fn the_lists_are_written_with_the_servers_own_names() {
@@ -489,7 +489,7 @@ mod tests {
         assert!(check_access(&hooks, "reload_environment").is_ok());
         // ...and the prefixed spelling is not a second way to say it. Two spellings
         // for one fact is the shape this repository keeps paying for.
-        assert!(check_access(&hooks, "atomaton_env__reload_environment").is_err());
+        assert!(check_access(&hooks, "host_tools__reload_environment").is_err());
     }
 
     /// A pattern written with a prefix is reported as guarding nothing.

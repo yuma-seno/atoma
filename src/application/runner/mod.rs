@@ -444,7 +444,7 @@ async fn run_inner(
     // hypothetical shape: the first cut of this wiring collected the hooks inside
     // the block and re-declared an empty vec below, and every real compaction
     // after it ran hookless -- the archive silently never happened, and the first
-    // real compaction (atomaton #149's chain, run 40166780902) is what showed it.
+    // real compaction is what showed it: the archive silently never happened.
     let mut compaction_hooks: Vec<String> = Vec::new();
     let external_tools: Option<Box<dyn ToolPort>> = if agent.mcp_servers.is_empty() {
         None

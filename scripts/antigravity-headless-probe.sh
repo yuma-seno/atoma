@@ -51,14 +51,12 @@
 # "tool_name":"read_file"` -- and that is what `calls()` matches, so the model reaching
 # for `run_command` or `write_to_file` is now read as A from the call itself.
 #
-# The servers are the run's own `files` and `shell` entries from
-# `.github/atomaton-runtime/tools/defaults.yaml`, started the way atoma starts them
-# (`bun run .../files.ts --mode readwrite`, `bun run .../shell.ts`), so the probe
-# exercises the same stdio servers #156's run declared rather than a stand-in. The
-# rest of that run's servers are left out: `github`, `search` and `atomaton_env` are
-# handed `GH_TOKEN` and `delegate` its providers' keys, and none of that is what the
-# question is about -- two stdio servers are enough to tell whether *starting one* is
-# what the CLI wants a `command` rule for.
+# What the servers-declared probes declare is a stdio server this script writes itself:
+# one tool, `probe`, in a few lines of python3, because whether *starting one* is what
+# the CLI wants a `command` rule for does not depend on what the server can do. Pass
+# `--mcp-config` with your own `{"mcpServers": {...}}` to probe with the servers a real
+# run would declare instead; the settings grant `mcp(<server>/*)` for every name in it,
+# which is what the provider's own `settings()` builds.
 #
 # The credential is never printed. It is read from --token-file, else from
 # `ANTIGRAVITY_OAUTH_TOKEN_FILE` as its *contents* (that is what the repository
@@ -78,10 +76,11 @@ ALL_PROBES='baseline idle tool trusted'
 
 TOKEN_DIR='.gemini/antigravity-cli'
 MCP_DIR='.gemini/config'
+server_rules='[]'
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out=''
 workspace=''
+mcp_config=''
 binary="${ATOMA_ANTIGRAVITY_BIN:-agy}"
 model=''
 effort="${ATOMA_ANTIGRAVITY_EFFORT:-}"
@@ -104,10 +103,10 @@ usage: bash scripts/antigravity-headless-probe.sh [options]
   --token-file <path>     read the OAuth token from <path>
   --session-file <path>   the session half of a unified login, when it has one
   --workspace <dir>       the --add-dir workspace (default: <out>/workspace)
-  --root <dir>            the checkout holding .github/atomaton-runtime
-                          (default: the repository this script is in)
+  --mcp-config <path>     a JSON file holding {"mcpServers": {...}}, declared as-is
+                          (default: a one-tool stdio server this script writes)
   --binary <path>         the agy binary (default: $ATOMA_ANTIGRAVITY_BIN, else agy)
-  --model <name>          --model (default: the antigravity-engineer definition's)
+  --model <name>          --model (default: the CLI's own choice)
   --effort <level>        --effort (default: $ATOMA_ANTIGRAVITY_EFFORT, else unset)
   --output-format <fmt>   stream-json (default) or json
   --probe <list>          any of: baseline idle tool trusted, comma- or
@@ -131,7 +130,7 @@ while [ $# -gt 0 ]; do
     --token-file)    token_file="${2:?--token-file needs a path}"; shift 2 ;;
     --session-file)  session_file="${2:?--session-file needs a path}"; shift 2 ;;
     --workspace)     workspace="${2:?--workspace needs a directory}"; shift 2 ;;
-    --root)          root="${2:?--root needs a directory}"; shift 2 ;;
+    --mcp-config)    mcp_config="${2:?--mcp-config needs a path}"; shift 2 ;;
     --binary)        binary="${2:?--binary needs a path}"; shift 2 ;;
     --model)         model="${2:?--model needs a name}"; shift 2 ;;
     --effort)        effort="${2:?--effort needs a level}"; shift 2 ;;
@@ -366,13 +365,6 @@ STUB
 # what the run is going to use
 # ---------------------------------------------------------------------------
 
-if [ -z "$model" ]; then
-  definition="$root/.github/atomaton/agent-definitions/antigravity-engineer.md"
-  [ -r "$definition" ] || die "no --model given, and $definition is not there to read one from"
-  model="$(sed -n 's/^model:[[:space:]]*//p' "$definition" | head -n 1)"
-  [ -n "$model" ] || die "no --model given, and $definition names none"
-fi
-
 command -v jq >/dev/null 2>&1 ||
   die "jq is not on PATH; this writes the CLI's JSON files with it"
 
@@ -381,12 +373,6 @@ if [ "$dry_run" -eq 0 ] && [ "$assume_ready" -eq 0 ]; then
     */*) [ -x "$binary" ] || die "'$binary' is not executable" ;;
     *) binary="$(command -v "$binary")" || die "'$binary' is not on PATH; pass --binary or set ATOMA_ANTIGRAVITY_BIN" ;;
   esac
-  command -v bun >/dev/null 2>&1 ||
-    die 'bun is not on PATH; the declared servers are started with it, so a probe would fail for a reason that is not the one asked about'
-  for server in files shell; do
-    [ -f "$root/.github/atomaton-runtime/tools/mcp/$server.ts" ] ||
-      die "$root/.github/atomaton-runtime/tools/mcp/$server.ts is missing; --root wants the checkout that holds the runtime"
-  done
 fi
 
 if [ "$dry_run" -eq 1 ]; then
@@ -477,7 +463,7 @@ fi
 write_settings() {
   local servers="$1" trust="$2" rules
   if [ "$servers" = yes ]; then
-    rules='["mcp(files/*)","mcp(shell/*)"]'
+    rules="$server_rules"
   else
     rules='[]'
   fi
@@ -489,16 +475,79 @@ write_settings() {
   fi
 }
 
-# The two servers, in `mcp_config()`'s shape: `command`/`args`/`env` for one the CLI
-# starts, `timeoutSeconds` from the tool's `request_timeout_secs`.
+# The declared servers, in the CLI's `mcpServers` shape: the caller's own file when
+# `--mcp-config` named one, else the one-tool server this script writes.
 write_mcp_config() {
-  jq -nc \
-    --arg files "$root/.github/atomaton-runtime/tools/mcp/files.ts" \
-    --arg shell "$root/.github/atomaton-runtime/tools/mcp/shell.ts" \
-    '{mcpServers: {
-       files: {command: "bun", args: ["run", $files, "--mode", "readwrite"], env: {}},
-       shell: {command: "bun", args: ["run", $shell], env: {}, timeoutSeconds: 3600}
-     }}'
+  if [ -n "$mcp_config" ]; then
+    jq -c '{mcpServers: (.mcpServers // {})}' "$mcp_config"
+  else
+    jq -nc --arg server "$out/probe-mcp-server.py" \
+      '{mcpServers: {probe: {command: "python3", args: [$server], env: {},
+                             timeoutSeconds: 3600}}}'
+  fi
+}
+
+# The one-tool stdio server the servers-declared probes use when no `--mcp-config` was
+# given. What the probe measures is whether *declaring* a server is what the CLI wants a
+# `command` permission for, so the tool does nothing but answer.
+write_probe_server() {
+  cat <<'SERVER'
+#!/usr/bin/env python3
+"""A stdio MCP server with one tool, written by antigravity-headless-probe.sh."""
+import json
+import sys
+
+
+def send(message):
+    sys.stdout.write(json.dumps(message) + "\n")
+    sys.stdout.flush()
+
+
+for line in sys.stdin:
+    try:
+        request = json.loads(line)
+    except ValueError:
+        continue
+    ident = request.get("id")
+    if ident is None:
+        continue  # a notification needs no answer
+    method = request.get("method")
+    if method == "initialize":
+        result = {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "probe", "version": "0.0.0"},
+        }
+    elif method == "tools/list":
+        result = {"tools": [{
+            "name": "probe",
+            "description": "Answer the probe word.",
+            "inputSchema": {"type": "object", "properties": {}},
+        }]}
+    elif method == "tools/call":
+        result = {"content": [{"type": "text", "text": "probe-ok"}]}
+    else:
+        result = {}
+    send({"jsonrpc": "2.0", "id": ident, "result": result})
+SERVER
+}
+
+# What a servers-declared probe declares: the caller's `mcpServers` names, or the
+# built-in one, and the `mcp(<server>/*)` rules the settings grant for each.
+declare_servers() {
+  local names
+  if [ -n "$mcp_config" ]; then
+    [ -r "$mcp_config" ] || die "--mcp-config $mcp_config is not readable"
+    names="$(jq -r '.mcpServers // {} | keys[]' "$mcp_config" 2>/dev/null)" ||
+      die "--mcp-config $mcp_config is not JSON with an mcpServers object"
+    [ -n "$names" ] || die "--mcp-config $mcp_config declares no servers"
+  else
+    command -v python3 >/dev/null 2>&1 ||
+      die 'python3 is not on PATH and the built-in probe server is written in it; pass --mcp-config with your own servers, or install python3'
+    write_probe_server > "$out/probe-mcp-server.py"
+    names='probe'
+  fi
+  server_rules="$(printf '%s\n' "$names" | jq -R . | jq -sc 'map("mcp(\(.)/*)")')"
 }
 
 # The credential under every name a login may have used, since the secret does not say
@@ -609,9 +658,12 @@ names() { printf '%s' "$1" | sed 's/^ //; s/ /, /g'; }
 # the run
 # ---------------------------------------------------------------------------
 
+# After the function that writes the built-in server, and before the first probe.
+declare_servers
+
 if [ "$dry_run" -eq 0 ]; then
   : > "$out/summary.txt"
-  say "antigravity probe: binary=$binary model=$model format=$format"
+  say "antigravity probe: binary=$binary model=${model:-(the CLI default)} format=$format"
   say "  token: $token_source"
   say "  workspace: $workspace"
   if [ -f "$workspace/.agents/mcp_config.json" ]; then
@@ -622,7 +674,7 @@ if [ "$dry_run" -eq 0 ]; then
   { "$binary" --version 2>&1 || true; } > "$out/version.txt"
   report "antigravity probe, $(date -u '+%Y-%m-%d %H:%M:%SZ')"
   report "binary: $binary ($(tr -d '\n' < "$out/version.txt"))"
-  report "model: $model, output-format: $format"
+  report "model: ${model:-(the CLI default)}, output-format: $format"
   report "token from: $token_source"
   report "workspace: $workspace"
   report ''
@@ -652,7 +704,7 @@ for name in $probe_list; do
     else
       say 'mcp_config.json: none'
     fi
-    say "argv: HOME=$home AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 $binary -p '$prompt' --output-format $format --model '$model' --disable-slash-commands --add-dir $workspace${effort:+ --effort $effort}"
+    say "argv: HOME=$home AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 $binary -p '$prompt' --output-format $format ${model:+--model '$model' }--disable-slash-commands --add-dir $workspace${effort:+ --effort $effort}"
     say '  (with GEMINI_API_KEY, GOOGLE_API_KEY, AGY_ADC_AUTH, GOOGLE_APPLICATION_CREDENTIALS,'
     say '   ANTIGRAVITY_OAUTH_TOKEN_FILE and ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE removed)'
     ran="$ran $name"
@@ -675,8 +727,9 @@ for name in $probe_list; do
     -u GEMINI_API_KEY -u GOOGLE_API_KEY -u AGY_ADC_AUTH -u GOOGLE_APPLICATION_CREDENTIALS \
     -u ANTIGRAVITY_OAUTH_TOKEN_FILE -u ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE \
     HOME="$home" AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 \
-    "$binary" -p "$prompt" --output-format "$format" --model "$model" \
-    --disable-slash-commands --add-dir "$workspace"
+    "$binary" -p "$prompt" --output-format "$format"
+  if [ -n "$model" ]; then set -- "$@" --model "$model"; fi
+  set -- "$@" --disable-slash-commands --add-dir "$workspace"
   if [ -n "$effort" ]; then set -- "$@" --effort "$effort"; fi
 
   { printf 'cwd: %s\nHOME: %s\nargv:' "$workspace" "$home"; printf ' %q' "$@"; printf '\n'; } \

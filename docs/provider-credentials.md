@@ -1,9 +1,54 @@
-# Credentials for the CLI providers
+# The CLI providers: a login you already have is the default
 
-Three providers do not call an endpoint: `claude-code`, `antigravity` and `codex` each run
-the vendor's own CLI as a subprocess, one process per completion. atoma does not ship those
-CLIs and does not create their credentials, so each is something a person produces once,
-outside atoma, and then hands to a run as an environment variable or a repository secret.
+Three providers do not call an endpoint: `claude-code`, `antigravity` and `codex` each run the
+vendor's own CLI as a subprocess, one process per completion. atoma does not ship those CLIs.
+
+If you have used one of them yourself, that login is what a run uses. Nothing has to be
+produced, exported or stored: name the provider and the run authenticates the way you do.
+Passing a credential is what you do when the run happens somewhere that login is not — CI, a
+container, a fresh machine — and it is described below.
+
+## The default: the login on this machine
+
+| Provider | What the run authenticates with | You signed in by running |
+| --- | --- | --- |
+| `claude-code` | the CLI's own sign-in | `claude` (whatever its login prompt asks for) |
+| `antigravity` | the token files under `~/.gemini/antigravity-cli/` | `agy login` |
+| `codex` | `auth.json` under `$CODEX_HOME`, else `~/.codex/` | `codex login` |
+
+Name the provider: `ATOMA_PROVIDER=codex`, or `provider: codex` in the agent definition.
+Auto-detection keys on a credential in the environment, and with no credential there is
+nothing for it to key on — so a run that is meant to use a login says which provider it is.
+
+The CLI itself decides whether it is signed in; atoma does not refuse before it has asked. What
+"using the login" means differs a little per CLI, because each keeps its state in its own way:
+
+- **`claude-code`** — the run sets no `CLAUDE_CONFIG_DIR` and passes no token, so the CLI finds
+  its own sign-in, exactly as it does when you run it. Where that is (a file under the CLI's
+  config directory, the Keychain on macOS) is the CLI's business.
+- **`antigravity`** — the token files a login left are copied into the run's own `HOME`, and a
+  token the CLI refreshes during the run is copied back to the file it came from. Your own
+  `agy`, and the next run, then start from the token the provider currently accepts. When there
+  is no token file at all, none is written and file storage is not forced: a login the
+  platform keyring holds is read by the CLI itself.
+- **`codex`** — `auth.json` is copied into the run's own `CODEX_HOME` for the completion that
+  needs it and removed with it, and a refresh is written back to your file. `CODEX_HOME` is
+  still a directory of the run's own, because that is what keeps a user's or a repository's
+  other MCP servers out of a run whose tools are the ones its tools file declares.
+
+`atoma validate --credentials-present` is the early check, and it counts these logins: it
+answers that the run can authenticate rather than demanding a variable. The login it can see is
+the one in files; a login the platform keeps outside the filesystem (the macOS Keychain, an
+`agy` profile in the keyring) is invisible to that check, which still does not stop the run.
+
+The binary is a separate thing in all three cases. atoma runs `claude`, `agy` and `codex` from
+`PATH` unless `ATOMA_CLAUDE_BIN`, `ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another
+one. Installing the CLI is the vendor's instructions rather than atoma's.
+
+## Passing a credential instead
+
+When the run has no login to use, hand it one as an environment variable or a repository
+secret. The variable is also what selects the provider when `ATOMA_PROVIDER` is unset.
 
 | Provider | Variable | The value is | Produced by |
 | --- | --- | --- | --- |
@@ -12,22 +57,15 @@ outside atoma, and then hands to a run as an environment variable or a repositor
 | `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE` | the *contents* of the session file beside it, when the login wrote a pair | the same login |
 | `codex` | `CODEX_API_KEY` | an OpenAI API key | the OpenAI platform's API keys page |
 
-What atoma does with each of these once it has one — which provider it selects, what it
-removes from the CLI's environment, which directory the CLI's home becomes — is
+What atoma does with each of these once it has one — what it removes from the CLI's
+environment, which directory the CLI's home becomes — is
 [configuration.md](configuration.md#provider-selection). This page stops at handing it over.
 
-The binary is a separate thing in all three cases. atoma spawns `/usr/local/bin/claude`,
-`/usr/local/bin/agy` and `/usr/local/bin/codex` unless `ATOMA_CLAUDE_BIN`,
-`ATOMA_ANTIGRAVITY_BIN` or `ATOMA_CODEX_BIN` names another path, and installing it is the
-vendor's instructions rather than atoma's. This repository's runner installs `claude` and
-`agy` for its own runs and leaves `codex` to a person; the `codex` section below says where to
-put it.
+### `claude-code`
 
-## `claude-code`
-
-The credential is the subscription's. `CLAUDE_CODE_OAUTH_TOKEN` is the token
-`claude setup-token` produces on a machine signed in to a Claude subscription, and it is what
-makes the CLI spend that subscription rather than an API account.
+`CLAUDE_CODE_OAUTH_TOKEN` is the token `claude setup-token` produces on a machine signed in to
+a Claude subscription, and it is what makes the CLI spend that subscription rather than an API
+account.
 
 1. On a machine where Claude Code is signed in with the subscription, run
    `claude setup-token`. Its help describes it as "Set up a long-lived authentication token
@@ -37,17 +75,16 @@ makes the CLI spend that subscription rather than an API account.
 2. Set `CLAUDE_CODE_OAUTH_TOKEN` to that token, in the environment of the run or in a
    repository secret.
 
-No file has to be kept: the secret is the token itself. The machine that produced it may keep
-its own `claude` sign-in, but a run does not read it: this provider points `CLAUDE_CONFIG_DIR`
-at a directory of its own, so the token in the environment is the only thing that
-authenticates a run.
+No file has to be kept: the secret is the token itself. A run given the token points
+`CLAUDE_CONFIG_DIR` at a directory of its own, so that token is what authenticates it and
+nothing left on the machine is spent by accident.
 
 `ANTHROPIC_API_KEY` is not a second way to do this. It is `anthropic`'s credential — an API
 account billed per token — and a run holding both it and `CLAUDE_CODE_OAUTH_TOKEN` is refused
 by auto-detection, which names both rather than choosing. Use one; if both have to be present
 in one environment, name the provider with `ATOMA_PROVIDER` or the agent's `provider:`.
 
-## `antigravity`
+### `antigravity`
 
 This one is the subscription's too, and it travels as a file's *contents*:
 `ANTIGRAVITY_OAUTH_TOKEN_FILE` is the bytes of the OAuth token file `agy` writes under
@@ -63,7 +100,7 @@ that is how the person holding the value finds it.
    A machine with no browser needs `--no-browser`: the login then prints the sign-in URL and
    asks for the authorization code the browser gives you.
 
-   The switch is the login's half of what every run does for itself: the run sets
+   The switch is the login's half of what a run given a token does for itself: the run sets
    `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` in the CLI's environment so `agy` keeps the token in
    the file it writes under `~` rather than in the platform keyring.
 
@@ -93,34 +130,32 @@ that is how the person holding the value finds it.
 the CLI's environment, because each bills a different account from the subscription the
 provider exists to spend.
 
-**Rotation.** `agy` rewrites the token file when it refreshes the token, and a run cannot
-write a secret. The run that sees the rewrite warns that the value in
+**Rotation with a secret.** `agy` rewrites the token file when it refreshes the token, and a
+run cannot write a secret. The run that sees the rewrite warns that the value in
 `ANTIGRAVITY_OAUTH_TOKEN_FILE` is now stale and keeps using the rotated token for the rest of
 that run; the next run starts from the secret, which no longer authenticates. The only repair
-is this page's procedure again: log in, and replace the secret with the new file's contents.
+is this page's procedure again: log in, and replace the secret with the new file's contents. A
+run using the machine's own login has no such problem: the refresh is written back to the file
+the login left.
 
-**Not verified.** Whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` keeps `agy` off a platform
-keyring that already holds a signed-in profile. A headless runner has no such profile, and
-that is where these runs happen; a developer's machine may have one, and what the switch does
-there is a check that needs a real token. Everything else this page says about the token file
-comes from a real login — the two shapes and their names, and that a refresh rewrites one of
-them — and this provider's own side of it is tested against a stub.
+**Not verified.** Whether a login held in the platform keyring is used when a run points `HOME`
+at its own directory. The run writes no token file in that case and does not force file
+storage, which leaves the CLI to its own storage — but a Keychain or keyring entry may be
+scoped to a home, and nothing here measured that. Everything this page says about a login in
+files comes from a real one — the two shapes and their names, and that a refresh rewrites one
+of them — and this provider's own side of it is tested against a stub.
 
-## `codex`
+### `codex`
 
-The credential is an API key: `CODEX_API_KEY` holds an OpenAI API key, the name the CLI's own
-non-interactive documentation gives for a scripted run, and the run is billed per token
-against that account. Issue the key on the OpenAI platform, under API keys.
+`CODEX_API_KEY` holds an OpenAI API key, the name the CLI's own non-interactive documentation
+gives for a scripted run, and the run is billed per token against that account. Issue the key
+on the OpenAI platform, under API keys.
 
-A `codex login` session is not this. It is a ChatGPT subscription, kept in `auth.json` under
-the CLI's own directory, and this provider points `CODEX_HOME` at a directory of the run's
-own — so the saved login is not where a run looks, and atoma has no credential name of that
-shape to carry it under. A run takes the API key and nothing else.
+A `codex login` session is a different account — a ChatGPT subscription — and it is what a run
+uses when no key is given. With a key, nothing of the login is read: `CODEX_HOME` is a
+directory of the run's own and the key is what authenticates it.
 
 `OPENAI_API_KEY` is not a second way to do it either: that key is `openai`'s, and it is
 removed from the CLI's environment rather than spent here. A run holding both it and
 `CODEX_API_KEY` is the ambiguity auto-detection refuses, so name the provider that should win
 if both are present.
-
-The Codex CLI is the one atoma's own runner does not install, so put the binary at
-`/usr/local/bin/codex` or set `ATOMA_CODEX_BIN` to where it is.

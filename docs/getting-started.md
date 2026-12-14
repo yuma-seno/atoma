@@ -5,7 +5,16 @@ This guide gets you from zero to a successful `atoma run` using only the current
 ## Prerequisites
 
 - Rust toolchain `1.95.0` (see `rust-toolchain.toml`).
-- One provider credential, which is also what selects the provider:
+- One provider, either signed in already or given a credential.
+
+If you have used the provider's own CLI, that login is enough: name the provider with
+`ATOMA_PROVIDER` (or an agent definition's `provider:`) and the run uses it. `claude`,
+`agy` and `codex` are the three providers that work this way, and their logins are what
+makes them usable without a secret.
+
+A credential in the environment is the other way, and it is also what selects the provider
+when `ATOMA_PROVIDER` is unset:
+
   - `OPENAI_API_KEY` → `openai`
   - `OPENROUTER_API_KEY` → `openrouter` (or `openrouter-responses`, by name)
   - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)
@@ -20,11 +29,14 @@ Setting two of them is an error rather than a precedence. Name the provider with
 available.
 
 Three of those credentials belong to a provider that runs a CLI rather than calling an
-endpoint. `CLAUDE_CODE_OAUTH_TOKEN` and `ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys
-at all: each is produced by signing in with the provider's own CLI. `CODEX_API_KEY` is an API
-key issued on the OpenAI platform. [provider-credentials.md](provider-credentials.md) is the
-procedure for all three — what to run, what it leaves on disk, and which secret takes which
-part of it — and it names the CLI each provider spawns, none of which atoma ships.
+endpoint, and each is optional. `CLAUDE_CODE_OAUTH_TOKEN` and
+`ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys at all: each is produced by signing in
+with the provider's own CLI. `CODEX_API_KEY` is an API key issued on the OpenAI platform, for
+the case where there is no `codex login` session to use.
+[provider-credentials.md](provider-credentials.md) is the procedure for all three — a login
+you already have, the secret when you need one, what to run, what it leaves on disk, and which
+secret takes which part of it — and it names the CLI each provider spawns, none of which atoma
+ships.
 
 `GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.
 

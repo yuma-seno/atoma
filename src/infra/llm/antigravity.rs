@@ -4,7 +4,7 @@
 //! request body: the conversation is the flag's value, and the answer comes back as a
 //! single JSON envelope on its stdout (`--output-format json`).
 //!
-//! # One credential, and it is the subscription's
+//! # The credential is optional, and a local `agy login` is the default
 //!
 //! It advertises `ANTIGRAVITY_OAUTH_TOKEN_FILE` — the contents of the OAuth token file an
 //! interactive `agy` login leaves under `~/.gemini/antigravity-cli/` — and nothing else.
@@ -14,9 +14,18 @@
 //! provider meant to spend. All of them are removed from the child's environment, so a key
 //! exported in the run's shell cannot turn a subscription run into an API-billed one.
 //!
-//! The credential is the file's *contents*, not its path, because that is what a
-//! repository secret holds and what a person copies out of the file. Putting it where
-//! `agy` looks is this provider's job.
+//! The secret is the file's *contents*, not its path, because that is what a repository
+//! secret holds and what a person copies out of the file. Putting it where `agy` looks is
+//! this provider's job.
+//!
+//! A run with no secret looks for the login an interactive `agy` left on this machine and
+//! copies its token files into the run's own `HOME`, forcing file storage for that child.
+//! A refresh the CLI writes is copied back to the file the login left, so the next run —
+//! and the person's own `agy` — start from the token the provider currently accepts. When
+//! no token file is there at all, no file is written and file storage is not forced: a
+//! login the platform keyring holds is one `HOME` cannot carry, and the CLI reads it
+//! itself. That is the whole difference between a run on a developer's machine and one in
+//! CI, and it is decided by what is present rather than by a flag the run has to be told.
 //!
 //! # Two shapes of login, and the secret names neither
 //!
@@ -42,13 +51,14 @@
 //! reads or writes through `~` then lands in one place: the token file, its
 //! `settings.json`, its global `mcp_config.json`, and the conversations `--conversation`
 //! resumes. That is also the answer to "which other sources of configuration are
-//! excluded": the home is empty except for the files this provider writes, so there is no
-//! global MCP config, `settings.json` or saved conversation to inherit. What `HOME` cannot
-//! exclude is anything stored outside `~`: the platform keyring lives elsewhere, so on a
-//! machine that holds a signed-in profile there, whether `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`
-//! keeps agy off the keyring decides it — a headless runner has no keyring profile, a
-//! developer's machine may. Whether the flag holds is itself a check against a real token.
-//! The one source it cannot exclude is
+//! excluded": the home holds only what this provider wrote, so there is no global MCP
+//! config, `settings.json` or saved conversation to inherit, and a `HOME` this run owns is
+//! also what makes writing files per completion safe in the first place. What `HOME` cannot
+//! exclude is anything stored outside `~`: the platform keyring lives elsewhere. That does
+//! not matter for a login kept in files — the run writes the copy it copied and sets
+//! `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, so the CLI uses the run's copy rather than
+//! whatever the machine holds. It is the whole story when no token file exists: then
+//! storage is not forced and the keyring is the login. The one source it cannot exclude is
 //! the repository's own `<workspace>/.agents/mcp_config.json`, a path the CLI documents
 //! and loads for its workspace: the run's cwd is the checkout, so a repository that
 //! carries one would add servers to the run. No flag closes that, and this is where it is
@@ -200,8 +210,9 @@ use crate::infra::credentials::Credentials;
 /// provider tags its `provider_session` record with.
 pub const NAME: &str = "antigravity";
 
-/// Where the CLI is installed unless an operator says otherwise.
-pub const DEFAULT_BINARY: &str = "/usr/local/bin/agy";
+/// Where the CLI is found unless an operator says otherwise: the command itself, which the
+/// process's `PATH` resolves.
+pub const DEFAULT_BINARY: &str = "agy";
 
 /// What moves it. Deliberately not `*_BASE_URL`: nothing here is a URL.
 pub const BINARY_VAR: &str = "ATOMA_ANTIGRAVITY_BIN";
@@ -325,9 +336,10 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// The binary to run, given what the environment holds for [`BINARY_VAR`].
 ///
-/// Blank counts as unset: a variable exported empty is a workflow that meant to set a
-/// secret and did not, and running `/usr/local/bin/agy` with an error about the credential
-/// is a better answer than "No such file or directory".
+/// Blank counts as unset: a variable exported empty is meant to be unset, and running `agy`
+/// from `PATH` is a better answer than a path that is empty. The default is a command name
+/// rather than an absolute path because where the CLI is installed is the installer's
+/// business; [`BINARY_VAR`] is how a deployment pins one.
 pub fn binary_from(raw: Option<&str>) -> String {
     match raw.map(str::trim) {
         Some(value) if !value.is_empty() => value.to_string(),
@@ -355,11 +367,10 @@ pub struct Credential {
 ///
 /// One advertised name, so there is nothing to resolve: the token file's contents are the
 /// credential, and no API key is a fallback for it. A blank value counts as unset — a
-/// variable exported empty is a workflow that meant to set a secret and did not. The second
-/// name is optional and does not take part in the decision: it is the session half of one
-/// shape of login, and a run without it gets the empty file the login left. The lookup is
-/// supplied rather than reached for so the rule is testable without writing into this
-/// process's environment.
+/// variable exported empty is meant to be unset. The second name is optional and does not
+/// take part in the decision: it is the session half of one shape of login, and a run
+/// without it gets the empty file the login left. The lookup is supplied rather than
+/// reached for so the rule is testable without writing into this process's environment.
 fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Credential> {
     let Some(token) = lookup(TOKEN_VAR).filter(|value| !value.is_empty()) else {
         bail!(
@@ -374,9 +385,92 @@ fn credential_from(lookup: impl Fn(&str) -> Option<String>) -> Result<Credential
     })
 }
 
-/// The credential for this run, resolved against what the caller holds.
-pub fn auth(credentials: &Credentials) -> Result<Credential> {
-    credential_from(|name| credentials.get(name))
+/// What authenticates a run of this provider.
+pub enum Login {
+    /// A credential from this run's secret, written into the CLI's home.
+    Secret(Credential),
+    /// The `agy login` this machine already has: its token files are copied into the run's
+    /// home, and a refresh is written back to them.
+    Local(LocalLogin),
+    /// Neither: no token file is written and file storage is not forced, which leaves the
+    /// CLI with whatever it has — a profile in the platform keyring.
+    Own,
+}
+
+/// A login kept in files under the user's own home.
+///
+/// The paths are carried rather than looked for again: they were found when the provider
+/// was resolved, and a later lookup that failed would be a run whose authentication
+/// vanished between two lines.
+pub struct LocalLogin {
+    credential: Credential,
+    /// The files the credential was read from, and which half each holds, so a refresh goes
+    /// back to the file the login left rather than to a copy in a directory this run
+    /// deletes.
+    files: Vec<(PathBuf, Half)>,
+}
+
+impl LocalLogin {
+    /// Read the token files an interactive login left under `home`, when there are any.
+    ///
+    /// Both shapes are read, because both are logins: the unified pair first, since a CLI
+    /// that wrote the pair is the shape current versions use, and the single file otherwise.
+    /// An unreadable file is no login rather than an error: the run falls back to the CLI's
+    /// own storage, and the CLI is the one that says whether that works.
+    fn read(home: &Path) -> Option<Self> {
+        let read = |relative: &str| std::fs::read_to_string(home.join(relative)).ok();
+        // An empty token file is not a login: a refresh in progress, or one that failed,
+        // leaves one behind, and treating it as a credential would write nothing over the
+        // login this run is supposed to hand the CLI.
+        let token_file = [UNIFIED_TOKEN_FILE, TOKEN_FILE]
+            .into_iter()
+            .find(|relative| read(relative).is_some_and(|text| !text.trim().is_empty()))?;
+        let token = read(token_file)?;
+        // The session half is tracked whenever the file exists, empty or not: an empty one
+        // is a real answer, and a refresh may fill it.
+        let session_file = home.join(UNIFIED_SESSION_FILE);
+        let session = read(UNIFIED_SESSION_FILE).unwrap_or_default();
+        let mut files = vec![(home.join(token_file), Half::Token)];
+        if session_file.exists() {
+            files.push((session_file, Half::Session));
+        }
+        Some(Self {
+            credential: Credential { token, session },
+            files,
+        })
+    }
+}
+
+/// The credential for this run: the secret when there is one, the machine's own login when
+/// there is not, and neither when the machine keeps its login somewhere this cannot see.
+pub fn auth(credentials: &Credentials) -> Result<Login> {
+    login_from(credentials, crate::infra::llm::home_dir())
+}
+
+/// The same decision, with the home supplied so it can be tested without this process's.
+fn login_from(credentials: &Credentials, home: Option<PathBuf>) -> Result<Login> {
+    let lookup = |name: &str| credentials.get(name);
+    let token = lookup(TOKEN_VAR).filter(|value| !value.is_empty());
+    let session = lookup(SESSION_VAR);
+    // A session half with no token is a configuration that meant to authenticate and did
+    // not; it is reported rather than quietly falling back to a login on this machine.
+    if token.is_some() || session.is_some() {
+        return Ok(Login::Secret(credential_from(lookup)?));
+    }
+    Ok(home
+        .and_then(|home| LocalLogin::read(&home))
+        .map(Login::Local)
+        .unwrap_or(Login::Own))
+}
+
+/// Whether the machine has a login in files this run could copy.
+pub fn local_login() -> bool {
+    crate::infra::llm::home_dir().is_some_and(|home| local_login_in(&home))
+}
+
+/// The same question about a directory, so it can be tested without this process's home.
+fn local_login_in(home: &Path) -> bool {
+    LocalLogin::read(home).is_some()
 }
 
 /// The effort to pin, given what the environment holds for [`EFFORT_VAR`].
@@ -713,6 +807,12 @@ struct TokenState {
     /// Whether a rotation has been reported already. One line per run: a warning repeated
     /// on every completion of a run is one people learn to skip.
     reported: bool,
+    /// Whether the CLI is forced to keep its token in files. False when this run has no
+    /// token file to write: then the machine's own storage — a keyring — is the login.
+    force_files: bool,
+    /// Where a refresh goes back to, when the login is the user's own. Empty for a secret,
+    /// which no run can write back.
+    local_files: Vec<(PathBuf, Half)>,
 }
 
 impl TokenState {
@@ -745,18 +845,25 @@ struct HandedServers {
 }
 
 impl AntigravityClient {
-    pub fn new(
-        binary: String,
-        credential: Credential,
-        effort: Option<String>,
-        ceiling: Duration,
-    ) -> Self {
+    pub fn new(binary: String, login: Login, effort: Option<String>, ceiling: Duration) -> Self {
+        let (token, session, force_files, local_files) = match login {
+            Login::Secret(credential) => (credential.token, credential.session, true, Vec::new()),
+            Login::Local(local) => (
+                local.credential.token,
+                local.credential.session,
+                true,
+                local.files,
+            ),
+            Login::Own => (String::new(), String::new(), false, Vec::new()),
+        };
         AntigravityClient {
             binary,
             token: Mutex::new(TokenState {
-                token: credential.token,
-                session: credential.session,
+                token,
+                session,
                 reported: false,
+                force_files,
+                local_files,
             }),
             effort,
             ceiling,
@@ -888,6 +995,11 @@ impl AntigravityClient {
     /// server may already have replaced. See the module's section on rotation.
     fn write_token(&self, home: &Path) -> Result<Vec<WrittenFile>> {
         let mut state = self.token.lock().unwrap();
+        // Nothing is written when the run has no token to write: the CLI is then left to
+        // its own storage, and an empty file would be a login this run made up.
+        if !state.force_files {
+            return Ok(Vec::new());
+        }
         let read: Vec<(PathBuf, Half, Option<String>)> = TOKEN_FILES
             .iter()
             .map(|(name, half)| {
@@ -899,10 +1011,11 @@ impl AntigravityClient {
         // Before writing, and for both halves: a rewrite the CLI made is the credential this
         // run keeps. Every file is read first, so the untouched copy is not then read as a
         // second rotation — see `changed`.
+        let local = !state.local_files.is_empty();
         for half in [Half::Token, Half::Session] {
             if let Some((path, left)) = changed(&read, half, state.contents(half)) {
                 *state.contents_mut(half) = left;
-                report_rotation(&path, &mut state.reported);
+                report_rotation(&path, &mut state.reported, local);
             }
         }
         let mut written = Vec::with_capacity(read.len());
@@ -916,8 +1029,9 @@ impl AntigravityClient {
     /// Compare the files with what this run wrote, after the CLI has exited.
     ///
     /// A difference in either half is a rotation: the CLI refreshed and rewrote the file.
-    /// The rotated token becomes this run's, and the one in the secret is reported stale.
-    /// Never a failure — the completion this detected answered.
+    /// The rotated token becomes this run's, and — for a secret — the one it was handed is
+    /// reported stale, or — for the machine's own login — the refresh is written back to the
+    /// file the login left. Never a failure: the completion this detected answered.
     fn note_rotation(&self, home: &Path) {
         let mut state = self.token.lock().unwrap();
         let read: Vec<(PathBuf, Half, Option<String>)> = TOKEN_FILES
@@ -928,10 +1042,44 @@ impl AntigravityClient {
                 (path, *half, left)
             })
             .collect();
+        let local = !state.local_files.is_empty();
+        let mut refreshed = Vec::new();
         for half in [Half::Token, Half::Session] {
             if let Some((path, left)) = changed(&read, half, state.contents(half)) {
                 *state.contents_mut(half) = left;
-                report_rotation(&path, &mut state.reported);
+                refreshed.push(half);
+                report_rotation(&path, &mut state.reported, local);
+            }
+        }
+        self.write_back(&state, &refreshed);
+    }
+
+    /// Put a refreshed login back into the files the person's own `agy` reads.
+    ///
+    /// Only the halves the CLI actually rewrote, and only when the login was theirs: a
+    /// secret's token has no file here to write, and a run that wrote its copy back over an
+    /// unrefreshed file would clobber a login the person renewed while the run was going.
+    ///
+    /// A plain write rather than [`write_private`]: the file is the person's own and already
+    /// private, so the mode is kept as it is, and `write_private` would also chmod the
+    /// directory holding it — theirs, and not this run's to decide.
+    fn write_back(&self, state: &TokenState, refreshed: &[Half]) {
+        for (path, half) in &state.local_files {
+            if !refreshed.contains(half) {
+                continue;
+            }
+            let contents = state.contents(*half);
+            if std::fs::read_to_string(path).ok().as_deref() == Some(contents.as_str()) {
+                continue;
+            }
+            if let Err(error) = std::fs::write(path, contents.as_bytes()) {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "antigravity: the CLI refreshed this run's login and it could not be \
+                     written back to your own token file; the next `agy` outside atoma may \
+                     need `agy login` again"
+                );
             }
         }
     }
@@ -1045,6 +1193,7 @@ impl AntigravityClient {
         // files. Bound here so each lives exactly as long as the child that reads it, and
         // declared before the child runs so a `?` on the spawn still removes them.
         let home = self.home()?;
+        let force_files = self.token.lock().unwrap().force_files;
         // Bound, not used: each of these is a file whose guard removes it when this call
         // ends, and a binding that is dropped early would leave the CLI's files behind.
         let _tokens = self.write_token(&home.path)?;
@@ -1136,7 +1285,7 @@ impl AntigravityClient {
         if let Some(effort) = self.effort.as_ref() {
             command.arg("--effort").arg(effort);
         }
-        child_environment(&mut command, &home.path);
+        child_environment(&mut command, &home.path, force_files);
 
         let finished = self.run(command).await;
         // Before the guards above drop the file: a rotation is what the CLI left in it.
@@ -1627,7 +1776,7 @@ fn definition_name(definition: &Value) -> Option<&str> {
     definition.pointer("/function/name").and_then(Value::as_str)
 }
 
-/// The environment the child is given: the run's `HOME`, the file-storage switch, and
+/// The environment the child is given: the run's `HOME`, whether file storage is forced, and
 /// nothing that could authenticate it instead of the token file.
 ///
 /// The removals come after the values for the same reason `claude-code` clears both of its
@@ -1635,9 +1784,17 @@ fn definition_name(definition: &Value) -> Option<&str> {
 /// this adapter, would decide which wins. The credential itself is not passed as an
 /// environment variable at all — it is the file written under `HOME` — so its name is
 /// removed too, and a run that exported it cannot have it read from there.
-fn child_environment(command: &mut tokio::process::Command, home: &Path) {
+///
+/// `force_files` is false only when this run has no token file to write, and then the switch
+/// is *removed* rather than left alone: the machine's keyring is the login, and a value
+/// exported in the run's shell must not decide which storage the CLI uses.
+fn child_environment(command: &mut tokio::process::Command, home: &Path, force_files: bool) {
     command.env(HOME_VAR, home);
-    command.env(FORCE_FILE_STORAGE_VAR, "1");
+    if force_files {
+        command.env(FORCE_FILE_STORAGE_VAR, "1");
+    } else {
+        command.env_remove(FORCE_FILE_STORAGE_VAR);
+    }
     for name in [TOKEN_VAR, SESSION_VAR] {
         command.env_remove(name);
     }
@@ -1875,11 +2032,20 @@ fn changed(
 }
 
 /// Report a rotation once per run.
-fn report_rotation(path: &Path, reported: &mut bool) {
+fn report_rotation(path: &Path, reported: &mut bool, local: bool) {
     if *reported {
         return;
     }
     *reported = true;
+    if local {
+        tracing::info!(
+            path = %path.display(),
+            "antigravity: the agy CLI refreshed its OAuth token during this run. The refresh \
+             has been written back to the token file your login left, so your own `agy` and \
+             the next run use the token the provider now accepts."
+        );
+        return;
+    }
     tracing::warn!(
         path = %path.display(),
         "antigravity: the agy CLI rewrote its OAuth token file during this run. That is a \
@@ -2214,14 +2380,25 @@ warehouse:
         )
     }
 
-    /// The script itself: it records the argv, the stdin and every file the provider wrote,
-    /// then says what the test told it to say.
+    /// A stub whose run authenticates with `credential`, which is the secret form.
     fn scripted(
         dir: &Path,
         version: &str,
         body: &str,
         ceiling: Duration,
         credential: Credential,
+    ) -> AntigravityClient {
+        scripted_with_login(dir, version, body, ceiling, Login::Secret(credential))
+    }
+
+    /// The script itself: it records the argv, the stdin and every file the provider wrote,
+    /// then says what the test told it to say.
+    fn scripted_with_login(
+        dir: &Path,
+        version: &str,
+        body: &str,
+        ceiling: Duration,
+        login: Login,
     ) -> AntigravityClient {
         let path = dir.join("agy");
         let script = format!(
@@ -2247,12 +2424,7 @@ warehouse:
             store = store_tail(dir, body),
         );
         crate::infra::test_scripts::write(&path, &script);
-        AntigravityClient::new(
-            path.to_string_lossy().into_owned(),
-            credential,
-            None,
-            ceiling,
-        )
+        AntigravityClient::new(path.to_string_lossy().into_owned(), login, None, ceiling)
     }
 
     fn recorded(dir: &Path, name: &str) -> String {
@@ -2680,10 +2852,10 @@ warehouse:
     async fn a_missing_binary_names_the_variable_that_moves_it() {
         let client = AntigravityClient::new(
             "/nonexistent/agy".to_string(),
-            Credential {
+            Login::Secret(Credential {
                 token: "oauth-test".to_string(),
                 session: String::new(),
-            },
+            }),
             None,
             Duration::from_secs(5),
         );
@@ -2955,7 +3127,7 @@ warehouse:
             command.env(name, "leaked");
         }
 
-        child_environment(&mut command, dir.path());
+        child_environment(&mut command, dir.path(), true);
         let output = command.output().await.expect("the shell runs");
         let stdout = String::from_utf8_lossy(&output.stdout).to_string();
         assert!(
@@ -2975,7 +3147,7 @@ warehouse:
     }
 
     /// One credential, and it is the token file's contents: no API key is a fallback for
-    /// it, and a blank value is a workflow that meant to set a secret and did not.
+    /// it, and a blank value is a run with no secret rather than a secret of "".
     ///
     /// The session half is the one exception to "one name", and it is not a second way in: it
     /// is empty when the run has none, and it never stands in for the token.
@@ -3013,10 +3185,82 @@ warehouse:
         );
 
         let blank = |name: &str| (name == TOKEN_VAR).then(String::new);
-        let error = credential_from(blank).unwrap_err().to_string();
-        assert!(error.contains(TOKEN_VAR), "{error}");
+        assert!(
+            credential_from(blank).is_err(),
+            "a blank secret is not a credential"
+        );
+    }
 
-        assert!(auth(&Credentials::from_environment()).is_err());
+    /// With no secret, what authenticates the run is what the machine already has: the token
+    /// files an interactive login left, or — when there are none — nothing, which leaves the
+    /// CLI to whatever storage it uses. A session half on its own is still a mistake.
+    #[test]
+    fn a_run_without_a_secret_uses_the_login_on_this_machine() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let credentials = |pairs: &[(&str, &str)]| {
+            let path = dir.path().join("credentials.json");
+            let body: serde_json::Map<String, Value> = pairs
+                .iter()
+                .map(|(name, value)| (name.to_string(), Value::String(value.to_string())))
+                .collect();
+            std::fs::write(&path, Value::Object(body).to_string()).unwrap();
+            Credentials::from_file(&path).unwrap()
+        };
+
+        // Nothing set, nothing on disk: the CLI's own storage is the login.
+        let empty = credentials(&[]);
+        assert!(matches!(
+            login_from(&empty, None).expect("nothing to refuse"),
+            Login::Own
+        ));
+        assert!(
+            matches!(
+                login_from(&empty, Some(home.to_path_buf())).expect("nothing to refuse"),
+                Login::Own
+            ),
+            "no token file is no login to copy"
+        );
+
+        // A session with no token is a run that meant to authenticate and did not.
+        let session_only = credentials(&[(SESSION_VAR, "session")]);
+        let error = login_from(&session_only, None)
+            .err()
+            .expect("a session alone is not a credential");
+        assert!(error.to_string().contains(TOKEN_VAR), "{error}");
+
+        // A secret is the secret form, whether or not this machine is signed in.
+        let secret = credentials(&[(TOKEN_VAR, "token"), (SESSION_VAR, "session")]);
+        match login_from(&secret, Some(home.to_path_buf())).expect("the secret is present") {
+            Login::Secret(credential) => {
+                assert_eq!(credential.token, "token");
+                assert_eq!(credential.session, "session");
+            }
+            _ => panic!("a secret is what authenticates the run"),
+        }
+
+        // The login an interactive `agy login` left: the unified pair.
+        let login = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::write(login.join("antigravity-oauth-token-unified"), "local-token").unwrap();
+        std::fs::write(
+            login.join("antigravity-oauth-token-unified-session"),
+            "local-session",
+        )
+        .unwrap();
+        match login_from(&empty, Some(home.to_path_buf())).expect("nothing to refuse") {
+            Login::Local(local) => {
+                assert_eq!(local.credential.token, "local-token");
+                assert_eq!(local.credential.session, "local-session");
+                assert_eq!(
+                    local.files.len(),
+                    2,
+                    "both halves are written back where they were read"
+                );
+            }
+            _ => panic!("a token file on this machine is a login a run can use"),
+        }
+        assert!(local_login_in(home));
     }
 
     /// The effort is optional, and a level the CLI does not take is refused here rather
@@ -3085,6 +3329,118 @@ warehouse:
             recorded(dir.path(), UNIFIED_BEFORE),
             "rotated-token",
             "and the same token is what the other name holds, whichever one the CLI uses"
+        );
+    }
+
+    /// A run on a machine already signed in copies that login in and starts from it, and a
+    /// refresh goes back to the files the login left — the next run and the person's own
+    /// `agy` read those, and a rotation left in a directory this run deletes would strand
+    /// them on a token the provider has already replaced.
+    #[tokio::test]
+    async fn a_local_login_is_copied_in_and_a_refresh_is_written_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let login = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&login).unwrap();
+        let token = login.join("antigravity-oauth-token-unified");
+        let session = login.join("antigravity-oauth-token-unified-session");
+        std::fs::write(&token, "local-token").unwrap();
+        std::fs::write(&session, "local-session").unwrap();
+
+        let body = format!(
+            "printf '%s' 'refreshed-token' > \"$HOME/{unified}\"\n\
+             printf '%s' 'refreshed-session' > \"$HOME/{session}\"\n{said}",
+            unified = UNIFIED_TOKEN_FILE,
+            session = UNIFIED_SESSION_FILE,
+            said = says(&[&answered_with("Hi")]),
+        );
+        let client = scripted_with_login(
+            dir.path(),
+            VERSION,
+            &body,
+            Duration::from_secs(30),
+            Login::Local(LocalLogin::read(&home).expect("the login is there")),
+        );
+        client
+            .use_session_dir(&dir.path().join("sessions"))
+            .unwrap();
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+        assert_eq!(
+            recorded(dir.path(), UNIFIED_BEFORE),
+            "local-token",
+            "the CLI starts from the token the person's own login left"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&token).unwrap(),
+            "refreshed-token",
+            "the refreshed token is written back where it was read"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&session).unwrap(),
+            "refreshed-session",
+            "and so is the session half"
+        );
+    }
+
+    /// With no token file at all the run writes none and does not force file storage: the
+    /// login it cannot see — a profile in the platform keyring — is the one the CLI uses.
+    /// The child's environment is checked here, and the run itself below.
+    #[tokio::test]
+    async fn a_run_with_no_login_and_no_secret_leaves_the_cli_its_own_storage() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.arg("-c").arg(
+            "printf '%s;%s' \"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-unset}\" \
+             \"${AGY_CLI_FORCE_FILE_TOKEN_STORAGE-}\"",
+        );
+        command.env(FORCE_FILE_STORAGE_VAR, "leaked");
+
+        child_environment(&mut command, dir.path(), false);
+        let output = command.output().await.expect("the shell runs");
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        assert_eq!(
+            stdout, "unset;",
+            "the switch is removed rather than left to the run's shell: {stdout}"
+        );
+
+        // And a whole run of that shape writes nothing under its own home: an empty token
+        // file, or the switch forced on, is what would take the CLI off a keyring login.
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let client = scripted_with_login(
+            &run,
+            "1.1.8",
+            &says(&[&answered_with("OK")]),
+            Duration::from_secs(30),
+            Login::Own,
+        );
+        let session_dir = run.join("sessions");
+        client.use_session_dir(&session_dir).unwrap();
+        client
+            .chat_completion("m", &[Message::user("hi")], None, &HashMap::new())
+            .await
+            .expect("the stub answered");
+
+        assert_eq!(
+            recorded(&run, FORCE),
+            "",
+            "no token file to give the CLI means no forced storage"
+        );
+        let home = session_dir.join(SESSION_DIR_NAME).join("home");
+        for name in [TOKEN_FILE, UNIFIED_TOKEN_FILE, UNIFIED_SESSION_FILE] {
+            let path = home.join(name);
+            assert!(
+                !path.exists(),
+                "{} was written for a login the CLI keeps for itself",
+                path.display()
+            );
+        }
+        assert!(
+            recorded(&run, SETTINGS_RECORDED).contains("permissions"),
+            "the run's own settings are still written: the home is this run's either way"
         );
     }
 
@@ -3417,10 +3773,10 @@ warehouse:
         );
         let client = AntigravityClient::new(
             bare.to_string_lossy().into_owned(),
-            Credential {
+            Login::Secret(Credential {
                 token: "oauth-test".to_string(),
                 session: String::new(),
-            },
+            }),
             None,
             Duration::from_secs(30),
         );
@@ -3484,10 +3840,10 @@ warehouse:
         );
         let client = AntigravityClient::new(
             bare.to_string_lossy().into_owned(),
-            Credential {
+            Login::Secret(Credential {
                 token: "oauth-test".to_string(),
                 session: String::new(),
-            },
+            }),
             None,
             Duration::from_secs(30),
         );
@@ -3578,10 +3934,10 @@ warehouse:
         );
         let client = AntigravityClient::new(
             bare.to_string_lossy().into_owned(),
-            Credential {
+            Login::Secret(Credential {
                 token: "oauth-test".to_string(),
                 session: String::new(),
-            },
+            }),
             None,
             Duration::from_secs(30),
         );
