@@ -38,6 +38,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 var BUILT_FROM = [
@@ -93,7 +94,12 @@ var AGENT_ENV_NAMES = [
   "CARGO_HOME",
   "OPENAI_BASE_URL",
   "ATOMA_PROVIDER",
-  "ATOMA_CODEX_BIN"
+  "ATOMA_CLAUDE_BIN",
+  "ATOMA_CLAUDE_ACP_BIN",
+  "ATOMA_ANTIGRAVITY_BIN",
+  "ATOMA_ANTIGRAVITY_EFFORT",
+  "ATOMA_CODEX_BIN",
+  "ATOMA_CODEX_ACP_BIN"
 ];
 var RUN_STEP_NAMES = [
   "OPENROUTER_BASE_URL",
@@ -102,7 +108,12 @@ var RUN_STEP_NAMES = [
   "COPILOT_BASE_URL",
   "ATOMA_PROVIDER_IN",
   "OPENAI_BASE_URL_IN",
-  "ATOMA_CODEX_BIN_IN"
+  "ATOMA_CLAUDE_BIN_IN",
+  "ATOMA_CLAUDE_ACP_BIN_IN",
+  "ATOMA_ANTIGRAVITY_BIN_IN",
+  "ATOMA_ANTIGRAVITY_EFFORT_IN",
+  "ATOMA_CODEX_BIN_IN",
+  "ATOMA_CODEX_ACP_BIN_IN"
 ];
 var TOOL_SECRETS = {
   field: "tools.secrets",
@@ -341,6 +352,9 @@ function readConfigFile(path) {
       return { status: "missing", path };
     return { status: "broken", path, reason: error.message };
   }
+  return readConfigText(text, path);
+}
+function readConfigText(text, path) {
   try {
     return { status: "read", path, config: parseConfig(text) };
   } catch (error) {

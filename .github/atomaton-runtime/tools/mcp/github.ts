@@ -18692,6 +18692,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 
@@ -18738,7 +18739,12 @@ var AGENT_ENV_NAMES = [
   "CARGO_HOME",
   "OPENAI_BASE_URL",
   "ATOMA_PROVIDER",
-  "ATOMA_CODEX_BIN"
+  "ATOMA_CLAUDE_BIN",
+  "ATOMA_CLAUDE_ACP_BIN",
+  "ATOMA_ANTIGRAVITY_BIN",
+  "ATOMA_ANTIGRAVITY_EFFORT",
+  "ATOMA_CODEX_BIN",
+  "ATOMA_CODEX_ACP_BIN"
 ];
 var RUN_STEP_NAMES = [
   "OPENROUTER_BASE_URL",
@@ -18747,7 +18753,12 @@ var RUN_STEP_NAMES = [
   "COPILOT_BASE_URL",
   "ATOMA_PROVIDER_IN",
   "OPENAI_BASE_URL_IN",
-  "ATOMA_CODEX_BIN_IN"
+  "ATOMA_CLAUDE_BIN_IN",
+  "ATOMA_CLAUDE_ACP_BIN_IN",
+  "ATOMA_ANTIGRAVITY_BIN_IN",
+  "ATOMA_ANTIGRAVITY_EFFORT_IN",
+  "ATOMA_CODEX_BIN_IN",
+  "ATOMA_CODEX_ACP_BIN_IN"
 ];
 var TOOL_SECRETS = {
   field: "tools.secrets",
@@ -19493,7 +19504,7 @@ function configProblems(facts) {
   const mode = valueAt(config, "update.on_new_release");
   const conflictAgent = typeof agents.on_update_conflict === "string" ? agents.on_update_conflict.trim() : "";
   if (mode === "pr-agent" && conflictAgent === "") {
-    problems.push("`update.on_new_release` is `pr-agent`, so `agents.on_update_conflict` must name the agent " + "to start on an update pull request that stops on a conflict.");
+    problems.push("`update.on_new_release` is `pr-agent`, so `agents.on_update_conflict` must name the agent " + "started on the update pull request to write back the paths the overwrite replaced.");
   }
   if (conflictAgent !== "" && agentNames.length > 0 && !agentNames.includes(conflictAgent)) {
     problems.push(`\`agents.on_update_conflict\` names '${conflictAgent}', which has no agent-definitions/${conflictAgent}.md.`);
@@ -19566,6 +19577,9 @@ function readConfigFile(path) {
       return { status: "missing", path };
     return { status: "broken", path, reason: error.message };
   }
+  return readConfigText(text, path);
+}
+function readConfigText(text, path) {
   try {
     return { status: "read", path, config: parseConfig(text) };
   } catch (error) {
@@ -20100,7 +20114,7 @@ function latestRequest(body, comments, readers) {
     if (answer !== undefined && answer > 0)
       answered.add(answer);
   }
-  const dispatched = dispatchedBy(body, kept, readers);
+  const dispatched = dispatchedComments(kept, readers);
   for (let index = kept.length - 1;index >= 0; index -= 1) {
     const entry = kept[index];
     if (entry.quoted)
@@ -20108,35 +20122,29 @@ function latestRequest(body, comments, readers) {
     const agent = readers.requestedAgent(entry.body);
     if (agent === "")
       continue;
-    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+    if (answered.has(entry.id) || dispatched.has(entry.id))
       continue;
     return { agent, claim: { kind: "comment", id: entry.id } };
   }
   const agent = readers.requestedAgent(body);
-  if (agent === "" || dispatched.body)
+  if (agent === "")
     return;
   return { agent, claim: { kind: "body", agent } };
 }
-function dispatchedBy(body, kept, readers) {
+function dispatchedComments(kept, readers) {
   const comments = new Set;
   const before = new Map;
-  let spentBody = false;
   for (const entry of kept) {
     if (entry.quoted)
       continue;
     const agent = readers.requestedAgent(entry.body);
     const link = entry.isHuman || !readers.isDispatchMarker(entry.body) ? undefined : readers.dispatches(entry.body);
-    if (link !== undefined && agent !== "") {
-      if (link.kind === "body") {
-        if (readers.requestedAgent(body) === agent)
-          spentBody = true;
-      } else if (link.kind === "comment" && before.get(link.id) === agent) {
-        comments.add(link.id);
-      }
+    if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+      comments.add(link.id);
     }
     before.set(entry.id, agent);
   }
-  return { comments, body: spentBody };
+  return comments;
 }
 function threadHold(events, openClaim) {
   const newest = events[events.length - 1];
@@ -22438,9 +22446,8 @@ function collectIssueBranches(repo, issueNumber) {
   const listed = listedIssueBranches(repo, issueNumber);
   if (!listed.known)
     return listed;
-  const owner = repo.split("/", 1)[0] ?? "";
   const branches = listed.branches.map((entry) => {
-    const read = tipDelivered(repo, owner, entry.name, entry.tip);
+    const read = tipDelivered(repo, entry.name, entry.tip);
     return {
       name: entry.name,
       ordinal: entry.ordinal,
@@ -22450,9 +22457,23 @@ function collectIssueBranches(repo, issueNumber) {
   });
   return { known: true, branches };
 }
-function tipDelivered(repo, owner, branch, tip, into) {
+function tipDelivered(repo, branch, tip, into) {
   if (!tip)
     return { known: true, delivered: false };
+  const prs = pullRequestsFrom(repo, branch);
+  if (!prs.known)
+    return prs;
+  const wanted = into === undefined ? undefined : typeof into === "string" ? [into] : into;
+  return {
+    known: true,
+    delivered: prs.merged.some((pr) => landingAt(pr, tip) && (wanted === undefined || wanted.includes(pr.base)))
+  };
+}
+function landingAt(pr, tip) {
+  return pr.head === tip || pr.mergeCommit === tip;
+}
+function pullRequestsFrom(repo, branch) {
+  const owner = repo.split("/", 1)[0] ?? "";
   const prs = gh("api", `repos/${repo}/pulls?state=all&per_page=100&head=${owner}:${branch}`);
   if (prs.code) {
     const why = `could not read pull requests for ${branch}: ${(prs.stderr || prs.stdout).trim()}`;
@@ -22463,7 +22484,12 @@ function tipDelivered(repo, owner, branch, tip, into) {
     const parsed = JSON.parse(prs.stdout || "[]");
     return {
       known: true,
-      delivered: parsed.some((pr) => Boolean(pr.merged_at) && (into === undefined || pr.base?.ref === into) && (pr.head?.sha === tip || pr.merge_commit_sha === tip))
+      merged: parsed.filter((pr) => Boolean(pr.merged_at)).map((pr) => ({
+        base: pr.base?.ref ?? "",
+        head: pr.head?.sha ?? "",
+        mergeCommit: pr.merge_commit_sha ?? "",
+        mergedAt: pr.merged_at ?? ""
+      })).sort((a, b) => a.mergedAt === b.mergedAt ? 0 : a.mergedAt < b.mergedAt ? 1 : -1)
     };
   } catch {
     const why = `pull request list for ${branch} was not valid JSON`;
@@ -22555,19 +22581,26 @@ function stackedBaseFor(repo, issue) {
   const found = parentIssueOf(repo, issue);
   if (!found.known || !found.parent)
     return "";
-  const parentBranch = branchOfIssue(found.parent);
-  const existing = readOriginBranch(parentBranch);
-  if (!existing.known) {
-    log7(`WARN ${existing.why}; cutting from the base branch instead`);
+  const work = workBranchOf(repo, found.parent);
+  if (!work.known) {
+    log7(`WARN ${work.why}; cutting from the base branch instead`);
     return "";
   }
-  if (existing.present) {
+  const parentBranch = work.branch;
+  if (!parentBranch) {
+    return "";
+  }
+  if (work.present) {
     const fetched = gitRun("fetch", "origin", `refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
     if (fetched.code) {
       log7(`WARN could not fetch ${parentBranch}; cutting from the base branch instead`);
       return "";
     }
     return parentBranch;
+  }
+  if (parentBranch !== branchOfIssue(found.parent)) {
+    log7(`WARN #${found.parent}'s work went into ${parentBranch} and no branch above that is there; ` + "cutting from the base branch instead");
+    return "";
   }
   let sha = "";
   const tip = baseTipOnOrigin();
@@ -22590,6 +22623,55 @@ function stackedBaseFor(repo, issue) {
     return "";
   log7(`commitAndPush: created parent branch ${parentBranch} for #${found.parent}`);
   return parentBranch;
+}
+function deliveryPathOf(repo, from) {
+  const path = [from];
+  while (path.length <= MAX_PARENT_HOPS) {
+    const branch = path[path.length - 1];
+    const read = readOriginBranch(branch);
+    if (!read.known)
+      return { known: false, why: read.why };
+    const prs = pullRequestsFrom(repo, branch);
+    if (!prs.known)
+      return { known: false, why: prs.why };
+    const landed = read.present ? prs.merged.find((pr) => landingAt(pr, read.sha)) : prs.merged[0];
+    if (!landed)
+      return { known: true, path, present: read.present };
+    if (!isIssueBranch(landed.base))
+      return { known: true, path: [...path, ""], present: true };
+    if (path.includes(landed.base))
+      break;
+    path.push(landed.base);
+  }
+  const why = `the branches above ${from} form a chain longer than ${MAX_PARENT_HOPS} (or a cycle), so where its work lives is unknown`;
+  log7(`WARN ${why}`);
+  return { known: false, why };
+}
+function workBranchOf(repo, issue) {
+  const listed = listedIssueBranches(repo, issue);
+  if (!listed.known)
+    return { known: false, why: listed.why };
+  const newest = newestFirst(listed.branches)[0]?.ordinal;
+  const owned = newest === undefined ? [branchOfIssue(issue)] : Array.from({ length: newest }, (_, at) => branchNameFor(issue, newest - at));
+  const answer = deliveryPathOf(repo, owned[0]);
+  if (!answer.known)
+    return { known: false, why: answer.why };
+  let earlier = [];
+  if (newest !== undefined && newest > 1) {
+    const first = deliveryPathOf(repo, branchOfIssue(issue));
+    if (!first.known)
+      return { known: false, why: first.why };
+    earlier = first.path.filter((branch) => branch !== "");
+  }
+  const branch = answer.path[answer.path.length - 1];
+  const stops = new Set([...earlier, ...owned.slice(1), ...answer.path.slice(0, -1)]);
+  stops.delete(branch);
+  return {
+    known: true,
+    branch,
+    present: answer.present,
+    chain: [...stops, branch]
+  };
 }
 function baseTipOnOrigin() {
   const base = baseBranch();
@@ -22669,12 +22751,11 @@ function stackedPrBase(repo) {
   }
   if (!found.parent)
     return;
-  const parentBranch = branchOfIssue(found.parent);
-  const read = readOriginBranch(parentBranch);
-  if (!read.known) {
-    throw new Error(`Cannot tell whether ${parentBranch} exists on origin, so the base branch for this pull request is unknown: ` + `${read.why}. Retry the call.`);
+  const work = workBranchOf(repo, found.parent);
+  if (!work.known) {
+    throw new Error(`Cannot tell where #${found.parent}'s work lives, so the base branch for this pull request is unknown: ` + `${work.why}. Retry the call.`);
   }
-  return read.present ? parentBranch : undefined;
+  return work.branch && work.present ? work.branch : undefined;
 }
 function runIssueNumber() {
   if (!isIssueRun())
@@ -24416,12 +24497,18 @@ function stackedMergeOf(repo, body, baseRefName) {
   const deliveryIssue = PARENT_ISSUE_TAG.readProse(body);
   if (deliveryIssue === undefined)
     return null;
-  const parent = parentIssueOf(repo, deliveryIssue);
-  if (!parent.known || parent.parent === 0)
-    return null;
-  if (branchOfIssue(parent.parent) !== baseRefName)
-    return null;
-  return { deliveryIssue, parentIssue: parent.parent, baseRefName };
+  const above = parentChain(deliveryIssue, (current) => ({
+    data: current,
+    parent: parentIssueOf(repo, current)
+  }));
+  for (const hop of above) {
+    if (!hop.parent.known || hop.parent.parent === 0)
+      return null;
+    if (ordinalOfBranch(baseRefName, hop.parent.parent) > 0) {
+      return { deliveryIssue, baseBranchOwner: hop.parent.parent, baseRefName };
+    }
+  }
+  return null;
 }
 var VALIDATION_IN_FLIGHT_MS = 20 * 60000;
 function readValidationInFlight(repo, number) {
@@ -24715,7 +24802,7 @@ function stackedMergeFields(declared) {
     return { stacked_merge: false };
   return {
     stacked_merge: true,
-    stacked_merge_note: `this pull request delivers #${stacked.deliveryIssue}, whose parent is #${stacked.parentIssue}, and it ` + `merges into ${stacked.baseRefName} \u2014 the branch that parent owns. That makes this a checkpoint ` + "inside the tree, not the merge that delivers the work: `merge.policy`, `merge.governed_paths` and " + "`merge.gates` describe the delivery merge and were not applied here. The pull request that carries " + `${stacked.baseRefName} to the base branch is judged on that aggregate instead.`
+    stacked_merge_note: `this pull request delivers #${stacked.deliveryIssue} and merges into ${stacked.baseRefName}, ` + `the branch #${stacked.baseBranchOwner} owns \u2014 an ancestor of #${stacked.deliveryIssue} in the ` + "tree. That makes this a checkpoint inside the tree, not the merge that delivers the work: " + "`merge.policy`, `merge.governed_paths` and `merge.gates` describe the delivery merge and were not " + `applied here. The pull request that carries ${stacked.baseRefName} to the base branch is judged on ` + "that aggregate instead."
   };
 }
 
