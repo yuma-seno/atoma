@@ -30,6 +30,7 @@ fn the_repositorys_skills_load_under_their_leaf_names() {
             "japanese",
             "on-demand-audit",
             "pipeline-setup",
+            "reference-repos",
             "secrets-in-a-check",
             "vector-design",
             "visual-design",
