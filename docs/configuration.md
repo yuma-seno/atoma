@@ -278,9 +278,10 @@ that was refused, so a turn spent on a soft deny leaves only stderr, which is wh
 error carries the whole of it. What actually asked for the permission is a check a
 person makes: `scripts/antigravity-headless-probe.sh` writes those same
 `settings.json`, `mcp_config.json` and token files into a `HOME` of its own, runs
-`agy -p` for a baseline, a servers-declared, a tool-using and a workspace-trusted probe
-with `--output-format stream-json`, and prints the permission the CLI named beside the
-built-in and MCP tool calls in the record. It needs a real subscription token and spends
+`agy -p` for a baseline, a servers-declared, a command-asking and a workspace-trusted probe
+with `--output-format stream-json`, and prints the permission the CLI named beside the tools
+the record shows being called — a tool name the CLI lists is not a call, and the record
+tells the two apart. It needs a real subscription token and spends
 a turn per probe, so it is a person's check rather than a check CI can make: `--dry-run`
 writes the files and prints the argv without spending one, and `--self-test` checks the
 scan against a stub CLI.
