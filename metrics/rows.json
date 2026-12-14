@@ -3693,8 +3693,8 @@
   {
     "path": "sessions/issue-157/engineer.json",
     "agent": "engineer",
-    "messages": 218,
-    "calls": 91,
+    "messages": 223,
+    "calls": 92,
     "failed": 3,
     "refused": 1,
     "skills": [
@@ -3702,7 +3702,7 @@
     ],
     "reported": true,
     "tools": {
-      "bash": 63,
+      "bash": 64,
       "write": 1,
       "edit": 3,
       "read": 4,
@@ -3719,7 +3719,7 @@
       "fetch": 1
     },
     "acts": {
-      "other": 43,
+      "other": 44,
       "edit": 20
     },
     "runs": [
@@ -3832,6 +3832,21 @@
           }
         },
         "started": "2026-12-14T04:52:06Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-14T05:04:09Z",
+        "ended_because": "failed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 223,
+        "seconds": 32,
+        "server_calls": {
+          "shell": {
+            "bash": 1
+          }
+        },
+        "started": "2026-12-14T05:03:37Z"
       }
     ]
   },
