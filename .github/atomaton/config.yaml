@@ -128,26 +128,31 @@ deploy:
   # the three builds, then the publish.
   on_tag:
     - name: release-prepare
+      wave: 1
       tags: ["v*"]
       runs_on: ubuntu-latest
       commands:
         - bash .github/atomaton/scripts/release.sh prepare
     - name: release-linux
+      wave: 2
       tags: ["v*"]
       runs_on: ubuntu-latest
       commands:
         - bash .github/atomaton/scripts/release.sh linux
     - name: release-macos
+      wave: 2
       tags: ["v*"]
       runs_on: macos-latest
       commands:
         - bash .github/atomaton/scripts/release.sh macos
     - name: release-windows
+      wave: 2
       tags: ["v*"]
       runs_on: windows-latest
       commands:
         - bash .github/atomaton/scripts/release.sh windows
     - name: release-publish
+      wave: 3
       tags: ["v*"]
       runs_on: ubuntu-latest
       commands:
