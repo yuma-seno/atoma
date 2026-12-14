@@ -84,12 +84,15 @@
 //! alone either: `agy -p` runs in `auto` mode where that is available, which approves
 //! workspace file edits and safe commands — the CLI's own built-in tools acting on the
 //! checkout with atoma's tool layer out of the way. `settings.json` therefore pins
-//! `"agentMode": ""` (the CLI's default mode, where an action that needs approval asks)
-//! and grants exactly the run's servers with `mcp(<server>/*)` rules. So the tools that
-//! can act are the ones the tools file declared, and the CLI's `run_command` /
-//! `write_to_file` cannot: headless, an action that needs an approval it cannot get is
-//! soft-denied, the run continues, and it exits 0. That is the failure this provider has
-//! to make audible rather than mistake for an empty answer: a `SUCCESS` envelope with no
+//! `"agentMode": ""` (the CLI's default mode, where an action that needs approval asks),
+//! grants exactly the run's servers with `mcp(<server>/*)` rules, and denies
+//! `command(*)`. That last rule is load-bearing: #201 measured that the mode pin alone
+//! does not hold the CLI's built-in `run_command` back — headless, it executed a shell
+//! command without ever asking — and a command the run never declared must not route
+//! around the MCP `shell` server where the shell-guard lives. So the tools that can act
+//! are the ones the tools file declared. A deny rule soft-denies headless like any other
+//! approval it cannot get: the run continues, and it exits 0. That is the failure this
+//! provider has a `SUCCESS` envelope with no
 //! response is an error here, carrying the whole of stderr and leading with the permission
 //! the refusal's notice names, because that notice is printed there and is the only account
 //! of the refusal a headless run gets. A run that answered while writing to stderr is logged
@@ -945,11 +948,11 @@ impl AntigravityClient {
 
     /// The `settings.json` body: the run's permission posture.
     ///
-    /// `agentMode` is pinned to the CLI's default mode (the empty string) so its own
-    /// `run_command` and `write_to_file` cannot act without an approval headless cannot
-    /// give, and each declared server is granted with an `mcp(<server>/*)` rule, which is
-    /// the action-and-target form the CLI's permission engine documents. Written even when
-    /// the run has no servers: the built-in tools exist either way.
+    /// `agentMode` is pinned to the CLI's default mode (the empty string), each declared
+    /// server is granted with an `mcp(<server>/*)` rule — the action-and-target form the
+    /// CLI's permission engine documents — and the built-in `command` tool is denied
+    /// outright, because the mode pin alone measurably does not hold it back (#201).
+    /// Written even when the run has no servers: the built-in tools exist either way.
     fn settings(&self) -> Value {
         let servers: &[ToolDef] = self
             .servers
@@ -961,9 +964,17 @@ impl AntigravityClient {
             .map(|server| format!("mcp({}/*)", server.name))
             .collect();
         allow.sort();
+        // `agentMode: ""` alone does not hold the built-in tools back: #201 measured a run
+        // where the CLI's own `run_command` executed a shell command headless without ever
+        // asking, with exactly this allow list. The deny rule is what names it: `command(*)`
+        // is the rule form the CLI documents for commands (`command(git status)` et al.),
+        // and no run grants `command` on purpose, so denying it takes away only the route
+        // nothing declared. Whether a deny rule bites headless is a probe's measurement,
+        // not this comment's claim: scripts/antigravity-headless-probe.sh writes the same
+        // rule for exactly that check.
         serde_json::json!({
             "agentMode": "",
-            "permissions": { "allow": allow },
+            "permissions": { "allow": allow, "deny": ["command(*)"] },
         })
     }
 
@@ -3007,9 +3018,14 @@ warehouse:
             "each declared server, and nothing else"
         );
         assert_eq!(
+            settings["permissions"]["deny"],
+            serde_json::json!(["command(*)"]),
+            "the built-in command tool is named denied: the mode pin alone does not \
+             hold it back headless (#201)"
+        );
+        assert_eq!(
             settings["agentMode"], "",
-            "the CLI's default mode, so its own tools cannot act without an approval \
-             headless cannot give"
+            "the CLI's default mode, backing the deny rule"
         );
     }
 
@@ -3033,6 +3049,12 @@ warehouse:
         let settings: Value =
             serde_json::from_str(&recorded(dir.path(), SETTINGS_RECORDED)).expect("json");
         assert_eq!(settings["permissions"]["allow"], serde_json::json!([]));
+        assert_eq!(
+            settings["permissions"]["deny"],
+            serde_json::json!(["command(*)"]),
+            "the posture is pinned even with no servers: the built-in tools exist either \
+             way (#201)"
+        );
     }
 
     /// The CLI's state lives under the run's session directory, the credential is where the

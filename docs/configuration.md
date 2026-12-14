@@ -280,11 +280,12 @@ where the servers are. The servers it resolved from the tools file are written i
 `serverUrl`/`headers` for one already running — and `settings.json` grants exactly those
 servers with `mcp(<server>/*)` permission rules. `--dangerously-skip-permissions` is not
 used, and neither is the CLI's `auto` mode left alone: `settings.json` pins
-`"agentMode": ""`, the mode where an action that needs approval asks, so the CLI's own
-`run_command` and `write_to_file` cannot act on the checkout. Its `toolPermission` key is
-left at the `request-review` default for the same reason — the home is empty, so the
-default is in force, and the other values either approve everything or grant sandboxed
-commands nobody declared. Headless, an action that cannot get approval is *soft-denied*:
+`"agentMode": ""`, the mode where an action that needs approval asks. The mode pin alone
+is not enough — #201 measured the CLI's own `run_command` executing a shell command
+headless without ever asking, under exactly that posture — so the same file also denies
+`command(*)`: a command the run never declared must not route around the MCP `shell`
+server, where the shell-guard lives. Headless, the deny (like any other action that
+cannot get approval) is *soft-denied*:
 the run continues, prints a notice to stderr and exits 0, so a `SUCCESS` answer with no
 text is treated as an error here rather than as an empty answer, and a good answer that
 came with stderr output is logged.

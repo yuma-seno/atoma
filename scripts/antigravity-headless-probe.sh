@@ -458,8 +458,10 @@ fi
 # workspace is to be trusted.
 #
 # The allow rules are the ones `settings()` builds -- one `mcp(<server>/*)` per
-# declared server, sorted -- and the agentMode pin is the whole posture under test, so
-# it is written here rather than defaulted.
+# declared server, sorted -- and the deny rule is the other half of that posture:
+# #201 measured the built-in run_command executing headless with only the allow
+# list in place, so `settings()` denies `command(*)` and the posture under test is
+# both halves. The agentMode pin is written here rather than defaulted.
 write_settings() {
   local servers="$1" trust="$2" rules
   if [ "$servers" = yes ]; then
@@ -469,9 +471,9 @@ write_settings() {
   fi
   if [ "$trust" = yes ]; then
     jq -nc --argjson allow "$rules" --arg workspace "$workspace" \
-      '{agentMode: "", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'
+      '{agentMode: "", permissions: {allow: $allow, deny: ["command(*)"]}, trustedWorkspaces: [$workspace]}'
   else
-    jq -nc --argjson allow "$rules" '{agentMode: "", permissions: {allow: $allow}}'
+    jq -nc --argjson allow "$rules" '{agentMode: "", permissions: {allow: $allow, deny: ["command(*)"]}}'
   fi
 }
 
