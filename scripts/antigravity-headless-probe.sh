@@ -8,15 +8,16 @@
 # (#163), but the CLI names a permission and never a target, so #159 could not tell
 # which of two readings is true and left both open:
 #
-#   A. the model called the CLI's own `run_command` / `write_to_file`, which this
-#      provider's posture deliberately leaves denied;
+#   A. the model called the CLI's own `run_command` (and its file tools, `read_file`
+#      and `write_file`, which a measured run used headless unrefused), which this
+#      provider's posture now denies for commands;
 #   B. the CLI asked for `command` permission only to launch a declared stdio MCP
 #      server, which would leave the `mcp(<server>/*)` grants useless on their own.
 #
-# The difference decides the fix, and it decides it before any code changes: A wants
-# `permissions.deny` for `command(*)` and `write_to_file` plus a prompt that names
-# the model's tools, B wants `command(<server.command>)` derived from the same
-# `ToolDef`s `mcp_config()` writes.
+# The difference decided the fix, and #157 decided it: A is what happened, and the
+# provider's `settings()` now writes `permissions.deny` for `command(*)` plus a prompt
+# that names the tools the model does have (mcp__<server>__*); B would have wanted
+# `command(<server.command>)` derived from the same `ToolDef`s `mcp_config()` writes.
 #
 # This script is not the provider, and deliberately does not wrap the CLI in the
 # provider's error: the raw output is the evidence. What it does reproduce is
@@ -480,8 +481,10 @@ fi
 # workspace is to be trusted.
 #
 # The allow rules are the ones `settings()` builds -- one `mcp(<server>/*)` per
-# declared server, sorted -- and the agentMode pin is the whole posture under test, so
-# it is written here rather than defaulted.
+# declared server, sorted -- and the deny rule is the other half of that posture:
+# #201 measured the built-in run_command executing headless with only the allow
+# list in place, so `settings()` denies `command(*)` and the posture under test is
+# both halves. The agentMode pin is written here rather than defaulted.
 write_settings() {
   local servers="$1" trust="$2" rules
   if [ "$servers" = yes ]; then
@@ -491,9 +494,9 @@ write_settings() {
   fi
   if [ "$trust" = yes ]; then
     jq -nc --argjson allow "$rules" --arg workspace "$workspace" \
-      '{agentMode: "", permissions: {allow: $allow}, trustedWorkspaces: [$workspace]}'
+      '{agentMode: "", permissions: {allow: $allow, deny: ["command(*)"]}, trustedWorkspaces: [$workspace]}'
   else
-    jq -nc --argjson allow "$rules" '{agentMode: "", permissions: {allow: $allow}}'
+    jq -nc --argjson allow "$rules" '{agentMode: "", permissions: {allow: $allow, deny: ["command(*)"]}}'
   fi
 }
 
@@ -960,11 +963,11 @@ The tool probe asked for a shell command and the record shows the model calling 
 fi
 if [ -n "$called_builtin_refused" ]; then
   verdict="$verdict
-Reading A fits $(names "$called_builtin_refused"): the record shows the model calling the CLI's own run_command and the CLI naming the \"command\" permission for it. The fix is permissions.deny for command(*), plus a prompt that names the tools the model does have (mcp__<server>__*)."
+Reading A fits $(names "$called_builtin_refused"): the record shows the model calling the CLI's own run_command and the CLI naming the \"command\" permission for it. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so a refusal here is the deny doing what it was written for; if it was not refused, the deny does not bite headless and the route the shell-guard lives behind is still open. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*)."
 fi
 if [ -n "$called_builtin_allowed" ]; then
   verdict="$verdict
-In $(names "$called_builtin_allowed") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless under this posture: #156's refusal is not what this run shows, and no settings change is called for by it. What it does show is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it."
+In $(names "$called_builtin_allowed") the model called the CLI's own run_command and nothing refused it, so the built-in command path runs headless even under the deny the settings carry: the deny does not bite, and the route the shell-guard lives behind is still open. What it also shows is that agy's own tool is not behind atoma's shell-guard -- that guard belongs to the MCP shell server, and a command run this way never passes through it."
 fi
 if [ -n "$called_mcp" ]; then
   verdict="$verdict
@@ -972,7 +975,7 @@ In $(names "$called_mcp") the model called a declared MCP tool, so the servers d
 fi
 if [ -n "$reading_a" ] && [ -z "$called_builtin_refused" ]; then
   verdict="$verdict
-Reading A fits $(names "$reading_a"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \"command\" permission was the model reaching for the CLI's own tool. The fix is permissions.deny for command(*) and write_to_file, plus a prompt that names the tools the model does have (mcp__<server>__*)."
+Reading A fits $(names "$reading_a"): that probe declares no MCP servers of ours and asked for no tool, so there was nothing to launch -- the call that needed the \"command\" permission was the model reaching for the CLI's own tool. The provider's settings() now denies command(*) and the settings this probe writes carry that deny, so whether the reach is refused under it is what this run measures; if it was not, the deny does not bite headless. The prompt-side fix stands either way: it names the tools the model does have (mcp__<server>__*)."
 fi
 if [ -n "$reading_b" ]; then
   case " $ran " in
