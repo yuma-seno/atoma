@@ -3947,8 +3947,8 @@
   {
     "path": "sessions/issue-157/engineer.json",
     "agent": "engineer",
-    "messages": 233,
-    "calls": 81,
+    "messages": 240,
+    "calls": 82,
     "failed": 6,
     "refused": 0,
     "skills": [],
@@ -3963,7 +3963,8 @@
       "update_pr": 4,
       "get_issue": 1,
       "read": 1,
-      "create_root_issue": 1
+      "create_root_issue": 1,
+      "request_close_issue": 1
     },
     "acts": {
       "other": 39,
@@ -4267,6 +4268,21 @@
           }
         },
         "started": "2026-12-14T13:25:30Z"
+      },
+      {
+        "compactions": 0,
+        "ended": "2026-12-14T13:32:20Z",
+        "ended_because": "completed",
+        "iterations": 1,
+        "loop_recoveries": 0,
+        "messages": 240,
+        "seconds": 14,
+        "server_calls": {
+          "atomaton_env": {
+            "request_close_issue": 1
+          }
+        },
+        "started": "2026-12-14T13:32:06Z"
       }
     ]
   },
