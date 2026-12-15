@@ -618,7 +618,8 @@ function latestRequest(body, comments, readers) {
     if (answer !== undefined && answer > 0)
       answered.add(answer);
   }
-  const dispatched = dispatchedComments(kept, readers);
+  const bodyAgent = readers.requestedAgent(body);
+  const dispatched = dispatchedComments(kept, readers, bodyAgent);
   for (let index = kept.length - 1;index >= 0; index -= 1) {
     const entry = kept[index];
     if (entry.quoted)
@@ -626,17 +627,17 @@ function latestRequest(body, comments, readers) {
     const agent = readers.requestedAgent(entry.body);
     if (agent === "")
       continue;
-    if (answered.has(entry.id) || dispatched.has(entry.id))
+    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
       continue;
     return { agent, claim: { kind: "comment", id: entry.id } };
   }
-  const agent = readers.requestedAgent(body);
-  if (agent === "")
+  if (bodyAgent === "" || dispatched.body)
     return;
-  return { agent, claim: { kind: "body", agent } };
+  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
 }
-function dispatchedComments(kept, readers) {
+function dispatchedComments(kept, readers, bodyAgent) {
   const comments = new Set;
+  let body = false;
   const before = new Map;
   for (const entry of kept) {
     if (entry.quoted)
@@ -646,9 +647,11 @@ function dispatchedComments(kept, readers) {
     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
       comments.add(link.id);
     }
+    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
+      body = true;
     before.set(entry.id, agent);
   }
-  return comments;
+  return { comments, body };
 }
 function threadHold(events, openClaim) {
   const newest = events[events.length - 1];
@@ -3355,7 +3358,7 @@ function verifyBodyClaim(d, claim) {
     return "superseded";
   }
   if (newest === undefined || newest.agent !== claim.agent) {
-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
   }
   if (read.hold.kind === "free" || read.hold.kind === "parked")
     return;

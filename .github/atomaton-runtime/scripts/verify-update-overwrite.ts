@@ -6,56 +6,6 @@ import { existsSync as existsSync2, readFileSync as readFileSync3, writeFileSync
 import { join as join2 } from "path";
 import { parseArgs } from "util";
 
-// src/domain/machinery/machinery-layout.ts
-var USER_ROOT = ".github/atomaton";
-var RUNTIME_ROOT = ".github/atomaton-runtime";
-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
-var SKILLS_DIR = `${USER_ROOT}/skills`;
-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
-var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
-var RELEASE_MANIFEST = ".github/atomaton-release.json";
-var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
-var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
-var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
-
-// src/domain/machinery/machinery-code.ts
-var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
-function isMachineryCodePath(path) {
-  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
-}
-
-// src/entrypoints/machinery/lib/git-read.ts
-var OVERWRITE_TRAILER = "Atomaton-Overwrite";
-function git(root, args) {
-  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
-  return {
-    code: run.exitCode ?? 1,
-    bytes: run.stdout ?? Buffer.alloc(0),
-    text: run.stdout?.toString("utf8") ?? "",
-    stderr: run.stderr?.toString("utf8") ?? ""
-  };
-}
-function gitOrFail(root, args, what) {
-  const result = git(root, args);
-  if (result.code !== 0) {
-    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
-  }
-  return { stdout: result.text };
-}
-
-// src/entrypoints/machinery/lib/release-files.ts
-import { existsSync, mkdtempSync, readFileSync as readFileSync2, readdirSync, rmSync } from "fs";
-import { tmpdir } from "os";
-import { join } from "path";
-
 // src/adapters/github/gh.ts
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -111,6 +61,80 @@ function looksTransient(result) {
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
+
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+
+// src/domain/machinery/machinery-layout.ts
+var USER_ROOT = ".github/atomaton";
+var RUNTIME_ROOT = ".github/atomaton-runtime";
+var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+var SKILLS_DIR = `${USER_ROOT}/skills`;
+var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
+var DELEGATES_DIR = `${USER_ROOT}/delegates`;
+var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+var RULESETS_DIR = `${USER_ROOT}/rulesets`;
+var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var RELEASE_MANIFEST = ".github/atomaton-release.json";
+var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
+var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/domain/machinery/machinery-code.ts
+var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
+function isMachineryCodePath(path) {
+  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
+}
+
+// src/entrypoints/machinery/lib/git-read.ts
+var OVERWRITE_TRAILER = "Atomaton-Overwrite";
+function git(root, args) {
+  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
+  return {
+    code: run.exitCode ?? 1,
+    bytes: run.stdout ?? Buffer.alloc(0),
+    text: run.stdout?.toString("utf8") ?? "",
+    stderr: run.stderr?.toString("utf8") ?? ""
+  };
+}
+function gitOrFail(root, args, what) {
+  const result = git(root, args);
+  if (result.code !== 0) {
+    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
+  }
+  return { stdout: result.text };
+}
+
+// src/entrypoints/machinery/lib/release-files.ts
+import { existsSync, mkdtempSync, readFileSync as readFileSync2, readdirSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 
 // src/adapters/runner/machinery.ts
 function machineryRoot() {
@@ -284,22 +308,58 @@ function downloadRelease(tag) {
 function refused(problems) {
   return { kind: "refused", problems };
 }
+function versionIn(text, from) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    return { why: `${from} could not be parsed: ${error.message}` };
+  }
+  const version = typeof parsed === "object" && parsed !== null ? parsed.version : undefined;
+  if (typeof version !== "string" || version.trim() === "") {
+    return { why: `${from} carries no release version, so whether this pull request is an update cannot be decided` };
+  }
+  return { version: version.trim() };
+}
 function versionOf(root) {
   const path = join2(root, RELEASE_MANIFEST);
   if (!existsSync2(path)) {
     return { why: `${path} is missing, so whether this pull request is an update cannot be decided` };
   }
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync3(path, "utf8"));
-  } catch (error) {
-    return { why: `${path} could not be parsed: ${error.message}` };
+  return versionIn(readFileSync3(path, "utf8"), path);
+}
+function mergeBaseOf(repo, base, head) {
+  const what = `gh api repos/${repo}/compare/${base}...${head} (their merge base)`;
+  const read = ghRead("api", `repos/${repo}/compare/${base}...${head}`, "--jq", ".merge_base_commit.sha");
+  if (read.code !== 0)
+    return { why: `${what}: ${read.stderr || read.stdout || `gh exited ${read.code}`}` };
+  const sha = read.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(sha))
+    return { why: `${what}: gh printed no commit` };
+  return { sha };
+}
+function cutFromRelease(root, repo, number) {
+  const id = Number(number);
+  if (!Number.isInteger(id) || id <= 0)
+    return { why: `"${number}" is not a pull request number` };
+  const pr = readPullRequest(repo, id, ["baseRefOid"]);
+  if (!pr.known)
+    return { why: pr.why };
+  const base = (pr.value.baseRefOid ?? "").trim();
+  if (base === "")
+    return { why: `#${id}'s base commit could not be read, so its branch's release is unknown` };
+  const head = gitOrFail(root, ["rev-parse", "HEAD"], "read the pull request's head");
+  if ("why" in head)
+    return head;
+  const mergeBase = mergeBaseOf(repo, base, head.stdout.trim());
+  if ("why" in mergeBase)
+    return mergeBase;
+  const at = `${RELEASE_MANIFEST} at the merge base ${mergeBase.sha.slice(0, 12)}`;
+  const shown = git(root, ["show", `${mergeBase.sha}:${RELEASE_MANIFEST}`]);
+  if (shown.code !== 0) {
+    return { why: `${at} could not be read: ${shown.stderr.trim() || `git exited ${shown.code}`}` };
   }
-  const version = typeof parsed === "object" && parsed !== null ? parsed.version : undefined;
-  if (typeof version !== "string" || version.trim() === "") {
-    return { why: `${path} carries no release version, so whether this pull request is an update cannot be decided` };
-  }
-  return { version: version.trim() };
+  return versionIn(shown.text, at);
 }
 function overwriteCommitOf(root, baseHead) {
   const read = gitOrFail(root, [
@@ -351,6 +411,14 @@ function verifyOverwrite(input) {
     return refused([claimed.why]);
   if (claimed.version === input.baseVersion)
     return { kind: "ordinary", version: claimed.version };
+  const cutFrom = input.cutFrom ? input.cutFrom() : { why: "no pull request was named, so its base branch was not read" };
+  if ("version" in cutFrom) {
+    if (cutFrom.version === claimed.version)
+      return { kind: "ordinary", version: claimed.version };
+    log(`the branch was cut from ${cutFrom.version}, and the tree names ${claimed.version}`);
+  } else {
+    log(`the release the branch was cut from was not read, so only the default branch's is compared: ${cutFrom.why}`);
+  }
   const baseHead = gitOrFail(input.baseRoot, ["rev-parse", "HEAD"], "read the base branch's head");
   if ("why" in baseHead)
     return refused([baseHead.why]);
@@ -429,6 +497,8 @@ function main() {
     options: {
       root: { type: "string" },
       base: { type: "string" },
+      repo: { type: "string" },
+      number: { type: "string" },
       report: { type: "string" },
       exempt: { type: "string" },
       commit: { type: "string" }
@@ -436,8 +506,15 @@ function main() {
   });
   const root = values.root?.trim() || ".";
   const baseRoot = values.base?.trim() || ".";
+  const repo = values.repo?.trim() ?? "";
+  const number = values.number?.trim() ?? "";
   const base = readLocalManifest();
-  const verdict = "why" in base ? refused([`the base's own ${RELEASE_MANIFEST} could not be read: ${base.why}`]) : verifyOverwrite({ root, baseRoot, baseVersion: base.manifest.version });
+  const verdict = "why" in base ? refused([`the base's own ${RELEASE_MANIFEST} could not be read: ${base.why}`]) : verifyOverwrite({
+    root,
+    baseRoot,
+    baseVersion: base.manifest.version,
+    ...repo && number ? { cutFrom: () => cutFromRelease(root, repo, number) } : {}
+  });
   const { problems, exempt } = reportsFor(verdict);
   writeReport(values.report, problems);
   writeReport(values.exempt, exempt);
