@@ -267,6 +267,10 @@ pub struct ToolCallResult {
     /// maps it to its own, which is where that knowledge already lives.
     pub images: Vec<Value>,
     pub session_ends: bool,
+    /// Where the tool's own answer ends in `content`, when this client appended
+    /// something after it (a server's health note, an `after_tool` notice). `None`
+    /// means all of `content` is the answer. Read through [`Self::answer`].
+    pub answer_len: Option<usize>,
     /// The server that answered, when one did.
     ///
     /// Carried out of the registry because it is the one fact a call cannot be asked
@@ -280,6 +284,18 @@ pub struct ToolCallResult {
     /// `None` for the built-in tools, which no server answers. A caller counting what
     /// the servers were asked for must not read that as a server called `""`.
     pub server: Option<String>,
+}
+
+impl ToolCallResult {
+    /// What the tool said, without what this client added after it.
+    ///
+    /// The loop guard compares this, not `content`: a note that comes and goes is not a
+    /// change in the answer, and it would otherwise reset the count of a repeated call.
+    pub fn answer(&self) -> &str {
+        self.answer_len
+            .and_then(|n| self.content.get(..n))
+            .unwrap_or(&self.content)
+    }
 }
 
 /// Unified port for tools visible to the LLM.

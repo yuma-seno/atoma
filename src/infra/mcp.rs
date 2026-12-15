@@ -441,7 +441,7 @@ impl McpConnection {
         &mut self,
         tool_name: &str,
         arguments: &Value,
-    ) -> Result<(String, Vec<Value>, bool)> {
+    ) -> Result<(String, Vec<Value>, bool, usize)> {
         let response = tokio::time::timeout(
             self.request_timeout,
             self.send_request(
@@ -527,10 +527,17 @@ impl McpConnection {
             );
         }
 
+        // Where the tool's own answer ends, for the loop guard: see `ToolCallResult::answer`.
+        let answer_len = if annotation.is_some() && content_parts.trim().is_empty() {
+            0
+        } else {
+            content_parts.len()
+        };
         Ok((
             tool_health::with_annotation(content_parts, annotation),
             images,
             session_ends,
+            answer_len,
         ))
     }
 
@@ -1602,7 +1609,8 @@ impl McpRegistry {
             }
         }
 
-        let (mut content, images, session_ends) = self.call_tool(prefixed_name, arguments).await?;
+        let (mut content, images, session_ends, answer_len) =
+            self.call_tool(prefixed_name, arguments).await?;
 
         if let Some(ref h) = hooks {
             for script in &h.after_tool {
@@ -1626,6 +1634,7 @@ impl McpRegistry {
             content,
             images,
             session_ends,
+            answer_len: Some(answer_len),
             server,
         })
     }
@@ -1634,7 +1643,7 @@ impl McpRegistry {
         &self,
         prefixed_name: &str,
         arguments: &Value,
-    ) -> Result<(String, Vec<Value>, bool)> {
+    ) -> Result<(String, Vec<Value>, bool, usize)> {
         // The table, not the name: a tool on a server that set `unprefixed` has no
         // `__` to split, and splitting one that does would route `read_text_file` on a
         // server called `filesystem` to a server called `filesystem_readonly` the day

@@ -109,6 +109,18 @@ pub const MAX_CYCLE_STEPS: u8 = 4;
 /// after a detour is not mistaken for one.
 const CYCLE_WINDOW: usize = 6;
 
+/// The same call, in a row, whatever it answered.
+///
+/// A backstop for what [`MAX_IDENTICAL_ANSWERS`] cannot see: an answer that differs on
+/// every call for a reason the guard knows nothing about -- a duration, a timestamp, a
+/// counter the tool prints. Atoma is a general runtime and does not know which tools
+/// do that, so this rule does not look at the answer at all. One run made about 700
+/// calls of one command this way and was stopped by a person (#211).
+///
+/// Measured over 337 stored sessions (19,090 calls): the longest legitimate run of one
+/// call is 6 (polling a merge's readiness), so 20 is more than three times that.
+pub const MAX_IDENTICAL_CALLS: u8 = 20;
+
 /// Calls returning nothing, in a row.
 ///
 /// Measured: no session of 341 reaches 8. Pure insurance -- an agent probing at
@@ -152,6 +164,8 @@ pub enum LoopRule {
     Cycle,
     /// Calls returning nothing, in a row.
     EmptyResults,
+    /// The same call, in a row, whatever it answered.
+    IdenticalCalls,
 }
 
 /// Why a run was stopped, in the terms whoever resumes it needs.
@@ -233,6 +247,19 @@ impl LoopVerdict {
                 ),
                 "Take the step the cycle was circling: write the closing report or the verdict \
                  from what is already in hand. Do not repeat these calls.",
+            ),
+            LoopRule::IdenticalCalls => (
+                format!(
+                    "`{}` was called {} times in a row with the same arguments {} ({}). The \
+                     answers may differ in small ways, but nothing is being learned from them.",
+                    self.tool,
+                    self.count,
+                    self.arguments,
+                    self.position(),
+                ),
+                "Whatever you are waiting for or checking is not changing the way you are \
+                 hoping. Take a different step, or write the closing report from what you \
+                 already have. Do not call it again with these arguments.",
             ),
             LoopRule::EmptyResults => (
                 format!(
@@ -319,6 +346,15 @@ impl std::fmt::Display for LoopVerdict {
                 self.arguments,
                 self.position(),
             )?,
+            LoopRule::IdenticalCalls => write!(
+                f,
+                "Aborting: '{}' was called {} times in a row with the same arguments {} ({}), \
+                 whatever it answered. The run is going round.",
+                self.tool,
+                self.count,
+                self.arguments,
+                self.position(),
+            )?,
             LoopRule::EmptyResults => write!(
                 f,
                 "Aborting: the last {} calls returned nothing at all, most recently '{}' with \
@@ -382,6 +418,8 @@ pub struct LoopTracker {
     recent: VecDeque<String>,
     consecutive_cycle_steps: u8,
 
+    consecutive_identical_calls: u8,
+
     consecutive_empty_results: u8,
 }
 
@@ -396,6 +434,13 @@ impl LoopTracker {
 
         // Checked before the counters are updated for this call, because the cycle
         // window must not contain the call being judged.
+        self.consecutive_identical_calls =
+            if self.recent.back().map(String::as_str) == Some(signature) {
+                self.consecutive_identical_calls.saturating_add(1)
+            } else {
+                1
+            };
+
         let cycled = self.recent.iter().any(|s| s == signature)
             && self.recent.back().map(String::as_str) != Some(signature);
 
@@ -482,6 +527,7 @@ impl LoopTracker {
         self.clear_counters();
         self.recent.clear();
         self.consecutive_cycle_steps = 0;
+        self.consecutive_identical_calls = 0;
     }
 
     fn verdict(&self, signature: &str) -> Option<LoopVerdict> {
@@ -514,6 +560,13 @@ impl LoopTracker {
             return Some(verdict(
                 LoopRule::Cycle,
                 self.consecutive_cycle_steps + 1,
+                false,
+            ));
+        }
+        if self.consecutive_identical_calls >= MAX_IDENTICAL_CALLS {
+            return Some(verdict(
+                LoopRule::IdenticalCalls,
+                self.consecutive_identical_calls,
                 false,
             ));
         }
@@ -586,10 +639,61 @@ mod tests {
         assert!(reason.to_string().contains("same answer"), "{reason}");
     }
 
+    /// #211: the answer differed on every call (a duration the guard knows nothing
+    /// about), so no answer rule could fire. The call itself repeating is the signal.
+    #[test]
+    fn the_same_call_over_and_over_is_a_loop_whatever_it_answered() {
+        let mut t = LoopTracker::default();
+        let mut last = None;
+        for i in 0..MAX_IDENTICAL_CALLS {
+            assert!(last.is_none(), "stopped early at call {i}");
+            last = t.record(
+                "bash:{\"command\":\"x\"}",
+                ok(&format!("same output, took {i}ms")),
+            );
+        }
+        let verdict = last.expect("twenty identical calls is going round");
+        assert_eq!(verdict.rule, LoopRule::IdenticalCalls);
+        assert_eq!(verdict.count, MAX_IDENTICAL_CALLS);
+        assert!(verdict.recovery_note().is_some());
+    }
+
+    /// A note the client appends comes and goes; the answer it is appended to does not.
+    #[test]
+    fn a_note_appended_after_the_answer_is_not_part_of_it() {
+        use crate::domain::ports::ToolCallResult;
+        let noted = ToolCallResult {
+            content: "the output\n\n--- note ---".to_string(),
+            answer_len: Some("the output".len()),
+            ..Default::default()
+        };
+        assert_eq!(noted.answer(), "the output");
+        let plain = ToolCallResult {
+            content: "the output".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(plain.answer(), "the output");
+    }
+
+    #[test]
+    fn another_call_in_between_restarts_the_identical_call_count() {
+        let mut t = LoopTracker::default();
+        for i in 0..100 {
+            let sig = if i % 10 == 9 {
+                "bash:{\"command\":\"y\"}"
+            } else {
+                "bash:{\"command\":\"x\"}"
+            };
+            assert!(t.record(sig, ok(&format!("out {i}"))).is_none(), "call {i}");
+        }
+    }
+
     #[test]
     fn the_same_call_returning_something_new_is_work() {
         let mut t = LoopTracker::default();
-        for i in 0..40 {
+        // Fewer than `MAX_IDENTICAL_CALLS`, which stops the call itself repeating
+        // whatever it answers.
+        for i in 0..MAX_IDENTICAL_CALLS - 1 {
             let answer = format!("run {i} of the test suite");
             assert!(
                 t.record("shell:{\"cmd\":\"bun test\"}", ok(&answer))
