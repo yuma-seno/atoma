@@ -357,7 +357,7 @@ impl AcpToolHost for AcpPolicyHost {
                     let outcome = if !res.images.is_empty() && res.content.trim().is_empty() {
                         CallOutcome::Informative
                     } else {
-                        CallOutcome::Answered(&res.content)
+                        CallOutcome::Answered(res.answer())
                     };
                     if let Some(verdict) = state.loop_tracker.record(&sig, outcome) {
                         if let Some(note) = verdict.recovery_note() {

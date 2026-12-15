@@ -3009,6 +3009,7 @@ async fn acp_parallel_tool_calls_run_concurrently_and_session_ends_beats_loop() 
                 content: format!("ran {name}"),
                 images: Vec::new(),
                 session_ends: name == "srv__finish",
+                answer_len: None,
                 server: Some("srv".to_string()),
             })
         }
@@ -3134,6 +3135,7 @@ async fn acp_vision_false_withholds_images_from_cli_but_stores_them_in_session()
                     serde_json::json!({"type":"image","data":"QUFB","mimeType":"image/png"}),
                 ],
                 session_ends: false,
+                answer_len: None,
                 server: Some("cam".to_string()),
             })
         }

@@ -400,7 +400,7 @@ async fn execute_tool_calls(
                             loop_tracker.record(&call.signature, CallOutcome::Informative)
                         } else {
                             loop_tracker
-                                .record(&call.signature, CallOutcome::Answered(&result.content))
+                                .record(&call.signature, CallOutcome::Answered(result.answer()))
                         };
                         tracing::debug!(
                             "Tool '{}' result ({} chars)",
