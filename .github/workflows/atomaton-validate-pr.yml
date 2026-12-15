@@ -45,6 +45,7 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      pull-requests: read
     outputs:
       exempt: ${{ steps.entry.outputs.exempt }}
       entry: ${{ steps.entry.outputs.entry }}
@@ -71,8 +72,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           STATUS=0
-          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" \
-            --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
+          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --repo "${{ github.repository }}" --number "${{ inputs.number }}" --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" \
+            --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
           if [ "$STATUS" -ne 0 ] && [ ! -s "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" ]; then
             echo "::error::the update overwrite check did not run and gave no reason; see the log above"
             exit 1
@@ -264,8 +265,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           STATUS=0
-          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" \
-            --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
+          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --repo "${{ github.repository }}" --number "${{ inputs.number }}" --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" \
+            --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
           if [ "$STATUS" -ne 0 ] && [ ! -s "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" ]; then
             echo "::error::the update overwrite check did not run and gave no reason; see the log above"
             exit 1

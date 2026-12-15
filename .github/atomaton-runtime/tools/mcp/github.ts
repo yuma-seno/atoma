@@ -20114,7 +20114,8 @@ function latestRequest(body, comments, readers) {
     if (answer !== undefined && answer > 0)
       answered.add(answer);
   }
-  const dispatched = dispatchedComments(kept, readers);
+  const bodyAgent = readers.requestedAgent(body);
+  const dispatched = dispatchedComments(kept, readers, bodyAgent);
   for (let index = kept.length - 1;index >= 0; index -= 1) {
     const entry = kept[index];
     if (entry.quoted)
@@ -20122,17 +20123,17 @@ function latestRequest(body, comments, readers) {
     const agent = readers.requestedAgent(entry.body);
     if (agent === "")
       continue;
-    if (answered.has(entry.id) || dispatched.has(entry.id))
+    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
       continue;
     return { agent, claim: { kind: "comment", id: entry.id } };
   }
-  const agent = readers.requestedAgent(body);
-  if (agent === "")
+  if (bodyAgent === "" || dispatched.body)
     return;
-  return { agent, claim: { kind: "body", agent } };
+  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
 }
-function dispatchedComments(kept, readers) {
+function dispatchedComments(kept, readers, bodyAgent) {
   const comments = new Set;
+  let body = false;
   const before = new Map;
   for (const entry of kept) {
     if (entry.quoted)
@@ -20142,9 +20143,11 @@ function dispatchedComments(kept, readers) {
     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
       comments.add(link.id);
     }
+    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
+      body = true;
     before.set(entry.id, agent);
   }
-  return comments;
+  return { comments, body };
 }
 function threadHold(events, openClaim) {
   const newest = events[events.length - 1];
@@ -21636,7 +21639,7 @@ function verifyBodyClaim(d, claim) {
     return "superseded";
   }
   if (newest === undefined || newest.agent !== claim.agent) {
-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
   }
   if (read.hold.kind === "free" || read.hold.kind === "parked")
     return;
@@ -24048,7 +24051,7 @@ Atomaton: pushed ${head.slice(0, 7)} to this pull request. Running CI; the resul
         if (posted.code === 0)
           pushAsk = posted.stdout.trim() || undefined;
         else
-          report("warning", `could not post the push comment (${(posted.stderr || posted.stdout || "").trim().slice(0, 300)}); ` + "the validation this push starts still goes out, ask-less \u2014 it answers whatever the pull " + "request's own thread asks for, which on a reviewed pull request is the reviewer again " + "(#1230). What the failed comment costs is the record and the hold, not the run: nothing " + "on the thread names the head this validation is for, and while it runs a comment a person " + "posts on the pull request is kept rather than removed with a wait notice (#965).");
+          report("warning", `could not post the push comment (${(posted.stderr || posted.stdout || "").trim().slice(0, 300)}); ` + "the validation this push starts still goes out, ask-less \u2014 it answers the request the pull " + "request's thread still carries, and where that is nobody (a body line a dispatch already " + "served, a newest run whose closing comment named no agent) it dispatches nobody and the pull " + "request waits for a person (#1402). What the failed comment costs is the record and the hold, " + "not the run: nothing on the thread names the head this validation is for, and while it runs a " + "comment a person posts on the pull request is kept rather than removed with a wait notice (#965).");
       }
       if (pr && pushBody !== undefined) {
         if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk })) {

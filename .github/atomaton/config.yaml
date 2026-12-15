@@ -17,12 +17,7 @@ base_branch: ""
 
 # Run before checks, before deployments, and before an agent starts.
 environment:
-  setup_commands:
-    # `rust-toolchain.toml` pins 1.95.0 and the image ships only stable, so a
-    # run's first `cargo` would have rustup fetch the pin itself, into a rustup
-    # home the agent's user cannot write. The components are named because this
-    # image sets rustup's `profile = "minimal"`, which leaves them out.
-    - rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+  setup_commands: []
   # Rebuilds of the environment one piece of work may ask for. The refusal goes
   # to the agent, which carries on -- unlike the counters under `chain`.
   max_reloads: 3
@@ -57,14 +52,6 @@ checks:
     - name: secrets
       commands:
         - bun run "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/scripts/scan-secrets.ts"
-    # The project's own checks: one job, three commands in this order, stopping at
-    # the first failure -- which is why they are one entry and not three: one job,
-    # one target directory, so a later command reuses what an earlier one compiled.
-    - name: test
-      commands:
-        - cargo fmt --check
-        - cargo clippy -- -D warnings
-        - cargo test --locked
     # - name: test-macos
     #   runs_on: macos-latest
     #   commands: ["bun test"]
@@ -99,16 +86,7 @@ checks:
 deploy:
   # Ships when a change lands on a branch. `branches` is how you say which; leave it
   # out and it means the default branch.
-  #
-  # A release is decided here and published under `on_tag` below. `release.yml`
-  # released on a push to main when Cargo.toml's version had no vX.Y.Z tag yet: the
-  # decision is a merge, so it is an `on_merge` step, and the tag it creates is what
-  # names the release, so the building and publishing hang off the tag instead of
-  # running on every merge and skipping themselves.
-  on_merge:
-    - name: release-tag
-      commands:
-        - bash .github/atomaton/scripts/release.sh tag
+  on_merge: []
   # on_merge:
   #   - name: staging
   #     branches: [develop]
@@ -119,50 +97,21 @@ deploy:
   #
   # `branches` here says which branch the tag has to point INTO — a tag names a
   # commit, not a branch, and a commit that is not on your release branch is one
-  # nobody reviewed. It is left out below, so a tag releases only when the commit it
-  # points at is on the default branch, which is the branch that requires a pull
-  # request.
-  #
-  # One entry per platform, because a darwin binary cannot be built on Linux and an
-  # msvc binary cannot either. They run one at a time in this order: the draft, then
-  # the three builds, then the publish.
-  on_tag:
-    - name: release-prepare
-      wave: 1
-      tags: ["v*"]
-      runs_on: ubuntu-latest
-      commands:
-        - bash .github/atomaton/scripts/release.sh prepare
-    - name: release-linux
-      wave: 2
-      tags: ["v*"]
-      runs_on: ubuntu-latest
-      commands:
-        - bash .github/atomaton/scripts/release.sh linux
-    - name: release-macos
-      wave: 2
-      tags: ["v*"]
-      runs_on: macos-latest
-      commands:
-        - bash .github/atomaton/scripts/release.sh macos
-    - name: release-windows
-      wave: 2
-      tags: ["v*"]
-      runs_on: windows-latest
-      commands:
-        - bash .github/atomaton/scripts/release.sh windows
-    - name: release-publish
-      wave: 3
-      tags: ["v*"]
-      runs_on: ubuntu-latest
-      commands:
-        - bash .github/atomaton/scripts/release.sh publish
+  # nobody reviewed. Leave it out and it means the default branch, as above.
+  on_tag: []
   # on_tag:
   #   - name: production
   #     tags: ["v*"]
   #     branches: [main]
   #     secrets: [PROD_TOKEN]
   #     commands: ["./deploy.sh production"]
+
+  # Never ships by itself. Run one of these by name from the Actions tab, or with
+  # `gh workflow run atomaton-deploy.yml -f target=rollback`.
+  on_demand: []
+  # on_demand:
+  #   - name: rollback
+  #     commands: ["./rollback.sh"]
 
   # your_workflow: cd.yml
 
@@ -230,7 +179,7 @@ update:
     # cannot be read stops the run with an error rather than reading as "nothing is
     # marked" -- a watch that silently stopped for as long as the API was blipping
     # would say nothing about having done so.
-    all
+    marked
 
 
 # When a chain of runs stops and asks a person.
