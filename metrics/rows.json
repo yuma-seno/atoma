@@ -13496,17 +13496,19 @@
   {
     "path": "sessions/pr-217/reviewer.json",
     "agent": "reviewer",
-    "messages": 18,
-    "calls": 4,
+    "messages": 27,
+    "calls": 7,
     "failed": 0,
     "refused": 0,
     "skills": [],
     "reported": true,
     "tools": {
-      "get_pr": 1,
+      "get_pr": 2,
       "check_merge_readiness": 1,
       "get_pr_diff": 1,
-      "grep": 1
+      "grep": 1,
+      "get_check_runs": 1,
+      "fetch": 1
     },
     "acts": {},
     "runs": [
@@ -13539,6 +13541,25 @@
         "compactions": 0,
         "iterations": 2,
         "server_calls": {},
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-15T16:18:43Z",
+        "ended": "2026-12-15T16:18:57Z",
+        "seconds": 14,
+        "ended_because": "completed",
+        "messages": 27,
+        "compactions": 0,
+        "iterations": 4,
+        "server_calls": {
+          "github": {
+            "get_check_runs": 1,
+            "get_pr": 1
+          },
+          "web": {
+            "fetch": 1
+          }
+        },
         "loop_recoveries": 0
       }
     ]
