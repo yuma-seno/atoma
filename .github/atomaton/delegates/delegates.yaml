@@ -24,9 +24,8 @@
 #
 # `provider`, `model`, `extra_headers` and `extra_body` are in each folder's
 # `agent.md`, and editing them is the expected thing to do: one provider is not
-# another's, and neither is one model. What ships is OrcaRouter, because that is
-# what this template was built against — see `../../docs/agents/reference.md` for
-# what each field accepts.
+# another's, and neither is one model. This repository runs Claude Code (`haiku` for fast scoped delegates, `sonnet`
+# for deeper multi-file delegates) — see `../../docs/agents/reference.md`.
 #
 # ## A folder that is not listed here
 #
