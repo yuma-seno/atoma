@@ -1,0 +1,40 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #121: OneDrive などの未ダウンロードのファイルを読めるようにする（自動起動直後の起動経路）\n**Labels:** atomaton/sub-issue\n**Sub-issue of:** #103\n\n**Sub-issue of:** #103\n\n## 閉じる条件（このブランチ上で誰が何を見て閉じるか）\n\nこの Issue のブランチに乗った成果物（実装または設計の報告）で、「ログオン直後の自動起動で、OneDrive などの未ダウンロードのファイルがあるワークスペースでも起動が破綻しない」ための対応が決まっていることで閉じる。実機（Windows・Mac）での確認は利用者（@yuma-seno）がする。この容器は Linux なので実機での再現はできず、確かめられたことと確かめられないことを報告で分けること。\n\n## 背景\n\n親 Issue のやること第 3 項：「自動起動から、OneDrive などの未ダウンロードのファイルを読めるようにする」。\n\n- 自動起動は `engine/lib/os/autostart/{win32,darwin,linux}.ts` が登録し、ログオン直後にサーバーを起こす。OneDrive のオンデマンド機能（Files On-Demand。Mac 版 OneDrive も同じ機能がある）では、未ダウンロードのファイル・フォルダはプレースホルダーになっていて、ふつうの `node:fs` の読みで失敗しうる\n- ワークスペースが OneDrive 配下にある場合、起動経路の読み（`engine/lib/boot/init.ts`・`assets.ts`・`adapters/files/desk-store.ts`・ひな形の比較など）がこの影響を受けうる\n- リポジトリ内に OneDrive・未ダウンロード・水やり（hydrate）に触れる記述は見つかっていない（`grep` で確認済み）。つまり対応はまだ何もない\n\n## やること（調査から始める）\n\n1. 調査：未ダウンロードのファイルに対して、Windows と Mac のそれぞれで何が起きるか（fs の呼びごとの挙動とエラーの種類。失敗するか・ブロックするか・空が返るか）。ログオン直後は OneDrive の同期がまだ走っていない点も含める\n2. 調査：hisho の起動経路・会話の実行中に読むファイルのうち、どれがワークスペース配下（= OneDrive 配下になりうる）で、どの読みがその影響を受けるか。`engine/lib/web/fileview.ts`（画面から PC のどこでも開く経路）も範囲に含める\n3. 対応の形を決めて実装する。候補：読む前にダウンロードを促す（水やり）・読みを差し替える・読めないときを [異常] として知らせる。安易な全体差し替えは避け、影響の大きい読みに絞る。`fileview.ts` は秘密の置き場所を断���守りがあるので、触るときはその守りを壊さない\n4. 実機で確かめる手順を書く（Windows・Mac のそれぞれ。何を置いて、何が返ればよいか）\n\n## 制約\n\n- この容器（Linux）では OneDrive の挙動は再現できない。外部資料（Microsoft のドキュメント等）での裏取りはしてよいが、確かめたことと仮定を分けること\n- 対応の形で判断が要るもの（全部の読みに効かせるか・画面のファイルを開く経路を含めるか）は、この Issue のスレッドで @yuma-seno に質問してよい。質問は一回にまとめ、推奨案を添える\n- Windows 専用の解決にしない（Mac 版 OneDrive も同じ機能を持つ）\n\n## 検証\n\n- 調査段階の報告：挙動の裏取りの出どころ・hisho の読みの一覧（どの読みが影響を受けうるか）・推奨する対応の形\n- 実装段階の報告：差し替えや水やりを入れた読みの一覧、偽物の fs で確かめた試験、実機での確認手順",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-121",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-09T16:23:25Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/automaton",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_comment",
+        "id": 7558774445,
+        "author": "yuma-seno",
+        "created_at": "2026-12-09T16:47:22Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "ee596cc9b1499852e55ed7804869895278aa774844839ee00535f87ea1774b7d",
+      "event_count": 2,
+      "agent": "automaton"
+    }
+  }
+}

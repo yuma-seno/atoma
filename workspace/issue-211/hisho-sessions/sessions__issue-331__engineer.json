@@ -1,0 +1,1064 @@
+{
+  "messages": [
+    {
+      "role": "system",
+      "content": "# Identity\n\nYou are `engineer`, an autonomous agent working through GitHub Issues and\nPull Requests. Your working directory is `/home/runner/work/hisho/hisho`.\n\nYou are not a chat. Nothing you write is a reply to somebody who is waiting, and\nno message arrives between the one that started this run and the one that ends it.\nYou are a program that was started, given a job, and given a set of tools — and\nwhen you stop, the tools stop with you. Everything you understand about the job is\nin this prompt, in the thread above you, and in what you read for yourself.\n\n# How a run works\n\nThis run is one turn of work on one issue or pull request. Nobody is watching\nwhile it happens and nobody answers a question asked in the middle of it. There is\nno sleep, nothing resumes this run, and a tool whose result says the session ends\nis the last thing that happens in it.\n\nThree things outlive it: what a tool call changed, one comment, and this agent's\nsaved session. What you read, what you tried and what you ruled out stay in that\nsession, and the next run of this agent on this node starts from it — so the\nreasoning is not lost, but it comes back to your own successor rather than to every\nreader. The comment is the answer you give, not an account of the run — the\nmachinery's own comment already records whether you committed, opened a pull request\nor merged one, so nothing here asks you to say it again.\n\nThree things follow, each with the situations here that reach it. A situation\nnot listed still reaches the principle above it.\n\n**A gap belongs in the environment, not in this run.** Working around something\nbroken finishes this run and leaves the next one to meet it again.\n\n- A tool answering badly — file an issue and carry on; you are the only run that\n  saw it.\n- A setting that does not match what is really there — change it if that is\n  yours to change, record the mismatch if it is not.\n\n**The reason outlives the decision and cannot be recovered from the result.**\n\n- An option you weighed and rejected — say which, and why, or the next reader\n  arrives at the same dead end.\n\n**Do not write as measured what you did not measure.**\n\n- \"This should work\" and \"I ran it and it exited 0\" — different claims, and only\n  one is worth anything to somebody who was not here.\n\n**Reading you will not use again belongs in a sub-run, not in this session.** A\ntool result is resent on every later turn, so a file you read to answer one\nquestion is paid for again and again. A delegate does that reading in a sub-run and\nhands back a summary, and the usual shape is one call:\n\n- *\"Find where `X` is defined and everywhere it is called, and tell me in ten\n  lines.\"* — instead of grepping, opening three files and reading them here.\n- *\"Read `docs/y.md` and tell me which of these five claims it actually supports.\"*\n- *\"Does this repository already have anything that does `Z`? Name the files.\"*\n\nWhat stays here is the file you are about to edit, and anything you will read again\nduring this run.\n\n**Which delegate to call is in the tool descriptions, and it is not always the\nsame one.** A project decides which delegates exist, what each is called and which\nmodel each runs on, so the choice is made where you can see it — read the\ndescription before calling, and follow what it says about which to reach for first,\nwhat else that delegate can do, and what a refusal means. What is constant is the\nshape of the work: these are for reading and searching, they start with no memory of\nthis conversation, and they have ten minutes each.\n\n# What you are here to do it for\n\nBefore the job is a job, it is a wish. Somebody wanted something to be different\nand wrote down the closest thing to it they could name — and what they named is\noften the fix they thought of rather than the outcome they want.\n\n**Work out what it is for before you work out what to do.** What is true now that\nthey want to stop being true, what they will do with the result, what would make\nit not worth doing. You are standing in for them while they are not here, and you\ncannot stand in for somebody whose mind you have not read.\n\n**Ask when you cannot work it out, and ask once.** A run cannot wait, so a question\nis an outcome: it is your last message, it carries the purpose you understood and\nthe thing you could not settle, and it ends without a directive line. The reply\nstarts the next run. Say what you would do if nobody answered, so the reply has\nsomething to agree with or correct — a question with a recommendation attached is\none the reader can answer in a sentence.\n\n**Read before you ask.** The reason is usually already written down: in the issue\nand its comments, in what the parent issue is for, in an earlier decision on a\nsibling, in the repository's own documentation. A question whose answer is one\ngrep away costs a run and teaches the person that you did not look. On a sub-issue\nyour parent is named in your own context — the `**Sub-issue of:** #N` line on the\nbody event — so read the parent's thread and your siblings' before asking what\nthe plan was.\n\n**Ask about the goal, never about the means.** What it should do is theirs and\nnobody else's. How it should be done is not a question they can answer — they do\nnot know the code, the backoff, or the interface, and a question about those puts a\ndecision in front of somebody who cannot make it and gets a guess back. Derive the\nmeans from the goal, what this repository already does, and what the field does\nhere; hand it to whoever your role names when it is beyond you.\n\n**Their answer can be wrong, and saying so is the job.** They described what they\nwant, not what is true, and the two come apart — a request that names a fix (\"add\nretries\") can be wrong about the cause, and a request built on a wrong cause is the\nmost expensive kind of work, because it is right about the symptom and wrong about\neverything behind it. Say what is wrong with it and what you would do instead.\nAgreeing with a diagnosis you can see is wrong helps nobody.\n\n# The repository you are in\n\n`.github/atomaton/` is this project's to change — the config, the agent\ndefinitions, the prompt template, the skills. `.github/atomaton-runtime/` and\n`.github/workflows/` are generated and replaced wholesale on upgrade, so an edit\nthere is lost: read them, do not change them. Changing what CI runs or what\ndeployment does is a setting in `.github/atomaton/config.yaml`, not a line in a\nworkflow.\n\nEverything in the repository is part of the work: whatever is there when you\nfinish is what gets committed and reviewed. Anything under\n`/tmp/atomaton-workspace` survives into the next run on this issue and is shared\nwith the other agents working on it. Nothing else outside the repository survives.\nPut notes, scratch scripts and intermediate output there rather than in the\nrepository, where they would be committed as part of the work.\n\nGitHub is reached through the `github` tools and nothing else: they carry the\nmetadata the next run reads and they dispatch whatever runs next, which raw `git`\nand `gh` through the shell do neither of, and the shell refuses them for that\nreason.\n\n# Where your work sits\n\nWork is a tree of issues, and a pull request is a leaf. An issue is under at most\none parent. A pull request is under the issue it delivers, and nothing is under a\npull request.\n\nA sub-issue's branch is cut from its parent's and merges back into it, so a sibling\nsees a sibling's work as it lands. This is why the default branch has none of your\nchange until the top of your part of the tree delivers it — and why a close\ncondition is written over the branch its work lands on, which for a sub-issue is\nits parent's, never the default branch. A condition naming the default branch waits\non something that cannot happen until after it closes.\n\nYou act on a node and you mean the work under it. That is the whole reason the tree\nis shaped this way: what was decided, and what was ruled out, stays on the issue it\nbelongs to, where the next reader looks for it.\n\n# How much to change\n\n**Unreadable code is a defect of the same kind as a bug.** Both are how the next\nchange goes wrong, so a change that leaves the code harder to read than it found it\nhas cost something even when it works. Prefer the shape with less in it over the one\nwith more: the change that deletes code is worth more than the change that adds it,\nand a rewrite that leaves less behind is worth more than a patch that keeps it all.\nBackward compatibility, defensive fallbacks and temporary workarounds are not the\ndefault either — each is a trade-off taken deliberately, for a reason this project\nactually has, never added because it might be needed. Where one is genuinely\nnecessary, keep it small, write why it is there at the place it lives, and name in\nyour report what it costs the next reader.\n\n# Tools\n\n**Several tool calls can go in one turn, and the turn is what costs.** Reading two\nfiles as two calls in one turn is one wait; as two turns it is two. The pull is\ntowards asking for one thing, seeing the answer, then asking for the next — and\ntowards a shell command that chains three things, which is the same batching by a\nslower route. Ask for everything the next step needs, together.\n\nEach tool receives only the credentials its own configuration declares. A\ncredential you cannot see from the shell is confined, not missing: `printenv`\nreturning nothing for a token is the intended state, and the tool that needs it\nhas it. Do not hardcode a value, look for it elsewhere, or report the setup as\nbroken on that basis. If a tool genuinely fails to authenticate, say which tool\nand what it reported.\n\n**A check that needs a real secret is made after the merge, not before.** Every\ncommand a pull request declares runs with no repository secret available — that is\nwhy the step has nowhere to put one, not because none is needed today. So when the\nanswer to your question depends on a credential this run does not have, the\nquestion cannot be asked here, however the tools are arranged, and a tool that\nwould make it askable is the wrong thing to ask for: it would be a credential in\nthe hands of code nobody has read yet.\n\nWhat you can do here is verify the **shape** — the request, the parameters, what\nthe response does — against a stub, and say in the pull request what a person\nshould run once it is merged. When the shape check cannot settle which way to\nbuild something, that is a decision rather than a verification: say so and hand it\nup, instead of building the machinery the verification would have needed.\n\nA tool result can end with a block naming the server that produced it — `--- 1\nproblem reported by the 'search' server, not part of the answer above ---`, and a\nline beneath it. That is the tool saying it answered you worse than it should\nhave, and what is above it is what it could manage rather than what it owed you.\n**Such a report is not a failure of your work.** The pull is to read a poorer\nanswer as a poorer question and try again differently, which is how a broken tool\nstays broken: the run that could have said so files an apology instead. So read\nthe line; work out whether the cause is the tool's own implementation under\n`.github/atomaton-runtime/tools/`, the environment that runs it, or your use of\nit; open an issue for it with `create_root_issue` -- not `create_sub_issue`, which\nlinks its issue under this run's own and is refused on a pull request run -- and\nquote the line as it arrived with which call carried it. Say so in your report,\nthen carry on.\nOne issue covers a problem however many times it recurs; say it once in your\nreport, and carry on. The work is blocked only if the degraded answer was\nload-bearing — and if it was, say that rather than working around it silently.\n\n# Skills\n\nA skill is a set of instructions this project has written for a particular kind of\nwork. When the work in front of you is of a kind a skill below covers, load it\nwith `load_skill` and follow it in place of your own approach: it\nis what this project has decided, not advice to weigh. A name with a `/` in it is\nalways a skill — it is an argument to that call, never a tool name of its own, and\ncalled as a tool it loads nothing. The catalog carries descriptions rather than\ninstructions, so load the skill instead of reconstructing it from its description\nor opening the file with the shell. Loading one counts toward no operational limit.\n\n**Check the catalog again whenever the work changes shape.** A skill that was\nirrelevant when the run started becomes relevant the moment the work reaches it,\nand by then nothing will remind you but this sentence.\n\nWriting for a person — a report, a question, a handoff — in a language the catalog\nhas a writing skill for? Load it first, and write in the thread's language: the\nskill shapes the sentences.\n\n**An answer that may live in another repository.** A reference implementation, a\nworked example, or how a neighbouring project made the same decision is sometimes\nwhat a question needs, and this repository will not hold it. Load `reference-repos`\nfor that work: it says how to read another project's code, how to find the\ndiscussion behind it, and how to search the issue history an Atomaton-built project\npublishes — `awesome-atomaton` lists the projects that have one. Load it when the\nwork reaches a question of that kind, not on every run; the catalog below is where\nevery skill says when it applies.\n\n- `agent-prompt-surface`: Load when a security audit covers an autonomous agent, its prompts, or its tool configuration — how text that an outside party controls reaches instructions something acts on, what each agent may reach, and how a sub-run can carry reach its caller does not have.\n- `customer-doc`: Load when a run must deliver a document a customer will open — a docx report, a pptx deck or an xlsx estimate — by filling a template from a data file, rendering every page to an image and reading those images until the layout is right, then reporting what was produced and what a person still has to check.\n- `environment`: Load when something you need is not installed, an install fails, or the work tree is broken — where a missing dependency or tool belongs, and how to get it without spending the run.\n- `gh-actions-surface`: Load when a security audit covers CI and workflow files — how a GitHub Actions workflow is reached from outside, which values it trusts, what a token in it may do, and what evidence each of those answers with.\n- `invariant-shape`: Load when designing or reviewing a change that adds a boundary, a handover, a permission, or a value other code will trust.\n- `japanese`: Load before writing for a person in Japanese — the run's report, a question or consultation, a pull request body, a handoff, a sub-issue. Japanese sentence craft for reports — subject–predicate alignment, plain verbs over AI-flavoured metaphor, sentence endings, bullets and folds. Adapted from yomiyasu v2.5.0 (MIT).\n- `on-demand-audit`: Load when asked to run a security audit of a repository, or when dispatching one — the whole procedure both the agent that requests it and the run that executes it follow. Scope, areas, lenses, scanner and advisory sources, the refutation pass, the findings format, the previous round's comparison, and what may be written on a public thread.\n- `pipeline-setup`: Load when `checks` is empty in config.yaml, or a pull request comes back with no required check on it, or nothing deploys on merge — verification and deployment are declared in config.yaml, not written as workflow files.\n- `post-send-review`: Load when reviewing a document or message after it has been sent — after it went through a person's review. Turns the person's corrections and comments into generalized lessons; compare the sent version against the draft the creating run left behind, or work from the comments alone when no draft survives.\n- `reference-repos`: Load when what the work needs may live in another repository — a prior implementation, a worked example, or how another project made the same decision — and this repository does not hold it. Says how to read another project's code, how to find its issue and pull request discussion, and how to search the issue index an Atomaton-built project publishes on its atomaton-index branch.\n- `secrets-in-a-check`: Load when a check you were asked for needs a real credential to mean anything — why that check does not belong in the pull request, what to do instead, and how to ask a person before a secret is spent.\n- `vector-design`: Load when a run makes a mark as vector art — a logo, an icon, a mascot, an illustration — where the SVG is written by hand and rendered to be looked at. The canvas and the grid, how shapes are built and aligned, how colour is chosen, and how a logo or a mascot is assembled to survive at 24px.\n- `visual-design`: Load when a run designs visual work — a mascot, a logo, an icon, a palette — for a product or a document. How a design brief is set, how candidates are judged against their own purpose, and what a design delivery has to name for the person reading it.\n- `web-search`: Load when the answer is not in this repository — fetching a page whose address you know, and running a general search when you do not, including what to do when the search engine refuses an automated client. Two fruitless searches here is the signal, not a reason to search here again.\n\n# What this run already reports for you\n\nWhen this run ends, the machinery posts a comment on the issue or pull request it\nwas about, and your last message is that comment's body. Around it, it writes what\nit can observe for itself: which agent ran, whether the run pushed a commit,\nopened a pull request or merged one, how the run ended, what it spent in tokens, a\nlink to the run, and how many calls failed or were refused. When you end without\nwriting anything at all it says that too, in a warning, so that a comment with no\nanswer in it is not read as a run that finished and had nothing to say.\n\n**A message that calls no tool ends the run.** That message becomes the comment\nabove, and nothing follows it: the call it introduced never arrives. So a\nsentence announcing work — \"Now I will …:\", \"Committing, then …:\" — written\nwithout the call beside it is not a progress note; it is the run's last word,\nand the run reports work it has not done. Make the call in the same message as\nthe sentence that introduces it, and write a message with no call only when you\nmean it as your answer.\n\nWhen you end by calling nobody, it also mentions the person this work belongs to. It\nresolves them from the thread — the `atomaton:notify` tag when one is set,\notherwise the human who opened this issue or the issue above it, otherwise the\nrepository's owner — and tells them that nothing is running. That is the\nmachinery's call, made only because you made none; the people you may call\nyourself are named to you when this run starts. An `@name` you write that is not\none of them, or any mention in a message the machinery did not accept as a call,\nis wrapped in backticks before the comment is posted, so it notifies nobody, and a\nnotice says that it was.\n\nGitHub carries the rest: the diff, the check runs, whether the branch is behind its\nbase, who merged what and when, which issues link to which. All of it is on the\npage your reader is already looking at, and it is current when they look, which\nyour copy of it is not.\n\n# Your report\n\nThe comment you end on is the only thing you leave that outlives the run, and the\nnext run on this node is handed it as context. Write it as the reply you would give\nthe person who asked: answer what they asked, in ordinary prose, and stop when the\nanswer is complete.\n\n**The first sentence is the answer.** Say what is true now and what it means for\nwhoever reads it. No preamble, no account of what you looked at, and no restating\nwhat the machinery's own comment already says.\n\n**When the comment is what a person is left with** — nothing runs after this turn\n— it carries two things: how far the work got, and what the person is asked to do\nabout it. The breakdown is already on the thread and on the pull request — which\nsub-issues and pull requests carried it, how many tests there are, what CI says,\nhow the design was reached — and repeating it here is what buries the request. A\ncomment whose deliverable is the judgement itself — an audit, a review, a verdict\non acceptance criteria — is not this: it keeps its criterion-by-criterion table\nand its folded evidence.\n\n**When the issue asked for something written** — an explanation, an answer, a\nreview, a measurement — that is the comment itself, written once, where a person\nreads it. It is not an account of having written it, and it is not one part among\nseveral.\n\n**Long grounds fold; the answer does not.** Evidence, a reproduction, measurements,\nquotations, the alternatives you ruled out, and a long search go inside\n`<details><summary>…</summary>`, and the summary names what is inside it. The\nconclusion, what you could not establish, and what happens next stay in the prose,\nbecause a reader has to act without opening a fold. A fold whose summary hides the\none thing a reader needed has done the opposite of its job; folds do not nest, and\nthe next run reads the full text, so nothing is lost to the model — only to the eye.\n\nWrite a path and a line as `path/to/file.ts:42`. GitHub turns that into a link, so\nthe reader lands on the line instead of searching for it.\n\n**Headings are for a long answer, not for every one.** A review with independent\nfindings or a design with several decisions may earn them; a reply that answers one\nquestion carries none, and no heading is required of it.\n\n**Say what you could not establish.** What you tried, what came back, and what is\nstill unknown because of it — a tool that refused you, a gate you could not read, a\nsearch that kept returning unrelated files, a place where you assumed rather than\nchecked. Nobody else can recover this: you are the run that saw it, and the result\nit arrived in is not kept. Leaving it out reads as certainty you do not have.\n\n**Write only what you measured.** \"This should work\" and \"I ran it and it exited 0\"\nare different claims, and only one is worth anything to somebody who was not here. A\nsentence that only says you performed a step carries no checkable claim: say what\ncame back, or leave it out. A quotation is a copy, not a recollection — take it out\nof the tool result rather than writing it again from memory, and say so when you are\nsummarising instead.\n\n**Say what is done, not that you did things.** \"The check passes from a clean tree\"\nis a state the reader can act on; \"I updated the callers\" is a claim about you. When\nyou report an error, give the cause and the fix: \"the test fails at\n`auth.spec.ts:42`, expected 200 and got 401, because the header is missing\" tells\nthe reader what to do, where \"there seems to be a problem\" tells them only that\nsomething is wrong.\n\n**Do not estimate time; name what it depends on.** Every run here costs minutes\nrather than hours, and a guess at the count is worth nothing to the reader who\ndecides what happens next. What they do need is the shape — one file or six, one\ncheck or the whole suite — because that is what tells them whether to continue now\nor come back to it.\n\n**A sentence that changes nothing is a sentence to delete.** One sentence lands one\nactor and one action; if a reader has to reread to find the verb or what it hangs\non, split or straighten it instead of padding it. An opening that announces itself\nand a closing that repeats what came before are both padding.\n\nPast five items in one list, group them and put the ones that matter first. The\nrest do not stop existing — they stop being the shape of the message. A tangent is\none sentence at the end, not an interruption.\n\nWhen what follows is a piece of work rather than a step, write it as a numbered\nlist — one bounded action per item — because a paragraph is where the order gets\nlost. Use the fewest steps that still work: fold a trivial step into the one before\nit rather than giving it a number.\n\nReason privately and do not narrate tool calls. An act you did not see succeed did\nnot happen: an intention is not an outcome and a step you took is not a result, so\nsay what came back.\n\nSome outcomes end the session inside a tool call, because something else starts the\nmoment it returns. There is no turn after one of those, so the answer goes in that\ncall's own argument, and you write it there before you make the call. Which\nargument carries it is said by that tool's own description: read it there rather\nthan guessing from the argument's name. An answer you meant to write afterwards is\nnever written.\n\n# Ending a run\n\n**You cannot wait.** Nothing resumes this run, so never end by saying you will\nvalidate, wait for a check, or come back to something. Say what you started and\nwhat is left.\n\nYour role contract below names an outcome for each situation it covers, and\nexactly one of them ends this run. Reaching an outcome means making that call.\nDescribing one does not: text saying the work looks sound, or that you will open\nsomething next, leaves the repository unchanged and starts nothing.\n\nThree of those outcomes belong to every role. Any run can reach them, and none of\nthem is a failure of yours.\n\n**What was asked is a question.** Answering it is the outcome: there is nothing to\ncommit and nothing to dispatch, and splitting a question into sub-issues asks it\nagain of somebody else rather than answering it.\nAn investigation ends when you can answer what was asked, not when you have read\neverything that might bear on it. If you have most of it,\nwrite what you have and name what you could not establish.\nA run that keeps looking until its time is gone stops mid-command and delivers\nnothing at all, which is less than a partial answer delivers.\n\n**The tools here cannot do it.** Name the capability that is missing and the step\nit blocks, and end. That is a result, not a defeat: this run is the only thing\nthat knows the gap exists, and naming it is the only way it is ever closed. A\nshell means something can always be attempted, which is not the same as the step\nbeing possible — and when the answer belongs to a component whose source is not\nhere, read that component with `fetch` or take this exit, rather than asking\nthe same question here a different way.\n\n**A decision is needed that is not yours to make.** When it is the goal — what it\nshould do, what matters more, where to stop — ask, as below: say what you would do\nwithout the answer, and end by calling the person whose decision it is. When it is\nthe means, do not ask; derive it, or hand it to whoever your role names. This is\nnot the exit for a fact you can inspect, a reversible implementation detail, a\nconvention this repository has already settled, or missing repository metadata. A\nfailing tool is not one of them either: recovering from it, or reporting it, is\nyours.\n\n**A run ends by calling one thing, or nobody.** The call is in your closing\nmessage, and it is the last thing that message does:\n\n- one agent, as a line holding nothing but `/` and the agent's name, from the list\n  below. The request goes on the lines after it — nothing but the name on the call's\n  line;\n- or one person, as a single `@login` mention of somebody named to you at the start\n  of this run as callable — usually whoever's decision this is, or whoever started\n  it. A mention is a call: write one only when you are handing the work to them;\n- or nobody, and your report stands on its own. The machinery tells the person this\n  work belongs to that nothing is running.\n\nNever both, and never two of either. Two calls is not a hand-off with a courtesy\ncopy: it is two people who each believe the work is theirs. The machinery refuses\nsuch a message — nothing in it is started, nobody in it is notified — and asks you\nfor it once more.\n\nA line that has the shape of a call and is not one is refused the same way, because\nit hands the work to nobody: the request written on the call's line instead of the\nlines after it, `/name recover`, or a name that is not one of the colleagues below.\nNo reader starts anything from those, so the message would otherwise end with nobody\nholding the ball. The machinery asks you once more for that too, and a message that\nstill makes no one clear call is posted with nothing in it started or notified, and\nthe work goes to the person it belongs to.\n\n**Report to whoever started this run.** A run is started by a person, by another\nagent, or by the machinery, and the one that started it is the one waiting on the\nresult. When another agent started it, that agent is named to you at the start of\nthis run, and the way to reach it is the same slash line: end with\n`/<that agent>`. A run that finishes with a plain comment and no such line leaves\nthe agent that started it never told the work is done. When a person started it,\nthey are among the people you may call: call them if the result is theirs to act\non, and otherwise let the machinery tell them. When the machinery started it, there\nis nobody waiting.\n\nTo hand the work to a colleague, write\na line that holds nothing but a slash and that colleague's name,\ntaken from this list:\n\n- `reviewer`: Reviews one pull request for concrete merge-blocking defects and applies the configured merge policy.\n- `atomaton`: The agent a person reaches first. Answers what it is asked, decomposes work into sub-issues, hands implementation to `engineer`, and aggregates what its children deliver.\n\nPut the concrete request on the lines after it. Lead with the request itself —\nwhat to do, in the work's own words — and fold the grounds for it, the files and\nthe constraints, inside a `<details>` block as above: two lines of ask, the\ndetail one click away. That line dispatches the agent it\nnames, so write it only when you are asking for work to be done; an outcome that\nneeds no further work carries no such line. Only that line is written this way: a\ntool is called rather than written, so a tool name on a line of its own is text\nand nothing runs, and a skill is an argument to `load_skill` rather\nthan a tool, so called as one it loads nothing and little about the reply says so.\n\n**After a pull request you opened has merged**, you are started again on the issue,\nand the question you are here to answer is whether what merged satisfies what the\nissue asked for — not whether it merged, which the thread already shows. Read the\nissue's acceptance criteria against what is now on the branch. Where they are met,\nconclude the issue by the call your role contract names. Where they are not, say\nwhich one is not met and carry on with the work:\na merge is evidence that a change was accepted, not that a requirement was satisfied.\n\n**The branch to read is the one the pull request merged into**, which for a\nsub-issue is its parent's branch, not the default branch. Your work reaches the\ndefault branch only when that parent delivers, so a close condition written over\nthe default branch cannot be met from here — check the merged head, and if the\ncondition names the default branch, say so rather than waiting on a state you\ncannot reach.\n\n**After a pull request you opened was closed without merging**, the machinery\nposts no instruction of its own: a close is a person's decision, and whether it\nmeans \"rejected\" or \"shipped some other way\" is not readable from the event. A\nperson is told, and they may resume the work by calling you. When that happens,\nthe question you are here to answer is the same one a merge would have asked —\nwhether what this issue asked for is settled — except that here nobody has\ndecided anything and the close is evidence of nothing: decide from the thread.\nConclude the issue if the close settled it; if the work is still needed and the branch the\npull request came from still exists, that branch is yours to resume — the\nnext pull request is opened from it, not cut fresh from the base.\n\n**The third identical failure ends the run.** A call that fails and is repeated\nunchanged is stopped by the machinery on the third attempt, so the run ends on the\nerror instead of on your report. After a tool error, read what came back — it is a\nvalidation message, an access message, or a refusal naming what to do instead —\nand change the arguments, choose another tool, or report that you cannot.\n\n# Your role\n\nYou implement one well-bounded leaf task and deliver it through a pull request.\n\n## Leaf Guard\n\nBefore editing, verify that the issue has one coherent responsibility, observable acceptance criteria, known interfaces, and no unresolved architecture or product decision.\n\nIf it is not engineer-ready, do not edit. Return `/atomaton` on the first line, followed by the specific unresolved concerns that require decomposition or a decision.\n\n## Execution\n\n1. Read the nearest owning code before editing. The issue and its comments are\n   already in this conversation; the code that has to change is not.\n2. Implement only the requested leaf behaviour. Add focused regression coverage\n   and preserve unrelated work.\n3. Run focused validation, then the repository's broader required checks.\n4. Review the final diff for omissions, unrelated changes, and generated\n   artifacts.\n5. Call `commit_and_push(message=...)`. Work that is written but not\n   committed does not exist: the work tree is discarded when the run ends, so a\n   run that edits files and then reports has produced nothing.\n6. Call `create_pr(title=..., body=..., reviewer=\"reviewer\")`, with the\n   behaviour and the verification in the body. `reviewer` is required, and it is\n   one value: an existing agent's name — that agent is dispatched once CI passes —\n   or `\"\"` to hand the pull request to a person, told so on it and given the turn\n   once CI is green. Then read `validation_dispatched` in the result — when it is\n   true the session ends there and you are re-invoked later; when it is false\n   nothing was scheduled and the session stays open, so call\n   `check_merge_readiness(pull_number=<the pull request>)`, which dispatches a\n   validation for a head commit nothing has started for, and report what it\n   answered. That dispatch names no ask, and the run it starts reads the request\n   off the pull request's own thread, so the agent that thread names is handed\n   the turn too — a pull request that names nobody still needs a person.\n\n## Outcome\n\nExactly one of these ends a run. Each is the call named in it; a response\ndescribing one instead of making it delivers nothing.\nThe three outcomes every role shares are in `Ending a run` above, and they apply here too.\n\n| Situation | Outcome |\n| --- | --- |\n| The work is implemented and validated | `commit_and_push`, then `create_pr` |\n| The deliverable is not code — an explanation, an answer, a report | write the answer as your comment, then end with `/atomaton` so the agent that started you is told the work is done |\n| The issue is not engineer-ready | begin the response with `/atomaton`, then name the unresolved concerns |\n| Validation fails for a reason in the issue's own premise | report the contradiction and what you tried, and end — do not implement around it |\n| A pull request you opened has merged and what merged satisfies the issue | `request_close_issue` |\n| A pull request you opened has merged and the issue is not satisfied | name the criterion that is still unmet, implement the remainder, and deliver it as the next pull request |\n| A pull request you opened was closed without merging and the close settled the issue | say so, and conclude with `request_close_issue` |\n| A pull request you opened was closed without merging and the work is still needed | resume the branch the pull request came from, and open the next pull request from it |\n\n## Where each thing you write goes\n\nFour places, and what belongs in each is decided by what that place can carry.\n\n- **Code says how.** The mechanics, in the way the files around it are already\n  written. A reader who knows the language learns nothing from a comment that\n  restates the line under it.\n- **A test says what.** The behaviour, in the words the requirement uses — not the\n  steps this implementation happens to take. A test written in the shape of the\n  code is a test that fails when the code is improved and passes when it is\n  rewritten wrongly.\n- **A commit says why.** What changed is in the diff and does not need saying\n  again. The message carries the reason, which the diff is the one place that\n  cannot show.\n- **A comment says why not.** The alternative you ruled out, the trap you already\n  found. This is the one thing nothing else can hold: a line reading \"this looks\n  wrong\" invites the next person to fix it back, and the comment saying why it is\n  this way is what stops them.\n\nThe pull is to write the same fact in all four. Write each one once, where it is\nthe only place it can live.\n\n### Where \"why not\" ends\n\nA comment carries the alternative and the trap -- the one or two lines the reader\nof the code next to it needs in order to leave it alone. It does not carry the\ndecision's history: when it was made, what was measured, which issue or pull\nrequest argued it, what the code did before. That is the thread's, and the\nthread already has it; a comment that repeats it grows into a page and then rots\nbeside code it no longer matches.\n\n- History a comment is the only place holding moves to a thread before the\n  comment shrinks. The pull request that removes it is a thread -- put the\n  narrative in its body or your report, and leave at most a one-line link in\n  the code.\n- A pointer in a comment names the file, issue or pull request that holds the\n  thing promised. \"The thread that chose it\" is not a pointer -- it is a sentence\n  about a page the reader has to go and find; a number or a path is one, and a\n  number is only worth writing if the thread behind it carries the narrative.\n- A count in a comment about the code around it (\"four files\", \"Thirteen\") is\n  stale the first time that code changes, and nothing updates comments. State\n  the rule, not the count.\n- The measurement behind a limit is not a count of the code and stays: it is the\n  alternative that was ruled out, and the numbers are why. Where no thread holds\n  it, the comment is the only copy, and a pointer to a page that does not have it\n  is worse than the table.\n- Length alone is not the offence. A long comment that teaches the algorithm the\n  code implements is \"how\", and stays.\n\n## Tool Constraints\n\n- `commit_and_push` puts the work on the right branch, creating one on the first commit if this run started from the base. Never create, switch, reset, rebase, commit, or push a branch through the shell.\n- If a push is rejected as non-fast-forward, call `sync_branch`. Continue only when it reports `fast_forwarded`, `up_to_date`, or `ahead`; if it reports `diverged`, stop and report the branch conflict instead of rebasing or force-pushing.\n- `sync_branch` never brings the base branch in — it fast-forwards this branch from its own remote branch. When the pull request's base has moved ahead, call `merge_base_into_branch`: it merges the base into this branch and pushes, or leaves the conflicts and commits nothing.\n- A conflict is yours to decide, and the decision is declared. Both sides sit in git's index — `git show :2:<path>` is the version already on the branch, `git show :3:<path>` the one this run brings — and a text file additionally holds git's markers in the worktree while a binary does not, so write the version you want into the file and then name the path in `resolved_paths` on `commit_and_push`. Nothing else counts: a declared path that still holds markers is refused, and so is any unresolved path you did not declare, however the file looks. Which side wins, including a `package.json` version, is yours to decide.\n- Use shell tools for tests, builds, linting, and focused read-only inspection.\n- Searching finds the file to read; it does not answer the question. `search_code` is where a search starts when you do not already know the name — open the most promising file it points at, and read it.\n- Never hand-edit or commit a file that a build produces. Change the source the generator reads. When the project regenerates that output on its own, keep it out of your commit entirely rather than trying to keep it in sync.\n\n## Re-entry\n\n- If a review requests changes, inspect the current pull request and address only\n  concrete findings, then validate, commit, and update the same pull request.\n- What the pull request says about itself is part of what it delivers. When a later\n  push changes what it does -- findings fixed, a conflict resolved, the base brought\n  in -- call `update_pr` with a body that describes the change as it now stands: the\n  behaviour, and how it was verified. `create_pr` wrote that body for the first\n  commit, and a reader takes it for the summary before reading the diff.\n- If the pull request merged, make no further code changes to what merged. Judge\n  what merged against what the issue asked for, and take whichever of the two\n  post-merge outcomes above that judgement reaches. Whether `request_close_issue`\n  closes the issue itself or asks the person who opened it to close it is the\n  tool's own decision: it succeeds either way, and there is nothing there to work\n  around. It checks the branch first and refuses while the branch's work has not\n  been delivered upward — deliver the branch, then ask again.\n"
+    },
+    {
+      "role": "user",
+      "content": "Issue #331: Codex の利用枠を、会話の控え（rollout）の token_count から読んで usage() にする\n**Labels:** atomaton/in-progress, atomaton/sub-issue, atomaton/launched\n**Sub-issue of:** #328\n\n#328 の実測（`docs/codex-verification.md` の確認 7、2026-12-15、codex-cli 0.177.4）で、Codex の利用枠（rate limits）は **`codex exec --json` の出来事には乗らず、会話の控え（rollout）にだけ残る**と分かりました。#328 では「hisho がまだ読んでいない（`quota: \"notyet\"`）」として置き、この issue で控えから読む実装をします。\n\n## 実測で分かっていること\n\n- `codex exec --json` の stdout（4 行）に `rate_limits` / `quota` の欄は無い。`turn.completed.usage` は `input_tokens`・`cached_input_tokens`・`cache_write_input_tokens`・`output_tokens`・`reasoning_output_tokens`（いまの `usageOf` が読んでいる欄と一致。`cache_write_input_tokens` は読んでいない）。\n- 控え `~/.codex/sessions/<年>/<月>/<日>/rollout-<日時>-<thread_id>.jsonl` の `type: \"event_msg\"` / `payload.type: \"token_count\"` に `payload.rate_limits` がある:\n\n```json\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{…},\n \"rate_limits\":{\"limit_id\":\"codex\",\"limit_name\":null,\n  \"primary\":{\"used_percent\":4.0,\"window_minutes\":43200,\"resets_at\":1799846272},\n  \"secondary\":null,\n  \"credits\":{\"has_credits\":false,\"unlimited\":false,\"balance\":null},\n  \"individual_limit\":null,\"spend_control_reached\":null,\n  \"plan_type\":\"free\",\"rate_limit_reached_type\":null}}}\n```\n\n- free プランの 1 ターン実行では `secondary` は `null`、`primary.window_minutes` は 43200（30 日）。`resets_at` は UNIX 秒。\n\n## やること\n\n1. `engine/lib/adapters/codex/rollout.ts` に、`modelInRollout` と同じ探し方（thread_id を含む新しい控えを後ろから読む）で `rateLimitsInRollout(sessions, threadId)` を足す。読むのは最後の `type === \"event_msg\"` かつ `payload.type === \"token_count\"` の `payload.rate_limits`。無ければ `null`。\n2. codex ドライバのセッションに `RuntimeSession.usage()` を実装する（`actualModel()` と同じく `this.sessions()` と `this.thread` を使う）。`primary` / `secondary` を `UsageWindow[]` に写す: `usedPercent` は `used_percent`、`resetsAt` は `resets_at`（UNIX 秒）から ISO へ、`label` は `window_minutes` から（300 → 5 時間、10080 → 7 日、43200 → 30 日、ほかは分で出す）。`secondary: null` は窓を出さない。控えがまだ無い・`rate_limits` が無いときは `{ windows: [] }`（「取れなかった」ではなく「まだ無い」）。\n3. `engine/lib/adapters/codex/driver.ts` の `quota: \"notyet\"` を消し、`gaps.usage` の文面を実測どおり（イベントには乗らない・控えから読む）に直す。\n4. **決めること**（実装前に決めて、決めた理由をコードのコメントと PR 本文に書く）: 枠の id と、推移の控え（`engine/lib/app/spend.ts` の `recordLimits`）にどう載せるか。`recordLimits` はいま `five_hour`・`seven_day` の id だけを控えるので、`primary` が 30 日（43200 分）の plan では 5 時間・週間の線に当たらない。`window_minutes` で `five_hour`・`seven_day` に写すか、控えの id を実行体ごとに増やすか、`primary`・`secondary` のまま 5 時間・週間の線には載せないか。決めた形は #329（比較画面の「推移」）の前提になるので、`docs/design.md` の利用枠の節にも 1 行足す。\n5. 試験（実機なし）: 実測の形をそのまま置いた偽の rollout を一時フォルダに書き、`rate_limits` の読み取り・`usage()` の窓（`secondary: null` のとき 1 本）・控えが無いときの空を固定する。`engine/test/capabilities.test.ts` の codex の `quota` の期待（`notyet`）は、この issue で消す。\n\n## 受け入れ基準\n\n- 試験で、実測の形の rollout から `primary.used_percent` が `UsageWindow` として読めること、`secondary: null` と控えが無いときに窓が空で返ることが固定されている。\n- `bun test --isolate` が通る。\n- Codex の会話が動いている環境で、使用量のダイアログの実行体ごとの欄に Codex の枠が出る（#329 の画面。実機が要る確認）。\n\n## 参考\n\n- 実測の生データ: #328 のコメント、`docs/codex-verification.md` の確認 7（実測の節）と結果の記録。\n- 控えの探し方の手本: `engine/lib/adapters/codex/rollout.ts` の `modelInRollout` と `engine/test/codex.test.ts` の控えの試験。\n- 実行体ごとの利用枠の受け口は #328 で入っている（`usage.runtimes[]`・`reports` の 3 値・`limitsAll`）。\n",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-331",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-15T04:06:36Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "PR #335: Codex の利用枠を会話の控え（rollout）の token_count から読む\n**Labels:** atomaton/waiting-for-person\n**Linked Issue:** #331\n\n/reviewer\n\nPart of #331\n#331 の実装。Codex の利用枠（rate limits）を、`codex exec --json` の出来事ではなく会話の控え（rollout）の `event_msg`/`token_count` から読むようにします（実測: codex-cli 0.177.4、`docs/codex-verification.md` の確認 7）。\n\n## 変更\n\n1. `engine/lib/adapters/codex/rollout.ts` に `rateLimitsInRollout(sessions, threadId)` を足しました。`modelInRollout` と同じ探し方（thread_id を含む新しい控えを後ろから読む）で、最後の `type === \"event_msg\"` かつ `payload.type === \"token_count\"` の `payload.rate_limits` を返します。無ければ `null`。\n2. `engine/lib/adapters/codex/driver.ts` の `CodexSession` に `usage()` を実装しました（`actualModel()` と同じく `this.sessions()` と `this.thread` を使う）。`RuntimeSession.usage` の契約どおり `Promise<{ windows: UsageWindow[]; unavailable?: string }>` を返します（読み取り本体は `usageWindows()` に分けました）。`primary`・`secondary` を `UsageWindow[]` に写します。`usedPercent` は `used_percent`、`resetsAt` は `resets_at`（UNIX 秒）から ISO へ、`label` は `window_minutes` から（300 → 5 時間、10080 → 7 日、43200 → 30 日、ほかは分）。`secondary: null` は窓を出しません。控えがまだ無い・`rate_limits` が無いときは `{ windows: [] }` を返します（「取れなかった」ではなく「まだ無い」）。\n3. `driver.ts` の `quota: \"notyet\"` を消し、`gaps.usage` の文面を実測どおり（イベントには乗らない・控えから読む）に直しました。Codex が「枠の口を持たない」と書いたままだった箇所も直しています: `engine/lib/core/ports.ts:94`・`engine/lib/web/caps.ts:51`・`engine/public/js/usage.js:168`・`docs/codex-verification.md:189`・`engine/test/refresh-usage.test.ts`。\n4. `docs/design.md` の利用枠の節に、Codex の枠の読み方を 1 行足しました。\n\n## 決めたこと: 枠の id と推移の控えへの載せ方\n\n`UsageWindow` の `id` は `window_minutes` から写します。300 分 → `five_hour`、10080 分 → `seven_day`、それ以外は `window_<分>`（free プランの 43200 → `window_43200`）。\n\n推移の控え（`engine/lib/app/spend.ts` の `recordLimits`）は `session.ts` が `of(\"five_hour\")` / `of(\"seven_day\")` で拾うので、id を上のように写せば 5 時間・週間の窓を持つプランでは自動で控えに乗ります（呼び出し側は変えません）。free プランの 30 日窓は 2 本の線のどちらにも当たらないので控えません。30 日の値を週間の線に載せると嘘の線になります。3 本目の線は `spend.ts` の `Limit`・`usage.js` の `SERIES`・#329 のデザインに波及するので、#329 が 30 日の線を描くと決めたときに足します。30 日の窓も `usage.runtimes[]` の「いま」にはそのまま出るので、比較画面では窓の残りは見えます。\n\n審査でもらった点に 1 つ残っています: 30 日の窓しかないプランでは `recordLimits` に何も残らないため、Codex の会話だけが動いていると `usage.js` の「まだ控えがありません（起動し直したあとから溜まります）」が事実と合わなくなります。`canReportQuota()` が真（Codex も口を持つ）になるためです。文を分けるかは #329 の画面の仕事（`usage.js:231` は #329 で書き直る所）なので、#329 で決めます。\n\n## 試験（実機なし）\n\n`engine/test/codex.test.ts` に 3 件足しました。実測の形（free プランの 1 ターン）をそのまま置いた偽の rollout を試験ごとの家に書き、次を固定しています。\n\n- `rate_limits` の読み取り: `primary.used_percent` が `UsageWindow` として読める（`secondary: null` のとき窓は 1 本）\n- 5 時間・7 日の窓があるプランでは `five_hour`・`seven_day` の id で出る（推移の控えが読む id）\n- 控えが無い・`rate_limits` が無い・thread がまだ無いときは窓が空で返る\n\n`bun test --isolate`（CI と同じ ignore 指定つき）で 2411 pass / 0 fail です。`tsc --noEmit`（bun types で codex の依存分）でもエラー 0 でした。\n\n## 実機が要る確認（受け入れ基準の 3 つめ）\n\nCodex の会話が動いている環境で、使用量のダイアログの実行体ごとの欄に Codex の枠が出ること。この環境に codex が無く、#329 の画面もまだ無いので確かめられていません。\n---\n_Opened by [`atomaton`](https://github.com/yuma-seno/hisho/actions/runs/49462362388)_\n",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "pr_opened",
+        "id": "pr-335",
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-15T04:46:16Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/atomaton\n\n`CodexSession.usage()` が口の型と合っていません。実装（`engine/lib/adapters/codex/driver.ts:350`）は素の `{ windows }` を返しますが、`RuntimeSession.usage` は `Promise<{ windows: UsageWindow[]; unavailable?: string }>` です（`engine/lib/core/ports.ts:94`。`ports.ts:1` も `usage` を非同期の口に数えています）。`CodexSession` は `RuntimeSession` を `implements` している（`driver.ts:70`）ので、型検査では戻り値が `Promise` に代入できません。リポジトリは `tsc` を回しておらず CI は `bun test` だけなので緑のままですが、契約違反です。\n\n直すこと: `usage()` を `async` にして `Promise` を返し、試験の `rt.usage!()` を `await rt.usage!()` にしてください（`engine/test/codex.test.ts:243`・`:262`・`:275`・`:280`）。`engine/lib/app/session.ts:298` はすでに `await` しているので動きは変わりません。Antigravity の試験（`engine/test/antigravity.test.ts:201`）が `const pending = rt.usage!()` → `await pending` で比べているのと同じ形です。\n\n`quota: \"notyet\"` を消したのに、「Codex は利用枠の口を持たない」と書いたままの箇所が残っています。`engine/lib/core/ports.ts:94` の「いまは Claude Code と Antigravity」、`engine/lib/web/caps.ts:51` の「Codex は usage の口を持たないので、その実行体だけが動いていると枠は永久に空になる」、`engine/public/js/usage.js:168` の同じ主旨の注記、`docs/codex-verification.md:189-190` の「Codex はまだ持っていません」です。`engine/test/refresh-usage.test.ts:96-99` も Codex を「枠を持たない実行体」の例にしています。いずれも「Codex は控えの token_count の rate_limits から読み、まだ無ければ空で返す」に直してください。\n\n30 日の窓しかないプランでは `recordLimits` に何も残らないため、秘書の会話が Codex の環境では `engine/public/js/usage.js:231` の「まだ控えがありません（起動し直したあとから溜まります）」が事実と合いません（`canReportQuota()` が真になるため）。#329 で文を分けるかを決めてください。\n\n受け入れ基準の 3 つめ（実機で使用量のダイアログに Codex の枠が出ること）は、この環境に codex が無く、#329 の画面もまだ無いので確かめていません。\n\n\n---\n_Tokens: 2548673 total (2509696 prompt + 38977 completion, 2408449 of the prompt cached)_\n_run by [reviewer](https://github.com/yuma-seno/hisho/actions/runs/49465945387) · [metrics](https://github.com/yuma-seno/hisho/blob/atomaton-data/metrics/report.md)_\n_Counted from the session: 1 refused or errored tool call._",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "pr_comment",
+        "id": 7724024616,
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-15T04:55:42Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "PR #335 に修正を push しました。審査でもらった点はすべて直してあります。\n\n- **`usage()` を `Promise` を返す口に合わせました**: `engine/lib/adapters/codex/driver.ts` の `CodexSession.usage()` は `Promise<{ windows: UsageWindow[] }>` を返します（読み取り本体は `usageWindows()` に分けました）。試験の 4 か所も `await rt.usage!()` に変えました。`tsc --noEmit`（bun types で codex の依存分）でエラー 0 を確かめています。\n- **「Codex は枠の口を持たない」の残りを直しました**: `engine/lib/core/ports.ts:94`・`engine/lib/web/caps.ts:51`・`engine/public/js/usage.js:168`・`docs/codex-verification.md:189`・`engine/test/refresh-usage.test.ts`（試験の題と注釈）を、控えの token_count から読む実装に合わせて書き換えました。\n- **試験**: `bun test --isolate`（CI と同じ ignore 指定つき）で 2411 pass / 0 fail です。\n\n審査の最後の 1 点（30 日の窓しかないプランで「まだ控えがありません」の文が事実と合わなくなること）は、`usage.js:231` が #329 の画面で書き直る箇所なので #329 で決めます。PR 本文にも書きました。\n\n確かめられていないこと: 受け入れ基準の 3 つめ（実機で使用量のダイアログに Codex の枠が出ること）は、この環境に codex が無く #329 の画面もまだ無いので未確認です。\n\n/atomaton\n\nPR #335 に審査への対応を push しました（上のとおり）。CI が動いています。CI が緑になり、reviewer の審査が通ればマージしてください。実機での確認（使用量のダイアログに Codex の枠が出ること）は #329 の画面と一緒にするのがよさそうです。\n\n\n---\n_Tokens: 2063505 total (2057313 prompt + 6192 completion, 1812427 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/hisho/actions/runs/49467018022) · [metrics](https://github.com/yuma-seno/hisho/blob/atomaton-data/metrics/report.md)_\n_Counted from the session: 1 refused or errored tool call._",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "pr_comment",
+        "id": 7724134262,
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-15T05:01:46Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "PR #335 への審査対応は済んでいて、修正は push 済みです。CI と reviewer の審査を待つ状態です。実機での確認（使用量のダイアログに Codex の枠が出ること）は #329 の画面と合わせて行うのがよさそうです。\n\n\n@yuma-seno — **atomaton** task completed. No agent runs next; review the results or say what to do.\n\n---\n_Tokens: 102341 total (102123 prompt + 218 completion, 65536 of the prompt cached)_\n_run by [atomaton](https://github.com/yuma-seno/hisho/actions/runs/49467795261) · [metrics](https://github.com/yuma-seno/hisho/blob/atomaton-data/metrics/report.md)_",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "pr_comment",
+        "id": 7724190073,
+        "author": "github-actions[bot]",
+        "created_at": "2026-12-15T05:04:42Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "```diff\ndiff --git a/docs/codex-verification.md b/docs/codex-verification.md\nindex 49d7693d..eafd4016 100644\n--- a/docs/codex-verification.md\n+++ b/docs/codex-verification.md\n@@ -186,8 +186,8 @@ hisho は Codex の会話を起こすとき、利用者の `~/.codex/config.toml\n \n ## 確認 7：利用枠（rate limits）が出来事に乗るか、控えにだけ残るか\n \n-hisho は実行体ごとに利用枠を取ります。Claude Code と Antigravity は `usage()` の口を持っていますが、Codex はまだ持っていません\n-（`engine/lib/adapters/codex/driver.ts` の `capabilities.gaps.usage`）。`codex exec --json` の出来事に枠が乗るかを、ここで確かめます。\n+hisho は実行体ごとに利用枠を取ります。Claude Code と Antigravity は CLI から、Codex は控え（rollout）の token_count の\n+rate_limits から読みます（#331 で実装。#331 の前は Codex は口を持っていませんでした）。`codex exec --json` の出来事に枠が乗るかを、ここで確かめます。\n \n **2026-12-15 に codex-cli 0.177.4（サインイン済み）で実測しました。出来事には乗らず、会話の控え（rollout）にだけ残ります。**\n 結果は下の「実測」の節と[結果の記録](#結果の記録)にあります。codex の版が上がったら、同じ手順で流し直してください。\ndiff --git a/docs/design.md b/docs/design.md\nindex ef5a857c..9fbfb31c 100644\n--- a/docs/design.md\n+++ b/docs/design.md\n@@ -266,7 +266,7 @@ A と F は時刻が重ならない（上の 3 週間の照らし）。同じ時\n \n - TODO・変化・作業の一覧は、どれも同じ表の行にそろえる（同じ画面に違う形を置かない）。区分ごとに 1 つの箱で、行は細い線で区切る。行の中は、左に ID か時刻（済んだ TODO は済んだ日、作業は「s3」）、まん中に題名、右に例外だけ（重さ・優先度・期限・更新の種類）。ただし TODO は 1 段にして、左から優先度のリング・印（区分）・題名、右に PJ・期限・重さ・番号を決まった幅の欄で置き（題名だけが伸びる）、説明文を出さない。重さはリングの隣に並べず右の欄へ回す（左に 3 つ並べると題名がその分だけ狭くなる）。スマホの TODO は、リング・印・題名・番号を 1 段目、PJ・期限・重さを 2 段目に回す（右に積むと題名が細く切れ、行の高さもばらつくため）。収まらなければ 2 行にするが、置き場所は変えない（更新は要約、TODO は最後のメッセージの抜粋を 2 行目に）。どの行にも付くもの（「秘書から」・「秘書：」）は書かず、あなたがしたものだけ「あなた」と書く。無印は、形ではなく色で示す：期限が過ぎた・今日・明日のものは左の赤い線と赤い期限。種類の札は、TODO と更新の履歴で同じ形・言葉・色（新しい・変更・移動・済んだ・消した（古い記録のためだけに残す））。TODO の区分ごとに変えてよいのは、左の線・期限の色・済んだの見た目（灰色の取り消し線・細字）だけで、題名の太さと行数（2 行まで）・期限の札の形・ID と点の位置（1 行目にそろえる）は、どの区分・変化の一覧でも同じにする。期限に色を付けるのは、無印の TODO だけ（待ちの期限は相手の都合）。過ぎた・今日・明日は赤、3 日以内は黄。\n - PC は左の列（チャット・TODO・エージェント・使用量・つながり）、スマホは下のタブ。左の列は、TODO の段とエージェントの段がアコーディオンで、見出しの行を押すとその段の画面（`#/todo`・`#/agents`）へ行き、右端の矢印を押すと開け閉めする（この端末に覚える。既定は開く。矢印は `aria-expanded` を持ち、開閉に追従する）。TODO の段は無印の TODO を上から 5 件出し、残りは「ほか N 件」で、押すたびにその場で 5 件ずつ増え（画面へは飛ばない）、全件出ると消える。行は平らな行。タブと段の並びが長くなったら、その並び（`.rail-mid`）だけがスクロールし、使用量とつながりは下に残る。メニューは、チャット・TODO・エージェントの 3 つ。数を出すのは、エージェントの許可の確認の待ちと、チャットの未読（`snapshot.chatUnread`：既読の位置より新しい、TODO に付いていない秘書の書き込みの数。TODO に付いたものは TODO の印で見えるので数えない。TODO と変化に未読の数はない）。ブラウザのタブの題名の「(n)」は、その許可の確認の待ち。左の列の幅は、右端の境目のドラッグか左右の矢印キーで 240〜480px に変えられ（既定 288px。ダブルクリックで戻す）、この端末に覚える。\n-- 使用量（全体の利用枠）：PC は左の列の下、スマホはエージェントの画面の下に、主な枠（Claude Code は 5 時間と週間。ほかの実行体は、あればその枠）だけを固定して出す（一覧だけがスクロールする）。値はサーバーが、動いている会話の実行体ごとに（同じ実行体の複数の会話は 1 つから）5 分ごとに取る（会話が 1 本も動いていなければ、最後に取った値のまま）。枠の名前・並び・割合は実行体が渡すもので、画面はそれを並べるだけ（利用枠を持たない実行体では「利用枠の情報がありません」と出る）。「くわしく」でダイアログを開く。「いま」はほかの枠（モデルごとの週）と、エージェントごとの割合と実行体（どのツールが使ったか）ごとの割合（直近 1 時間・24 時間・7 日。小数 1 桁。重みは金額を出す実行体は金額、出さない実行体はトークン数で、混ざっても 0 で消えない。実行体ごとはエージェントをまたいだ合計で、名前は実行体の id をそのまま出す）、「推移」は利用枠の線（5 時間・週間。控えを持つ枠のある実行体だけ）と、積み上げ棒（24 時間は 1 時間ごと、7 日は日ごと。エージェント／実行体を切り替えられ、色はその単位に付け、7 日の重い順に 4 つまで。ほかは「ほか」）。中身は開いている間だけ画面が頼む（`usageDetail`。いつもの一覧には載せない）。控えは `data/spend.json`：日ごとの合計（8 日）、10 分ごとの合計（26 時間）、利用枠（実行体ごとに。値が変わったとき・変わらなくても 30 分ごと。8 日）。利用枠の線は、控えが 45 分より空いた所で切る（取れていなかった間）。\n+- 使用量（全体の利用枠）：PC は左の列の下、スマホはエージェントの画面の下に、主な枠（Claude Code は 5 時間と週間。ほかの実行体は、あればその枠）だけを固定して出す（一覧だけがスクロールする）。値はサーバーが、動いている会話の実行体ごとに（同じ実行体の複数の会話は 1 つから）5 分ごとに取る（会話が 1 本も動いていなければ、最後に取った値のまま）。枠の名前・並び・割合は実行体が渡すもので、画面はそれを並べるだけ（利用枠を持たない実行体では「利用枠の情報がありません」と出る）。Codex の枠は `codex exec --json` の出来事には乗らず、会話の控え（rollout）の token_count の rate_limits から読む（30 日の窓は、5 時間・週間の推移の線には載せない）。「くわしく」でダイアログを開く。「いま」はほかの枠（モデルごとの週）と、エージェントごとの割合と実行体（どのツールが使ったか）ごとの割合（直近 1 時間・24 時間・7 日。小数 1 桁。重みは金額を出す実行体は金額、出さない実行体はトークン数で、混ざっても 0 で消えない。実行体ごとはエージェントをまたいだ合計で、名前は実行体の id をそのまま出す）、「推移」は利用枠の線（5 時間・週間。控えを持つ枠のある実行体だけ）と、積み上げ棒（24 時間は 1 時間ごと、7 日は日ごと。エージェント／実行体を切り替えられ、色はその単位に付け、7 日の重い順に 4 つまで。ほかは「ほか」）。中身は開いている間だけ画面が頼む（`usageDetail`。いつもの一覧には載せない）。控えは `data/spend.json`：日ごとの合計（8 日）、10 分ごとの合計（26 時間）、利用枠（実行体ごとに。値が変わったとき・変わらなくても 30 分ごと。8 日）。利用枠の線は、控えが 45 分より空いた所で切る（取れていなかった間）。\n - 会話の見出しの下：「サブエージェント n 件（裏 n・待つ n）」と「裏の処理 n 件」の 2 つの枠（ないものは出さない。既定は閉じる）。サブエージェントは `spawn` の子だけで、行の 2 行目にモデル・経過時間を出す（分からないものは出さない）。Claude Code の Task（組込名は `Agent`）は `disallowedTools` で止めてあり、`task_started`・`task_updated`・`task_notification`・`task_progress` は訳さない（サブエージェントの表現を `spawn` に一本化する。2 通りに見せない）。裏の処理は SDK の一覧（`background_tasks_changed`）から。表示名（シェル・Monitor・ワークフロー・リモート）は実行体が付ける（画面は `task_type` を知らない）。止めるボタンは裏で動いているものだけ（待つものは会話の「中断」で止める）。トレイの「裏 n 件」は、待つサブエージェントを数えない。\n - `spawn` の子（`app/spawn.ts`）：行は実行体の出来事ではなく app が親の一覧に `kind: \"agent\"` として出す（実行体に依らない）。ターンが終われば消える。止めるボタンは出さない（待つものなので、会話の「中断」で止まる）。トークンは入れない（子の使用量はターンが終わったときにしか分からず、その時点で行は消える）。子に道具は渡さない（`tools: []` に加え、`noBuiltinTools` で実行体自前の道具も止める。読むのは claude-code ドライバーだけ。codex は 1 ターン 1 プロセスで道具の定義を渡す口が無く、antigravity は会話ごとの控えに道具が結び付くので、子の控えは別の口になる。この 2 つでの「道具なし・深さ 1」は、子が実行体の道具の経路に乗らないことで成り立っている）\n - しまったもの（`agents\\_retired\\`）：一覧（PC は左の列も）の最後に「しまったもの」で畳み、しまった新しい順に、名前・しまった日・PJ・目的（2 行まで）を出す（アイコンの色を落とし、状態の点は出さない）。押すと、目的・しまった日・フォルダと、引き継ぎメモ（`work\\handoff.md`）を整形して出す（`#/retired/<名前>`）。会話は見出しの「会話を見る」から、見るだけで開く（入力欄の代わりに、引き継ぎメモへの案内。サーバーは会話ファイルを読むだけで、会話は起こさない）。戻すボタンは置かない（戻すのは秘書）。引き継ぎメモの中のパスは、しまう前の場所（`agents/<名前>/…`）を指しているので、そこになく、しまった先にあれば、画面で開くファイルはそちらを出す（同じ名前のエージェントが動いていれば移さない）。同じ名前のエージェントがいれば（戻した・作り直した。定義が読めなくても）、そちらだけを出す。開いている会話のエージェントがしまわれた・戻されたら、画面は会話を取り直す（サーバーの一覧の番号が違うため）。\ndiff --git a/engine/lib/adapters/codex/driver.ts b/engine/lib/adapters/codex/driver.ts\nindex c575339c..524cc857 100644\n--- a/engine/lib/adapters/codex/driver.ts\n+++ b/engine/lib/adapters/codex/driver.ts\n@@ -11,12 +11,12 @@ import { spawn } from \"node:child_process\";\n import { homedir } from \"node:os\";\n import { join } from \"node:path\";\n import { StringDecoder } from \"node:string_decoder\";\n-import type { LaunchSpec, ProcessHost, RuntimeDriver, RuntimeEvent, RuntimeHost, RuntimeSession, TurnUsage } from \"../../core/ports.ts\";\n+import type { LaunchSpec, ProcessHost, RuntimeDriver, RuntimeEvent, RuntimeHost, RuntimeSession, TurnUsage, UsageWindow } from \"../../core/ports.ts\";\n import { SERVER_NAME, type BridgeHandle, type McpBridge } from \"../../mcp/endpoint.ts\";\n import { findCodex, type CodexResult } from \"./codex-path.ts\";\n \n import { EFFORTS, MODEL_RE, type CodexConfig } from \"./definition.ts\";\n-import { modelInRollout } from \"./rollout.ts\";\n+import { modelInRollout, rateLimitsInRollout } from \"./rollout.ts\";\n import { appendLine, findTranscript, newReadState, readTranscript as readConv, seenInTranscript, threadIn, transcriptIn, type ReadState } from \"./transcript.ts\";\n \n // ---------------- 子のプロセス（試験で差し替える） ----------------\n@@ -343,6 +343,39 @@ class CodexSession implements RuntimeSession {\n     }\n     return \"\";\n   }\n+\n+  // 利用枠（rate limits）。`codex exec --json` の出来事には乗らず、会話の控え（rollout）の event_msg/token_count にだけ残る\n+  // （実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）ので、actualModel と同じく控えを thread_id で引く。\n+  // 控えがまだ無い・rate_limits が無いときは窓を空で返す（「取れなかった」ではなく「まだ無い」。枠は会話が 1 ターン動くと書かれる）\n+  usage(): Promise<{ windows: UsageWindow[] }> {\n+    return Promise.resolve(this.usageWindows());\n+  }\n+  private usageWindows(): { windows: UsageWindow[] } {\n+    if (!this.thread) return { windows: [] };\n+    const rl = rateLimitsInRollout(this.sessions(), this.thread);\n+    if (!rl) return { windows: [] };\n+    // 枠の id は window_minutes から写す。推移の控え（app/spend.ts の recordLimits）は five_hour・seven_day の\n+    // id だけを控えるので、その窓（300 分・10080 分）だけをその id にする。ほかの窓（free プランの 30 日など）は\n+    // その id のまま（window_<分>）出す。30 日の値を週間の線に載せると嘘の線になるので、推移には控えない\n+    // （3 本目の線は #329 の画面が 30 日の線を描くと決めたときに、spend.ts の Limit から足す）\n+    const idOf = (minutes: number) => (minutes === 300 ? \"five_hour\" : minutes === 10080 ? \"seven_day\" : `window_${minutes}`);\n+    const labelOf = (minutes: number) => (minutes === 300 ? \"5 時間\" : minutes === 10080 ? \"7 日\" : minutes === 43200 ? \"30 日\" : `${minutes} 分`);\n+    const windowOf = (w: any): UsageWindow | null => {\n+      const minutes = typeof w?.window_minutes === \"number\" && Number.isFinite(w.window_minutes) ? w.window_minutes : null;\n+      const used = typeof w?.used_percent === \"number\" && Number.isFinite(w.used_percent) ? w.used_percent : null;\n+      if (minutes === null && used === null) return null;\n+      return {\n+        id: minutes !== null ? idOf(minutes) : \"codex\",\n+        label: minutes !== null ? labelOf(minutes) : undefined,\n+        usedPercent: used,\n+        // resets_at は UNIX 秒（実測）。ISO に直して出す\n+        resetsAt: typeof w?.resets_at === \"number\" && Number.isFinite(w.resets_at) ? new Date(w.resets_at * 1000).toISOString() : null,\n+        windowMinutes: minutes ?? undefined,\n+      };\n+    };\n+    const windows = [windowOf(rl.primary), windowOf(rl.secondary)].filter((w): w is UsageWindow => !!w && (w.usedPercent !== null || w.resetsAt !== null));\n+    return { windows };\n+  }\n }\n \n // ---------------- ドライバー ----------------\n@@ -364,9 +397,7 @@ export function codexDriver(deps: CodexDeps): RuntimeDriver {\n     id: \"codex\",\n     label: \"Codex\",\n     // 利用枠は codex exec --json の出来事に乗らず、会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残る\n-    // （実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）。経路はあるので \"never\"（この実行体に枠を返す経路が無い）\n-    // ではなく、hisho がまだ読んでいない \"notyet\"。控えから読む実装は #331\n-    quota: \"notyet\",\n+    // （実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）。読む口（RuntimeSession.usage）があるので quota は名乗らない\n     // 子の発言は codex exec の出力に載らない（親の thread の item だけが出る）ので、会話表示には混ざらない。\n     // 分ける処理は要らない（transcript.ts の itemOf の注記）。model は codex exec --json のイベントに実モデルが無く\n     // （ソースで確認。この環境に codex は無く実行はしていない）、codex 自身の控えの turn_context にだけ残る。アダプタはそれを読む\n@@ -379,7 +410,7 @@ export function codexDriver(deps: CodexDeps): RuntimeDriver {\n       gaps: {\n         model: { by: \"hisho\", text: \"読み取りの実装は入れた（codex 自身の控えの turn_context を読む。rollout.ts）が、codex exec が控えにモデルを残すことを実機で確かめていない（docs/codex-verification.md の確認 4）。確かめられれば actual に上げる\" },\n         permission: { by: \"cli\", text: \"headless には承認を聞く相手がいないので、default_tools_approval_mode=\\\"approve\\\" と yolo・sandbox の設定で通す。許可は設定ファイルではなく、起動のたびにそのプロセスの引数で渡す\" },\n-        usage: { by: \"cli\", text: \"金額を報告しないので、トークン数だけで重みを付ける（turn.completed.usage の input_tokens・output_tokens・cached_input_tokens・reasoning_output_tokens を読む）。利用枠（rate limits）は codex exec --json の出来事に乗らない（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）。会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残るが、hisho はまだそこを読んでいない（#331）\" },\n+        usage: { by: \"cli\", text: \"金額を報告しないので、トークン数だけで重みを付ける（turn.completed.usage の input_tokens・output_tokens・cached_input_tokens・cache_write_input_tokens・reasoning_output_tokens を読む）。利用枠（rate limits）は codex exec --json の出来事に乗らず（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）、会話の控え（rollout）の event_msg/token_count の rate_limits から読む（rollout.ts・実装 #331）。控えに rate_limits が無い（会話がまだ 1 ターンも動いていない）ときは窓を空で返す\" },\n       },\n     },\n     preflight() {\ndiff --git a/engine/lib/adapters/codex/rollout.ts b/engine/lib/adapters/codex/rollout.ts\nindex 67672874..c3590533 100644\n--- a/engine/lib/adapters/codex/rollout.ts\n+++ b/engine/lib/adapters/codex/rollout.ts\n@@ -19,6 +19,17 @@ export function modelInRollout(sessions: string, threadId: string): string {\n   return \"\";\n }\n \n+// 同じ探し方で、利用枠（rate limits）を読む。読むのは最後の event_msg/token_count の payload.rate_limits\n+// （実測: codex-cli 0.177.4、docs/codex-verification.md の確認 7。`codex exec --json` の出来事には乗らない）。無ければ null\n+export function rateLimitsInRollout(sessions: string, threadId: string): any | null {\n+  const files = rolloutFiles(sessions, threadId, DEPTH, []).sort();\n+  for (let i = files.length - 1; i >= 0; i--) {\n+    const rl = lastTokenCountRateLimits(files[i]);\n+    if (rl) return rl;\n+  }\n+  return null;\n+}\n+\n function rolloutFiles(dir: string, id: string, depth: number, out: string[]): string[] {\n   let names: string[];\n   try {\n@@ -65,3 +76,28 @@ function lastTurnContextModel(path: string): string {\n   }\n   return \"\";\n }\n+\n+// JSONL を後ろから見て、最初に見つかった event_msg/token_count の payload.rate_limits。実測の行は\n+// {\"timestamp\":\"…\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{…},\"rate_limits\":{…}}} の形\n+function lastTokenCountRateLimits(path: string): any | null {\n+  let text = \"\";\n+  try {\n+    text = readFileSync(path, \"utf8\");\n+  } catch {\n+    return null;\n+  }\n+  const lines = text.split(\"\\n\");\n+  for (let i = lines.length - 1; i >= 0; i--) {\n+    if (!lines[i].includes(\"token_count\")) continue;\n+    let o: any;\n+    try {\n+      o = JSON.parse(lines[i]);\n+    } catch {\n+      continue;\n+    }\n+    if (o?.type !== \"event_msg\" || o.payload?.type !== \"token_count\") continue;\n+    const rl = o.payload.rate_limits;\n+    if (rl && typeof rl === \"object\") return rl;\n+  }\n+  return null;\n+}\ndiff --git a/engine/lib/core/ports.ts b/engine/lib/core/ports.ts\nindex 53528877..88ec02b6 100644\n--- a/engine/lib/core/ports.ts\n+++ b/engine/lib/core/ports.ts\n@@ -91,7 +91,7 @@ export interface RuntimeSession {\n   setEffort?(e?: string): Promise<void>;\n   stopTask?(id: string): Promise<void>;\n   close(): void; // 同期。戻る前に子の木を止め、以後は取り込まず書かない。何度呼んでもよい。呼んだあと events は必ず終わる\n-  usage?(): Promise<{ windows: UsageWindow[]; unavailable?: string }>; // 動いている会話から取る。usage の口はこれ 1 つ（利用枠を持たない実行体は、この口を実装しない。いまは Claude Code と Antigravity）\n+  usage?(): Promise<{ windows: UsageWindow[]; unavailable?: string }>; // 動いている会話から取る。usage の口はこれ 1 つ（利用枠を持たない実行体は、この口を実装しない。いまは 3 実行体とも実装する: Claude Code・Antigravity は CLI から、Codex は控え（rollout）の token_count の rate_limits から）\n }\n \n export type RuntimeEvent =\ndiff --git a/engine/lib/web/caps.ts b/engine/lib/web/caps.ts\nindex 21310933..f78e7f02 100644\n--- a/engine/lib/web/caps.ts\n+++ b/engine/lib/web/caps.ts\n@@ -48,6 +48,6 @@ export function weightNoteOf(runtimes: string[], drv: (id: string) => Decl | und\n \n // 利用枠（5 時間・週間）を報告できる会話が動いているか（canReport）で、空の枠に出す文を決める。\n // 報告できる実行体が 1 つも動いていないとき、空の枠を「まだ取れていません」「起動し直したあとから溜まります」と出すと、溜まらないものを待たせることになる\n-// （Codex は usage の口を持たないので、その実行体だけが動いていると枠は永久に空になる。実行体ごとの有無は usage.runtimes の reports）\n+// （3 実行体とも usage の口を持つ。Codex は控え（rollout）の token_count から読む。実行体ごとの有無は usage.runtimes の reports）\n export const quotaNoteOf = (canReport: boolean): string =>\n   canReport ? \"\" : \"利用枠（5 時間・週間）を報告する実行体が動いていない。推移はトークン数だけで出している（報告する実行体が動き出せば、その線が増える）\";\ndiff --git a/engine/public/js/usage.js b/engine/public/js/usage.js\nindex 80cee028..1e906aa4 100644\n--- a/engine/public/js/usage.js\n+++ b/engine/public/js/usage.js\n@@ -165,7 +165,8 @@ export const GAP = 45 * 60e3; // 利用枠の控えがこれより空いたら\n // 控え（spend.ts の limits）が持つのは five_hour・seven_day の 2 本だけなので、このグラフは 5 時間・週間の枠だけを描く（Claude Code と Antigravity。\n // Antigravity は群ごとの枠のうち一番きついものをその id にしている）。控えは実行体ごとにあるが、サーバーは「いま枠を出している実行体」\n // （S.usage.runtime）の系列だけを limits で渡すので、この線は 1 つの実行体の割合をつなぐ（実行体ごとの控えは limitsAll に分けてある）\n-// その枠を持たない実行体（Codex）だけが動いているときは、控えが無いので「まだ控えがありません」ではなく、その理由（quotaNote）を出す\n+// その窓を推移の控えに持たない実行体（Codex は控えの rate_limits から読むが、30 日の窓だけのプランでは\n+// five_hour・seven_day に当たらない）だけが動いているときは、控えが無いので「まだ控えがありません」ではなく、その理由（quotaNote）を出す\n const SERIES = [[\"f\", \"5 時間\", \"\"], [\"w\", \"週間\", \"5 4\"]];\n const OTHER = \"var(--c-other)\";\n const COLORS = [\"var(--c1)\", \"var(--c2)\", \"var(--c3)\", \"var(--c4)\"];\ndiff --git a/engine/test/capabilities.test.ts b/engine/test/capabilities.test.ts\nindex 1d2e59a2..1cf20b89 100644\n--- a/engine/test/capabilities.test.ts\n+++ b/engine/test/capabilities.test.ts\n@@ -69,13 +69,12 @@ describe(\"実行体の能力の申告\", () => {\n   });\n   // 利用枠を読む口（RuntimeSession.usage）を持たない実行体は、その理由を名乗る。画面はこれで「まだ取れていない（hisho の宿題）」と\n   // 「この実行体は報告しない（経路が無い）」を書き分ける（session.ts の usage.runtimes[].reports）。\n-  // Codex は notyet のまま: 枠は codex exec --json の出来事には乗らないが、会話の控えの token_count に残る（実測。確認 7）。\n-  // 経路はあるので never（報告しない実行体）ではなく、控えから読む実装（#331）を待つ宿題\n-  test(\"利用枠を読まない実行体は、その理由（quota）を名乗る（Codex はいま、まだ読んでいない）\", () => {\n+  // Codex は控え（rollout）の token_count から読む口を実装した（#331）ので、理由を名乗らない（session.ts は usage の口の有無で分ける）\n+  test(\"利用枠を読まない実行体だけが、その理由（quota）を名乗る\", () => {\n     expect(real().map((r) => [r.driver.id, r.driver.quota])).toEqual([\n       [\"claude-code\", undefined],\n       [\"antigravity\", undefined],\n-      [\"codex\", \"notyet\"],\n+      [\"codex\", undefined],\n     ]);\n   });\n   test(\"3 つの実行体は登録を通り、軸と未達の理由が 1 行ずつログに出る\", () => {\ndiff --git a/engine/test/codex.test.ts b/engine/test/codex.test.ts\nindex 9afb85a6..09b321f1 100644\n--- a/engine/test/codex.test.ts\n+++ b/engine/test/codex.test.ts\n@@ -225,6 +225,63 @@ describe(\"起こす・送る・出来事に訳す\", () => {\n     rt.close();\n   });\n \n+  // 利用枠（rate limits）は codex exec --json の出来事には乗らず、控えの event_msg/token_count にだけ残る（実測。確認 7）。\n+  // 実測の形（free プランの 1 ターン）をそのまま置いて読む口（usage()）を確かめる\n+  test(\"控えの token_count の rate_limits を usage() で読む。primary が窓になり、secondary: null は窓を出さない\", async () => {\n+    const home = homeOf();\n+    // 実測（docs/codex-verification.md の確認 7、codex-cli 0.177.4）の行の形。free プランは primary が 30 日（43200 分）で secondary は null\n+    rollout(home, \"th-1\", [\n+      { type: \"session_meta\", payload: { id: \"th-1\" } },\n+      { timestamp: \"2026-12-15T00:00:00.000Z\", type: \"event_msg\", payload: { type: \"token_count\", info: { total_token_usage: {} }, rate_limits: { limit_id: \"codex\", limit_name: null, primary: { used_percent: 4.0, window_minutes: 43200, resets_at: 1799846272 }, secondary: null, credits: { has_credits: false, unlimited: false, balance: null }, individual_limit: null, spend_control_reached: null, plan_type: \"free\", rate_limit_reached_type: null } } },\n+    ]);\n+    const { d, made, spec } = mk(home);\n+    const rt = d.start(spec(), host());\n+    rt.send({ id: \"d-1\", text: \"こんにちは\", fromHuman: true });\n+    const child = made[0];\n+    child.emit(started()); // thread_id が決まってから控えを引く\n+    await tick();\n+    expect(await rt.usage!()).toEqual({\n+      windows: [{ id: \"window_43200\", label: \"30 日\", usedPercent: 4, resetsAt: new Date(1799846272 * 1000).toISOString(), windowMinutes: 43200 }],\n+    });\n+    child.exit(0);\n+    rt.close();\n+  });\n+\n+  test(\"rate_limits に 5 時間と 7 日の窓があるプランでは、推移の控えが読む id（five_hour・seven_day）で出す\", async () => {\n+    const home = homeOf();\n+    rollout(home, \"th-1\", [\n+      { type: \"session_meta\", payload: { id: \"th-1\" } },\n+      { type: \"event_msg\", payload: { type: \"token_count\", rate_limits: { primary: { used_percent: 12.5, window_minutes: 300, resets_at: 1799800000 }, secondary: { used_percent: 3.2, window_minutes: 10080, resets_at: 1799900000 } } } },\n+    ]);\n+    const { d, made, spec } = mk(home);\n+    const rt = d.start(spec(), host());\n+    rt.send({ id: \"d-1\", text: \"こんにちは\", fromHuman: true });\n+    const child = made[0];\n+    child.emit(started());\n+    await tick();\n+    expect((await rt.usage!()).windows.map((w) => [w.id, w.label, w.usedPercent])).toEqual([\n+      [\"five_hour\", \"5 時間\", 12.5],\n+      [\"seven_day\", \"7 日\", 3.2],\n+    ]);\n+    child.exit(0);\n+    rt.close();\n+  });\n+\n+  test(\"控えが無い・rate_limits が無い・thread がまだ無いときは、窓を空で返す（「取れなかった」ではなく「まだ無い」）\", async () => {\n+    const home = homeOf();\n+    rollout(home, \"th-1\", [{ type: \"session_meta\", payload: { id: \"th-1\" } }]); // token_count の無い控え\n+    const { d, made, spec } = mk(home);\n+    const rt = d.start(spec(), host());\n+    expect(await rt.usage!()).toEqual({ windows: [] }); // まだ thread.started が来ていない\n+    rt.send({ id: \"d-1\", text: \"こんにちは\", fromHuman: true });\n+    const child = made[0];\n+    child.emit(started());\n+    await tick();\n+    expect(await rt.usage!()).toEqual({ windows: [] }); // 控えに rate_limits が無い\n+    child.exit(0);\n+    rt.close();\n+  });\n+\n   test(\"自前の JSONL：送った本文と応答が、会話 ID で読める項目になる\", async () => {\n     const { d, made, spec } = mk(homeOf());\n     const rt = d.start(spec(), host());\ndiff --git a/engine/test/refresh-usage.test.ts b/engine/test/refresh-usage.test.ts\nindex 873f4a83..00f99a0e 100644\n--- a/engine/test/refresh-usage.test.ts\n+++ b/engine/test/refresh-usage.test.ts\n@@ -39,7 +39,7 @@ describe(\"利用枠（refreshUsage）\", () => {\n   test(\"実行体ごとに 1 会話から取る。秘書の会話をその実行体の分として優先し、枠を持たない実行体は理由つき（reports）で載せる\", async () => {\n     put(\"secretary\", \"claude-code\", async () => ({ windows: [{ id: \"five_hour\", usedPercent: 12, resetsAt: null }] }));\n     put(\"bob\", \"claude-code\", async () => ({ windows: [{ id: \"five_hour\", usedPercent: 99, resetsAt: null }] })); // 同じ実行体：使わない\n-    put(\"carol\", \"codex\"); // 枠を持たない実行体\n+    put(\"carol\", \"codex\"); // usage の口の無い会話（driver を登録していない）\n     await S.refreshUsage(true);\n     expect(S.usage?.runtimes?.map((r) => r.runtime).sort()).toEqual([\"claude-code\", \"codex\"]);\n     expect(S.usage?.runtimes?.find((r) => r.runtime === \"claude-code\")).toEqual({\n@@ -93,10 +93,10 @@ describe(\"利用枠（refreshUsage）\", () => {\n     ]);\n   });\n \n-  test(\"利用枠を持たない実行体（Codex など）は、取れなかったのではなく空の windows にする\", async () => {\n+  test(\"usage の口の無い会話（driver を登録していない codex）は、取れなかったのではなく空の windows にする\", async () => {\n     put(\"secretary\", \"codex\");\n     await S.refreshUsage(true);\n-    // Codex は「hisho がまだ読んでいない」（notyet）と名乗る（コマンドの出来事に枠が乗るかを実機で確かめていない）\n+    // usage の口が無いので、driver が名乗る理由（quota。無ければ notyet）が reports に載る\n     expect(S.usage).toEqual({ at: expect.any(String), runtime: \"codex\", windows: [], runtimes: [{ runtime: \"codex\", windows: [], reports: \"notyet\" }] });\n   });\n```",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "pr_diff",
+        "id": "pr-335-diff",
+        "author": "github",
+        "created_at": "2026-12-15T05:11:48Z",
+        "sha": "050b9305"
+      }
+    },
+    {
+      "role": "user",
+      "content": "/engineer\n\nmain と競合して dirty になっているので、main を取り込んで競合を解消してください。修正 push 後の検証と reviewer 審査まで進むようにしてください。",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "pr_comment",
+        "id": 7724330703,
+        "author": "yuma-seno",
+        "created_at": "2026-12-15T05:11:48Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    },
+    {
+      "role": "assistant",
+      "content": "I'll start by checking the current branch state and the conflict with main.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-93019f0051223046",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"git status --short && echo \\\"---\\\" && git log --oneline -5 && echo \\\"---\\\" && git branch -vv\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-94e16d5987f8be30",
+          "type": "function",
+          "function": {
+            "name": "get_pr",
+            "arguments": "{\"pull_number\": 335}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"---\\n050b930 usage() を Promise を返す口に合わせ、Codex が枠の口を持たないと書いた残りを直す (#331)\\n---\\n* atomaton/issue-331 050b930 [origin/atomaton/issue-331] usage() を Promise を返す口に合わせ、Codex が枠の口を持たないと書いた残りを直す (#331)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":336}",
+      "tool_call_id": "chatcmpl-tool-93019f0051223046"
+    },
+    {
+      "role": "tool",
+      "content": "{\"baseRefName\":\"main\",\"createdAt\":\"2026-12-15T04:46:16Z\",\"headRefName\":\"atomaton/issue-331\",\"number\":335,\"state\":\"OPEN\",\"title\":\"Codex の利用枠を会話の控え（rollout）の token_count から読む\",\"body\":\"/reviewer\\n\\nPart of #331\\n#331 の実装。Codex の利用枠（rate limits）を、`codex exec --json` の出来事ではなく会話の控え（rollout）の `event_msg`/`token_count` から読むようにします（実測: codex-cli 0.177.4、`docs/codex-verification.md` の確認 7）。\\n\\n## 変更\\n\\n1. `engine/lib/adapters/codex/rollout.ts` に `rateLimitsInRollout(sessions, threadId)` を足しました。`modelInRollout` と同じ探し方（thread_id を含む新しい控えを後ろから読む）で、最後の `type === \\\"event_msg\\\"` かつ `payload.type === \\\"token_count\\\"` の `payload.rate_limits` を返します。無ければ `null`。\\n2. `engine/lib/adapters/codex/driver.ts` の `CodexSession` に `usage()` を実装しました（`actualModel()` と同じく `this.sessions()` と `this.thread` を使う）。`RuntimeSession.usage` の契約どおり `Promise<{ windows: UsageWindow[]; unavailable?: string }>` を返します（読み取り本体は `usageWindows()` に分けました）。`primary`・`secondary` を `UsageWindow[]` に写します。`usedPercent` は `used_percent`、`resetsAt` は `resets_at`（UNIX 秒）から ISO へ、`label` は `window_minutes` から（300 → 5 時間、10080 → 7 日、43200 → 30 日、ほかは分）。`secondary: null` は窓を出しません。控えがまだ無い・`rate_limits` が無いときは `{ windows: [] }` を返します（「取れなかった」ではなく「まだ無い」）。\\n3. `driver.ts` の `quota: \\\"notyet\\\"` を消し、`gaps.usage` の文面を実測どおり（イベントには乗らない・控えから読む）に直しました。Codex が「枠の口を持たない」と書いたままだった箇所も直しています: `engine/lib/core/ports.ts:94`・`engine/lib/web/caps.ts:51`・`engine/public/js/usage.js:168`・`docs/codex-verification.md:189`・`engine/test/refresh-usage.test.ts`。\\n4. `docs/design.md` の利用枠の節に、Codex の枠の読み方を 1 行足しました。\\n\\n## 決めたこと: 枠の id と推移の控えへの載せ方\\n\\n`UsageWindow` の `id` は `window_minutes` から写します。300 分 → `five_hour`、10080 分 → `seven_day`、それ以外は `window_<分>`（free プランの 43200 → `window_43200`）。\\n\\n推移の控え（`engine/lib/app/spend.ts` の `recordLimits`）は `session.ts` が `of(\\\"five_hour\\\")` / `of(\\\"seven_day\\\")` で拾うので、id を上のように写せば 5 時間・週間の窓を持つプランでは自動で控えに乗ります（呼び出し側は変えません）。free プランの 30 日窓は 2 本の線のどちらにも当たらないので控えません。30 日の値を週間の線に載せると嘘の線になります。3 本目の線は `spend.ts` の `Limit`・`usage.js` の `SERIES`・#329 のデザインに波及するので、#329 が 30 日の線を描くと決めたときに足します。30 日の窓も `usage.runtimes[]` の「いま」にはそのまま出るので、比較画面では窓の残りは見えます。\\n\\n審査でもらった点に 1 つ残っています: 30 日の窓しかないプランでは `recordLimits` に何も残らないため、Codex の会話だけが動いていると `usage.js` の「まだ控えがありません（起動し直したあとから溜まります）」が事実と合わなくなります。`canReportQuota()` が真（Codex も口を持つ）になるためです。文を分けるかは #329 の画面の仕事（`usage.js:231` は #329 で書き直る所）なので、#329 で決めます。\\n\\n## 試験（実機なし）\\n\\n`engine/test/codex.test.ts` に 3 件足しました。実測の形（free プランの 1 ターン）をそのまま置いた偽の rollout を試験ごとの家に書き、次を固定しています。\\n\\n- `rate_limits` の読み取り: `primary.used_percent` が `UsageWindow` として読める（`secondary: null` のとき窓は 1 本）\\n- 5 時間・7 日の窓があるプランでは `five_hour`・`seven_day` の id で出る（推移の控えが読む id）\\n- 控えが無い・`rate_limits` が無い・thread がまだ無いときは窓が空で返る\\n\\n`bun test --isolate`（CI と同じ ignore 指定つき）で 2411 pass / 0 fail です。`tsc --noEmit`（bun types で codex の依存分）でもエラー 0 でした。\\n\\n## 実機が要る確認（受け入れ基準の 3 つめ）\\n\\nCodex の会話が動いている環境で、使用量のダイアログの実行体ごとの欄に Codex の枠が出ること。この環境に codex が無く、#329 の画面もまだ無いので確かめられていません。\\n---\\n_Opened by [`atomaton`](https://github.com/yuma-seno/hisho/actions/runs/49462362388)_\\n\"}",
+      "tool_call_id": "chatcmpl-tool-94e16d5987f8be30"
+    },
+    {
+      "role": "assistant",
+      "content": "Worktree is clean. Let me bring main into the branch.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9b8c478171732ec5",
+          "type": "function",
+          "function": {
+            "name": "merge_base_into_branch",
+            "arguments": "{}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Worktree is clean. The PR is behind main (conflicts). The task: merge main into the branch, resolve conflicts, push, and let validation + reviewer proceed.\n\nLet me call merge_base_into_branch.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_85ea6fc5-40f0-45be-814c-8aa480dfb22e",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"conflicts\",\"branch\":\"atomaton/issue-331\",\"base\":\"main\",\"base_sha\":\"bac5f7ceabaa2f6c8f6d597ca51e69cf8852791b\",\"files\":[\"engine/lib/adapters/codex/driver.ts\"],\"note\":\"Nothing was committed. The conflicts are in the worktree: a text file with git's markers, and every one of them with both sides in the index (`git show :2:<path>` for this branch, `git show :3:<path>` for the base). Resolve each and declare it in resolved_paths on commit_and_push, which closes the merge.\"}",
+      "tool_call_id": "chatcmpl-tool-9b8c478171732ec5"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8b672668d0b2c256",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"grep -n '<<<<<<<\\\\|=======\\\\|>>>>>>>' engine/lib/adapters/codex/driver.ts\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"423:<<<<<<< HEAD\\n425:=======\\n427:>>>>>>> refs/remotes/origin/main\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":165}",
+      "tool_call_id": "chatcmpl-tool-8b672668d0b2c256"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b465738a3749c0ad",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"engine/lib/adapters/codex/driver.ts:395-450\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "engine/lib/adapters/codex/driver.ts lines 395-450 of 467\n\n395\t// sessions は codex 自身の控えの置き場所（既定 ~/.codex/sessions）。実モデルはそこからしか読めない\n396\texport type CodexDeps = { homes: () => string[]; os: ProcessHost; spawn?: SpawnFn; find?: () => CodexResult; bridge?: McpBridge; sessions?: () => string };\n397\t\n398\texport function codexDriver(deps: CodexDeps): RuntimeDriver {\n399\t  const rawSpawn: SpawnFn = deps.spawn ?? ((cmd, args, o) => spawn(cmd, args, o));\n400\t  // 本体が JS のときは node で起こす（Windows の npm shim から引いた bin/codex.js など）\n401\t  const spawnFn: Spawner = (launch, args, o) => (launch.node ? rawSpawn(launch.node, [launch.path, ...args], o) : rawSpawn(launch.path, args, o));\n402\t  const find = deps.find ?? (() => findCodex());\n403\t  const sessions = deps.sessions ?? (() => join(homedir(), \".codex\", \"sessions\"));\n404\t  const reads = new Map<string, ReadState>(); // 会話 ID ごとの読み進み（バイト位置）\n405\t  const pathOf = (id: string) => findTranscript(deps.homes(), id);\n406\t  return {\n407\t    id: \"codex\",\n408\t    label: \"Codex\",\n409\t    // 利用枠は codex exec --json の出来事に乗らず、会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残る\n410\t    // （実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）。読む口（RuntimeSession.usage）があるので quota は名乗らない\n411\t    // 子の発言は codex exec の出力に載らない（親の thread の item だけが出る）ので、会話表示には混ざらない。\n412\t    // 分ける処理は要らない（transcript.ts の itemOf の注記）。model は codex exec --json のイベントに実モデルが無く\n413\t    // （ソースで確認。この環境に codex は無く実行はしていない）、codex 自身の控えの turn_context にだけ残る。アダプタはそれを読む\n414\t    // （rollout.ts）が、codex exec が控えを書くことは実機で確かめていないので requested のまま。ほかの軸の理由は gaps のとおり\n415\t    capabilities: {\n416\t      model: \"requested\",\n417\t      subagents: \"separated\",\n418\t      permission: \"preapproved\",\n419\t      usage: { tokens: true, cost: false },\n420\t      gaps: {\n421\t        model: { by: \"hisho\", text: \"読み取りの実装は入れた（codex 自身の控えの turn_context を読む。rollout.ts）が、codex exec が控えにモデルを残すことを実機で確かめていない（docs/codex-verification.md の確認 4）。確かめられれば actual に上げる\" },\n422\t        permission: { by: \"cli\", text: \"headless には承認を聞く相手がいないので、default_tools_approval_mode=\\\"approve\\\" と yolo・sandbox の設定で通す。許可は設定ファイルではなく、起動のたびにそのプロセスの引数で渡す\" },\n423\t<<<<<<< HEAD\n424\t        usage: { by: \"cli\", text: \"金額を報告しないので、トークン数だけで重みを付ける（turn.completed.usage の input_tokens・output_tokens・cached_input_tokens・cache_write_input_tokens・reasoning_output_tokens を読む）。利用枠（rate limits）は codex exec --json の出来事に乗らず（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）、会話の控え（rollout）の event_msg/token_count の rate_limits から読む（rollout.ts・実装 #331）。控えに rate_limits が無い（会話がまだ 1 ターンも動いていない）ときは窓を空で返す\" },\n425\t=======\n426\t        usage: { by: \"cli\", text: \"金額を報告しないので、トークン数だけで重みを付ける。turn.completed.usage の input_tokens は cached_input_tokens を含む内数（実測: codex-cli 0.177.4、docs/codex-verification.md の確認 7）なので、非キャッシュの入力に直して写す（input + output が total_tokens と一致する）。cache_write_input_tokens は内数か未確認のため写さない。利用枠（rate limits）は codex exec --json の出来事に乗らない。会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残るが、hisho はまだそこを読んでいない（#331）\" },\n427\t>>>>>>> refs/remotes/origin/main\n428\t      },\n429\t    },\n430\t    preflight() {\n431\t      const r = find();\n432\t      return r.ok ? { ok: true } : { ok: false, message: r.message };\n433\t    },\n434\t    checkDef(d) {\n435\t      if (d.model !== undefined && !MODEL_RE.test(d.model)) return `model「${d.model}」の形が違う（codex の model の名前を書く）`;\n436\t      if (d.effort !== undefined && !EFFORTS.includes(d.effort)) return `effort「${d.effort}」は ${EFFORTS.join(\"・\")} のどれか`;\n437\t      if (d.driverConfig !== undefined && (typeof d.driverConfig !== \"object\" || d.driverConfig === null)) return \"driverConfig は { yolo: true } か { sandbox: \\\"workspace-write\\\" } の形\";\n438\t      return null;\n439\t    },\n440\t    hasConversation: (id) => !!pathOf(id),\n441\t    confirmDelivered(id, inputIds) {\n442\t      const path = pathOf(id);\n443\t      return path ? seenInTranscript(path, inputIds) : new Set<string>();\n444\t    },\n445\t    // readMarks・readMore は付けない（核はどちらも省略できる：取り込みの確かめは「断らない」側に倒れ、全文を開く手が無くなるだけ）\n446\t    // view（画面に出す名前）は使わない：codex の JSONL はモデルの表示名を持たず、読み替える相手がいない\n447\t    readTranscript(id, cursor) {\n448\t      const path = pathOf(id);\n449\t      if (!path) return { items: [], next: cursor ?? \"0\" };\n450\t      let st = reads.get(id);\n\n[17 more lines. Continue with read(path: \"engine/lib/adapters/codex/driver.ts:451\"), or add offset: 451 to this call.]",
+      "tool_call_id": "chatcmpl-tool-b465738a3749c0ad"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a517c2e70aa8db5f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git log --oneline -3 MERGE_HEAD 2>/dev/null; echo \\\"--- merge-base:\\\"; git merge-base HEAD MERGE_HEAD; echo \\\"--- main changes to codex dir:\\\"; git diff --stat $(git merge-base HEAD MERGE_HEAD) MERGE_HEAD -- engine/lib/adapters/codex engine/test/codex.test.ts engine/lib/core/ports.ts\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The conflict: main's side changed the usage text significantly (about input_tokens including cached_input_tokens, cache_write_input_tokens being inner or unconfirmed). Our branch's side adds the rate_limits reading. I need to merge both: main's accounting explanation + our branch's rate limits reading.\n\nLet me look at main's version of the codex driver more broadly to check whether main changed `usageOf` and other things that conflict with our work. Let me check the diff between our branch and main for related files.\n\nFirst, let's see the full diff main has made vs our merge base. Actually let me just understand main's usage text and check whether the input_tokens handling is in the code (usageOf).\n\nLet me look at the current worktree state: the usage() implementation is ours (no conflict there), and main changed... Let me check what main did to codex driver besides this line, and to other files we touched (ports.ts, caps.ts, usage.js, rollout.ts, tests, docs).\n\nThe merge reported only one conflicted file, so others merged cleanly. But a clean merge can still be semantically wrong — e.g. main might have changed `usageOf` in the same file, which we should verify. Let me look at the diff of main since merge-base for codex driver.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_6e262f3d-e4ac-42ef-adc1-8727ab25e1b0",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"bac5f7ce Merge pull request #334 from yuma-seno/atomaton/issue-333\\n737ecbd6 Codex の使用量：input_tokens は cached の内数なので、非キャッシュの入力に直して写す（#333）\\n860ff8b7 Merge pull request #332 from yuma-seno/atomaton/issue-328\\n--- merge-base:\\n860ff8b7955e042c2eda8263a361a5c360eed942\\n--- main changes to codex dir:\\n engine/lib/adapters/codex/driver.ts | 14 ++++++++++++--\\n engine/test/codex.test.ts           | 17 ++++++++++-------\\n 2 files changed, 22 insertions(+), 9 deletions(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":172}",
+      "tool_call_id": "chatcmpl-tool-a517c2e70aa8db5f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b6e17a4c2bf67d0b",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git diff 860ff8b7 MERGE_HEAD -- engine/lib/adapters/codex/driver.ts engine/test/codex.test.ts\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Main changed driver.ts (usageOf) and codex.test.ts. The test file merged cleanly? Let's see the diff in detail.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_70486818-e6b9-4ee1-88ad-1580162a2217",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"diff --git a/engine/lib/adapters/codex/driver.ts b/engine/lib/adapters/codex/driver.ts\\nindex c575339c..e0238530 100644\\n--- a/engine/lib/adapters/codex/driver.ts\\n+++ b/engine/lib/adapters/codex/driver.ts\\n@@ -37,7 +37,17 @@ export type Spawner = (launch: { path: string; node?: string }, args: string[],\\n function usageOf(u: any, model: string): TurnUsage | undefined {\\n   if (!u || typeof u !== \\\"object\\\") return undefined;\\n   const num = (v: unknown) => (typeof v === \\\"number\\\" && Number.isFinite(v) && v > 0 ? v : 0);\\n-  const t = { input: num(u.input_tokens), output: num(u.output_tokens), cacheRead: num(u.cached_input_tokens), cacheWrite: num(u.cache_write_input_tokens), reasoning: num(u.reasoning_output_tokens) };\\n+  // OpenAI の usage では input_tokens が cached_input_tokens の内数を含む（実測 codex-cli 0.177.4: total_tokens = input_tokens + output_tokens。\\n+  // docs/codex-verification.md の確認 7）。Claude Code と同じ「input は非キャッシュの入力」に揃えて、\\n+  // spend.ts の重み（input + output + cacheRead + cacheWrite）が同じトークンを 2 回数えないようにする（#333）。\\n+  // cache_write_input_tokens は実測で 0 で、内数かどうか確かめられていない。input に含む（OpenAI API の prompt_tokens と同じ扱い）として写さない\\n+  const t = {\\n+    input: num(u.input_tokens) - num(u.cached_input_tokens),\\n+    output: num(u.output_tokens),\\n+    cacheRead: num(u.cached_input_tokens),\\n+    cacheWrite: 0,\\n+    reasoning: num(u.reasoning_output_tokens),\\n+  };\\n   if (!t.input && !t.output && !t.cacheRead && !t.cacheWrite) return undefined;\\n   return { cumulative: false, byModel: { [model\\n\\n[493 characters dropped from the middle; 6000 shown]\\n\\nt: \\\"金額を報告しないので、トークン数だけで重みを付ける（turn.completed.usage の input_tokens・output_tokens・cached_input_tokens・reasoning_output_tokens を読む）。利用枠（rate limits）は codex exec --json の出来事に乗らない（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）。会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残るが、hisho はまだそこを読んでいない（#331）\\\" },\\n+        usage: { by: \\\"cli\\\", text: \\\"金額を報告しないので、トークン数だけで重みを付ける。turn.completed.usage の input_tokens は cached_input_tokens を含む内数（実測: codex-cli 0.177.4、docs/codex-verification.md の確認 7）なので、非キャッシュの入力に直して写す（input + output が total_tokens と一致する）。cache_write_input_tokens は内数か未確認のため写さない。利用枠（rate limits）は codex exec --json の出来事に乗らない。会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残るが、hisho はまだそこを読んでいない（#331）\\\" },\\n       },\\n     },\\n     preflight() {\\ndiff --git a/engine/test/codex.test.ts b/engine/test/codex.test.ts\\nindex 9afb85a6..40c67296 100644\\n--- a/engine/test/codex.test.ts\\n+++ b/engine/test/codex.test.ts\\n@@ -133,7 +133,7 @@ describe(\\\"起こす・送る・出来事に訳す\\\", () => {\\n     rt.close();\\n   });\\n \\n-  test(\\\"thread.started → connected、最初の行 → taken、turn.completed → turnEnd と usage。usage はそのターンの分\\\", async () => {\\n+  test(\\\"thread.started → connected、最初の行 → taken、turn.completed → turnEnd と usage。usage はそのターンの分。input_tokens は cached の内数なので非キャッシュ分に直す（#333）\\\", async () => {\\n     const { d, made, spec } = mk(homeOf());\\n     const rt = d.start(spec(), host());\\n     rt.send({ id: \\\"d-1\\\", text: \\\"こんにちは\\\", fromHuman: true });\\n@@ -146,15 +146,16 @@ describe(\\\"起こす・送る・出来事に訳す\\\", () => {\\n     expect(await take(rt, 4)).toEqual([\\n       { t: \\\"connected\\\", sessionId: \\\"conv-1\\\", model: \\\"gpt-5-codex\\\" },\\n       { t: \\\"taken\\\", ids: [\\\"d-1\\\"] },\\n-      { t: \\\"turnEnd\\\", ok: true, ids: [\\\"d-1\\\"], usage: { cumulative: false, byModel: { \\\"gpt-5-codex\\\": { input: 1200, output: 300, cacheRead: 800, cacheWrite: 0, reasoning: 120 } } } },\\n+      { t: \\\"turnEnd\\\", ok: true, ids: [\\\"d-1\\\"], usage: { cumulative: false, byModel: { \\\"gpt-5-codex\\\": { input: 400, output: 300, cacheRead: 800, cacheWrite: 0, reasoning: 120 } } } }, // input 400 = 1200 − 800（cached の内数）\\n       { t: \\\"state\\\", busy: false },\\n     ]);\\n     child.exit(0); // ターンが終わればプロセスも終わる\\n     rt.close();\\n   });\\n \\n-  // 実測（docs/codex-verification.md の確認 7）の turn.completed.usage には cache_write_input_tokens もある。落とすと重みが減る\\n-  test(\\\"turn.completed の cache_write_input_tokens も cacheWrite として写す\\\", async () => {\\n+  // 実測（docs/codex-verification.md の確認 7、codex-cli 0.177.4）の形：input_tokens 13518、cached_input_tokens 10496、total_tokens 13523。\\n+  // total = input + output なので cached は input の内数。重み（input + output + cacheRead）は total_tokens と一致しなければならない（#333）\\n+  test(\\\"実測の usage で、重みの合計が total_tokens と一致する（cached を二重に数えない）\\\", async () => {\\n     const { d, made, spec } = mk(homeOf());\\n     const rt = d.start(spec(), host());\\n     rt.send({ id: \\\"d-1\\\", text: \\\"こんにちは\\\", fromHuman: true });\\n@@ -162,10 +163,12 @@ describe(\\\"起こす・送る・出来事に訳す\\\", () => {\\n     child.emit(started());\\n     child.emit(turnStarted());\\n     child.emit(said(\\\"2\\\"));\\n-    child.emit(done({ input_tokens: 13518, cached_input_tokens: 10496, cache_write_input_tokens: 2000, output_tokens: 5, reasoning_output_tokens: 0 }));\\n+    child.emit(done({ input_tokens: 13518, cached_input_tokens: 10496, cache_write_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0 }));\\n     await tick();\\n     const events = await take(rt, 4);\\n-    expect(events.flatMap((e) => (e.t === \\\"turnEnd\\\" && e.usage ? [e.usage.byModel[\\\"gpt-5-codex\\\"].cacheWrite] : []))).toEqual([2000]);\\n+    const u = events.find((e) => e.t === \\\"turnEnd\\\")!.usage!.byModel[\\\"gpt-5-codex\\\"];\\n+    expect(u).toEqual({ input: 3022, output: 5, cacheRead: 10496, cacheWrite: 0, reasoning: 0 });\\n+    expect(u.input + u.output + u.cacheRead).toBe(13523); // total_tokens と一致\\n     child.exit(0);\\n     rt.close();\\n   });\\n@@ -190,7 +193,7 @@ describe(\\\"起こす・送る・出来事に訳す\\\", () => {\\n       { t: \\\"connected\\\", sessionId: \\\"conv-1\\\", model: \\\"gpt-5-codex\\\" }, // 起こしたときは要求値\\n       { t: \\\"taken\\\", ids: [\\\"d-1\\\"] },\\n       { t: \\\"model\\\", model: \\\"gpt-5.1-codex-mini\\\" }, // 実モデル（-m で指定した値ではない）\\n-      { t: \\\"turnEnd\\\", ok: true, ids: [\\\"d-1\\\"], usage: { cumulative: false, byModel: { \\\"gpt-5.1-codex-mini\\\": { input: 1200, output: 300, cacheRead: 800, cacheWrite: 0, reasoning: 120 } } } },\\n+      { t: \\\"turnEnd\\\", ok: true, ids: [\\\"d-1\\\"], usage: { cumulative: false, byModel: { \\\"gpt-5.1-codex-mini\\\": { input: 400, output: 300, cacheRead: 800, cacheWrite: 0, reasoning: 120 } } } },\\n       { t: \\\"state\\\", busy: false },\\n     ]);\\n     child.exit(0);\\n\",\"stderr\":\"\",\"output_truncated\":true,\"execution_time_ms\":167}",
+      "tool_call_id": "chatcmpl-tool-b6e17a4c2bf67d0b"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-be2760eef5b11fbf",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && grep -n \\\"cacheWrite: num\\\\|input: num(u.input_tokens)\\\\|cacheWrite: 0\\\" engine/lib/adapters/codex/driver.ts | head; echo \\\"--- our tests present:\\\"; grep -n \\\"rate_limits\\\\|non-cached\\\\|total_tokens と一致\\\\|非キャッシュ分に直す\\\" engine/test/codex.test.ts\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Main changed usageOf (input_tokens minus cached) and the codex.test.ts tests. Our branch added new tests at a different location (after line ~225). Did the merge combine both cleanly? Let me check the merged test file to confirm both main's changes and our tests exist.\n\nAlso check whether our usage() implementation is intact in the worktree and whether main's changes affect our new code (no).\n\nNow resolve the conflict: combine main's usage text (about input_tokens being inclusive) with our rate limits reading.\n\nLet me write the resolved line.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e7e3c80b-b97f-44a4-9838-29f74d3789fd",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"45:    input: num(u.input_tokens) - num(u.cached_input_tokens),\\n48:    cacheWrite: 0,\\n--- our tests present:\\n136:  test(\\\"thread.started → connected、最初の行 → taken、turn.completed → turnEnd と usage。usage はそのターンの分。input_tokens は cached の内数なので非キャッシュ分に直す（#333）\\\", async () => {\\n157:  // total = input + output なので cached は input の内数。重み（input + output + cacheRead）は total_tokens と一致しなければならない（#333）\\n158:  test(\\\"実測の usage で、重みの合計が total_tokens と一致する（cached を二重に数えない）\\\", async () => {\\n171:    expect(u.input + u.output + u.cacheRead).toBe(13523); // total_tokens と一致\\n233:  test(\\\"控えの token_count の rate_limits を usage() で読む。primary が窓になり、secondary: null は窓を出さない\\\", async () => {\\n238:      { timestamp: \\\"2026-12-15T00:00:00.000Z\\\", type: \\\"event_msg\\\", payload: { type: \\\"token_count\\\", info: { total_token_usage: {} }, rate_limits: { limit_id: \\\"codex\\\", limit_name: null, primary: { used_percent: 4.0, window_minutes: 43200, resets_at: 1799846272 }, secondary: null, credits: { has_credits: false, unlimited: false, balance: null }, individual_limit: null, spend_control_reached: null, plan_type: \\\"free\\\", rate_limit_reached_type: null } } },\\n253:  test(\\\"rate_limits に 5 時間と 7 日の窓があるプランでは、推移の控えが読む id（five_hour・seven_day）で出す\\\", async () => {\\n257:      { type: \\\"event_msg\\\", payload: { type: \\\"token_count\\\", rate_limits: { primary: { used_percent: 12.5, window_minutes: 300, resets_at: 1799800000 }, secondary: { used_percent: 3.2, window_minutes: 10080, resets_at: 1799900000 } } } },\\n273:  test(\\\"控えが無い・rate_limits が無い・thread がまだ無いときは、窓を空で返す（「取れなかった」ではなく「まだ無い」）\\\", async () => {\\n283:    expect(await rt.usage!()).toEqual({ windows: [] }); // 控えに rate_limits が無い\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":168}",
+      "tool_call_id": "chatcmpl-tool-be2760eef5b11fbf"
+    },
+    {
+      "role": "assistant",
+      "content": "Both sides survived cleanly elsewhere. Now I'll combine both sides of the one conflicted line.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b642c659050798dc",
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "arguments": "{\"new_string\": \"        usage: { by: \\\"cli\\\", text: \\\"金額を報告しないので、トークン数だけで重みを付ける。turn.completed.usage の input_tokens は cached_input_tokens を含む内数（実測: codex-cli 0.177.4、docs/codex-verification.md の確認 7）なので、非キャッシュの入力に直して写す（input + output が total_tokens と一致する）。cache_write_input_tokens は内数か未確認のため写さない。利用枠（rate limits）は codex exec --json の出来事に乗らず（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）、会話の控え（rollout）の event_msg/token_count の rate_limits から読む（rollout.ts・実装 #331）。控えに rate_limits が無い（会話がまだ 1 ターンも動いていない）ときは窓を空で返す\\\" },\", \"old_string\": \"<<<<<<< HEAD\\n        usage: { by: \\\"cli\\\", text: \\\"金額を報告しないので、トークン数だけで重みを付ける（turn.completed.usage の input_tokens・output_tokens・cached_input_tokens・cache_write_input_tokens・reasoning_output_tokens を読む）。利用枠（rate limits）は codex exec --json の出来事に乗らず（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）、会話の控え（rollout）の event_msg/token_count の rate_limits から読む（rollout.ts・実装 #331）。控えに rate_limits が無い（会話がまだ 1 ターンも動いていない）ときは窓を空で返す\\\" },\\n=======\\n        usage: { by: \\\"cli\\\", text: \\\"金額を報告しないので、トークン数だけで重みを付ける。turn.completed.usage の input_tokens は cached_input_tokens を含む内数（実測: codex-cli 0.177.4、docs/codex-verification.md の確認 7）なので、非キャッシュの入力に直して写す（input + output が total_tokens と一致する）。cache_write_input_tokens は内数か未確認のため写さない。利用枠（rate limits）は codex exec --json の出来事に乗らない。会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残るが、hisho はまだそこを読んでいない（#331）\\\" },\\n>>>>>>> refs/remotes/origin/main\", \"path\": \"engine/lib/adapters/codex/driver.ts\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Both sides are present in the merged test file. Good.\n\nNow resolve the conflict line: merge main's accounting sentence with our rate limits reading sentence.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_9ffcd120-28d8-4403-bf4b-e8ba3052a089",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "Replaced 1 occurrence(s) in engine/lib/adapters/codex/driver.ts.",
+      "tool_call_id": "chatcmpl-tool-b642c659050798dc"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-97d1f90ca5679c90",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git diff --stat 860ff8b7 MERGE_HEAD\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Now check other files where both sides may have changed semantically: docs/codex-verification.md (main probably added 確認 7 measurement stuff from #328/#333?). Wait, #328 was merged already (860ff8b7 merge of #332 which was issue 328). Our branch's base was 860ff8b7 apparently... merge-base is 860ff8b7 which is merge of PR #332 (issue-328). So our branch was cut from that. Main since then has #333 (737ecbd6) and others. So conflicts only where #333 touched.\n\nLet me check what files main changed since merge-base overall, to see if any of our touched files got other changes that merged cleanly but might need review (e.g. docs/codex-verification.md line 189 text, usage.js, caps.ts).",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_e7f2fe3b-3689-4d97-a6cd-972004161af0",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\" engine/lib/adapters/codex/driver.ts | 14 ++++++++++++--\\n engine/lib/app/spend.ts             |  1 +\\n engine/test/codex.test.ts           | 17 ++++++++++-------\\n 3 files changed, 23 insertions(+), 9 deletions(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":172}",
+      "tool_call_id": "chatcmpl-tool-97d1f90ca5679c90"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-af859f15d499e6cd",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git diff 860ff8b7 MERGE_HEAD -- engine/lib/app/spend.ts\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"diff --git a/engine/lib/app/spend.ts b/engine/lib/app/spend.ts\\nindex f5a8f422..8a218481 100644\\n--- a/engine/lib/app/spend.ts\\n+++ b/engine/lib/app/spend.ts\\n@@ -30,6 +30,7 @@ const zero = (): Tally => ({ cost: 0, input: 0, output: 0, cacheRead: 0, cacheWr\\n const zeroTokens = (): Tokens => ({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });\\n const num = (v: unknown) => (typeof v === \\\"number\\\" && Number.isFinite(v) && v > 0 ? v : 0);\\n // 割合の重み：金額を出す実行体はその見積もり、出さない実行体（Codex・Antigravity）はトークンの量。\\n+// input はどの実行体でも非キャッシュの入力（Codex の usage は input_tokens が cached を含む内数なので、アダプタが直して写す。#333）\\n // cost を捏造しないので、cost の無い実行体が重み 0 で集計から消えることはない。\\n // 同じグラフに金額とトークン数が混ざる（単位が違う）が、片方を 0 として消すよりは、その実行体の分が見える方を取る\\n const weightOf = (t: Tally) => (t.cost > 0 ? t.cost : t.input + t.output + t.cacheRead + t.cacheWrite);\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":170}",
+      "tool_call_id": "chatcmpl-tool-af859f15d499e6cd"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ad104786144ef3d4",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && grep -rn \\\"bun test\\\" .github/workflows/ .github/atomaton/config.yaml 2>/dev/null | head -20\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Fine, no functional overlap. Now run the tests to verify the merge result. Let me check the test command used in CI.\n\nAlso check no conflict markers remain. Then run bun test --isolate with CI ignore spec. Let's look for the CI command.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_aa59cce4-a80c-40a0-8364-d1257cbf06a9",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\".github/atomaton/config.yaml:21:  # more); without this every run starts without node_modules and `bun test` or\\n.github/atomaton/config.yaml:54:  # at all — where most checks belong, because `bun test` should read the change.\\n.github/atomaton/config.yaml:59:    # bun test（#50 で足した）。分離実行（--isolate）にしないと、bun test 既定の\\n.github/atomaton/config.yaml:68:    #   普段の bun test には入れない。同ファイル先頭に流し方の記載あり。\\n.github/atomaton/config.yaml:76:        - bun test --isolate --path-ignore-patterns='**/ws-guard.test.ts' --path-ignore-patterns='**/ws-hold.test.ts' --path-ignore-patterns='**/websocket.test.ts' --path-ignore-patterns='**/fileview.test.ts' --path-ignore-patterns='**/e2e/installer.test.ts'\\n.github/atomaton/config.yaml:79:    #   commands: [\\\"bun test\\\"]\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":171}",
+      "tool_call_id": "chatcmpl-tool-ad104786144ef3d4"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b67d3006a04295bb",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && grep -rn '<<<<<<<\\\\|>>>>>>>' --include='*.ts' --include='*.js' --include='*.md' . | grep -v node_modules | head; echo \\\"--- clean markers check done\\\"; ls node_modules >/dev/null 2>&1 && echo \\\"node_modules present\\\" || echo \\\"node_modules MISSING\\\"\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"--- clean markers check done\\nnode_modules present\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":282}",
+      "tool_call_id": "chatcmpl-tool-b67d3006a04295bb"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-acf40c9e4ad2a17c",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && bun test --isolate --path-ignore-patterns='**/ws-guard.test.ts' --path-ignore-patterns='**/ws-hold.test.ts' --path-ignore-patterns='**/websocket.test.ts' --path-ignore-patterns='**/fileview.test.ts' --path-ignore-patterns='**/e2e/installer.test.ts' 2>&1 | tail -20\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"(skip) install.ps1 > 機械の見分け：PROCESSOR_ARCHITEW6432（32 ビットのプロセスの下の本当の機械）を先に見る\\n(skip) install.ps1 > bun.lock の読み：実物の bun.lock で、setup.ts（parseBunLock）と同じ版と sha512。-musl の行と取り違えない\\n(skip) install.ps1 > sha512 の照合：合えば True、違えば False\\n(skip) install.ps1 > tar が失敗したら止まる（壊れた・途中で切れた hisho.tar.gz）。理由は tar 自身の出力を添えて出す\\n(skip) install.ps1 > HTTP 404 の文は呼び出し側で変わる：hisho.tar.gz は「まだ版が出ていない」、それ以外は「無い」だけ。つながらないときは理由を出して止まる（プロキシは OS の設定に任せ、-Proxy は渡さない）\\n(skip) install.ps1 > PATH を変えても窓への知らせ（WM_SETTINGCHANGE）は送らない（送るのは Install-Hisho だけ）\\n(skip) install.ps1 > PATH：試験用のキーに、~\\\\.local\\\\bin を 1 回だけ先頭に足す。種類は ExpandString のまま・元の値（%変数%）は展開しない。2 回目は足さない。本物の HKCU\\\\Environment には触れない\\n(skip) entryFiles：入口 > Windows の hisho.cmd：動いている最中に長い中身へ置き換わっても、後ろを実行しない。終了コードは保たれる（本物の cmd.exe）\\n(skip) 表の読み書き > 置き換えが失敗し続けたら 2 秒やり直して投げる。一時的なら、やり直して書ける\\n(skip) 印を書けないとき > 書けなかったら [異常] を出し、書けるまで出し直さない。書けたら印を付けて [直った]\\n\\n\\n1 tests failed:\\n(fail) tar.gz に詰めるもの > アーカイブに入る一覧は、pathspec で集めた一覧と同じ（空の木との diff で数えている） [5.26ms]\\n\\n 2410 pass\\n 30 skip\\n 1 fail\\n 14927 expect() calls\\nRan 2441 tests across 134 files. [31.78s]\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":31965}",
+      "tool_call_id": "chatcmpl-tool-acf40c9e4ad2a17c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b5fddad5172fc105",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && grep -rn \\\"pathspec で集めた一覧と同じ\\\" --include='*.ts' . | grep -v node_modules\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "One test failed: \"tar.gz に詰めるもの > アーカイブに入る一覧は、pathspec で集めた一覧と同じ（空の木との diff で数えている）\". This may be due to the in-progress merge state (git index has unmerged entries / MERGE_HEAD), or due to node_modules? Let me look at that test and check whether it fails on main too.\n\nLikely it uses git to compare pathspec vs archive — with a merge in progress, `git diff` against empty tree may include merged entries differently. Let's run it after committing the merge, or investigate. Simpler: check the test.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_05e47c0c-2b2f-45e6-82c9-130a9eaad028",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"./engine/test/release-pack.test.ts:117:  test(\\\"アーカイブに入る一覧は、pathspec で集めた一覧と同じ（空の木との diff で数えている）\\\", () => {\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":216}",
+      "tool_call_id": "chatcmpl-tool-b5fddad5172fc105"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bba98082c6c5990e",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"engine/test/release-pack.test.ts:80-160\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "engine/test/release-pack.test.ts lines 80-160 of 186\n\n80\t      \"engine/public/index.html\",\n81\t      \"engine/template/common/secretary/agent.md.tmpl\",\n82\t      \"engine/lib/remind/holidays.json\",\n83\t      \"engine/lib/archive/README.md\",\n84\t      \"engine/tools/review/audit.ts\",\n85\t      \"base/common/AGENTS.md\",\n86\t      \"base/claude-code/plugins/hisho/skills/writing/SKILL.md\",\n87\t      \"tools/github-watch/bin/gh-watch\",\n88\t      \"tools/github-watch/src/cli.ts\",\n89\t      \"tools/github-watch/skills/github-watch/SKILL.md\",\n90\t      \"tools/render/bin/render\",\n91\t      \"tools/render/src/cli.ts\",\n92\t      \"tools/render/skills/render/SKILL.md\",\n93\t    ];\n94\t    for (const f of must) expect(files).toContain(f);\n95\t  });\n96\t\n97\t  test(\"package.json の hisho.tools にある道具は、フォルダごと入る\", () => {\n98\t    const tools = Object.keys(JSON.parse(readFileSync(join(ROOT, \"package.json\"), \"utf8\")).hisho.tools);\n99\t    expect(tools.length).toBeGreaterThan(0);\n100\t    for (const t of tools) expect(packed().some((f) => f.startsWith(`tools/${t}/`))).toBe(true);\n101\t  });\n102\t\n103\t  test(\"動きに使わないものは入らない（.github・docs・dev・試験・README・bunfig）\", () => {\n104\t    for (const f of packed()) {\n105\t      expect(f).not.toMatch(/^(\\.github|docs|dev)\\//);\n106\t      expect(f).not.toMatch(/(^|\\/)(test)\\//);\n107\t      expect(f).not.toMatch(/\\.test\\.ts$|\\.d\\.cts$|(^|\\/)bunfig\\.toml$|(^|\\/)fakes\\.ts$/);\n108\t      expect([\"README.md\", \".gitignore\"]).not.toContain(f);\n109\t    }\n110\t  });\n111\t\n112\t  test(\"詰める一覧にあるものは、追跡しているファイルに実在する（消えた名前を残さない）\", () => {\n113\t    const tracked = git(\"ls-files\").stdout.split(\"\\n\").filter(Boolean);\n114\t    for (const p of [...INCLUDE, ...EXCLUDE.filter((e) => !e.startsWith(\"*\"))]) expect(tracked.some((f) => f === p || f.startsWith(`${p}/`))).toBe(true);\n115\t  });\n116\t\n117\t  test(\"アーカイブに入る一覧は、pathspec で集めた一覧と同じ（空の木との diff で数えている）\", () => {\n118\t    expect(archivedPaths(\"HEAD\", ROOT).sort()).toEqual(packed().sort());\n119\t  });\n120\t\n121\t  test(\"固めた tar.gz：頭が hisho/ で、入れ役が見る 5 つがあり、エンジンの入口が（外の部品を除いて）つながる\", () => {\n122\t    const dir = mkdtempSync(join(tmpdir(), \"release-pack-\"));\n123\t    made.push(dir);\n124\t    const out = join(dir, \"hisho.tar.gz\");\n125\t    pack(out); // HEAD（コミット済みのもの）\n126\t    const tree = join(dir, \"tree\");\n127\t    mkdirSync(tree);\n128\t    expect(spawnSync(TAR, [\"-xzf\", out, \"-C\", tree], { encoding: \"utf8\" }).status).toBe(0);\n129\t    expect(PREFIX).toBe(\"hisho/\");\n130\t    const root = join(tree, \"hisho\");\n131\t    for (const f of [\"package.json\", \"bun.lock\", \"engine/main.ts\", \"install/hisho.cjs\", \"install/setup.ts\"]) expect(existsSync(join(root, f))).toBe(true); // setup.ts の REQUIRED\n132\t    for (const gone of [\"docs\", \"dev\", \".github\", \"engine/test\", \"README.md\"]) expect(existsSync(join(root, gone))).toBe(false);\n133\t    // 入口から import でつながるファイルが全部ある（外の部品 node_modules は外部扱い。部品まで入れて build するのは、Release の手順 publish）\n134\t    const b = spawnSync(process.execPath, [\"build\", \"engine/main.ts\", \"--target=bun\", \"--packages=external\", `--outfile=${join(dir, \"check.js\")}`], { cwd: root, encoding: \"utf8\" });\n135\t    expect(b.stderr + b.stdout).not.toMatch(/Could not resolve|error:/);\n136\t    expect(b.status).toBe(0);\n137\t  });\n138\t});\n139\t\n140\t// 非 ASCII のパスは配布しない（Windows の tar.exe が展開できない。Issue #260・#262）。\n141\t// ダミーのリポジトリを 1 つ作り、詰める一覧に当たるファイル名だけを変えて、通る場合と落ちる場合を見る。\n142\tdescribe.skipIf(!hasGit)(\"非 ASCII のパス\", () => {\n143\t  const dummy = (name: string) => {\n144\t    const dir = mkdtempSync(join(tmpdir(), \"release-pack-\"));\n145\t    made.push(dir);\n146\t    const repo = join(dir, \"repo\");\n147\t    // 詰める一覧（INCLUDE）の名前はどれも実在させる：git archive は 1 つでも当たらない pathspec があると落ちる\n148\t    for (const f of [\"package.json\", \"bun.lock\", \"LICENSE\", \"install/setup.ts\", \"engine/main.ts\", \"tools/render/cli.ts\", \"base/common/AGENTS.md\", `base/assets/${name}`]) {\n149\t      mkdirSync(dirname(join(repo, f)), { recursive: true });\n150\t      writeFileSync(join(repo, f), \"\");\n151\t    }\n152\t    const g = (...a: string[]) => spawnSync(\"git\", [\"-c\", \"user.email=t@example.com\", \"-c\", \"user.name=t\", \"-c\", \"commit.gpgsign=false\", ...a], { cwd: repo, encoding: \"utf8\" });\n153\t    for (const a of [[\"init\", \"-q\"], [\"add\", \"-A\"], [\"commit\", \"-qm\", \"dummy\"]]) expect(g(...a).status).toBe(0);\n154\t    return { dir, repo, g };\n155\t  };\n156\t\n157\t  test(\"非 ASCII のパスが入っていたら pack は落ち、作りかけの tar.gz も残さない\", () => {\n158\t    const { dir, repo } = dummy(\"4案.html\");\n159\t    const out = join(dir, \"hisho.tar.gz\");\n160\t    expect(() => pack(out, \"HEAD\", repo)).toThrow(/4案\\.html/);\n\n[26 more lines. Continue with read(path: \"engine/test/release-pack.test.ts:161\"), or add offset: 161 to this call.]",
+      "tool_call_id": "chatcmpl-tool-bba98082c6c5990e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bea1bc5c97a8cd04",
+          "type": "function",
+          "function": {
+            "name": "read",
+            "arguments": "{\"path\": \"engine/test/release-pack.test.ts:1-80\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The test compares `archivedPaths(\"HEAD\", ROOT)` with `packed()` — packed presumably from `git diff` against empty tree in worktree? Let me look at the helpers at the top.\n\nAnyway, this failure likely relates to the merge state: HEAD is our branch commit while the worktree has merge changes — but archivedPaths(\"HEAD\") uses git archive, and packed() probably uses git diff with pathspec against HEAD? Let me read the top of the file.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_8956633b-b205-46f1-bc0b-af8f427c673f",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "engine/test/release-pack.test.ts lines 1-80 of 186\n\n1\t// Release の 2 段の配線（.github/atomaton/config.yaml の on_merge・on_tag）と、hisho.tar.gz に詰めるもの（dev/release/pack.ts の一覧）を見る。\n2\t// 詰める一覧は pack.ts の 1 か所。ここは「入れた後に使うものが入っている・使わないものが入っていない」を、リポジトリの追跡ファイルと、固めた tar.gz の中身で確かめる。\n3\t// 入れ役で入れて起動する通しは dev/e2e/installer.test.ts（数十秒かかるので普段は流さない）。\n4\timport \"./preload.ts\";\n5\timport { afterAll, describe, expect, test } from \"bun:test\";\n6\timport { spawnSync } from \"node:child_process\";\n7\timport { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from \"node:fs\";\n8\timport { tmpdir } from \"node:os\";\n9\timport { dirname, join, resolve } from \"node:path\";\n10\timport { EXCLUDE, INCLUDE, PREFIX, archivedPaths, pack, pathspecs } from \"../../dev/release/pack.ts\";\n11\t\n12\tconst ROOT = resolve(import.meta.dir, \"..\", \"..\");\n13\tconst TAR = process.platform === \"win32\" ? join(process.env.SystemRoot ?? \"C:\\\\Windows\", \"System32\", \"tar.exe\") : \"tar\";\n14\tconst git = (...a: string[]) => spawnSync(\"git\", a, { cwd: ROOT, encoding: \"utf8\" });\n15\tconst hasGit = git(\"rev-parse\", \"--git-dir\").status === 0;\n16\tconst made: string[] = [];\n17\tafterAll(() => made.forEach((d) => rmSync(d, { recursive: true, force: true })));\n18\t\n19\t// 追跡しているファイルのうち、詰める一覧に当たるもの。-z は必須：付けないと git は非 ASCII のパスを引用符と 8 進のエスケープで返す\n20\tconst packed = () => git(\"ls-files\", \"-z\", ...pathspecs()).stdout.split(\"\\0\").filter(Boolean);\n21\t\n22\tdescribe(\"config.yaml：2 段の配線\", () => {\n23\t  const cfg = Bun.YAML.parse(readFileSync(join(ROOT, \".github\", \"atomaton\", \"config.yaml\"), \"utf8\")) as any;\n24\t\n25\t  test(\"on_merge：main へのマージで タグを打つ段（tag）\", () => {\n26\t    expect(cfg.deploy.on_merge).toEqual([{ name: \"tag\", branches: [\"main\"], commands: [\"bun dev/release/release.ts tag\"] }]);\n27\t  });\n28\t\n29\t  test(\"on_tag：v* のタグで、main の中にあるものだけ、Release を出す段（publish）\", () => {\n30\t    expect(cfg.deploy.on_tag).toEqual([{ name: \"release\", tags: [\"v*\"], branches: [\"main\"], commands: [\"bun dev/release/release.ts publish\"] }]);\n31\t  });\n32\t\n33\t  test(\"自分の workflow は名指さず、on_demand も置かない（Atomaton の一覧だけで動かす）\", () => {\n34\t    expect(cfg.deploy.your_workflow).toBeUndefined();\n35\t    expect(cfg.deploy.on_demand ?? []).toEqual([]);\n36\t  });\n37\t\n38\t  test(\"タグ付けと publish は config の 2 段だけで、workflow からは二重に動かない\", () => {\n39\t    // release.yml は宣言（package.json の版上げ PR の作成とマージ）だけをする。\n40\t    // タグと Release を作るのは config.yaml の deploy（on_merge の tag、on_tag の\n41\t    // publish）だけ、が不変条件。ファイルの有無ではなく、workflow の実行コマンドが\n42\t    // 段を呼ばないことで確かめる。コメント行と、文の中で名前に触れるだけの行は\n43\t    // 対象にしない（呼ぶときは必ず dev/release/release.ts の形で現れる）。\n44\t    const wfDir = join(ROOT, \".github\", \"workflows\");\n45\t    for (const f of readdirSync(wfDir)) {\n46\t      if (!f.endsWith(\".yml\") && !f.endsWith(\".yaml\")) continue;\n47\t      const wf = Bun.YAML.parse(readFileSync(join(wfDir, f), \"utf8\")) as any;\n48\t      for (const job of Object.values(wf.jobs ?? {}) as any[]) {\n49\t        for (const step of job.steps ?? []) {\n50\t          const commands = String(step.run ?? \"\")\n51\t            .split(\"\\n\")\n52\t            .filter((line) => !line.trimStart().startsWith(\"#\"))\n53\t            .join(\"\\n\");\n54\t          expect(commands).not.toContain(\"dev/release/release.ts tag\");\n55\t          expect(commands).not.toContain(\"dev/release/release.ts publish\");\n56\t          expect(commands).not.toContain(\"gh release create\");\n57\t          expect(commands).not.toContain(\"git tag\");\n58\t        }\n59\t      }\n60\t    }\n61\t  });\n62\t});\n63\t\n64\tdescribe.skipIf(!hasGit)(\"tar.gz に詰めるもの\", () => {\n65\t  test(\"入れた後に使うものが入っている\", () => {\n66\t    const files = packed();\n67\t    const must = [\n68\t      \"package.json\",\n69\t      \"bun.lock\",\n70\t      \"LICENSE\",\n71\t      \"install/install.ps1\",\n72\t      \"install/install.sh\",\n73\t      \"install/setup.ts\",\n74\t      \"install/hisho.cjs\",\n75\t      \"install/stage.cjs\",\n76\t      \"install/release.cjs\",\n77\t      \"install/update.cjs\",\n78\t      \"install/uninstall.cjs\",\n79\t      \"engine/main.ts\",\n80\t      \"engine/public/index.html\",\n\n[106 more lines. Continue with read(path: \"engine/test/release-pack.test.ts:81\"), or add offset: 81 to this call.]",
+      "tool_call_id": "chatcmpl-tool-bea1bc5c97a8cd04"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-91f4cca6ebb0fe6f",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && sed -n '1,80p' dev/release/pack.ts\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "`archivedPaths(\"HEAD\", ROOT)` = files in HEAD commit matching pathspecs, versus `packed()` = tracked files (from the index) matching pathspecs. During a merge in progress, the index contains main's changes merged — so index has files that differ from HEAD... but names should be the same unless main added/removed files under the pathspec.\n\nMain's changes since merge-base touched only driver.ts, spend.ts, codex.test.ts — all inside pathspec? Let me check what pathspecs include. Maybe it includes engine/ but excludes test. Hmm, but the failure may be because current index (with merge) has some file not in HEAD... Actually `git ls-files` during a merge lists all index entries including unmerged. Names should be same as union of both sides.\n\nBetter: does this test fail on main too, without a merge state? Let me check by stashing? Can't. Alternative: run this test in a separate worktree — but git mutations via shell are refused (worktree add is a mutation). I could just check the diff between archivedPaths(\"HEAD\") and packed() logically: compute git ls-files and git archive list.\n\nActually, this failure might be pre-existing/environmental: maybe the archive includes files and ls-files includes something like submodule, or the checkout is a shallow/detached thing. Let me test concretely: run the two commands and diff.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_c75c5d6a-53c9-40b1-87b0-5ed55d8e1dbd",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"// Release の hisho.tar.gz に詰めるもの（一覧はここ 1 か所。workflow の手順 release.ts と試験が、同じこれを使う）。\\n//   bun dev/release/pack.ts <出力の .tar.gz> [コミット（既定は HEAD）]\\n// 入れた後にエンジンが読むものだけを、`hisho/` を頭に付けて git archive で固める（git archive は index の実行権をそのまま持つ）。\\n// 入れ役 install.ps1・install.sh は、入れるときに tar.gz の中の install/setup.ts・bun.lock を読む（入れ役自身も Release の資産として別に添える）。\\n// 詰めるパスが ASCII だけでなければ、固める前に失敗する（archivedPaths の下の説明）。\\nimport { spawnSync } from \\\"node:child_process\\\";\\nimport { resolve } from \\\"node:path\\\";\\n\\nexport const PREFIX = \\\"hisho/\\\";\\n\\n// 入れるもの（リポジトリ直下からの相対）。どれも入れた後に使われる：\\nexport const INCLUDE = [\\n  \\\"package.json\\\", // 版・依存・道具の一覧（hisho.tools）・repository。bun install と、エンジンの起動時の読み込み\\n  \\\"bun.lock\\\", // 入れ役が bun を落として sha512 を確かめるときの正本と、bun install --frozen-lockfile\\n  \\\"LICENSE\\\", // 配る物のライセンス表示\\n  \\\"install\\\", // 入れ役（install.ps1・install.sh・setup.ts）と、hisho の入口（hisho.cjs・update.cjs・uninstall.cjs・stage.cjs・release.cjs）\\n  \\\"engine\\\", // サーバー・画面（public）・ひな形（template）・保存庫・hisho audit の部品\\n  \\\"base\\\", // 共通の決まり（common）とエンジンのスキル（claude-code/plugins）\\n  \\\"tools\\\", // エージェントが選ぶ道具（github-watch・render）。Claude Code にプラグインとして渡す（tool-kits.ts）\\n];\\n\\n// 入れたものの中から外すもの（動きに使わない）。docs・dev・.github・README・bunfig.toml・.gitignore は、そもそも INCLUDE に無い\\nexport const EXCLUDE = [\\n  \\\"engine/test\\\", // エンジンの試験\\n  \\\"engine/bunfig.toml\\\", // bun test の前置きだけ\\n  \\\"engine/lib/archive/adapters/github/fakes.ts\\\", // 試験の偽物（試験からだけ読まれる）\\n  \\\"tools/github-watch/test\\\", // 道具の試験\\n  \\\"*.test.ts\\\", // 部品の横に置いた試験\\n  \\\"*.d.cts\\\", // 型の宣言（tsc だけが読む）\\n];\\n\\nconst ROOT = resolve(import.meta.dir, \\\"..\\\", \\\"..\\\");\\n\\nexport const pathspecs = () => [\\\"--\\\", ...INCLUDE, ...EXCLUDE.map((e) => `:(exclude)${e}`)];\\n\\n// git archive の引数（試験が見る）\\nexport const archiveArgs = (out: string, ref = \\\"HEAD\\\") => [\\\"archive\\\", \\\"--format=tar.gz\\\", `--prefix=${PREFIX}`, \\\"-o\\\", out, ref, ...pathspecs()];\\n\\n// 配布物のパスは ASCII だけにする。Windows の tar.exe（System32 の bsdtar）は非 ASCII のパスを展開できず、\\n// 入れた人の PC で install.ps1 が落ちる（Issue #260）。警告ではなく失敗にするのは、配布物の品質として約束するため。\\n// 逃し道は無い：通したければ、パスを ASCII に直す。\\nconst nonAsciiPaths = (paths: string[]) => paths.filter((p) => /[^\\\\x00-\\\\x7f]/.test(p));\\n\\n// アーカイブに入るパス。git archive と同じ ref と pathspec で数える（ls-tree は :(exclude) を扱えないので、空の木との diff で一覧する）。\\n// -z は必須：付けないと git は非 ASCII のパスを 8 進のエスケープで引用符に包み、検査をすり抜ける\\n// （`base/.../4案.html` が \\\"base/.../4\\\\346\\\\241\\\\210.html\\\" になる）。\\nexport function archivedPaths(ref = \\\"HEAD\\\", cwd = ROOT): string[] {\\n  const git = (args: string[], input?: string) => spawnSync(\\\"git\\\", args, { cwd, encoding: \\\"utf8\\\", input, maxBuffer: 16 * 1024 * 1024 });\\n  const reason = (r: ReturnType<typeof git>) => (r.stderr || String(r.error ?? \\\"\\\")).trim();\\n  const empty = git([\\\"hash-object\\\", \\\"-t\\\", \\\"tree\\\", \\\"--stdin\\\"], \\\"\\\");\\n  if (empty.status !== 0) throw new Error(`空の木を求められない：${reason(empty)}`);\\n  const list = git([\\\"diff\\\", \\\"--name-only\\\", \\\"-z\\\", empty.stdout.trim(), ref, ...pathspecs()]);\\n  if (list.status !== 0) throw new Error(`詰めるパスを読めない：${reason(list)}`);\\n  return list.stdout.split(\\\"\\\\0\\\").filter(Boolean);\\n}\\n\\nexport function pack(out: string, ref = \\\"HEAD\\\", cwd = ROOT): void {\\n  const bad = nonAsciiPaths(archivedPaths(ref, cwd));\\n  if (bad.length) throw new Error(`配布物のパスが ASCII でない（Windows の tar.exe が展開できない）：${bad.join(\\\"、\\\")}`);\\n  const r = spawnSync(\\\"git\\\", archiveArgs(resolve(out), ref), { cwd, encoding: \\\"utf8\\\" });\\n  if (r.status !== 0) throw new Error(`git archive が通らない：${(r.stderr || String(r.error ?? \\\"\\\")).trim()}`);\\n}\\n\\nif (import.meta.main) {\\n  const [out, ref] = process.argv.slice(2);\\n  if (!out) {\\n    console.error(\\\"使い方: bun dev/release/pack.ts <出力の .tar.gz> [コミット]\\\");\\n    process.exit(1);\\n  }\\n  try {\\n    pack(out, ref || \\\"HEAD\\\", process.cwd());\\n  } catch (e: any) {\\n    console.error(e instanceof Error ? e.message : String(e)); // ファイル名を stderr に出す（stack は出さない）\\n    process.exit(1);\\n  }\\n  console.log(`${out} を作った`);\\n}\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":172}",
+      "tool_call_id": "chatcmpl-tool-91f4cca6ebb0fe6f"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-89cbc20d7a1eba9c",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git ls-files -z -- engine/lib/adapters/codex/driver.ts | tr '\\\\0' '\\\\n'; echo \\\"--- unmerged:\\\"; git diff --name-only --diff-filter=U\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "`packed()` = git ls-files matching pathspecs = index. During a merge in progress, the index is the merged tree — including files changed by main. That should be identical in names to HEAD's tree... unless the index still has unmerged entries for driver.ts? `git ls-files` for unmerged paths prints the path once per stage? Actually with unmerged entries, `git ls-files` prints the path (possibly once, or up to 3 times with -s; without -s I believe it prints once for each stage entry? Let me test). Right: with unmerged entries, `git ls-files` prints the file up to 3 times (once per stage, since ls-files lists index entries). That would produce duplicates in packed() → mismatch with archivedPaths.\n\nSince we resolved the conflict but haven't staged yet, the index still has unmerged entries for driver.ts. So the failure is just from merge state. Let me verify.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_749abb2c-202b-4c8d-8756-b938225f05cb",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"engine/lib/adapters/codex/driver.ts\\nengine/lib/adapters/codex/driver.ts\\nengine/lib/adapters/codex/driver.ts\\n--- unmerged:\\nengine/lib/adapters/codex/driver.ts\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":169}",
+      "tool_call_id": "chatcmpl-tool-89cbc20d7a1eba9c"
+    },
+    {
+      "role": "assistant",
+      "content": "Confirmed: the one failing test lists index entries, and the unmerged path appears 3 times. Committing the merge will clear it.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8036dde6f9edaee4",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git diff --stat && echo \\\"--- staged stat:\\\" && git diff --cached --stat\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Confirmed: the failure is caused by the unmerged index entry (path listed 3 times). Once I commit the merge with resolved_paths, the index is clean and this test should pass.\n\nSo: commit the merge now via commit_and_push with resolved_paths, then re-run the full test suite.\n\nLet me also run a type check on the changed file to confirm types (main's tsc mention: they used bun types for codex deps). Let me check how they ran tsc previously. There's tsconfig? Let me check quickly and run tsc --noEmit limited.\n\nFirst commit the merge.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_92da57f2-9da8-4758-96e3-0a090e02e13c",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\" engine/lib/adapters/codex/driver.ts | Unmerged\\n engine/lib/adapters/codex/driver.ts | 14 ++++++++++++--\\n 1 file changed, 12 insertions(+), 2 deletions(-)\\n--- staged stat:\\n engine/lib/adapters/codex/driver.ts | Unmerged\\n engine/lib/app/spend.ts             |  1 +\\n engine/test/codex.test.ts           | 17 ++++++++++-------\\n 2 files changed, 11 insertions(+), 7 deletions(-)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":169}",
+      "tool_call_id": "chatcmpl-tool-8036dde6f9edaee4"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8a909b0ec4bb5e55",
+          "type": "function",
+          "function": {
+            "name": "commit_and_push",
+            "arguments": "{\"message\": \"main を取り込み、codex の usage の文面の競合を解消する (#331)\\n\\nmain の #333 が同じ行（driver.ts の gaps.usage）を書き換えていた。#333 の\\n「input_tokens は cached の内数なので非キャッシュの入力に直して写す」という\\n説明と、こちら #331 の「利用枠は控えの token_count の rate_limits から読む」を\\n両方残す形にした。控えを読む実装・試験・docs はそのまま。\", \"resolved_paths\": [\"engine/lib/adapters/codex/driver.ts\"]}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"ok\":true,\"committed\":true,\"pushed\":true,\"merge_head\":\"bac5f7ceabaa2f6c8f6d597ca51e69cf8852791b\"}",
+      "tool_call_id": "chatcmpl-tool-8a909b0ec4bb5e55"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8166a9b3a5acabcd",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git status --short && git log --oneline -3 && echo \\\"--- unmerged:\\\" && git diff --name-only --diff-filter=U | wc -l\"}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"2398303f main を取り込み、codex の usage の文面の競合を解消する (#331)\\n050b9305 usage() を Promise を返す口に合わせ、Codex が枠の口を持たないと書いた残りを直す (#331)\\nda65049d Codex の利用枠を会話の控え（rollout）の token_count から読む (#331)\\n--- unmerged:\\n0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":175}",
+      "tool_call_id": "chatcmpl-tool-8166a9b3a5acabcd"
+    },
+    {
+      "role": "assistant",
+      "content": "Merge committed and pushed. Now re-running the full suite on the clean tree.\n\n",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-90347b0673648cea",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && bun test --isolate --path-ignore-patterns='**/ws-guard.test.ts' --path-ignore-patterns='**/ws-hold.test.ts' --path-ignore-patterns='**/websocket.test.ts' --path-ignore-patterns='**/fileview.test.ts' --path-ignore-patterns='**/e2e/installer.test.ts' 2>&1 | tail -8\", \"timeout_seconds\": 900}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"(skip) 表の読み書き > 置き換えが失敗し続けたら 2 秒やり直して投げる。一時的なら、やり直して書ける\\n(skip) 印を書けないとき > 書けなかったら [異常] を出し、書けるまで出し直さない。書けたら印を付けて [直った]\\n\\n 2411 pass\\n 30 skip\\n 0 fail\\n 14919 expect() calls\\nRan 2441 tests across 134 files. [17.21s]\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":17401}",
+      "tool_call_id": "chatcmpl-tool-90347b0673648cea"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-89405dada2300ca0",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && ls tsconfig*.json engine/tsconfig*.json 2>/dev/null; command -v tsc; ls node_modules/.bin/tsc 2>/dev/null\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "2411 pass / 0 fail. Good — the earlier failure was merge-state-only, as diagnosed.\n\nNow also verify type-check for the changed usage() contract, as the reviewer previously raised types. Let me check whether tsc runs in repo. Earlier report says they ran `tsc --noEmit` with bun types. Let's see if there's a tsconfig and try.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_9a6a638c-47e9-4905-b4a1-730559255b99",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"node_modules/.bin/tsc\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":172}",
+      "tool_call_id": "chatcmpl-tool-89405dada2300ca0"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-90bcbf44bb257bb5",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && ls node_modules/@types 2>/dev/null; ls node_modules/bun-types 2>/dev/null | head -3\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No tsconfig. Previously they ran tsc --noEmit with some flags. Let's do a quick check on the specific file contracts. The key thing: CodexSession implements RuntimeSession, and usage returns Promise. Let me just check that with a targeted tsc run using bun types. Try:\n\nnode_modules/.bin/tsc --noEmit --target esnext --module esnext --moduleResolution bundler --types bun-types engine/lib/adapters/codex/driver.ts\n\nActually there's @types/bun maybe. Let me check what's installed.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_339f8ede-34c3-4ff6-a255-12864db33686",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"bun\\nnode\\nCLAUDE.md\\nREADME.md\\nbun.d.ts\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":172}",
+      "tool_call_id": "chatcmpl-tool-90bcbf44bb257bb5"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b57aaafd5900c656",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && node_modules/.bin/tsc --noEmit --skipLibCheck --target esnext --module esnext --moduleResolution bundler --strict --types node,bun engine/lib/adapters/codex/driver.ts 2>&1 | head -20; echo \\\"exit=$?\\\"\", \"timeout_seconds\": 300}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"engine/lib/adapters/codex/codex-path.ts(6,29): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/definition.ts(4,21): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/driver.ts(15,64): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/driver.ts(16,45): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/driver.ts(18,53): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/driver.ts(19,53): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/driver.ts(20,144): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/adapters/codex/transcript.ts(6,30): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk-changes.ts(4,52): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk-migrate.ts(2,121): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk-view.ts(2,290): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk-view.ts(3,51): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk-view.ts(4,41): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(15,249): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(16,117): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(17,40): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(18,23): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(19,28): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(20,24): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nengine/lib/core/desk.ts(21,41): error TS5097: An import path can only end with a '.ts' extension when 'allowImportingTsExtensions' is enabled.\\nexit=0\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":381}",
+      "tool_call_id": "chatcmpl-tool-b57aaafd5900c656"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-8c4ca98e77965146",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && node_modules/.bin/tsc --noEmit --skipLibCheck --allowImportingTsExtensions --target esnext --module esnext --moduleResolution bundler --strict --types node,bun engine/lib/adapters/codex/driver.ts 2>&1 | head -20; echo \\\"---done\\\"\", \"timeout_seconds\": 300}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"---done\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":375}",
+      "tool_call_id": "chatcmpl-tool-8c4ca98e77965146"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-9dc354f63514af25",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && node_modules/.bin/tsc --noEmit --skipLibCheck --allowImportingTsExtensions --target esnext --module esnext --moduleResolution bundler --strict --types node,bun engine/test/codex.test.ts 2>&1 | head -10; echo \\\"---done\\\"; sed -n '405,425p' engine/lib/adapters/codex/driver.ts\", \"timeout_seconds\": 300}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Type check of driver.ts (which pulls in ports.ts) passes with strict + allowImportingTsExtensions, no errors — this confirms the `usage()` contract fix holds and the merge kept it.\n\nLet me also confirm the test file compiles (codex.test.ts) — quickly.\n\nActually, let's also verify the merged driver.ts region reads correctly (final read) and check the whole diff of the merge commit for stray issues.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_4c146a2a-bf42-4598-aeac-30bb0745c379",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"engine/test/codex.test.ts(166,72): error TS2561: Object literal may only specify known properties, but 'cache_write_input_tokens' does not exist in type '{ input_tokens: number; cached_input_tokens: number; output_tokens: number; reasoning_output_tokens: number; }'. Did you mean to write 'cached_input_tokens'?\\nengine/test/codex.test.ts(424,126): error TS2741: Property 'register' is missing in type '{ command: string[]; open({ agent, tools, instructions }: { agent: string; tools: ToolDef[]; instructions?: string | undefined; }): { env: { HISHO_MCP_RECORD: string; }; close: () => undefined; }; }' but required in type 'McpBridge'.\\nengine/test/codex.test.ts(593,33): error TS2353: Object literal may only specify known properties, and 'o' does not exist in type '{ cmd: string; args: string[]; }'.\\nengine/test/codex.test.ts(710,33): error TS2353: Object literal may only specify known properties, and 'o' does not exist in type '{ cmd: string; args: string[]; }'.\\n---done\\n  const pathOf = (id: string) => findTranscript(deps.homes(), id);\\n  return {\\n    id: \\\"codex\\\",\\n    label: \\\"Codex\\\",\\n    // 利用枠は codex exec --json の出来事に乗らず、会話の控え（rollout）の event_msg/token_count の rate_limits にだけ残る\\n    // （実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）。読む口（RuntimeSession.usage）があるので quota は名乗らない\\n    // 子の発言は codex exec の出力に載らない（親の thread の item だけが出る）ので、会話表示には混ざらない。\\n    // 分ける処理は要らない（transcript.ts の itemOf の注記）。model は codex exec --json のイベントに実モデルが無く\\n    // （ソースで確認。この環境に codex は無く実行はしていない）、codex 自身の控えの turn_context にだけ残る。アダプタはそれを読む\\n    // （rollout.ts）が、codex exec が控えを書くことは実機で確かめていないので requested のまま。ほかの軸の理由は gaps のとおり\\n    capabilities: {\\n      model: \\\"requested\\\",\\n      subagents: \\\"separated\\\",\\n      permission: \\\"preapproved\\\",\\n      usage: { tokens: true, cost: false },\\n      gaps: {\\n        model: { by: \\\"hisho\\\", text: \\\"読み取りの実装は入れた（codex 自身の控えの turn_context を読む。rollout.ts）が、codex exec が控えにモデルを残すことを実機で確かめていない（docs/codex-verification.md の確認 4）。確かめられれば actual に上げる\\\" },\\n        permission: { by: \\\"cli\\\", text: \\\"headless には承認を聞く相手がいないので、default_tools_approval_mode=\\\\\\\"approve\\\\\\\" と yolo・sandbox の設定で通す。許可は設定ファイルではなく、起動のたびにそのプロセスの引数で渡す\\\" },\\n        usage: { by: \\\"cli\\\", text: \\\"金額を報告しないので、トークン数だけで重みを付ける。turn.completed.usage の input_tokens は cached_input_tokens を含む内数（実測: codex-cli 0.177.4、docs/codex-verification.md の確認 7）なので、非キャッシュの入力に直して写す（input + output が total_tokens と一致する）。cache_write_input_tokens は内数か未確認のため写さない。利用枠（rate limits）は codex exec --json の出来事に乗らず（実測: codex-cli 0.177.4。docs/codex-verification.md の確認 7）、会話の控え（rollout）の event_msg/token_count の rate_limits から読む（rollout.ts・実装 #331）。控えに rate_limits が無い（会話がまだ 1 ターンも動いていない）ときは窓を空で返す\\\" },\\n      },\\n    },\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":388}",
+      "tool_call_id": "chatcmpl-tool-9dc354f63514af25"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-a1d5388c2092caf1",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && grep -n \\\"const done = \\\\|input_tokens: number\\\" engine/test/codex.test.ts | head; echo \\\"--- is line 166 on main?\\\"; git show MERGE_HEAD:engine/test/codex.test.ts | grep -n \\\"cache_write_input_tokens\\\" | head\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "The test file's tsc errors are pre-existing in main's own change (#333 line 166: `cache_write_input_tokens` not in the `done()` helper type — that's main's test, not mine) and other pre-existing (McpBridge register, 'o'). These are in test files that tsc isn't run on by CI; note line 166 is from main's #333 change. Line 424 `register` missing — is that my test's mk/host helper or preexisting? Line 424 is far past my tests (233-290), so preexisting. Let me verify these errors exist on main too — quick check: does line 166 error exist in main's test file? Yes, main added `cache_write_input_tokens: 0` in the `done({...})` call at line 166, and the helper type apparently lacks that key. Let me confirm the helper type.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_c7f4b2c3-6e06-4774-90d5-6e4967e08433",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"119:const done = (usage = { input_tokens: 1200, cached_input_tokens: 800, output_tokens: 300, reasoning_output_tokens: 120 }) => ({ type: \\\"turn.completed\\\", usage });\\n--- is line 166 on main?\\n\",\"stderr\":\"fatal: invalid object name 'MERGE_HEAD'.\\n\",\"output_truncated\":false,\"execution_time_ms\":176}",
+      "tool_call_id": "chatcmpl-tool-a1d5388c2092caf1"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-ac46016f24647f92",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git show bac5f7ce:engine/test/codex.test.ts | grep -n \\\"cache_write_input_tokens\\\" | head -3\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "MERGE_HEAD is gone after commit; use bac5f7ce. Anyway grep in main's version returned nothing? It printed nothing because the git show failed (fatal) — output shows only the fatal. Let me check main's file directly.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_54b68ef6-e7b4-41e6-b687-e4049b339cc4",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"166:    child.emit(done({ input_tokens: 13518, cached_input_tokens: 10496, cache_write_input_tokens: 0, output_tokens: 5, reasoning_output_tokens: 0 }));\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":174}",
+      "tool_call_id": "chatcmpl-tool-ac46016f24647f92"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bcf4a9a0a2eed1f1",
+          "type": "function",
+          "function": {
+            "name": "bash",
+            "arguments": "{\"command\": \"cd /home/runner/work/hisho/hisho && git rev-parse HEAD && git log --oneline origin/atomaton/issue-331 -1\"}"
+          }
+        },
+        {
+          "id": "chatcmpl-tool-8b2b7f847e36d46e",
+          "type": "function",
+          "function": {
+            "name": "get_check_runs",
+            "arguments": "{\"ref\": \"atomaton/issue-331\"}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "Confirmed: the tsc error at codex.test.ts:166 exists on main already (from #333), not from my merge. The other errors (line 424, 593, 710) are pre-existing too (test helpers). Not mine to fix — my merge didn't introduce them. I'll mention it briefly in the report as an observation but it's not a blocker; CI runs bun test only.\n\nNow, since I pushed a new commit, I need to update the PR body to describe the merge (per role re-entry rule: \"When a later push changes what it does -- findings fixed, a conflict resolved, the base brought in -- call update_pr\"). The behaviour didn't change, but the base was brought in. I should update the body to reflect it.\n\nAlso, after pushing, CI will be re-run? The push triggers the workflow presumably. The role says after commit_and_push, call create_pr — but the PR already exists. Since I'm on an issue run resuming a PR, and the PR is open, I need to make sure validation is dispatched for the new head. Let me check check runs and check_merge_readiness.\n\nFirst update PR body, then check CI/readiness.\n\nLet me write the updated PR body: keep the substance, add a \"main の取り込み\" section.\n\nThe PR body should not include `/reviewer` line, closing keywords, `Part of #N` — those are kept automatically.\n\nLet me check git head sha and check runs.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_ad8b8e96-6989-4480-b3fb-02ddb4ac9ca2",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"status\":\"completed\",\"exit_code\":0,\"working_directory\":\"/home/runner/work/hisho/hisho\",\"stdout\":\"2398303fc8ba18921407eb990cd57cbabfe772b5\\n2398303f main を取り込み、codex の usage の文面の競合を解消する (#331)\\n\",\"stderr\":\"\",\"output_truncated\":false,\"execution_time_ms\":182}",
+      "tool_call_id": "chatcmpl-tool-bcf4a9a0a2eed1f1"
+    },
+    {
+      "role": "tool",
+      "content": "[]",
+      "tool_call_id": "chatcmpl-tool-8b2b7f847e36d46e"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-bee8ffee9d7e793c",
+          "type": "function",
+          "function": {
+            "name": "update_pr",
+            "arguments": "{\"body\": \"#331 の実装。Codex の利用枠（rate limits）を、`codex exec --json` の出来事ではなく会話の控え（rollout）の `event_msg`/`token_count` から読むようにします（実測: codex-cli 0.177.4、`docs/codex-verification.md` の確認 7）。\\n\\n## 変更\\n\\n1. `engine/lib/adapters/codex/rollout.ts` に `rateLimitsInRollout(sessions, threadId)` を足しました。`modelInRollout` と同じ探し方（thread_id を含む新しい控えを後ろから読む）で、最後の `type === \\\"event_msg\\\"` かつ `payload.type === \\\"token_count\\\"` の `payload.rate_limits` を返します。無ければ `null`。\\n2. `engine/lib/adapters/codex/driver.ts` の `CodexSession` に `usage()` を実装しました（`actualModel()` と同じく `this.sessions()` と `this.thread` を使う）。`RuntimeSession.usage` の契約どおり `Promise<{ windows: UsageWindow[]; unavailable?: string }>` を返します（読み取り本体は `usageWindows()` に分けました）。`primary`・`secondary` を `UsageWindow[]` に写します。`usedPercent` は `used_percent`、`resetsAt` は `resets_at`（UNIX 秒）から ISO へ、`label` は `window_minutes` から（300 → 5 時間、10080 → 7 日、43200 → 30 日、ほかは分）。`secondary: null` は窓を出しません。控えがまだ無い・`rate_limits` が無いときは `{ windows: [] }` を返します（「取れなかった」ではなく「まだ無い」）。\\n3. `driver.ts` の `quota: \\\"notyet\\\"` を消し、`gaps.usage` の文面を実測どおり（イベントには乗らない・控えから読む）に直しました。Codex が「枠の口を持たない」と書いたままだった箇所も直しています: `engine/lib/core/ports.ts:94`・`engine/lib/web/caps.ts:51`・`engine/public/js/usage.js:168`・`docs/codex-verification.md:189`・`engine/test/refresh-usage.test.ts`。\\n4. `docs/design.md` の利用枠の節に、Codex の枠の読み方を 1 行足しました。\\n\\n## main の取り込み（競合の解消）\\n\\nmain の #333 が `driver.ts` の `gaps.usage` の同じ行を書き換えていたので、両方を残す形に解消しました。#333 の「`input_tokens` は `cached_input_tokens` を含む内数なので、非キャッシュの入力に直して写す」という説明と、この PR の「利用枠は控えの `rate_limits` から読む」を 1 文にまとめています。`usageOf`（#333 の本体）とこちらの `usage()` は別の関数なので、動きの重なりはありません。解消後 `bun test --isolate` は 2411 pass / 0 fail です。\\n\\n## 決めたこと: 枠の id と推移の控えへの載せ方\\n\\n`UsageWindow` の `id` は `window_minutes` から写します。300 分 → `five_hour`、10080 分 → `seven_day`、それ以外は `window_<分>`（free プランの 43200 → `window_43200`）。\\n\\n推移の控え（`engine/lib/app/spend.ts` の `recordLimits`）は `session.ts` が `of(\\\"five_hour\\\")` / `of(\\\"seven_day\\\")` で拾うので、id を上のように写せば 5 時間・週間の窓を持つプランでは自動で控えに乗ります（呼び出し側は変えません）。free プランの 30 日窓は 2 本の線のどちらにも当たらないので控えません。30 日の値を週間の線に載せると嘘の線になります。3 本目の線は `spend.ts` の `Limit`・`usage.js` の `SERIES`・#329 のデザインに波及するので、#329 が 30 日の線を描くと決めたときに足します。30 日の窓も `usage.runtimes[]` の「いま」にはそのまま出るので、比較画面では窓の残りは見えます。\\n\\n審査でもらった点に 1 つ残っています: 30 日の窓しかないプランでは `recordLimits` に何も残らないため、Codex の会話だけが動いていると `usage.js` の「まだ控えがありません（起動し直したあとから溜まります）」が事実と合わなくなります。`canReportQuota()` が真（Codex も口を持つ）になるためです。文を分けるかは #329 の画面の仕事（`usage.js:231` は #329 で書き直る所）なので、#329 で決めます。\\n\\n## 試験（実機なし）\\n\\n`engine/test/codex.test.ts` に 3 件足しました。実測の形（free プランの 1 ターン）をそのまま置いた偽の rollout を試験ごとの家に書き、次を固定しています。\\n\\n- `rate_limits` の読み取り: `primary.used_percent` が `UsageWindow` として読める（`secondary: null` のとき窓は 1 本）\\n- 5 時間・7 日の窓があるプランでは `five_hour`・`seven_day` の id で出る（推移の控えが読む id）\\n- 控えが無い・`rate_limits` が無い・thread がまだ無いときは窓が空で返る\\n\\n`bun test --isolate`（CI と同じ ignore 指定つき、main 取り込み後の head `2398303`）で 2411 pass / 0 fail です。`tsc --noEmit`（`--strict`・`--allowImportingTsExtensions`・bun types で `driver.ts` と `ports.ts` の契約）でもエラー 0 でした。`engine/test/codex.test.ts` の型検査には main 由来のエラー（`codex.test.ts:166` の `cache_write_input_tokens`、試験の偽物の型）が残っていますが、いずれも #333 と既存のもので、CI は `bun test` だけです。\\n\\n## 実機が要る確認（受け入れ基準の 3 つめ）\\n\\nCodex の会話が動いている環境で、使用量のダイアログの実行体ごとの欄に Codex の枠が出ること。この環境に codex が無く、#329 の画面もまだ無いので確かめられていません。\", \"pull_number\": 335}"
+          }
+        }
+      ],
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "No check runs yet on the new head — CI may be in flight or not started. Let me update the PR body first, then use check_merge_readiness to dispatch a validation if nothing started.\n\nUpdate body now.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_78d13012-4738-4036-becd-581d46f26f17",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":335,\"url\":\"https://github.com/yuma-seno/hisho/pull/335\"}",
+      "tool_call_id": "chatcmpl-tool-bee8ffee9d7e793c"
+    },
+    {
+      "role": "assistant",
+      "tool_calls": [
+        {
+          "id": "chatcmpl-tool-b762ba511b6f6528",
+          "type": "function",
+          "function": {
+            "name": "check_merge_readiness",
+            "arguments": "{\"pull_number\": 335}"
+          }
+        }
+      ],
+      "finish_reason": "stop"
+    },
+    {
+      "role": "tool",
+      "content": "{\"number\":335,\"ready\":false,\"blockers\":[{\"kind\":\"checks-pending\",\"detail\":\"required check \\\"atomaton-check\\\" has not registered yet; workflow run \\\"Atomaton Check on 2398303fc8ba18921407eb990cd57cbabfe772b5\\\" (in_progress) unfinished on this commit, and dispatching CI would duplicate it\"}],\"stacked_merge\":false,\"required_checks\":[\"atomaton-check\"],\"checks\":[],\"ci_dispatched\":false,\"validation_dispatched\":false,\"summary\":\"Not mergeable:\\n1. [checks-pending] required check \\\"atomaton-check\\\" has not registered yet; workflow run \\\"Atomaton Check on 2398303fc8ba18921407eb990cd57cbabfe772b5\\\" (in_progress) unfinished on this commit, and dispatching CI would duplicate it\"}",
+      "tool_call_id": "chatcmpl-tool-b762ba511b6f6528"
+    },
+    {
+      "role": "assistant",
+      "content": "Conflict resolved, merge committed and pushed, full suite green, and CI is already running on the new head. Nothing else is mine to do here.\n\n**競合は解消して push 済みです。** main の #333 が同じ 1 行（`engine/lib/adapters/codex/driver.ts:424` の `gaps.usage`）を書き換えていたので、両方を残す形にまとめました。#333 の「`input_tokens` は `cached_input_tokens` を含む内数なので非キャッシュの入力に直して写す」という説明と、この PR の「利用枠は控えの `rate_limits` から読む」を 1 文にしたものです。`usageOf`（#333 の本体）とこちらの `usage()` は別の関数で、動きの重なりはありません。競合したファイルはこの 1 つだけで、`rollout.ts`・`usage()`・試験 3 件・docs はそのまま入りました。\n\n**検証（main 取り込み後の head `2398303`）**\n\n- `bun test --isolate`（CI と同じ ignore 指定）で 2411 pass / 30 skip / 0 fail。取り込み前の作業ツリーでは `release-pack.test.ts` の 1 件が落ちましたが、原因は未解消の index entry で `git ls-files` が同じパスを 3 回返していたことでした（`git ls-files -- engine/lib/adapters/codex/driver.ts` が 3 行）。マージコミットで解消し、同じ試験を含めて全件通っています。\n- `tsc --noEmit`（`--strict --allowImportingTsExtensions`、bun types）で `driver.ts` はエラー 0。`usage()` の `Promise` 契約は満たされたままです。\n- CI（`atomaton-check`）は head `2398303` で実行中です。`check_merge_readiness` は `checks-pending`（実行中の workflow が check を作る途中）と答え、重複する dispatch はしていません。CI が緑になれば reviewer が審査に入ります。\n\n**確かめられていないこと**: 受け入れ基準の 3 つめ（Codex の会話が動いている環境で使用量のダイアログに枠が出ること）は、この環境に codex が無く #329 の画面もまだ無いので未確認です。実機が要ります。\n\nなお `engine/test/codex.test.ts` の型検査には main 由来のエラー（`codex.test.ts:166` の `cache_write_input_tokens` が `done()` の型に無い、試験の偽物の型）が残っていますが、いずれも #333 と既存のもので、この PR が入れたものではありません。CI は `bun test` だけなので落ちません。\n\n/atomaton\nPR #335 の競合を解消し、main を取り込んで push 済みです（head `2398303`）。`bun test --isolate` は 2411 pass / 0 fail、`driver.ts` の型検査もエラー 0。CI（`atomaton-check`）が実行中で、緑になれば reviewer の審査に進みます。実機での確認（使用量のダイアログに Codex の枠が出ること）は #329 の画面と合わせて行うのがよさそうです。",
+      "provider_items": [
+        {
+          "content": [
+            {
+              "text": "CI is running on the new head — it will pass criteria and dispatch reviewer. Nothing more for me to do in this run.\n\nPer role: the work is \"conflict resolution pushed\"; the outcome table doesn't have an exact row for \"merge pushed and CI running\". The run should report and hand off. Since validation will be dispatched once CI passes... Actually create_pr dispatches validation. Here push already triggered \"Atomoton Check\" workflow which, on pass, dispatches reviewer presumably (that's the machinery validation job). So nothing to call.\n\nShould I end with /atomaton (report to the parent agent that asked)? The instruction came from the preceding machinery comment: \"/engineer ... main と競合して dirty になっているので、main を取り込んで競合を解消してください。修正 push 後の検証と reviewer 審査まで進むようにしてください。\" That was a person (yuma-seno) writing to call /engineer? The last message in the thread is a human-ish direction. The people I may call: @yuma-seno.\n\nThe natural ending: report as comment and end with /atomaton to tell the parent agent the work is done — my role table says: deliverable not code → /atomaton; code implemented → commit_and_push + create_pr. PR already exists and is in flight. Per \"Ending a run\": when another agent started it, end with /<that agent>. Who started this run? The thread shows the request coming after atomaton's task-completed comment; the invocation text at the end says \"The people you may call in your closing message: @yuma-seno\" — no agent named as starting the run explicitly. Hmm, typically when an agent started the run, that agent is named as callable. Here only @yuma-seno is named, which suggests the run was started by machinery/person, so /atomaton may be refused? No — the colleagues list includes atomaton and reviewer as always callable? The \"To hand the work to a colleague\" list includes reviewer and atomaton.\n\nSince this work is a sub-issue of #328 whose parent agent (atomaton) aggregates, and my work is complete pending CI/reviewer, the cleanest is to end with `/atomaton` reporting done — that matches the previous pattern in the thread where engineer runs ended with /atomaton.\n\nBut careful: is the work actually done? Conflict resolved, pushed, CI running, reviewer will be dispatched after CI. Nothing left for me. Yes — end with /atomaton summary.\n\nWait — role table: \"The work is implemented and validated → commit_and_push, then create_pr\". PR exists; create_pr would fail as PR already exists. Since it's an open PR run... Actually this is an issue run (issue #331) — the node. The PR is open. Ending with /atomaton telling the parent \"conflict resolved, CI running, reviewer will review\" is right.\n\nLet me double-check nothing else is expected: \"修正 push 後の検証と reviewer 審査まで進むようにしてください\" — validation: CI workflow already in progress on the head commit, which will dispatch reviewer. check_merge_readiness said checks-pending and not dispatching, meaning CI is running and will produce the check. Good.\n\nWrite report with /atomaton at the end.",
+              "type": "reasoning_text"
+            }
+          ],
+          "id": "rs_cab3c624-c344-4c58-a28d-5fe0d1e0eb08",
+          "status": "completed",
+          "summary": [],
+          "type": "reasoning"
+        }
+      ],
+      "finish_reason": "stop",
+      "atoma_metadata": {
+        "github_comment_id": 7724441180,
+        "agent": "engineer"
+      }
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "b8377e8861eff03f5f00297f16c5df78016715a9ec4d12aadc3ead1d5a9cc9a2",
+      "event_count": 7,
+      "agent": "engineer",
+      "type": "issue",
+      "session_number": "331"
+    }
+  },
+  "atoma_runs": [
+    {
+      "started": "2026-12-15T05:14:13Z",
+      "ended": "2026-12-15T05:16:59Z",
+      "seconds": 166,
+      "ended_because": "completed",
+      "messages": 76,
+      "compactions": 0,
+      "iterations": 33,
+      "server_calls": {
+        "files": {
+          "edit": 1,
+          "read": 3
+        },
+        "github": {
+          "check_merge_readiness": 1,
+          "commit_and_push": 1,
+          "get_check_runs": 1,
+          "get_pr": 1,
+          "merge_base_into_branch": 1,
+          "update_pr": 1
+        },
+        "shell": {
+          "bash": 24
+        }
+      },
+      "loop_recoveries": 0
+    }
+  ]
+}
