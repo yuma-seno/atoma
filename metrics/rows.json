@@ -8339,7 +8339,7 @@
   {
     "path": "sessions/issue-211/architect.json",
     "agent": "architect",
-    "messages": 113,
+    "messages": 116,
     "calls": 69,
     "failed": 1,
     "refused": 0,
@@ -8403,6 +8403,17 @@
         "messages": 113,
         "compactions": 0,
         "iterations": 2,
+        "server_calls": {},
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-15T11:28:24Z",
+        "ended": "2026-12-15T11:29:16Z",
+        "seconds": 52,
+        "ended_because": "completed",
+        "messages": 116,
+        "compactions": 0,
+        "iterations": 5,
         "server_calls": {},
         "loop_recoveries": 0
       }
