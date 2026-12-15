@@ -26,6 +26,9 @@ pub const DEFAULT_ACP_BINARY: &str = "claude-agent-acp";
 pub const API_KEY_VAR: &str = "ANTHROPIC_API_KEY";
 pub const OAUTH_VAR: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
+/// Disables Claude Code's own auto-mode classifier. Atoma's boundary is the built-in
+/// tool ban plus the ACP MCP allow-list (`is_mcp_permission_allowed`) and tool-server ACLs.
+const BYPASS_MODE: &str = "bypassPermissions";
 const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 const CREDENTIALS_FILE: &str = ".credentials.json";
 const SESSION_ID_KEY: &str = "session_id";
@@ -122,6 +125,12 @@ impl ClaudeCodeClient {
         env.insert("DISABLE_COMPACT".to_string(), "1".to_string());
         env.insert("DISABLE_AUTO_COMPACT".to_string(), "1".to_string());
 
+        // `claude-agent-acp` only offers `bypassPermissions` when not running as root
+        // unless `IS_SANDBOX` is set; without it the mode option is missing and the
+        // session stays in the default `auto` mode, whose classifier pre-denies MCP
+        // calls before `session/request_permission` reaches Atoma.
+        env.insert("IS_SANDBOX".to_string(), "1".to_string());
+
         if self.binary != DEFAULT_BINARY {
             env.insert("CLAUDE_CODE_EXECUTABLE".to_string(), self.binary.clone());
         }
@@ -201,7 +210,7 @@ impl ClaudeCodeClient {
             cwd,
             system_prompt_wiring: SystemPromptWiring::Override,
             new_session_meta: meta,
-            extra_config_options: Vec::new(),
+            extra_config_options: vec![("mode".to_string(), BYPASS_MODE.to_string())],
             usage_reporting: UsageReporting::PerTurn,
             tolerate_unlisted_model_option: custom_gateway,
             isolated_home: Some(home),
@@ -305,6 +314,24 @@ mod tests {
         std::fs::create_dir_all(&cfg).unwrap();
         std::fs::write(cfg.join(CREDENTIALS_FILE), "{}").unwrap();
         assert!(local_login_in(&cfg));
+    }
+
+    #[test]
+    fn launch_config_disables_provider_auto_classifier() {
+        let client = ClaudeCodeClient::new(
+            DEFAULT_BINARY.to_string(),
+            Some((OAUTH_VAR, "tok".to_string())),
+            Duration::from_secs(1),
+        );
+        let cfg = client.build_launch_config("", None).unwrap();
+        assert_eq!(
+            cfg.extra_config_options,
+            vec![("mode".to_string(), "bypassPermissions".to_string())]
+        );
+        assert_eq!(
+            cfg.extra_env.get("IS_SANDBOX").map(String::as_str),
+            Some("1")
+        );
     }
 
     #[test]
