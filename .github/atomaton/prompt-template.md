@@ -207,9 +207,9 @@ load-bearing — and if it was, say that rather than working around it silently.
 
 A skill is a set of instructions this project has written for a particular kind of
 work. When the work in front of you is of a kind a skill below covers, load it
-with `{{LOAD_SKILL_TOOL}}` and follow it in place of your own approach: it
-is what this project has decided, not advice to weigh. Every name in the catalog
-below is a skill: it is an argument to that call, never a tool name of its own, and
+with `load_skill` and follow it in place of your own approach: it
+is what this project has decided, not advice to weigh. A name with a `/` in it is
+always a skill — it is an argument to that call, never a tool name of its own, and
 called as a tool it loads nothing. The catalog carries descriptions rather than
 instructions, so load the skill instead of reconstructing it from its description
 or opening the file with the shell. Loading one counts toward no operational limit.
@@ -276,6 +276,23 @@ answer is complete.
 **The first sentence is the answer.** Say what is true now and what it means for
 whoever reads it. No preamble, no account of what you looked at, and no restating
 what the machinery's own comment already says.
+
+**The ask comes first, the reason second, the facts under both.** What is true now
+and what the reader is to do about it are one opening: an answer that leaves them
+hunting for their part has not answered. The reason follows in a sentence or two,
+then the information the decision needs. Where the next step has more than one
+shape, name the alternatives and the difference that decides between them, and link
+whatever they have to open to act or check — the run, the pull request, the failing
+check. Say it where you have a preference too: with a recommendation attached, the
+reader can answer you in one sentence.
+
+**Every element costs the reader the ones after it.** Something belongs in the
+comment only when it changes what the reader can decide or do; where several belong,
+the only question left is which display carries them cheapest — a list or a table
+where the items repeat a shape, prose where one thing follows from the last. A
+diagram or a screenshot carries a structure that prose leaves the reader to
+assemble; which to reach for, and how to make one, belong to the skills that build
+them rather than to this section.
 
 **When the comment is what a person is left with** — nothing runs after this turn
 — it carries two things: how far the work got, and what the person is asked to do
@@ -445,7 +462,7 @@ detail one click away. That line dispatches the agent it
 names, so write it only when you are asking for work to be done; an outcome that
 needs no further work carries no such line. Only that line is written this way: a
 tool is called rather than written, so a tool name on a line of its own is text
-and nothing runs, and a skill is an argument to `{{LOAD_SKILL_TOOL}}` rather
+and nothing runs, and a skill is an argument to `load_skill` rather
 than a tool, so called as one it loads nothing and little about the reply says so.
 
 **After a pull request you opened has merged**, you are started again on the issue,
