@@ -1,0 +1,924 @@
+diff --git a/.github/atomaton-release.json b/.github/atomaton-release.json
+index 5c0704e..f882b4d 100644
+--- a/.github/atomaton-release.json
++++ b/.github/atomaton-release.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "v0.43.0",
++  "version": "v0.44.0",
+   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
+   "files": [
+     ".github/atomaton-release.json",
+diff --git a/.github/atomaton-runtime/config-declaration.json b/.github/atomaton-runtime/config-declaration.json
+index a607fa0..fdb2872 100644
+--- a/.github/atomaton-runtime/config-declaration.json
++++ b/.github/atomaton-runtime/config-declaration.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "v0.43.0",
++  "version": "v0.44.0",
+   "schema": {
+     "children": {
+       "base_branch": null,
+diff --git a/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts b/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts
+index ca9bf24..8f54e73 100644
+--- a/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts
++++ b/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts
+@@ -1517,7 +1517,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -1525,17 +1526,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -1545,9 +1546,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -3063,7 +3066,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/dispatch-agent.ts b/.github/atomaton-runtime/scripts/dispatch-agent.ts
+index ae36b33..60e61ed 100644
+--- a/.github/atomaton-runtime/scripts/dispatch-agent.ts
++++ b/.github/atomaton-runtime/scripts/dispatch-agent.ts
+@@ -2091,7 +2091,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -2099,17 +2100,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -2119,9 +2120,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -3088,7 +3091,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts b/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts
+index f2f5a27..2c83f76 100644
+--- a/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts
++++ b/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts
+@@ -1517,7 +1517,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -1525,17 +1526,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -1545,9 +1546,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -3063,7 +3066,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/dispatch-post-merge.ts b/.github/atomaton-runtime/scripts/dispatch-post-merge.ts
+index b5de283..496f4ea 100644
+--- a/.github/atomaton-runtime/scripts/dispatch-post-merge.ts
++++ b/.github/atomaton-runtime/scripts/dispatch-post-merge.ts
+@@ -1943,7 +1943,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -1951,17 +1952,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -1971,9 +1972,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -2951,7 +2954,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/patrol-turns.ts b/.github/atomaton-runtime/scripts/patrol-turns.ts
+index 94dd847..04ade83 100644
+--- a/.github/atomaton-runtime/scripts/patrol-turns.ts
++++ b/.github/atomaton-runtime/scripts/patrol-turns.ts
+@@ -2054,7 +2054,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -2062,17 +2063,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -2082,9 +2083,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -3153,7 +3156,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/report-config-findings.ts b/.github/atomaton-runtime/scripts/report-config-findings.ts
+index d1f323a..d4b289e 100644
+--- a/.github/atomaton-runtime/scripts/report-config-findings.ts
++++ b/.github/atomaton-runtime/scripts/report-config-findings.ts
+@@ -1930,7 +1930,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -1938,17 +1939,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -1958,9 +1959,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -2938,7 +2941,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/resume-subtree.ts b/.github/atomaton-runtime/scripts/resume-subtree.ts
+index 4c4eb22..25d7ee8 100644
+--- a/.github/atomaton-runtime/scripts/resume-subtree.ts
++++ b/.github/atomaton-runtime/scripts/resume-subtree.ts
+@@ -2026,7 +2026,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -2034,17 +2035,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -2054,9 +2055,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -2979,7 +2982,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/validate-pull-request.ts b/.github/atomaton-runtime/scripts/validate-pull-request.ts
+index e1a3ec1..c66ae34 100644
+--- a/.github/atomaton-runtime/scripts/validate-pull-request.ts
++++ b/.github/atomaton-runtime/scripts/validate-pull-request.ts
+@@ -618,7 +618,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -626,17 +627,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -646,9 +647,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -3355,7 +3358,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/scripts/verify-update-overwrite.ts b/.github/atomaton-runtime/scripts/verify-update-overwrite.ts
+index 06d51b5..9fda304 100644
+--- a/.github/atomaton-runtime/scripts/verify-update-overwrite.ts
++++ b/.github/atomaton-runtime/scripts/verify-update-overwrite.ts
+@@ -6,56 +6,6 @@ import { existsSync as existsSync2, readFileSync as readFileSync3, writeFileSync
+ import { join as join2 } from "path";
+ import { parseArgs } from "util";
+ 
+-// src/domain/machinery/machinery-layout.ts
+-var USER_ROOT = ".github/atomaton";
+-var RUNTIME_ROOT = ".github/atomaton-runtime";
+-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+-var SKILLS_DIR = `${USER_ROOT}/skills`;
+-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+-var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
+-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
+-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
+-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+-var RELEASE_MANIFEST = ".github/atomaton-release.json";
+-var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
+-var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
+-var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+-
+-// src/domain/machinery/machinery-code.ts
+-var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
+-function isMachineryCodePath(path) {
+-  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
+-}
+-
+-// src/entrypoints/machinery/lib/git-read.ts
+-var OVERWRITE_TRAILER = "Atomaton-Overwrite";
+-function git(root, args) {
+-  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
+-  return {
+-    code: run.exitCode ?? 1,
+-    bytes: run.stdout ?? Buffer.alloc(0),
+-    text: run.stdout?.toString("utf8") ?? "",
+-    stderr: run.stderr?.toString("utf8") ?? ""
+-  };
+-}
+-function gitOrFail(root, args, what) {
+-  const result = git(root, args);
+-  if (result.code !== 0) {
+-    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
+-  }
+-  return { stdout: result.text };
+-}
+-
+-// src/entrypoints/machinery/lib/release-files.ts
+-import { existsSync, mkdtempSync, readFileSync as readFileSync2, readdirSync, rmSync } from "fs";
+-import { tmpdir } from "os";
+-import { join } from "path";
+-
+ // src/adapters/github/gh.ts
+ function run(cmd, env) {
+   const proc = Bun.spawnSync({
+@@ -112,6 +62,80 @@ function looksTransient(result) {
+   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+ }
+ 
++// src/adapters/github/pull-request.ts
++function viewArgs(repo, number, fields) {
++  const json = typeof fields === "string" ? fields : fields.join(",");
++  return ["pr", "view", String(number), "--repo", repo, "--json", json];
++}
++function whyNot(what, result) {
++  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
++}
++function readPullRequest(repo, number, fields) {
++  const what = `gh pr view ${number} --repo ${repo}`;
++  const result = ghRead(...viewArgs(repo, number, fields));
++  if (result.code !== 0)
++    return { known: false, why: whyNot(what, result) };
++  if (!result.stdout.trim())
++    return { known: false, why: `${what}: gh printed nothing` };
++  try {
++    return { known: true, value: JSON.parse(result.stdout) };
++  } catch {
++    return { known: false, why: `${what}: the answer was not JSON` };
++  }
++}
++var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
++var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
++
++// src/domain/machinery/machinery-layout.ts
++var USER_ROOT = ".github/atomaton";
++var RUNTIME_ROOT = ".github/atomaton-runtime";
++var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
++var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
++var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
++var SKILLS_DIR = `${USER_ROOT}/skills`;
++var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
++var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
++var DELEGATES_DIR = `${USER_ROOT}/delegates`;
++var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
++var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
++var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
++var RULESETS_DIR = `${USER_ROOT}/rulesets`;
++var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
++var RELEASE_MANIFEST = ".github/atomaton-release.json";
++var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
++var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
++var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
++
++// src/domain/machinery/machinery-code.ts
++var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
++function isMachineryCodePath(path) {
++  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
++}
++
++// src/entrypoints/machinery/lib/git-read.ts
++var OVERWRITE_TRAILER = "Atomaton-Overwrite";
++function git(root, args) {
++  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
++  return {
++    code: run.exitCode ?? 1,
++    bytes: run.stdout ?? Buffer.alloc(0),
++    text: run.stdout?.toString("utf8") ?? "",
++    stderr: run.stderr?.toString("utf8") ?? ""
++  };
++}
++function gitOrFail(root, args, what) {
++  const result = git(root, args);
++  if (result.code !== 0) {
++    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
++  }
++  return { stdout: result.text };
++}
++
++// src/entrypoints/machinery/lib/release-files.ts
++import { existsSync, mkdtempSync, readFileSync as readFileSync2, readdirSync, rmSync } from "fs";
++import { tmpdir } from "os";
++import { join } from "path";
++
+ // src/adapters/runner/machinery.ts
+ function machineryRoot() {
+   return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+@@ -284,23 +308,59 @@ function downloadRelease(tag) {
+ function refused(problems) {
+   return { kind: "refused", problems };
+ }
+-function versionOf(root) {
+-  const path = join2(root, RELEASE_MANIFEST);
+-  if (!existsSync2(path)) {
+-    return { why: `${path} is missing, so whether this pull request is an update cannot be decided` };
+-  }
++function versionIn(text, from) {
+   let parsed;
+   try {
+-    parsed = JSON.parse(readFileSync3(path, "utf8"));
++    parsed = JSON.parse(text);
+   } catch (error) {
+-    return { why: `${path} could not be parsed: ${error.message}` };
++    return { why: `${from} could not be parsed: ${error.message}` };
+   }
+   const version = typeof parsed === "object" && parsed !== null ? parsed.version : undefined;
+   if (typeof version !== "string" || version.trim() === "") {
+-    return { why: `${path} carries no release version, so whether this pull request is an update cannot be decided` };
++    return { why: `${from} carries no release version, so whether this pull request is an update cannot be decided` };
+   }
+   return { version: version.trim() };
+ }
++function versionOf(root) {
++  const path = join2(root, RELEASE_MANIFEST);
++  if (!existsSync2(path)) {
++    return { why: `${path} is missing, so whether this pull request is an update cannot be decided` };
++  }
++  return versionIn(readFileSync3(path, "utf8"), path);
++}
++function mergeBaseOf(repo, base, head) {
++  const what = `gh api repos/${repo}/compare/${base}...${head} (their merge base)`;
++  const read = ghRead("api", `repos/${repo}/compare/${base}...${head}`, "--jq", ".merge_base_commit.sha");
++  if (read.code !== 0)
++    return { why: `${what}: ${read.stderr || read.stdout || `gh exited ${read.code}`}` };
++  const sha = read.stdout.trim();
++  if (!/^[0-9a-f]{40}$/.test(sha))
++    return { why: `${what}: gh printed no commit` };
++  return { sha };
++}
++function cutFromRelease(root, repo, number) {
++  const id = Number(number);
++  if (!Number.isInteger(id) || id <= 0)
++    return { why: `"${number}" is not a pull request number` };
++  const pr = readPullRequest(repo, id, ["baseRefOid"]);
++  if (!pr.known)
++    return { why: pr.why };
++  const base = (pr.value.baseRefOid ?? "").trim();
++  if (base === "")
++    return { why: `#${id}'s base commit could not be read, so its branch's release is unknown` };
++  const head = gitOrFail(root, ["rev-parse", "HEAD"], "read the pull request's head");
++  if ("why" in head)
++    return head;
++  const mergeBase = mergeBaseOf(repo, base, head.stdout.trim());
++  if ("why" in mergeBase)
++    return mergeBase;
++  const at = `${RELEASE_MANIFEST} at the merge base ${mergeBase.sha.slice(0, 12)}`;
++  const shown = git(root, ["show", `${mergeBase.sha}:${RELEASE_MANIFEST}`]);
++  if (shown.code !== 0) {
++    return { why: `${at} could not be read: ${shown.stderr.trim() || `git exited ${shown.code}`}` };
++  }
++  return versionIn(shown.text, at);
++}
+ function overwriteCommitOf(root, baseHead) {
+   const read = gitOrFail(root, [
+     "log",
+@@ -351,6 +411,14 @@ function verifyOverwrite(input) {
+     return refused([claimed.why]);
+   if (claimed.version === input.baseVersion)
+     return { kind: "ordinary", version: claimed.version };
++  const cutFrom = input.cutFrom ? input.cutFrom() : { why: "no pull request was named, so its base branch was not read" };
++  if ("version" in cutFrom) {
++    if (cutFrom.version === claimed.version)
++      return { kind: "ordinary", version: claimed.version };
++    log(`the branch was cut from ${cutFrom.version}, and the tree names ${claimed.version}`);
++  } else {
++    log(`the release the branch was cut from was not read, so only the default branch's is compared: ${cutFrom.why}`);
++  }
+   const baseHead = gitOrFail(input.baseRoot, ["rev-parse", "HEAD"], "read the base branch's head");
+   if ("why" in baseHead)
+     return refused([baseHead.why]);
+@@ -429,6 +497,8 @@ function main() {
+     options: {
+       root: { type: "string" },
+       base: { type: "string" },
++      repo: { type: "string" },
++      number: { type: "string" },
+       report: { type: "string" },
+       exempt: { type: "string" },
+       commit: { type: "string" }
+@@ -436,8 +506,15 @@ function main() {
+   });
+   const root = values.root?.trim() || ".";
+   const baseRoot = values.base?.trim() || ".";
++  const repo = values.repo?.trim() ?? "";
++  const number = values.number?.trim() ?? "";
+   const base = readLocalManifest();
+-  const verdict = "why" in base ? refused([`the base's own ${RELEASE_MANIFEST} could not be read: ${base.why}`]) : verifyOverwrite({ root, baseRoot, baseVersion: base.manifest.version });
++  const verdict = "why" in base ? refused([`the base's own ${RELEASE_MANIFEST} could not be read: ${base.why}`]) : verifyOverwrite({
++    root,
++    baseRoot,
++    baseVersion: base.manifest.version,
++    ...repo && number ? { cutFrom: () => cutFromRelease(root, repo, number) } : {}
++  });
+   const { problems, exempt } = reportsFor(verdict);
+   writeReport(values.report, problems);
+   writeReport(values.exempt, exempt);
+diff --git a/.github/atomaton-runtime/tools/mcp/atomaton.ts b/.github/atomaton-runtime/tools/mcp/atomaton.ts
+index 5a96129..86f2bce 100755
+--- a/.github/atomaton-runtime/tools/mcp/atomaton.ts
++++ b/.github/atomaton-runtime/tools/mcp/atomaton.ts
+@@ -8659,7 +8659,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -8667,17 +8668,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -8687,9 +8688,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -9638,7 +9641,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+diff --git a/.github/atomaton-runtime/tools/mcp/github.ts b/.github/atomaton-runtime/tools/mcp/github.ts
+index f7a8032..7633dde 100755
+--- a/.github/atomaton-runtime/tools/mcp/github.ts
++++ b/.github/atomaton-runtime/tools/mcp/github.ts
+@@ -20114,7 +20114,8 @@ function latestRequest(body, comments, readers) {
+     if (answer !== undefined && answer > 0)
+       answered.add(answer);
+   }
+-  const dispatched = dispatchedComments(kept, readers);
++  const bodyAgent = readers.requestedAgent(body);
++  const dispatched = dispatchedComments(kept, readers, bodyAgent);
+   for (let index = kept.length - 1;index >= 0; index -= 1) {
+     const entry = kept[index];
+     if (entry.quoted)
+@@ -20122,17 +20123,17 @@ function latestRequest(body, comments, readers) {
+     const agent = readers.requestedAgent(entry.body);
+     if (agent === "")
+       continue;
+-    if (answered.has(entry.id) || dispatched.has(entry.id))
++    if (answered.has(entry.id) || dispatched.comments.has(entry.id))
+       continue;
+     return { agent, claim: { kind: "comment", id: entry.id } };
+   }
+-  const agent = readers.requestedAgent(body);
+-  if (agent === "")
++  if (bodyAgent === "" || dispatched.body)
+     return;
+-  return { agent, claim: { kind: "body", agent } };
++  return { agent: bodyAgent, claim: { kind: "body", agent: bodyAgent } };
+ }
+-function dispatchedComments(kept, readers) {
++function dispatchedComments(kept, readers, bodyAgent) {
+   const comments = new Set;
++  let body = false;
+   const before = new Map;
+   for (const entry of kept) {
+     if (entry.quoted)
+@@ -20142,9 +20143,11 @@ function dispatchedComments(kept, readers) {
+     if (link !== undefined && link.kind === "comment" && agent !== "" && before.get(link.id) === agent) {
+       comments.add(link.id);
+     }
++    if (link !== undefined && link.kind === "body" && agent !== "" && agent === bodyAgent)
++      body = true;
+     before.set(entry.id, agent);
+   }
+-  return comments;
++  return { comments, body };
+ }
+ function threadHold(events, openClaim) {
+   const newest = events[events.length - 1];
+@@ -21636,7 +21639,7 @@ function verifyBodyClaim(d, claim) {
+     return "superseded";
+   }
+   if (newest === undefined || newest.agent !== claim.agent) {
+-    return refuseUnidentified(d, newest === undefined ? `#${d.number} no longer asks for any agent, so the \`/${claim.agent}\` line this dispatch was answering is not on it` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
++    return refuseUnidentified(d, newest === undefined ? `#${d.number} stands behind no request for any agent, so the \`/${claim.agent}\` line this dispatch was answering is spent \u2014 served by a dispatch before this one \u2014 or gone from the body` : `#${d.number}'s body asks for \`${newest.agent}\` now, not the \`${claim.agent}\` this dispatch was answering`);
+   }
+   if (read.hold.kind === "free" || read.hold.kind === "parked")
+     return;
+@@ -24048,7 +24051,7 @@ Atomaton: pushed ${head.slice(0, 7)} to this pull request. Running CI; the resul
+         if (posted.code === 0)
+           pushAsk = posted.stdout.trim() || undefined;
+         else
+-          report("warning", `could not post the push comment (${(posted.stderr || posted.stdout || "").trim().slice(0, 300)}); ` + "the validation this push starts still goes out, ask-less \u2014 it answers whatever the pull " + "request's own thread asks for, which on a reviewed pull request is the reviewer again " + "(#1230). What the failed comment costs is the record and the hold, not the run: nothing " + "on the thread names the head this validation is for, and while it runs a comment a person " + "posts on the pull request is kept rather than removed with a wait notice (#965).");
++          report("warning", `could not post the push comment (${(posted.stderr || posted.stdout || "").trim().slice(0, 300)}); ` + "the validation this push starts still goes out, ask-less \u2014 it answers the request the pull " + "request's thread still carries, and where that is nobody (a body line a dispatch already " + "served, a newest run whose closing comment named no agent) it dispatches nobody and the pull " + "request waits for a person (#1402). What the failed comment costs is the record and the hold, " + "not the run: nothing on the thread names the head this validation is for, and while it runs a " + "comment a person posts on the pull request is kept rather than removed with a wait notice (#965).");
+       }
+       if (pr && pushBody !== undefined) {
+         if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk })) {
+diff --git a/.github/atomaton/agent-definitions/reviewer.md b/.github/atomaton/agent-definitions/reviewer.md
+index 91a71dd..2963947 100644
+--- a/.github/atomaton/agent-definitions/reviewer.md
++++ b/.github/atomaton/agent-definitions/reviewer.md
+@@ -197,10 +197,10 @@ your comment as it arrived and treat it as the last row.
+ 
+ | Blocker | Meaning | Do |
+ | --- | --- | --- |
+-| `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. Write no directive line: the machinery holds this pull request and calls you back when the check lands, and a hand-off would take the turn off the thing that is going to deliver it |
+-| `checks-pending` | a required check has not finished | the same: report which one and end, with no directive line. The machinery holds the pull request and calls you back when the check lands |
++| `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. End with `/reviewer` as a line of its own: a verdict routes only the call a comment asks for, so that line is what brings you back once the check lands |
++| `checks-pending` | a required check has not finished | the same: report which one and end, with `/reviewer` on a line of its own to be called back on the verdict |
+ | `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
+-| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with no directive line, because a re-validation rewrites the mirror and the machinery calls you back on its verdict — the tool's own `validation_dispatched` dispatch names no ask, so the arm step is what makes the rewrite deliver. Beside `checks-failing`, that row's return still wins |
++| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with `/reviewer` on a line of its own — the re-validation rewrites the mirror, and its verdict routes only what a comment asks for, so that line is what delivers the rewrite to you. Beside `checks-failing`, that row's return still wins |
+ | `conflicting`, `behind` | the branch is not current with its base | return to the agent `Opened by` names, to call `merge_base_into_branch` (which brings the base in; `sync_branch` only fast-forwards this branch from its own remote branch) |
+ | `blocked` | protection refuses for a reason no required check explains | report it and end; do not loop the engineer |
+ | `not-open`, `mergeability-unknown` | nothing to fix | report and end |
+diff --git a/.github/workflows/atomaton-validate-pr.yml b/.github/workflows/atomaton-validate-pr.yml
+index 883d213..8533e14 100644
+--- a/.github/workflows/atomaton-validate-pr.yml
++++ b/.github/workflows/atomaton-validate-pr.yml
+@@ -45,6 +45,7 @@ jobs:
+     timeout-minutes: 15
+     permissions:
+       contents: read
++      pull-requests: read
+     outputs:
+       exempt: ${{ steps.entry.outputs.exempt }}
+       entry: ${{ steps.entry.outputs.entry }}
+@@ -71,8 +72,8 @@ jobs:
+           GH_TOKEN: ${{ github.token }}
+         run: |
+           STATUS=0
+-          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" \
+-            --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
++          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --repo "${{ github.repository }}" --number "${{ inputs.number }}" --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" \
++            --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
+           if [ "$STATUS" -ne 0 ] && [ ! -s "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" ]; then
+             echo "::error::the update overwrite check did not run and gave no reason; see the log above"
+             exit 1
+@@ -264,8 +265,8 @@ jobs:
+           GH_TOKEN: ${{ github.token }}
+         run: |
+           STATUS=0
+-          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" \
+-            --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
++          bun run "./.github/atomaton-runtime/scripts/verify-update-overwrite.ts" --root "pr-head" --base "." --repo "${{ github.repository }}" --number "${{ inputs.number }}" --report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" \
++            --exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt" --commit "${RUNNER_TEMP}/atomaton-overwrite-commit.txt" || STATUS=$?
+           if [ "$STATUS" -ne 0 ] && [ ! -s "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" ]; then
+             echo "::error::the update overwrite check did not run and gave no reason; see the log above"
+             exit 1
