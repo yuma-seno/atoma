@@ -8709,14 +8709,14 @@
   {
     "path": "sessions/issue-220/designer.json",
     "agent": "designer",
-    "messages": 52,
+    "messages": 58,
     "calls": 24,
     "failed": 4,
     "refused": 0,
     "skills": [
       "vector-design"
     ],
-    "reported": false,
+    "reported": true,
     "tools": {
       "load_skill": 1,
       "bash": 7,
@@ -8751,6 +8751,17 @@
             "bash": 7
           }
         },
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-16T02:45:12Z",
+        "ended": "2026-12-16T02:45:22Z",
+        "seconds": 10,
+        "ended_because": "completed",
+        "messages": 58,
+        "compactions": 0,
+        "iterations": 5,
+        "server_calls": {},
         "loop_recoveries": 0
       }
     ]
