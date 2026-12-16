@@ -1,0 +1,629 @@
+diff --git a/docs/configuration.md b/docs/configuration.md
+index 54eac89d..68d7d74a 100644
+--- a/docs/configuration.md
++++ b/docs/configuration.md
+@@ -1,6 +1,6 @@
+ # Configuration
+ 
+-Atoma resolves runtime settings from CLI flags, `atoma.toml`, and hard defaults.
++How to set defaults once instead of on every command line: `atoma.toml`, profiles, paths, headers, timeouts, and `atoma validate`. Choosing a provider and supplying its credential is in [providers.md](providers.md).
+ 
+ ## Generate `atoma.toml`
+ 
+@@ -8,331 +8,154 @@ Atoma resolves runtime settings from CLI flags, `atoma.toml`, and hard defaults.
+ atoma init > atoma.toml
+ ```
+ 
+-If you are running from source:
++`atoma init` prints a commented template to stdout and writes nothing itself. From a source checkout, use `cargo run -- init > atoma.toml`.
+ 
+-```bash
+-cargo run -- init > atoma.toml
+-```
++Atoma looks for `atoma.toml` in the current directory, then in each ancestor directory, and uses the first one it finds.
+ 
+-Atoma discovers `atoma.toml` from the current directory upward through ancestor directories.
++## Precedence
+ 
+-## Precedence rules
++For run settings, highest first:
+ 
+-Run settings precedence (high to low):
++1. the CLI argument
++2. the selected profile (`--profile NAME`)
++3. `[defaults]`
++4. the built-in default
++
++| Setting | CLI flag | `atoma.toml` key (`[defaults]` or `[profile.NAME]`) | Built-in default |
++| --- | --- | --- | --- |
++| Agent definition | `--agent-def` | `agent_def` | `agent.md` |
++| Tools file | `--tools-file` | `tools_file` | none |
++| Skills directory | `--skills-dir` | `skills_dir` | none |
++| Prompt template | `--template` | `template` | the built-in template |
++| Output format | `--output` | `output` (`"text"` or `"json"`) | `text` |
++| Turn ceiling | `--max-iterations` | `max_iterations` | none |
++| Time ceiling | `--max-runtime-secs` | `max_runtime_secs` | none |
+ 
+-1. CLI argument
+-2. selected profile in `atoma.toml`
+-3. `[defaults]` in `atoma.toml`
+-4. hard-coded default
++There is no default ceiling on a run; see [runtime.md](runtime.md). A `max_runtime_secs` of `0` means no limit. `--stop-file` and `--loop-retries` have no key: they describe one invocation, not the agent.
+ 
+-Environment variable values loaded from config follow:
++Environment variables set in `atoma.toml` follow their own order, highest first:
+ 
+-1. existing process environment
+-2. `[profile.<name>.env]`
++1. the process environment
++2. `[profile.NAME.env]`
+ 3. top-level `[env]`
+ 
+-At runtime, config-defined env values are only injected when that key is not already set in the process.
++A value from the file is applied only when the process does not already have that variable.
+ 
+-## What a tool server does not inherit
++## Profiles
+ 
+-A tool server atoma starts inherits this process's environment **minus the names atoma
+-treats as credentials**. It is not `env_clear()`: a server needs `PATH` to find its
+-interpreter and `HOME` for its caches, and an allowlist of what a runtime needs is
+-wrong the first time somebody adds a server written in another language.
++A profile overrides `[defaults]` for the settings it names and can add its own `env`. Select one per run:
+ 
+-Two things make up that list, and neither is written out by hand:
++```bash
++atoma run --profile review --in-session ./sess.json
++```
+ 
+-1. **Every provider credential this build knows** — including the names a provider
+-   only falls back to, such as `GITHUB_TOKEN` and `GH_TOKEN` for `github-copilot`.
+-   Adding a provider covers its names automatically, and the list is the whole
+-   provider table rather than the provider this run resolved to, so a name is
+-   stripped whichever provider is in use.
+-2. **Whatever `protect_env` names.** atoma cannot know your secrets — GitLab's
+-   `CI_JOB_TOKEN`, a Slack bot token, an in-house credential named after an in-house
+-   system — so it takes them as values instead of guessing:
++`--profile` fails if no `atoma.toml` is found, and fails if the profile name is not in it.
+ 
+ ```toml
+-protect_env = ["CI_JOB_TOKEN", "SLACK_BOT_TOKEN"]
+-```
++protect_env = ["CI_JOB_TOKEN"]
+ 
+-The key is **top-level**, above any `[table]` header. A bare key written below one
+-belongs to that table and would do nothing. It is deliberately not per-profile: a
+-name protected under one profile and inherited under another is the kind of
+-difference nobody notices until it has leaked, so this is a floor for the whole
+-project rather than a run setting.
++[defaults]
++agent_def = "agents/orchestrator.md"
++tools_file = "tools.yaml"
++skills_dir = "skills"
++template = "prompt-template.md"
++output = "text"
+ 
+-The removal happens before a server's own `env` is applied, so a server that
+-legitimately needs one of them names it in its own `env` in the tools file and gets
+-it back — for that one server and no other. See
+-[tools-and-skills.md](tools-and-skills.md).
++[env]
++ATOMA_PROVIDER = "openrouter"
+ 
+-In `--credentials-file` mode this is mostly moot, because none of these are in
+-atoma's environment to begin with. It earns its place when atoma is run by hand with
+-the secrets exported.
++[profile.review]
++agent_def = "agents/reviewer.md"
++output = "json"
+ 
+-## Provider selection
++[profile.review.env]
++ATOMA_PROVIDER = "anthropic"
++```
+ 
+-Provider resolution order:
++## Paths
+ 
+-1. `provider:` in agent frontmatter
+-2. `ATOMA_PROVIDER` environment variable
+-3. auto-detection
++Path values (`agent_def`, `tools_file`, `skills_dir`, `template`) are used exactly as written, relative to the directory Atoma is run from, not to the location of `atoma.toml`. Run Atoma from one directory, or use absolute paths, when `atoma.toml` was found in an ancestor.
+ 
+-One provider, one credential where it has one, one endpoint or binary, and one variable
+-that moves it:
++## `protect_env`
+ 
+-| Provider | Credential | Endpoint | Override |
+-| --- | --- | --- | --- |
+-| `openai` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `OPENAI_BASE_URL` |
+-| `openai-responses` | `OPENAI_API_KEY` | `https://api.openai.com/v1` | `OPENAI_BASE_URL` |
+-| `openrouter` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` | `OPENROUTER_BASE_URL` |
+-| `openrouter-responses` | `OPENROUTER_API_KEY` | `https://openrouter.ai/api/v1` | `OPENROUTER_BASE_URL` |
+-| `orcarouter` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
+-| `orcarouter-responses` | `ORCAROUTER_API_KEY` | `https://api.orcarouter.ai/v1` | `ORCAROUTER_BASE_URL` |
+-| `anthropic` | `ANTHROPIC_API_KEY` | `https://api.anthropic.com` | `ANTHROPIC_BASE_URL` |
+-| `github-copilot` | `ATOMA_COPILOT_TOKEN` | `https://api.githubcopilot.com` | `COPILOT_BASE_URL` |
+-| `claude-code` | `CLAUDE_CODE_OAUTH_TOKEN` (optional) | `claude-agent-acp` over ACP (a subprocess) | `ATOMA_CLAUDE_ACP_BIN` (`ATOMA_CLAUDE_BIN`) |
+-| `antigravity` | `ANTIGRAVITY_OAUTH_TOKEN_FILE` (optional) | `agy acp --stdio` over ACP (a subprocess) | `ATOMA_ANTIGRAVITY_BIN` |
+-| `codex` | `CODEX_API_KEY` (optional) | `codex-acp` over ACP (a subprocess) | `ATOMA_CODEX_ACP_BIN` (`ATOMA_CODEX_BIN`) |
+-
+-The last three rows are a CLI subprocess rather than an endpoint, and their credential is
+-optional: with none set, a run of that provider uses the login the CLI already has on this
+-machine. That is the ordinary case for someone who has used the CLI, and passing a secret is
+-what a machine without a login needs. [provider-credentials.md](provider-credentials.md) has
+-both procedures — what to run, what it leaves on disk, and which secret takes which part of
+-it. The rest of this section is what atoma does with the credential once it has one.
+-
+-`openai` and `openai-responses` are one vendor reached two ways — chat completions
+-and the Responses API — so they share a credential and an endpoint. That pair is also
+-how to reach a provider with no row of its own: point `OPENAI_BASE_URL` at anything
+-that speaks either dialect. What you give up by doing that instead of using a named
+-provider is that the run's log says `openai`, so where it went is only visible in the
+-environment.
+-
+-Each router serves both dialects, so each combination has a name. That is what puts
+-the destination in a run's log: `openai-responses` with `OPENAI_BASE_URL` pointed at a
+-router logs `openai-responses`, and only the environment says where it went.
+-
+-**Auto-detection is by credential.** Exactly one present selects that provider; two
+-present is an error naming both, because which to use is not something the
+-credentials decide — name it with `ATOMA_PROVIDER` or the agent's `provider:`, or
+-remove the one this run should not use. When a credential serves more than one row — a
+-vendor reached by two dialects — the chat-completions one wins, and the Responses one
+-has to be asked for by name.
+-
+-`github-copilot` also accepts `GITHUB_TOKEN` or `GH_TOKEN`, and those deliberately
+-take no part in auto-detection: a run that talks to GitHub has one anyway, so
+-detecting Copilot from them would make every such run ambiguous. Select
+-`github-copilot` explicitly to use them.
+-
+-`claude-code`, `antigravity`, and `codex` all speak the Agent Client Protocol (**ACP**) to
+-local subprocesses (`claude-agent-acp`, `agy acp --stdio`, and `codex-acp`). Because Atoma
+-acts as the ACP client and exposes every tool server — plus built-in `load_skill` — through
+-Atoma's own loopback HTTP MCP bridge (`http://127.0.0.1:<port>` protected by a per-run
+-Bearer token), all three providers share **full rule parity** with the API providers:
+-
+-- **Built-in & external tools:** `load_skill` runs through `/mcp/builtin`, and every external
+-  server runs as `/mcp/s/<server>` (preserving clean tool names without synthetic double
+-  prefixes inside Atoma's policy host). Built-in CLI tools (shell/file/web tools) are disabled
+-  by session configuration and fail-closed rejected by Atoma's `session/request_permission`
+-  handler.
+-- **Process confinement & credentials:** Atoma spawns every MCP server itself, stripping
+-  unrelated environment variables and injecting only each server's declared `credentials`.
+-- **Hooks & output limits:** `tool_denylist`, `tool_allowlist`, `before_tool`, `after_tool`,
+-  `max_output_chars`, `request_timeout_secs`, `guess_severity_from_output`, `vision: false`
+-  image withholding, and `_meta.session_ends` execute identically inside Atoma's runner host.
+-- **Context budget & compaction:** When `context_limit` is configured, ACP context usage is
+-  monitored per turn, `before_compaction` hooks run, and Atoma summarizes & opens a fresh
+-  session cleanly without delegating compaction to the CLI.
+-- **No `extra_body` or `extra_headers`:** A subprocess does not call an HTTP completion API
+-  directly, so `atoma validate` refuses both fields on `claude-code`, `antigravity`, and
+-  `codex`.
+-
+-### `claude-code`
+-
+-`claude-code` spawns `claude-agent-acp` (`ATOMA_CLAUDE_ACP_BIN`, with `ATOMA_CLAUDE_BIN`
+-setting `CLAUDE_CODE_EXECUTABLE`) in an isolated temporary home and `CLAUDE_CONFIG_DIR`. Its
+-credential is `CLAUDE_CODE_OAUTH_TOKEN` (the subscription token `claude setup-token` produces;
+-auto-detection never reads `ANTHROPIC_API_KEY`). With no token set, Atoma copies only your
+-local `.credentials.json` (if present) into the isolated `CLAUDE_CONFIG_DIR` so personal
+-`CLAUDE.md`, hooks, plugins, and user MCP servers stay isolated. Auto-compaction is disabled
+-(`DISABLE_COMPACT=1`, `DISABLE_AUTO_COMPACT=1`) so Atoma manages `context_limit` and
+-`before_compaction`.
+-
+-**Session continuation.** Each turn persists the ACP session state in `session.json` under
+-`provider_session`:
+-
+-```json
+-"provider_session": {
+-  "provider": "claude-code",
+-  "state": {
+-    "session_id": "3f6b1a3e-…",
+-    "covers": 42,
+-    "transcript_path": ".claude-config/projects/…/3f6b1a3e-….jsonl",
+-    "transcript": "{\"type\":\"user\",…}\n{…}\n"
+-  }
+-}
+-```
++A tool server that Atoma starts inherits Atoma's environment minus the names treated as credentials. It is not a cleared environment: a server still needs `PATH` to find its interpreter and `HOME` for its caches.
+ 
+-On `--in-session`, Atoma restores the transcript into the isolated home, calls ACP
+-`session/load` / `session/resume`, and sends only messages appended after `covers` (falling
+-back with a warning to a fresh session over the full history if compacted or if resume is
+-rejected by the adapter).
+-
+-### `antigravity`
+-
+-`antigravity` spawns `agy acp --stdio` (`ATOMA_ANTIGRAVITY_BIN`) in an isolated temporary
+-`HOME`. Its credential is `ANTIGRAVITY_OAUTH_TOKEN_FILE` (plus optional
+-`ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE`), or a copy of your local files under
+-`~/.gemini/antigravity-cli/` with rotated tokens written back on shutdown. Set
+-`ATOMA_ANTIGRAVITY_EFFORT` (`low`, `medium`, `high`, `xhigh`, or `max`) to pin a reasoning
+-effort via ACP `session/set_config_option`. Atoma clears `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+-`AGY_ADC_AUTH`, and `GOOGLE_APPLICATION_CREDENTIALS` from the subprocess environment unless
+-explicitly passed as allowed credentials.
+-
+-```json
+-"provider_session": {
+-  "provider": "antigravity",
+-  "state": {
+-    "conversation_id": "055a398f-…",
+-    "covers": 42,
+-    "conversation_files": [
+-      { "path": ".gemini/antigravity-cli/conversations/055a398f-…", "contents": "…" }
+-    ]
+-  }
+-}
+-```
++Two things make up the removed set:
++
++1. **Every provider credential this build knows**, including fallbacks such as `GITHUB_TOKEN` and `GH_TOKEN`. This holds whichever provider the run uses.
++2. **Whatever `protect_env` names.** Atoma cannot know your own secrets (GitLab's `CI_JOB_TOKEN`, a chat bot token), so you list them:
+ 
+-`conversation_files` travel base64-encoded inside `session.json` so resumed runs on any
+-machine recreate `~/.gemini/antigravity-cli/conversations` and restore the ACP session cleanly.
+-
+-### `codex`
+-
+-`codex` spawns `codex-acp` (`ATOMA_CODEX_ACP_BIN`) in an isolated `CODEX_HOME`, pinning
+-`read-only` mode and disabling Codex built-in tools and auto-compaction via `CODEX_CONFIG`. Its
+-credential is `CODEX_API_KEY` (OpenAI platform billing), or your local `$CODEX_HOME/auth.json`
+-with token refreshes written back. Atoma strips `OPENAI_API_KEY` from the child environment so a
+-shell key cannot bill the wrong account.
+-
+-```json
+-"provider_session": {
+-  "provider": "codex",
+-  "state": {
+-    "thread_id": "0199a213-…",
+-    "covers": 42,
+-    "thread_files": [
+-      { "path": "sessions/2026/01/01/rollout-0199a213-….jsonl", "contents": "{…}\n" }
+-    ]
+-  }
+-}
++```toml
++protect_env = ["CI_JOB_TOKEN", "SLACK_BOT_TOKEN"]
+ ```
+ 
+-`thread_files` are collected from the isolated `CODEX_HOME/sessions` tree (never including
+-`auth.json`) so resumed runs restore the ACP session cleanly and send only the messages appended
+-after `covers`.
++The key is **top-level**, above any `[table]` header; written below one it belongs to that table and does nothing. It is not per-profile on purpose: a name protected under one profile and inherited under another is a difference nobody notices until it has leaked.
+ 
+-Routers that attribute requests to an application receive Atoma's own name and
+-repository (OpenRouter reads them as `X-Title` and `HTTP-Referer`). They are fixed:
+-the question they answer is which application is asking, and that is this one
+-whoever deploys it. Who is paying is the API key. Only the providers that read them
+-receive them.
++The removal happens before a server's own `env` is applied, so a server that needs one of these names it in its `env` in the tools file and receives it, and no other server does. See [tools.md](tools.md). With `--credentials-file`, none of these names are in Atoma's environment to begin with, so `protect_env` matters mostly when secrets are exported by hand.
+ 
+ ## Headers an agent adds
+ 
+-An agent definition's `extra_headers` are sent with every request that agent makes,
+-for a setting a provider reads from a header rather than from the body.
++An agent definition's `extra_headers` are sent with every request that agent makes, for a setting a provider reads from a header rather than the body:
+ 
+ ```yaml
+ extra_headers:
+   X-OrcaRouter-Session-Id: review-agent
+ ```
+ 
+-A header Atoma sets itself is refused by `atoma validate` rather than merged, since
+-those carry authentication, the shape of the body, the API version, and which model
+-catalogue the account may reach.
++A header Atoma sets itself (authentication, content type, API version and the like) is refused by `atoma validate` instead of being merged. Providers that run a CLI subprocess have no HTTP request to add a header to, so `extra_headers` is refused for them too; see [providers.md](providers.md). The agent fields are in [agents.md](agents.md).
+ 
+-## Request timeout and retries
++## Timeouts and retries
+ 
+-`ATOMA_LLM_TIMEOUT` bounds a single completion request, in seconds (default `300`). Absent, non-numeric, and zero values fall back to the default.
++Each timeout is read from the environment in seconds. A missing, blank, non-numeric or zero value means the default.
+ 
+-Treat this as a stall detector rather than a generation budget. A provider that has returned nothing for several minutes has usually stopped responding altogether, and raising the ceiling only delays detecting that. Raise it when a model legitimately generates for longer than the default; lower it to abandon a stalling endpoint sooner.
++| Variable | Bounds | Default |
++| --- | --- | --- |
++| `ATOMA_LLM_TIMEOUT` | one completion request | `300` |
++| `ATOMA_HOOK_TIMEOUT` | one hook script | `30` |
++| `ATOMA_MCP_TIMEOUT` | one MCP tool call | `60` |
++| `ATOMA_MCP_INIT_TIMEOUT` | one MCP server's start-up | `120` |
+ 
+-Each request is attempted up to 3 times, with a 1s then 4s pause between attempts. Retried:
++These are stall detectors, not budgets. A provider silent for several minutes has usually stopped answering, and a higher limit only delays noticing. Raise `ATOMA_LLM_TIMEOUT` when a model legitimately generates for longer; lower it to give up on a stalled endpoint sooner. To bound a whole run, use `--max-runtime-secs` ([runtime.md](runtime.md)).
++
++A request is attempted up to 3 times. Between attempts Atoma waits for the provider's `Retry-After` (whole seconds, capped at 120), or else 1s and then 4s. Retried:
+ 
+ - connect, timeout, and body/decode errors
+ - HTTP 429 and 5xx
+-- a response body that was cut off mid-payload
++- a response body cut off mid-payload
+ 
+ Not retried, because the outcome cannot change:
+ 
+ - any other non-success status
+ - a provider error object returned under HTTP 200
+-- a body whose JSON structure does not match the expected response shape
++- a body whose JSON structure does not match the expected shape
+ 
+-Worst-case wall clock for one request is therefore roughly `3 × ATOMA_LLM_TIMEOUT`. Account for that when raising the timeout under a CI job limit.
++Worst case for one request is therefore about `3 × ATOMA_LLM_TIMEOUT` plus the waits. Allow for that when raising the timeout under a CI job limit.
+ 
+-## Representative config
++## Validate
+ 
+-```toml
+-protect_env = ["CI_JOB_TOKEN"]
+-
+-[defaults]
+-agent_def = "agents/orchestrator.md"
+-tools_file = "tools.yaml"
+-skills_dir = "skills"
+-template = "prompt-template.md"
+-output = "text"
++Check definitions before running them. Nothing is sent to a model:
+ 
+-[profile.review]
+-agent_def = "agents/reviewer.md"
+-output = "json"
+-
+-[env]
+-ATOMA_PROVIDER = "openrouter"
+-
+-[profile.review.env]
+-ATOMA_PROVIDER = "anthropic"
++```bash
++atoma validate --agent-def agents/orchestrator.md --tools-file tools.yaml
+ ```
+ 
+-## Paths and profile notes
+-
+-- Path fields in config (`agent_def`, `tools_file`, `skills_dir`, `template`) are consumed as provided.
+-- `--profile` requires a discovered `atoma.toml`.
+-- Unknown profile names fail fast.
+-- Default `agent_def` is `agent.md` when none is supplied.
+-- Default `output` is `text`.
+-- There is no default ceiling on a run. See [runtime.md](runtime.md).
++Success prints `Validation passed.` and exits 0; any error exits non-zero. It checks that:
+ 
+-## Validation workflow
++- the agent definition parses
++- every `knows_about` file exists, parses, and lists `agent` in its `callable_by`
++- `callable_by` holds only `user` or `agent`
++- `extra_body` does not set the reserved keys `model` or `messages`, and `extra_body.tools`, if present, is an array ([agents.md](agents.md))
++- `extra_headers` sets no header Atoma sets itself
++- each `mcp_servers` entry exists in the tools file, when one is given
+ 
+-Validate definitions before run:
++Options:
+ 
+-```bash
+-atoma validate --agent-def agents/orchestrator.md --tools-file tools.yaml
+-```
++| Flag | Adds |
++| --- | --- |
++| `--tools-file FILE` | checks the tools file and the `mcp_servers` references to it |
++| `--template FILE` | checks the prompt template for placeholders nothing substitutes |
++| `--credentials-present NAMES` | checks the resolved provider's credential is among the comma-separated variable **names** given (never values). Absent means credentials are not checked. A signed-in CLI provider passes without one. |
++| `--with-live-tools` | starts every server in `--tools-file`, asks what it advertises, and fails on a bad guard pattern or a tool name two servers claim. Needs `--tools-file` and installed servers. This is the right check for a pull-request gate; see [tools.md](tools.md). |
++| `--strict` | makes every warning an error |
+ 
+-Validation checks:
+-
+-- Agent definition parses.
+-- `knows_about` files exist and are parseable.
+-- Each `knows_about` target includes `agent` in `callable_by`.
+-- `callable_by` values are limited to `user` or `agent`.
+-- `extra_body` does not include reserved keys `model` or `messages`.
+-- `extra_body.tools`, when present, is an array so it can be merged with the runtime tool definitions. See [agents.md](agents.md).
+-- `mcp_servers` entries exist in `tools.yaml` when a tools file is given.
+-
+-Two findings are warnings rather than errors: a server that sets both
+-`tool_allowlist` and `tool_denylist` — defined, since the denylist is checked first,
+-and allowed at run time — and `mcp_servers` named with no `--tools-file` to check
+-them against, which is a check that did not happen. Both are printed and the command
+-still succeeds, which is the answer `atoma run` gives for the same configuration.
+-
+-`--strict` makes every warning an error. Whether a pull request may carry one is the
+-caller's policy, not something atoma can know, so it is asked for rather than
+-assumed — the counterpart of `atoma run --fail-on-tool-findings`.
+-
+-`--with-live-tools` adds one more check that a file alone cannot answer: it starts
+-every declared server, asks what it advertises, and fails on anything wrong with the
+-configuration — a guard pattern matching nothing, a tool name two servers claim. That
+-is the strict check, and the right one for a pull-request gate. See
+-[tools-and-skills.md](tools-and-skills.md#what-atoma-finds-wrong-with-a-tools-file).
++Two findings are warnings by default: a server that sets both `tool_allowlist` and `tool_denylist` (defined, since the denylist is checked first), and `mcp_servers` named with no `--tools-file` to check them against. Both are printed and the command still succeeds, which matches what `atoma run` does with the same files. Whether a pull request may carry a warning is your policy, so `--strict` is opt-in, as `atoma run --fail-on-tool-findings` is.
+diff --git a/docs/getting-started.md b/docs/getting-started.md
+index 03470200..bbdc18f1 100644
+--- a/docs/getting-started.md
++++ b/docs/getting-started.md
+@@ -1,62 +1,28 @@
+ # Getting Started
+ 
+-This guide gets you from zero to a successful `atoma run` using only the current CLI contract.
++This page takes you from nothing to a successful `atoma run`, by one of three routes:
+ 
+-## Prerequisites
+-
+-- Rust toolchain `1.95.0` (see `rust-toolchain.toml`).
+-- One provider, either signed in already or given a credential.
+-
+-If you have used the provider's own CLI, that login is enough: name the provider with
+-`ATOMA_PROVIDER` (or an agent definition's `provider:`) and the run uses it. `claude`,
+-`agy` and `codex` are the three providers that work this way, and their logins are what
+-makes them usable without a secret.
+-
+-A credential in the environment is the other way, and it is also what selects the provider
+-when `ATOMA_PROVIDER` is unset:
+-
+-  - `OPENAI_API_KEY` → `openai`
+-  - `OPENROUTER_API_KEY` → `openrouter` (or `openrouter-responses`, by name)
+-  - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)
+-  - `ANTHROPIC_API_KEY` → `anthropic`
+-  - `CLAUDE_CODE_OAUTH_TOKEN` → `claude-code`
+-  - `ANTIGRAVITY_OAUTH_TOKEN_FILE` → `antigravity`
+-  - `CODEX_API_KEY` → `codex`
+-  - `ATOMA_COPILOT_TOKEN` → `github-copilot`
++- [A. One OpenAI key](#a-one-openai-key)
++- [B. A CLI you are already signed in to](#b-a-cli-you-are-already-signed-in-to)
++- [C. In CI](#c-in-ci)
+ 
+-Setting two of them is an error rather than a precedence. Name the provider with
+-`ATOMA_PROVIDER` or an agent definition's `provider:` when more than one is
+-available.
+-
+-Three of those credentials belong to a provider that runs a CLI rather than calling an
+-endpoint, and each is optional. `CLAUDE_CODE_OAUTH_TOKEN` and
+-`ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys at all: each is produced by signing in
+-with the provider's own CLI. `CODEX_API_KEY` is an API key issued on the OpenAI platform, for
+-the case where there is no `codex login` session to use.
+-[provider-credentials.md](provider-credentials.md) is the procedure for all three — a login
+-you already have, the secret when you need one, what to run, what it leaves on disk, and which
+-secret takes which part of it — and it names the CLI each provider spawns, none of which atoma
+-ships.
++## Prerequisites
+ 
+-`GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.
++- Rust toolchain `1.95.0` (pinned in `rust-toolchain.toml`; `rustup` picks it up automatically).
++- A model provider: an API key, or a signed-in `claude`, `agy` or `codex` CLI.
+ 
+-## Install options
++## Install
+ 
+-From source in this repository:
++From a checkout of this repository:
+ 
+ ```bash
+-# Build once
+-cargo build
+-
+-# Or install a local binary
+-cargo install --path . --locked
++cargo install --path . --locked   # puts `atoma` on your PATH
++# or: cargo build                 # then use `cargo run --` wherever the examples say `atoma`
+ ```
+ 
+-If you do not install globally, use `cargo run -- <subcommand>` in examples below.
++## Write an agent
+ 
+-## First agent
+-
+-Create a minimal definition:
++An agent is a Markdown file whose front matter names the model. Save this as `agent.md`:
+ 
+ ```markdown
+ ---
+@@ -68,57 +34,83 @@ callable_by:
+ ---
+ ```
+ 
+-Save it as `agent.md`, then validate:
++Check it. This reads the file and calls no model:
+ 
+ ```bash
+-cargo run -- validate --agent-def agent.md
++atoma validate --agent-def agent.md
+ ```
+ 
+-Success criteria:
++Expected: `Validation passed.` and exit code 0. The front-matter fields are in [agents.md](agents.md).
++
++## A. One OpenAI key
+ 
+-- Output includes `Validation passed.`
+-- Exit code is 0.
++```bash
++echo "Write a 3-bullet summary of what an MCP orchestrator does." > prompt.txt
++export OPENAI_API_KEY=sk-...
++atoma run --agent-def agent.md --prompt-file prompt.txt
++```
++
++The answer is printed to stdout and the exit code is 0. With only `OPENAI_API_KEY` set, Atoma selects the `openai` provider by itself. A prompt can also be piped in (`echo "Hello" | atoma run --agent-def agent.md`).
+ 
+-## First run
++To check that the credential is the one the agent will use, before spending a request:
+ 
+ ```bash
+-echo "Write a 3-bullet summary of this repository." > prompt.txt
+-OPENAI_API_KEY=your_key_here cargo run -- run --agent-def agent.md --prompt-file prompt.txt
++atoma validate --agent-def agent.md --credentials-present OPENAI_API_KEY
+ ```
+ 
+-Success criteria:
++Other API providers (OpenRouter, OrcaRouter, Anthropic, GitHub Copilot) and how a provider is chosen are in [providers.md](providers.md).
+ 
+-- CLI prints assistant text to stdout.
+-- Exit code is 0.
++## B. A CLI you are already signed in to
+ 
+-If you want machine-readable output:
++If `claude`, `agy` or `codex` is already logged in on this machine, no key is needed. Name the provider instead:
+ 
+ ```bash
+-OPENAI_API_KEY=your_key_here cargo run -- run --agent-def agent.md --prompt-file prompt.txt --output json
++ATOMA_PROVIDER=claude-code atoma run --agent-def agent.md --prompt-file prompt.txt
+ ```
+ 
+-## Preserve and resume session
++| CLI you are signed in to | `ATOMA_PROVIDER` |
++| --- | --- |
++| `claude` | `claude-code` |
++| `agy` | `antigravity` |
++| `codex` | `codex` |
++
++Set `provider:` in the agent's front matter instead of the variable to make the choice part of the agent. Atoma spawns the CLI as a subprocess; it does not ship it. What each CLI needs installed, where its login lives, and how to pass a token on a machine with no login are in [providers.md](providers.md).
++
++## C. In CI
+ 
+-Use the same file for both input and output:
++CI has no login, so pass a credential, bound the run, and read the result by its exit code.
+ 
+ ```bash
+-OPENAI_API_KEY=your_key_here cargo run -- run \
++atoma run \
+   --agent-def agent.md \
+-  --in-session .atoma/session.json \
+-  --out-session .atoma/session.json \
+-  --prompt-file prompt.txt
++  --prompt-file prompt.txt \
++  --max-runtime-secs 3000 \
++  --out-session session.json \
++  --output json > result.json
++echo "exit: $?"
+ ```
+ 
+-Behavior:
++- **Credentials.** Set the provider's variable (for example `OPENAI_API_KEY`) from your CI secret store. To keep the value out of the process environment, write a flat `{"OPENAI_API_KEY": "..."}` JSON file and pass `--credentials-file FILE`: it becomes the only credential source and Atoma deletes it once read. To keep your own secrets (for example `CI_JOB_TOKEN`) away from tool servers, list them in `protect_env`; see [configuration.md](configuration.md#protect_env).
++- **Time limit.** A run has no ceiling unless you give one. Set `--max-runtime-secs` below the CI job's timeout, so the run stops on its own terms and saves its session instead of being killed with nothing written.
++- **Exit codes.** `0` is success. `2` is a deliberate stop (`--max-runtime-secs`, `--max-iterations` or `--stop-file`), and it is also what a command-line parse error returns. Any other failure is non-zero. Do not tell the stops apart by the number; read `ended_because` in the JSON.
++- **Machine-readable output.** `--output json` prints one envelope on stdout on every exit path, with `response`, `ended_because`, `usage`, `iterations` and `seconds`. Logs go to stderr.
++
++The envelope's fields, every ending and the loop guard are in [runtime.md](runtime.md).
++
++## Save and resume a session
++
++```bash
++atoma run --agent-def agent.md --prompt-file prompt.txt \
++  --in-session .atoma/session.json --out-session .atoma/session.json
++```
+ 
+-- If the session file does not exist, Atoma starts with an empty session.
+-- If it exists, Atoma loads prior messages and appends new history.
+-- At completion, Atoma writes the updated session atomically.
++If the `--in-session` file does not exist the run starts empty; if it does, the earlier messages are loaded and the new ones appended. The session is written once, at the end of the run. When only `--in-session` is given it is saved back to that file. A run stopped by a time limit or stop file is resumable the same way. Details are in [runtime.md](runtime.md).
+ 
+-## Next steps
++## Where next
+ 
+-- Configure defaults and profiles: [configuration.md](configuration.md)
+-- Get a CLI provider's credential: [provider-credentials.md](provider-credentials.md)
+-- Define multi-agent contracts: [agents.md](agents.md)
+-- Add MCP tools and dynamic skills: [tools-and-skills.md](tools-and-skills.md)
+-- Learn runtime failure handling: [runtime.md](runtime.md)
++- Defaults, profiles and `atoma.toml`: [configuration.md](configuration.md)
++- Providers and credentials: [providers.md](providers.md)
++- Agent definitions and multi-agent calls: [agents.md](agents.md)
++- Tools and skills: [tools.md](tools.md), [skills.md](skills.md)
++- How a run executes, stops and exits: [runtime.md](runtime.md)
++- When something fails: [troubleshooting.md](troubleshooting.md)
