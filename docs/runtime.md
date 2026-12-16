@@ -1,97 +1,173 @@
 # Runtime
 
-This page explains how `atoma run` executes, stores context, and exits.
+This page explains how `atoma run` executes: the inference loop, where a run stops,
+how tool calls are dispatched, how sessions are saved and resumed, what is printed,
+and what the exit status means. For symptoms and fixes keyed by exit code or error
+message, see [troubleshooting.md](troubleshooting.md). For the keys that set the
+defaults mentioned here, see [configuration.md](configuration.md).
 
 ## Inference loop
 
-Per iteration, Atoma:
+Each pass through the loop is one turn. Before a turn is sent, the loop checks the
+stop conditions described in [Where a run stops](#where-a-run-stops), and the context
+budget (see [Context limit](#context-limit)).
 
-1. sends current session messages to the selected provider
+```mermaid
+flowchart TD
+    A([Turn starts]) --> B{"stop file exists,<br/>--max-iterations or<br/>--max-runtime-secs reached?"}
+    B -- yes --> S["Soft stop:<br/>save session, exit 2"]
+    B -- no --> C{"context_limit set and<br/>last prompt over it?"}
+    C -- yes --> D["Compact the session"]
+    D -- "could not compact" --> S
+    D -- ok --> E
+    C -- no --> E["Send session messages<br/>to the provider (streamed)"]
+    E --> F{"Vocabulary collapsed<br/>(repetition)?"}
+    F -- "yes, no --loop-retries" --> S
+    F -- "yes, --loop-retries" --> E
+    F -- no --> G{"Completion has<br/>tool_calls?"}
+    G -- yes --> H["Dispatch every call of the turn<br/>together, append tool results"]
+    H --> I{"Any result has<br/>_meta.session_ends?"}
+    I -- yes --> J(["Run ends: completed,<br/>no response text"])
+    I -- no --> K{"Loop guard verdict?"}
+    K -- "no" --> A
+    K -- "yes, --loop-retries and<br/>no recovery spent yet" --> L["Append one recovery note"]
+    L --> A
+    K -- "yes, otherwise" --> M["Failure:<br/>save session, exit 1"]
+    G -- no --> N{"Text empty?"}
+    N -- "yes, up to 2 in a row" --> E
+    N -- "yes, a third time" --> M
+    N -- no --> O{"finish_reason"}
+    O -- "stop or length" --> P(["Run ends: completed<br/>with the text"])
+    O -- content_filter --> M
+```
+
+Per turn, Atoma:
+
+1. sends the current session messages to the selected provider, streaming the answer
 2. reads the first choice
-3. if `tool_calls` are present, executes them together -- see
-   [A turn's calls run together](#a-turns-calls-run-together)
-4. appends assistant/tool messages to session
-5. repeats until a final completion condition is reached
+3. if `tool_calls` are present, executes them together — see
+   [A turn's calls run together](#a-turns-calls-run-together) — and appends the
+   assistant message and the tool results to the session
+4. repeats until one of the endings in the diagram is reached
 
-Completion handling:
+Completion handling (`src/application/runner/execution.rs`):
 
-- `stop` or `end_turn`: successful completion
-- `length`: returns truncated text with completion reason `length`; with no text at all it
-  is a contentless completion (see below)
-- `content_filter`: run fails
-- unknown finish reason: run fails
+- `stop`: successful completion. A final message whose last character is `:` or `：`
+  reads as the introduction to a tool call that never came; the run asks for the call
+  or a finished report, at most twice, and then accepts the message as it is.
+- `length`: successful completion, with the truncated text and completion reason
+  `length`. With no text at all it is a contentless completion (below).
+- `content_filter`: the run fails with `LLM response was blocked by content filter`.
+- `tool_calls` finish reason with no calls in the message: the run fails with
+  `LLM returned finish_reason 'tool_calls' but no tool_calls in message`.
 
 Every assistant message a run adds carries the provider's reason for it as
 `finish_reason` — `stop`, `length`, `content_filter` or `tool_calls`. It is how a session
-read afterwards says why each turn ended, including the turns whose ending no longer shows
-in the text. The field is Atoma's own and is stripped before the request goes out.
+read afterwards says why each turn ended. The field is Atoma's own and is stripped before
+the request goes out.
 
-## Contentless completions
+### Contentless completions
 
-A completion carrying neither text nor tool calls is not an answer: there is nothing in it
-to append to the session for the model to have said or done. It is re-requested with a note
-in the session saying the previous attempt returned nothing, the shape the dropped-stream
-and repetition re-asks already use, so a turn that stumbled and recovered is visible rather
-than looking like it never happened.
+A completion carrying neither text nor tool calls is not an answer. It is re-requested
+with a note in the session saying the previous attempt returned nothing, so a turn that
+stumbled and recovered is visible rather than looking like it never happened.
 
-This is bounded: after 2 consecutive contentless completions the run fails, naming the
-last attempt's finish reason. The bound covers all three shapes — an empty `tool_calls`
-array, `stop`/`end_turn` with empty text, and `length` with nothing returned. Any
-productive completion resets the counter. A `length` completion that *carried* text is a
-partial answer, not a contentless one, and still ends the run as `completed` with
-completion reason `length`.
+This is bounded: after 2 consecutive re-requests, the third contentless completion
+fails the run with `LLM returned <what> 3 times in a row`, where `<what>` is
+`an empty response (finish_reason: stop)`, `an empty response (finish_reason: length)` or
+`an empty tool_calls array`. Any productive completion resets the counter. A `length`
+completion that *carried* text is a partial answer and still ends the run as `completed`.
 
-For transport-level failures and the request timeout, see
-[configuration.md](configuration.md).
+### Dropped streams and repetition
+
+- **Stream cut off mid-answer.** The turn is asked again with the text that did arrive
+  kept in the session and a note to continue from where it stopped, up to 3 times in a
+  row; after that the run fails with the transport error.
+- **Vocabulary collapse in the streamed text.** The detector aborts the request with
+  `Aborting: the last N tokens used only M distinct words ...`. By default that ends
+  the run as `ended_because: "loop"` (exit 2). With `--loop-retries` the aborted
+  completion is discarded (the model never sees its own loop), a note saying what was
+  seen is appended, and the turn is asked again, without a count limit —
+  `--max-runtime-secs` and `--stop-file` are re-checked before each re-ask.
+
+For transport-level failures, retries and the request timeout, see
+[configuration.md](configuration.md). A provider's `Retry-After` of up to 120 seconds
+is honoured before the run's own backoff is used.
 
 ## Where a run stops
 
 A run has no ceiling unless the caller asks for one. It ends when the agent says it
-is finished, when a tool asks for the session to end, or when the loop is detected to
-be broken -- the same tool call failing identically three times in a row.
+is finished, when a tool asks for the session to end, or when one of the guards below
+stops it.
 
-No default ceiling, because the only one available to a default is a count of turns,
-and a count of turns is a proxy for "this run has stopped getting anywhere" that is
-wrong in both directions. Measured in one repository: a task finished in 17 tool
-calls, and the same task framed thirteen times larger was cut off at 200 turns having
-made 169 distinct searches and repeated only 6 -- working, and stopped for it.
+No default turn ceiling, because a count of turns is a proxy for "this run has stopped
+getting anywhere" that is wrong in both directions: a long task that is making
+progress is cut off, and a short loop is not caught.
 
-Three opt-in stops exist for callers who need one:
+Three opt-in stops exist (`src/cli.rs`):
 
-| Flag | Meaning |
-| --- | --- |
-| `--max-runtime-secs N` | Stop after N seconds of wall clock. |
-| `--max-iterations N` | Stop after N turns. |
-| `--stop-file FILE` | Stop once FILE exists. |
+| Flag | Meaning | `ended_because` |
+| --- | --- | --- |
+| `--max-runtime-secs N` | Stop after N seconds of wall clock. | `runtime` |
+| `--max-iterations N` | Stop after N turns. | `iterations` |
+| `--stop-file FILE` | Stop once FILE exists. | `stopped` |
 
-The two ceilings can also be set as `max_runtime_secs` or `max_iterations` under
-`[defaults]` or a profile in `atoma.toml`, though a runtime limit usually belongs on
-the command line: it describes the circumstances of one invocation, not the agent.
-`--stop-file` has no configuration key at all — a path fixed in a config file is a
-path that may already exist when a run starts, which would stop every run on its
+`--max-iterations` and `--max-runtime-secs` can also be set as `max_iterations` or
+`max_runtime_secs` under `[defaults]` or a profile in `atoma.toml`, though a runtime
+limit usually belongs on the command line: it describes the circumstances of one
+invocation, not the agent. `--stop-file` has no configuration key — a path fixed in a
+config file may already exist when a run starts, which would stop every run on its
 first turn.
 
-None of the three is a failure. Atoma checks all of them between exchanges, where the
-conversation is whole and every tool call has its result, saves the session, returns
-the corresponding error, and the CLI exits with status 2. The session is resumable
-with `--in-session`.
-
-All three share that status, so it cannot say which of them happened. Which one it was
-is in `ended_because`, in the `--output json` envelope and in the session's `atoma_runs`
-— see [Output modes and exit behavior](#output-modes-and-exit-behavior).
+Atoma checks all three at the top of a turn (and again before each `--loop-retries`
+re-ask), where the conversation is whole and every tool call has its result. It saves
+the session and exits with status 2. The session is resumable with `--in-session`.
 
 `--max-runtime-secs` is the one to reach for under a CI job with its own timeout. Set
-it below that timeout: a run that is killed by the job never reaches the step that
-saves the session, so its work is gone rather than resumable.
+it below that timeout: a run killed by the job never reaches the step that saves the
+session, so its work is gone rather than resumable.
 
-`--stop-file` is for a caller that has to be able to change its mind — a person
-watching a run go the wrong way, an hour before any budget would notice. Nothing
-polls it for you: the caller creates the file when it decides, from wherever it is.
+`--stop-file` is for a caller that has to be able to change its mind. Nothing polls it
+for you: the caller creates the file when it decides. It is a file rather than a signal
+because `SIGTERM` arrives in the middle of a request, while the file is read at the top
+of a turn, and because what needs to reach a running agent usually comes from another
+machine.
 
-A file rather than a signal, for the same reason the ceilings are checked where they
-are. `SIGTERM` arrives in the middle of a request; the file is read at the top of a
-turn. And what needs to reach a running agent usually comes from another machine,
-where a signal cannot go and a shared path or a small poller can.
+Two further soft stops are not flags:
+
+- **Repetition** (above): `ended_because: "loop"`, exit 2.
+- **Context limit** (below): `ended_because: "context_limit"`, exit 2.
+
+### Context limit
+
+If the agent definition sets `context_limit` and the previous inference reported a
+prompt above it, Atoma compacts the session: older messages are replaced by a summary
+(one extra summarizing inference; `before_compaction` hooks from the tools file run
+first), logged as `ATOMA_COMPACTION: N of M messages replaced by a summary`, and
+counted in `compactions`. When compaction is not possible — nothing older than the recent
+window to summarize, the result would still not fit, or the summarizing inference failed —
+the run stops with `Session exceeded its context limit (N of M tokens) and could not be
+compacted; the session on disk is intact and resumable` (`ended_because:
+"context_limit"`, exit 2).
+
+### The loop guard
+
+Separately from the repetition detector, a tool-call guard (`src/domain/tool_loop.rs`)
+watches calls in a row and stops the run when one of these rules fires:
+
+| `loop_abort.rule` | Fires on |
+| --- | --- |
+| `identical_failures` | the same call failing 3 times in a row |
+| `identical_answers` | the same call returning the same bytes 4 times in a row |
+| `cycle` | 4 calls in a row repeating a cycle of earlier ones (window of 6) |
+| `identical_calls` | the same call 20 times in a row, whatever it answered |
+| `empty_results` | 8 calls in a row returning nothing |
+
+This is a **failure** — `ended_because: "failed"`, exit 1 — unlike the soft stops above,
+and the session is still saved. With `--loop-retries`, the first verdict of a run
+(where the rule has a recovery note) instead appends a message saying what the run is
+repeating and what to do instead, and the run continues. That recovery is given once
+per run: the same call again reaches the next threshold and the run stops.
 
 ## Tool history and `session_ends`
 
@@ -100,22 +176,32 @@ Tool calls are persisted as ordinary conversation history:
 - assistant message with `tool_calls`
 - tool messages with `tool_call_id`
 
-If any tool returns `_meta.session_ends: true`, runtime ends the loop cleanly and returns `SessionEnded`.
+A call whose arguments are not valid JSON is not dispatched; the model gets
+`Invalid JSON arguments for tool '<name>': ...` as the tool result and can write the
+call again. A call that errors gets `Error: <message>` as its result.
 
-On the external CLI providers (`claude-code`, `antigravity`, and `codex`), tool calls execute through Atoma's local HTTP MCP bridge (`src/infra/mcp_bridge.rs`) and `AcpPolicyHost` (`src/application/runner/acp.rs`), so `_meta.session_ends: true` is observed directly by Atoma on every provider. The turn stops cleanly, any trailing assistant prose after the call is discarded, and `--output json` emits `ended_because: "completed"` with `response: null` and `finish_reason: null`.
+If any tool returns `_meta.session_ends: true`, the runtime ends the loop cleanly after
+that turn's results are appended. An explicit `session_ends` wins over a loop-guard
+verdict reached on the same turn.
+
+On the external CLI providers (`claude-code`, `antigravity`, `codex`), tool calls
+execute through Atoma's local HTTP MCP bridge (`src/infra/mcp_bridge.rs`) and
+`AcpPolicyHost` (`src/application/runner/acp.rs`), so `_meta.session_ends: true` is
+observed directly by Atoma on every provider. The turn stops cleanly and any trailing
+assistant prose after the call is discarded.
 
 In this path:
 
-- session can still be saved
+- the session is still saved
 - no assistant text response is printed
-- process exits successfully
+- the process exits `0`
 - with `--output json`, the envelope is printed like any other ending, with `response`
   and `finish_reason` as `null` and `ended_because` as `completed` — this is how a run
   that finished by opening a pull request ends, and it is a success
 
-### Who sees `_meta`
-
-`_meta` rides on the MCP tool response returned from the tool server. Because Atoma spawns and mediates every external MCP server (`src/infra/mcp.rs`) — including HTTP bridging for ACP CLI providers — Atoma inspects `_meta.session_ends` identically across API providers and all three ACP CLI providers without CLI-specific hook shims.
+`_meta` rides on the MCP tool response. Because Atoma spawns and mediates every
+external MCP server (`src/infra/mcp.rs`), it inspects `_meta.session_ends` identically
+across API providers and the CLI providers.
 
 ## A turn's calls run together
 
@@ -127,61 +213,106 @@ not a policy.
 One consequence: the loop guard judges a turn's calls in order once their results are in,
 so a verdict on the third of four calls does not stop the fourth from running — it was
 dispatched at the same moment. The verdict still stops the run, or buys it its one
-recovery note, before the model is asked anything else.
+recovery note, before the model is asked anything else. The whole batch is answered
+first, so the session is never left with an unanswered call.
 
 ## Session semantics
 
-`--in-session`:
+```mermaid
+flowchart TD
+    A([atoma run]) --> B{"--in-session<br/>given?"}
+    B -- no --> C["Start with an empty session"]
+    B -- yes --> D{"File exists?"}
+    D -- no --> C
+    D -- yes --> E{"Valid session JSON?"}
+    E -- no --> X1["Fail: Failed to parse session JSON<br/>exit 1, nothing written"]
+    E -- yes --> F["Load messages"]
+    C --> G
+    F --> G["Replace the system message,<br/>append the prompt"]
+    G --> H["Inference loop"]
+    H --> R{"How did it end?"}
+    R -- "text, or a tool<br/>ended the session" --> Z0["ended_because completed"]
+    R -- "iterations, runtime,<br/>stopped, loop, context_limit" --> Z2["Soft stop"]
+    R -- "anything else" --> Z1["ended_because failed"]
+    Z0 --> W{"--out-session, else<br/>--in-session, set?"}
+    Z2 --> W
+    Z1 --> W
+    W -- yes --> V["Append run record to atoma_runs,<br/>write the session atomically"]
+    W -- no --> U["No session file"]
+    V --> Q{"Exit"}
+    U --> Q
+    Q -- completed --> E0(["exit 0"])
+    Q -- "soft stop" --> E2(["exit 2"])
+    Q -- failed --> E1(["exit 1"])
+```
 
-- if file exists, load JSON session
-- if not, start with empty session
+`--in-session FILE`:
 
-`--out-session`:
+- if the file exists, load it as JSON; a file that does not parse fails the run with
+  `Failed to parse session JSON: "<path>"`
+- if it does not exist, start with an empty session
 
-- when set, save final session there
+`--out-session FILE`:
+
+- when set, save the final session there
 - when omitted but `--in-session` is set, save back to `--in-session`
+- when neither is set, nothing is saved
 
-System message behavior:
+The session is written once, at the end, and atomically (written to a temporary file and
+renamed). It is written on every ending that gets as far as the inference loop — a
+completion, a session a tool ended, each soft stop, and a failure — so a failed run is
+resumable too. A failure *before* the loop (an agent definition that will not parse, a
+tools file or server that will not start, an unreadable prompt file) writes nothing and
+leaves the input session as it was. A tool call left without a result is answered with a
+placeholder on save, so the file can be resumed.
 
-- Atoma rebuilds system prompt each run
-- existing `system` messages are removed and replaced
+System message behaviour:
 
-Prompt source behavior:
+- Atoma rebuilds the system prompt on each run
+- existing `system` messages are removed and the new one is inserted first
+
+Prompt source (the user message appended for this run):
 
 - `--prompt-file` has priority
-- otherwise stdin is read when piped, and that read is bounded: a writer that keeps the
-  pipe open fails the run after 60 seconds, with the session left as it was read, instead
-  of waiting for a close that never comes
-- otherwise run continues with existing session only
+- otherwise stdin is read when it is not a terminal, bounded: a writer that keeps the pipe
+  open fails the run after 60 seconds with `stdin did not close within 60s ...`, with
+  the session left as it was read. Whitespace-only stdin counts as no prompt.
+- otherwise the run continues with the existing session only
 
 ## Output modes and exit behavior
 
-`--output text` (default):
+`--output text` (default; `json` is the other accepted value):
 
 - prints the final assistant text, and nothing else
-- prints nothing at all when a tool ended the session, when a ceiling or a stop file
-  ended the run, or when the run failed
+- prints nothing at all when a tool ended the session, when a soft stop ended the run, or
+  when the run failed
 
-`--output json` prints one envelope on stdout on **every** exit path: a completion, a
-session a tool ended, each of the three deliberate stops, and a failure. The key set is
-the same on all of them, so a caller does not have to know which happened before it can
-read an answer.
+An unsupported value fails with `Unsupported output format: <value>. Valid values: text, json`.
+
+`--output json` prints one envelope on stdout on **every** exit path that reaches the
+run: a completion, a session a tool ended, each soft stop, and a failure. The key set is
+the same on all of them.
 
 | Field | Type | Meaning |
 | --- | --- | --- |
-| `response` | string \| null | Final assistant text. `null` on every ending that has none — a session a tool ended, a deliberate stop, a failure. |
+| `response` | string \| null | Final assistant text. `null` on every ending that has none. |
 | `finish_reason` | `stop` \| `length` \| null | Why the model stopped. `null` wherever `response` is. |
-| `usage.prompt_tokens` | number | Summed over the inferences this run made, a compaction's summarizing inference included. Partial on a run that did not finish, which is what that run actually spent. |
+| `usage.prompt_tokens` | number | Summed over the inferences this run made, a compaction's summarizing inference included. Partial on a run that did not finish. |
 | `usage.completion_tokens` | number | As above. |
 | `usage.total_tokens` | number | As above. |
-| `usage.cached_prompt_tokens` | number \| null | How much of the prompt the provider served from its cache. `null` means no inference reported one, which is not the same as zero and must not be read as a cache that did nothing. |
+| `usage.cached_prompt_tokens` | number \| null | How much of the prompt the provider served from its cache. `null` means no inference reported one, which is not the same as zero. |
 | `usage.written_prompt_tokens` | number \| null | How much of the prompt the provider wrote into its cache. `null` on the same terms. |
-| `session_path` | string \| null | Where the session was written, when `--in-session` or `--out-session` asked for one. |
-| `ended_because` | string | Why the run ended: one of the five words below. |
-| `loop_abort` | object \| null | The loop guard's verdict, `null` when the guard did not stop this run. `rule` is `identical_failures`, `identical_answers`, `cycle` or `empty_results`; `tool` and `arguments` name the call that repeated (`arguments` shortened, with the real size when it was cut); `count` is how many calls the rule counted; `call` is which tool call of the run the verdict was reached on, counting from 1; `capped` says the repeated answer was itself truncated by the output cap, so the same call cannot return what was cut; `last_error` carries the error text for `identical_failures`. |
-| `loop_recoveries` | number | How many loop-guard recovery notes this run was handed. At most one per run, and only under `--loop-retries`: the run is told what it is repeating and what to do instead, and continues. Zero on a run the guard did not catch and on one it stopped without offering a note; a run that was caught, told, and went on reports `1` here and `null` in `loop_abort`. |
+| `session_path` | string \| null | Where the session is written, when `--in-session` or `--out-session` asked for one. |
+| `ended_because` | string | Why the run ended: one of the seven words below. |
+| `loop_abort` | object \| null | The tool-call guard's verdict, `null` when it did not stop this run. `rule`, `tool`, `arguments` (shortened, with the real size when cut), `count`, `call` (which tool call of the run, from 1), `capped` (the repeated answer was itself truncated by the output cap) and, for `identical_failures`, `last_error`. |
+| `loop_recoveries` | number | How many guard recovery notes this run was handed: 0 or 1, and only under `--loop-retries`. A run that was caught, told, and went on reports `1` here and `null` in `loop_abort`. |
 | `seconds` | number | Wall clock for the whole run, including parsing the agent definition and starting every tool server. |
-| `iterations` | number | Round trips the inference loop made. Counted as each response arrives, so a contentless completion that was re-requested counts — it was waited on and it was billed. A compaction's summarizing inference is a round trip in `usage` but not in this count: it is not a turn of the conversation. |
+| `iterations` | number | Round trips the inference loop made, counted as each response arrives, so a re-requested contentless completion counts. A compaction's summarizing inference is in `usage` but not in this count. |
+| `compactions` | number | How many times the session was compacted in this run. |
+
+The envelope is printed whenever the run function returns, including its failures. A
+failure before the run starts (a missing `--profile` config, an unsupported `--output`
+value) prints no envelope.
 
 `ended_because` is the entire vocabulary:
 
@@ -191,32 +322,32 @@ read an answer.
 | `iterations` | `--max-iterations` was reached. | `2` |
 | `runtime` | `--max-runtime-secs` was reached. | `2` |
 | `stopped` | The path given to `--stop-file` existed. | `2` |
-| `failed` | Anything else: the provider, a tool, a loop cut short for repeating itself, a provider that kept returning contentless completions. | non-zero error |
+| `loop` | The streamed answer's vocabulary collapsed and `--loop-retries` was not set. | `2` |
+| `context_limit` | The session exceeded `context_limit` and could not be compacted. | `2` |
+| `failed` | Anything else: the provider, a tool-call loop-guard verdict, a provider that kept returning contentless completions, a setup error. | `1` |
 
-Read `ended_because`, not the exit status. The three deliberate stops share `2` with each
-other and with clap's own argument-parsing error, so the status cannot tell them apart
-and no further statuses are being added: a number has too little room to say which
-ceiling was hit, while the word says it exactly.
+(`src/application/runner/execution.rs` `soft_stop_ending`, and `src/main.rs`, where a soft
+stop calls `std::process::exit(2)` and any other error returns from `main`, which Rust
+reports as status 1.)
 
-The same five words, with `seconds` and `iterations`, are also appended to the session
+Read `ended_because`, not the exit status. The soft stops share `2` with each other and
+with clap's own argument-parsing error, so the status cannot tell them apart; the word
+says exactly which one happened. A run that never gets as far as running — including a
+bad command line — has no `ended_because` at all.
+
+The same words, with `seconds`, `iterations`, `compactions`, `server_calls` (`server ->
+tool -> calls`), `messages`, `started` and `ended`, are also appended to the session
 file as `atoma_runs` — one record per run, so a resumed session carries the history of
-every run that touched it. A run the loop guard stopped carries the same `loop_abort`
-object there, so the file says what the run was repeating and not only that it stopped;
-a run it caught and recovered carries `loop_recoveries: 1` instead, which is the pair a
-reader counts to see whether the note avoided an abort or merely preceded one. Both are built from the same measurements. The difference is
-that the envelope describes one run and is always printed, while `atoma_runs` is the
-history and exists only when `--in-session` or `--out-session` asked for a file.
-
-The two stderr log lines are unchanged and still carry the same numbers for callers that
-grep: `ATOMA_TOKEN_USAGE` once per run, `ATOMA_INFERENCE_USAGE` once per round trip. A
-compaction's summarizing inference is a round trip, so it writes an
-`ATOMA_INFERENCE_USAGE` line too, with an extra `kind=compaction` field. They are no
-longer the only place the cache counts exist.
+every run that touched it. A run the guard stopped carries the same `loop_abort`
+object there, and a run it caught and recovered carries `loop_recoveries: 1` instead.
+The envelope describes one run and is printed whenever `--output json` is set; `atoma_runs`
+is the history and exists only when a session file is written.
 
 ## Machine-readable lines
 
-Three lines are addressed to the environment rather than to a person. Each is an `ATOMA_`
-name, a colon, then space-separated `key=value`:
+Four lines go to the log (stderr) addressed to the environment rather than to a person.
+Each is an `ATOMA_` name, a colon, then space-separated `key=value`, except
+`ATOMA_COMPACTION`, which is a plain sentence:
 
 ```
 ATOMA_TOKEN_USAGE: prompt=… completion=… total=… cached=… written=…
@@ -224,44 +355,37 @@ ATOMA_INFERENCE_USAGE: iteration=… prompt=… completion=… cached=… writte
 ATOMA_INFERENCE_USAGE: iteration=… prompt=… completion=… cached=… written=… request=… kind=compaction
 ATOMA_CONFIG_FINDING: kind=dead_guard severity=warn server=files_ro pattern=files_ro__read tools=read,grep
 ATOMA_LLM_ERROR: label=Anthropic code=free_rate_limited type=orcarouter_api_error
+ATOMA_COMPACTION: 12 of 40 messages replaced by a summary
 ```
 
+- `ATOMA_TOKEN_USAGE` is written once per completed run. `cached=` and `written=` say
+  `unknown` when no inference reported one.
+- `ATOMA_INFERENCE_USAGE` is written once per round trip; `request=` is the provider's
+  own request id, or `unknown`.
+- `ATOMA_CONFIG_FINDING` is written once per tool-server configuration finding, fatal
+  ones included (see `--fail-on-tool-findings` below).
+
 **The fields are the contract and the sentence beside them is not.** Parse `kind=`,
-`code=`, `severity=` and the fields beside them; never the English. A caller that greps
-the prose is a caller whose tooling atoma breaks by rewording a warning, which is why
-these lines carry fields and no sentence at all — the paragraph that a person reads is a
-separate, neighbouring log line.
+`code=`, `severity=` and the fields beside them; never the English. Values are
+percent-encoded where they would break the grammar: whitespace, `,` and `%` itself
+(`src/infra/machine_line.rs`).
 
 `ATOMA_LLM_ERROR` is written when a provider delivers an error **object** — under HTTP
-200, or as a chunk in the middle of a stream, which is where a rate limit hit halfway
-through an answer arrives, since the status was already sent when the stream opened. Its
-fields are:
+200, or as a chunk in the middle of a stream. Its fields:
 
 | Field | Meaning |
 | --- | --- |
-| `label` | Which call failed: `Anthropic`, `OpenAI Responses`, `LLM`. The only field that is atoma's rather than the provider's. |
-| `code` | The provider's `code` — an identifier, unlike the message, which is prose and is localized by at least one provider here. Absent when the provider sent none, including when it sent an empty one. |
+| `label` | Which call failed: `Anthropic`, `OpenAI Responses`, `LLM`. The only field that is Atoma's rather than the provider's. |
+| `code` | The provider's `code`. Absent when the provider sent none, or an empty one. |
 | `type` | The provider's `type`. Absent on the same terms. |
 
-There is deliberately no table of what a `code` means. The same number is terminal for one
-vendor and transient for another, and the codes arrive as strings here and integers there;
-collecting the values from real runs is what decides whether a table is worth having.
-Nothing in atoma branches on these fields yet — they are logged so that they can be.
+There is deliberately no table of what a `code` means: the same number is terminal for one
+vendor and transient for another. Nothing in Atoma branches on these fields.
 
-The same run also carries what `atoma` did about it. Every provider that says *when* to
-come back gets obeyed: a `Retry-After` in seconds is honoured up to two minutes, and only
-where the provider sent none does the run fall back to its own backoff. The retry line
-says which of the two it used.
+### `--fail-on-tool-findings`
 
-## Troubleshooting
-
-| Symptom | Likely cause | Recovery action |
-| --- | --- | --- |
-| `--profile requires an atoma.toml` | Profile requested without config discovery | Run from a directory under your `atoma.toml`, or pass explicit CLI flags |
-| `Agent has mcp_servers configured but --tools-file was not specified` | Agent requests MCP servers and no tools file was given | Pass `--tools-file` or remove `mcp_servers` from agent |
-| `Tool 'X' not found in tools file` | Agent `mcp_servers` and tools YAML keys do not match | Align names exactly and re-run `atoma validate` |
-| Hook script not found | Relative hook path cannot be resolved from tools file directory | Fix path in `tools.yaml` and ensure file exists |
-| `Unknown skill` from `load_skill` | Skill name not present in loaded catalog | Use one of the names listed in `AVAILABLE_SKILLS` |
-| `LLM returned an empty response (finish_reason: X) ... times in a row` | Provider kept returning contentless completions. A `length` here means the model hit its output-token ceiling before producing anything — often a reasoning model spending the whole budget on thoughts | Check provider/endpoint health; on OpenRouter, pin routing with `extra_body.provider`. If the reason is `length`, raise the output-token ceiling or shorten the request |
-| `Failed to parse ... response` | Body did not match the expected shape (truncated bodies are retried automatically) | Verify the model is served in an OpenAI-compatible format at the configured base URL |
-| Single request takes far longer than expected | Upstream endpoint stalled; each attempt waits `ATOMA_LLM_TIMEOUT` | Lower `ATOMA_LLM_TIMEOUT` to fail faster, and route away from the stalling endpoint |
+Off by default. A finding is what Atoma notices when it asks each tool server what it has,
+for example a guard pattern matching none of that server's tools. Some are fatal on their
+own — two servers claiming one tool name — and stop the run whatever this flag says. With
+the flag, any finding stops the run. For a pull-request gate, `atoma validate
+--with-live-tools` is the better place.
