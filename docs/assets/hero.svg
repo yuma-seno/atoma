@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" role="img" aria-labelledby="t d">
+  <title id="t">Atoma</title>
+  <desc id="d">Atoma: stateless MCP orchestrator CLI — run agent definitions against LLM providers and tool servers</desc>
+  <!-- ground: own dark card with a hairline edge, so it reads on light and dark GitHub themes -->
+  <rect x="2" y="2" width="1276" height="636" rx="32" fill="#14161b" stroke="#2c313c" stroke-width="4"/>
+  <!-- mark: one orchestrator node wired to three tool-server nodes -->
+  <g stroke="#3ddc97" stroke-width="8" stroke-linecap="round">
+    <path d="M250 320 V200"/>
+    <path d="M250 320 L354 380"/>
+    <path d="M250 320 L146 380"/>
+  </g>
+  <circle cx="250" cy="320" r="32" fill="#3ddc97"/>
+  <g fill="#e8eaf0">
+    <circle cx="250" cy="200" r="16"/>
+    <circle cx="354" cy="380" r="16"/>
+    <circle cx="146" cy="380" r="16"/>
+  </g>
+  <!-- wordmark "Atoma", monoline 14, baseline y=340 -->
+  <g transform="translate(-60 -60)" fill="none" stroke="#e8eaf0" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M460 400 L500 280 L540 400 M475 360 H525"/>
+    <path d="M580 250 V372 Q580 400 608 400 H616 M558 320 H614"/>
+    <circle cx="690" cy="360" r="40"/>
+    <path d="M760 400 V320 M760 345 Q760 320 785 320 Q810 320 810 345 V400 M810 345 Q810 320 835 320 Q860 320 860 345 V400"/>
+    <circle cx="935" cy="360" r="40"/>
+    <path d="M975 320 V400"/>
+  </g>
+  <!-- tagline: system fonts only, no external font -->
+  <g font-family="'Helvetica Neue', Arial, 'Liberation Sans', 'DejaVu Sans', sans-serif" font-size="32" fill="#aab1c0">
+    <text x="400" y="424">stateless MCP orchestrator CLI —</text>
+    <text x="400" y="470">run agent definitions against LLM providers</text>
+    <text x="400" y="516">and tool servers</text>
+  </g>
+</svg>
