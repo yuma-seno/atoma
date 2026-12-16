@@ -8707,6 +8707,55 @@
     ]
   },
   {
+    "path": "sessions/issue-220/designer.json",
+    "agent": "designer",
+    "messages": 52,
+    "calls": 24,
+    "failed": 4,
+    "refused": 0,
+    "skills": [
+      "vector-design"
+    ],
+    "reported": false,
+    "tools": {
+      "load_skill": 1,
+      "bash": 7,
+      "read": 10,
+      "write": 3,
+      "commit_and_push": 1,
+      "create_pr": 2
+    },
+    "acts": {
+      "other": 6,
+      "verify": 1
+    },
+    "runs": [
+      {
+        "started": "2026-12-16T02:17:19Z",
+        "ended": "2026-12-16T02:19:13Z",
+        "seconds": 114,
+        "ended_because": "completed",
+        "messages": 52,
+        "compactions": 0,
+        "iterations": 16,
+        "server_calls": {
+          "files": {
+            "read": 10,
+            "write": 3
+          },
+          "github": {
+            "commit_and_push": 1,
+            "create_pr": 2
+          },
+          "shell": {
+            "bash": 7
+          }
+        },
+        "loop_recoveries": 0
+      }
+    ]
+  },
+  {
     "path": "sessions/issue-221/engineer.json",
     "agent": "engineer",
     "messages": 52,
