@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 360" role="img" aria-labelledby="t">
+  <title id="t">Terminal: atoma run --agent-def agent.md --prompt-file prompt.txt prints the agent's answer</title>
+  <rect x="2" y="2" width="896" height="356" rx="14" fill="#14161b" stroke="#2c313c" stroke-width="4"/>
+  <path d="M2 16 A14 14 0 0 1 16 2 H884 A14 14 0 0 1 898 16 V46 H2 Z" fill="#1d2027"/>
+  <circle cx="30" cy="24" r="7" fill="#ff6b6b"/>
+  <circle cx="54" cy="24" r="7" fill="#ffc857"/>
+  <circle cx="78" cy="24" r="7" fill="#3ddc97"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="17" xml:space="preserve">
+    <g fill="#e8eaf0">
+      <text x="28" y="86"><tspan fill="#3ddc97">$</tspan> echo "Write a 3-bullet summary of this repository." &gt; prompt.txt</text>
+      <text x="28" y="122"><tspan fill="#3ddc97">$</tspan> atoma run --agent-def agent.md --prompt-file prompt.txt</text>
+    </g>
+    <g fill="#c4c9d6">
+      <text x="28" y="176">- Atoma is a stateless CLI that runs a Markdown agent definition against an</text>
+      <text x="44" y="204">LLM provider.</text>
+      <text x="28" y="238">- It can connect MCP tool servers declared in a tools file.</text>
+      <text x="28" y="272">- Sessions can be saved and resumed, and output can be text or JSON.</text>
+    </g>
+    <text x="28" y="320" fill="#e8eaf0"><tspan fill="#3ddc97">$</tspan> <tspan fill="#8b93a5">▌</tspan></text>
+  </g>
+</svg>
