@@ -64,7 +64,7 @@ project rather than a run setting.
 The removal happens before a server's own `env` is applied, so a server that
 legitimately needs one of them names it in its own `env` in the tools file and gets
 it back — for that one server and no other. See
-[tools-and-skills.md](tools-and-skills.md).
+[tools.md](tools.md).
 
 In `--credentials-file` mode this is mostly moot, because none of these are in
 atoma's environment to begin with. It earns its place when atoma is run by hand with
@@ -335,4 +335,4 @@ assumed — the counterpart of `atoma run --fail-on-tool-findings`.
 every declared server, asks what it advertises, and fails on anything wrong with the
 configuration — a guard pattern matching nothing, a tool name two servers claim. That
 is the strict check, and the right one for a pull-request gate. See
-[tools-and-skills.md](tools-and-skills.md#what-atoma-finds-wrong-with-a-tools-file).
+[tools.md](tools.md#what-atoma-finds-wrong-with-a-tools-file).

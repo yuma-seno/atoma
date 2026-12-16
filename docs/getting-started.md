@@ -120,5 +120,5 @@ Behavior:
 - Configure defaults and profiles: [configuration.md](configuration.md)
 - Get a CLI provider's credential: [provider-credentials.md](provider-credentials.md)
 - Define multi-agent contracts: [agents.md](agents.md)
-- Add MCP tools and dynamic skills: [tools-and-skills.md](tools-and-skills.md)
+- Add MCP tools and dynamic skills: [tools.md](tools.md) and [skills.md](skills.md)
 - Learn runtime failure handling: [runtime.md](runtime.md)
