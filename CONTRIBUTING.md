@@ -68,10 +68,12 @@ The subcommands are `run`, `validate` and `init`. `scripts/e2e/` holds an end-to
   | Change | Page |
   | --- | --- |
   | Install, first run, CLI usage | `docs/getting-started.md` |
-  | LLM providers and their credentials | `docs/provider-credentials.md` |
+  | LLM providers and their credentials | `docs/providers.md` |
   | `atoma.toml` keys, environment variables | `docs/configuration.md` |
   | Agent definition format | `docs/agents.md` |
-  | Tool definitions, MCP tools, skills | `docs/tools-and-skills.md` |
+  | MCP tool definitions | `docs/tools.md` |
+  | Skills | `docs/skills.md` |
+  | Error messages, exit statuses | `docs/troubleshooting.md` |
   | Run loop, session records, exit behavior | `docs/runtime.md` |
 
   Also update `README.md` if the change affects its overview.

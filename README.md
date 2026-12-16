@@ -1,70 +1,105 @@
+<p align="center">
+  <img src="docs/assets/hero.svg" alt="Atoma: stateless MCP orchestrator CLI — run agent definitions against LLM providers and tool servers" width="900">
+</p>
+
 # Atoma
 
-Atoma is a stateless MCP orchestrator CLI for running agent definitions against LLM providers and tool servers.
+Atoma is a stateless command-line orchestrator. You describe an agent in a Markdown file, point it at a model and any MCP tool servers, and `atoma run` drives the loop until the agent answers. It is one Rust binary, with no daemon and no state kept between runs unless you ask for a session file.
 
-Atoma core is the Rust binary in this repository. Agent templates, skills, and workflow automation for GitHub delivery live in a separate repository: https://github.com/yuma-seno/atoma-autonomous-delivery.
+- **Two ways to get a model.** One API key (`OPENAI_API_KEY`, OpenRouter, Anthropic, GitHub Copilot), or a CLI you are already signed in to (`claude`, `agy`, `codex`).
+- **Tools over MCP.** Connect stdio or HTTP MCP servers from a `tools.yaml`, and load skills on demand.
+- **Built for CI.** Bounded runs, stable exit codes, one JSON envelope on stdout, resumable sessions.
 
-## Quick start
+## Run it in a minute
 
 ```bash
-# 1) Build the CLI
-cargo build
+# 1) Build and install the CLI (Rust 1.95.0 is picked up from rust-toolchain.toml)
+cargo install --path . --locked
 
-# 2) Generate a starter config (optional)
-cargo run -- init > atoma.toml
-
-# 3) Create a minimal agent definition
+# 2) Write an agent: the front matter is the whole definition
 cat > agent.md <<'MD'
 ---
 name: assistant
-description: Answer the user's request directly.
+description: A concise assistant.
 model: openai/gpt-5-mini
-callable_by:
-  - user
 ---
 MD
 
-# 4) Validate the definition
-cargo run -- validate --agent-def agent.md
+# 3) Check it. This reads the file and calls no model.
+atoma validate --agent-def agent.md
 
-# 5) Run with a prompt file
-echo "Summarize the purpose of this repository in 3 bullets." > prompt.txt
-OPENAI_API_KEY=your_key_here cargo run -- run --agent-def agent.md --prompt-file prompt.txt
+# 4) Run it
+echo "Summarize what an MCP orchestrator does in 3 bullets." > prompt.txt
+OPENAI_API_KEY=sk-... atoma run --agent-def agent.md --prompt-file prompt.txt
 ```
 
-Success means the command prints an assistant response (default text mode) and exits with code 0.
+<p align="center">
+  <img src="docs/assets/terminal-validate.svg" alt="atoma validate succeeding" width="900">
+</p>
+<p align="center">
+  <img src="docs/assets/terminal-run.svg" alt="atoma run printing the assistant's answer" width="900">
+</p>
 
-## Choose your path
+The answer goes to stdout and the exit code is 0. No API key? If `claude`, `agy` or `codex` is already logged in on this machine:
 
-| I want to... | Go to |
+```bash
+ATOMA_PROVIDER=claude-code atoma run --agent-def agent.md --prompt-file prompt.txt
+```
+
+| CLI you are signed in to | `ATOMA_PROVIDER` |
 | --- | --- |
-| Run my first agent | [docs/getting-started.md](docs/getting-started.md) |
-| Configure files, profiles, and providers | [docs/configuration.md](docs/configuration.md) |
-| Write agent definitions correctly | [docs/agents.md](docs/agents.md) |
-| Connect MCP tools and use skills | [docs/tools.md](docs/tools.md) |
-| Understand runtime behavior and failure modes | [docs/runtime.md](docs/runtime.md) |
-| Contribute to Atoma core | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| `claude` | `claude-code` |
+| `agy` | `antigravity` |
+| `codex` | `codex` |
 
-## Mental model
+How a provider is chosen, and how to pass a token on a machine with no login, are in [docs/providers.md](docs/providers.md).
+
+## Running in CI
+
+```bash
+atoma run --agent-def agent.md --prompt-file prompt.txt \
+  --max-runtime-secs 3000 --out-session session.json --output json > result.json
+```
+
+- `0` is success. `2` is a deliberate stop (`--max-runtime-secs`, `--max-iterations`, `--stop-file`) and the session is saved when possible. Any other failure exits non-zero.
+- `--output json` prints one envelope on stdout on every exit path; read `ended_because` rather than the number to tell endings apart.
+
+Details: [docs/getting-started.md](docs/getting-started.md#c-in-ci) and [docs/runtime.md](docs/runtime.md).
+
+## How it fits together
 
 ```mermaid
 flowchart LR
-    A[Agent definition markdown] --> B[System prompt build]
-    C[tools.yaml and MCP servers] --> D[Runtime tools]
-    E[skills directory] --> D
+    A[Agent definition<br/>Markdown] --> B[System prompt]
+    P[Provider<br/>API key or CLI login] --> F
+    C[tools.yaml<br/>MCP servers] --> D[Runtime tools]
+    E[Skills directory] --> D
     B --> F[Inference loop]
     D --> F
-    G[session.json optional] --> F
-    F -->|tool_calls| D
-    F -->|final response| H[stdout text or json]
+    S[(session.json<br/>optional)] <--> F
+    F -->|tool calls| D
+    D -->|results| F
+    F -->|final response| H[stdout<br/>text or JSON]
+    F -->|exit 0 / 2 / 1| X[exit code]
 ```
 
-## Production concerns
+## Where to go next
 
-- Provider and credential resolution is explicit. See [docs/configuration.md](docs/configuration.md).
-- Tool hooks can fail closed before execution, and fail open after execution. See [docs/tools.md](docs/tools.md).
-- Session persistence is file-based and opt-in through `--in-session` and `--out-session`. See [docs/runtime.md](docs/runtime.md).
-- A run is unbounded by default; `--max-runtime-secs` and `--max-iterations` are opt-in ceilings that exit with status code 2 after saving the session when possible. See [docs/runtime.md](docs/runtime.md).
+| I want to... | Go to |
+| --- | --- |
+| Run my first agent, by key, by CLI login, or in CI | [docs/getting-started.md](docs/getting-started.md) |
+| Choose a provider and hand it credentials | [docs/providers.md](docs/providers.md) |
+| Set `atoma.toml`, profiles, timeouts and retries | [docs/configuration.md](docs/configuration.md) |
+| Write an agent definition | [docs/agents.md](docs/agents.md) |
+| Connect MCP tools | [docs/tools.md](docs/tools.md) |
+| Add skills | [docs/skills.md](docs/skills.md) |
+| Understand the loop, sessions and exit codes | [docs/runtime.md](docs/runtime.md) |
+| Fix an error | [docs/troubleshooting.md](docs/troubleshooting.md) |
+| Contribute to Atoma | [CONTRIBUTING.md](CONTRIBUTING.md) |
+
+## Related
+
+Agent templates, skills and GitHub delivery automation built on Atoma live in [yuma-seno/atomaton](https://github.com/yuma-seno/atomaton).
 
 ## License
 
