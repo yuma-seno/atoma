@@ -1,62 +1,28 @@
 # Getting Started
 
-This guide gets you from zero to a successful `atoma run` using only the current CLI contract.
+This page takes you from nothing to a successful `atoma run`, by one of three routes:
+
+- [A. One OpenAI key](#a-one-openai-key)
+- [B. A CLI you are already signed in to](#b-a-cli-you-are-already-signed-in-to)
+- [C. In CI](#c-in-ci)
 
 ## Prerequisites
 
-- Rust toolchain `1.95.0` (see `rust-toolchain.toml`).
-- One provider, either signed in already or given a credential.
+- Rust toolchain `1.95.0` (pinned in `rust-toolchain.toml`; `rustup` picks it up automatically).
+- A model provider: an API key, or a signed-in `claude`, `agy` or `codex` CLI.
 
-If you have used the provider's own CLI, that login is enough: name the provider with
-`ATOMA_PROVIDER` (or an agent definition's `provider:`) and the run uses it. `claude`,
-`agy` and `codex` are the three providers that work this way, and their logins are what
-makes them usable without a secret.
+## Install
 
-A credential in the environment is the other way, and it is also what selects the provider
-when `ATOMA_PROVIDER` is unset:
-
-  - `OPENAI_API_KEY` → `openai`
-  - `OPENROUTER_API_KEY` → `openrouter` (or `openrouter-responses`, by name)
-  - `ORCAROUTER_API_KEY` → `orcarouter` (or `orcarouter-responses`, by name)
-  - `ANTHROPIC_API_KEY` → `anthropic`
-  - `CLAUDE_CODE_OAUTH_TOKEN` → `claude-code`
-  - `ANTIGRAVITY_OAUTH_TOKEN_FILE` → `antigravity`
-  - `CODEX_API_KEY` → `codex`
-  - `ATOMA_COPILOT_TOKEN` → `github-copilot`
-
-Setting two of them is an error rather than a precedence. Name the provider with
-`ATOMA_PROVIDER` or an agent definition's `provider:` when more than one is
-available.
-
-Three of those credentials belong to a provider that runs a CLI rather than calling an
-endpoint, and each is optional. `CLAUDE_CODE_OAUTH_TOKEN` and
-`ANTIGRAVITY_OAUTH_TOKEN_FILE` are not account keys at all: each is produced by signing in
-with the provider's own CLI. `CODEX_API_KEY` is an API key issued on the OpenAI platform, for
-the case where there is no `codex login` session to use.
-[provider-credentials.md](provider-credentials.md) is the procedure for all three — a login
-you already have, the secret when you need one, what to run, what it leaves on disk, and which
-secret takes which part of it — and it names the CLI each provider spawns, none of which atoma
-ships.
-
-`GITHUB_TOKEN` and `GH_TOKEN` are accepted as GitHub Copilot credentials only when you explicitly select `github-copilot` with agent frontmatter or `ATOMA_PROVIDER`.
-
-## Install options
-
-From source in this repository:
+From a checkout of this repository:
 
 ```bash
-# Build once
-cargo build
-
-# Or install a local binary
-cargo install --path . --locked
+cargo install --path . --locked   # puts `atoma` on your PATH
+# or: cargo build                 # then use `cargo run --` wherever the examples say `atoma`
 ```
 
-If you do not install globally, use `cargo run -- <subcommand>` in examples below.
+## Write an agent
 
-## First agent
-
-Create a minimal definition:
+An agent is a Markdown file whose front matter names the model. Save this as `agent.md`:
 
 ```markdown
 ---
@@ -68,57 +34,83 @@ callable_by:
 ---
 ```
 
-Save it as `agent.md`, then validate:
+Check it. This reads the file and calls no model:
 
 ```bash
-cargo run -- validate --agent-def agent.md
+atoma validate --agent-def agent.md
 ```
 
-Success criteria:
+Expected: `Validation passed.` and exit code 0. The front-matter fields are in [agents.md](agents.md).
 
-- Output includes `Validation passed.`
-- Exit code is 0.
-
-## First run
+## A. One OpenAI key
 
 ```bash
-echo "Write a 3-bullet summary of this repository." > prompt.txt
-OPENAI_API_KEY=your_key_here cargo run -- run --agent-def agent.md --prompt-file prompt.txt
+echo "Write a 3-bullet summary of what an MCP orchestrator does." > prompt.txt
+export OPENAI_API_KEY=sk-...
+atoma run --agent-def agent.md --prompt-file prompt.txt
 ```
 
-Success criteria:
+The answer is printed to stdout and the exit code is 0. With only `OPENAI_API_KEY` set, Atoma selects the `openai` provider by itself. A prompt can also be piped in (`echo "Hello" | atoma run --agent-def agent.md`).
 
-- CLI prints assistant text to stdout.
-- Exit code is 0.
-
-If you want machine-readable output:
+To check that the credential is the one the agent will use, before spending a request:
 
 ```bash
-OPENAI_API_KEY=your_key_here cargo run -- run --agent-def agent.md --prompt-file prompt.txt --output json
+atoma validate --agent-def agent.md --credentials-present OPENAI_API_KEY
 ```
 
-## Preserve and resume session
+Other API providers (OpenRouter, OrcaRouter, Anthropic, GitHub Copilot) and how a provider is chosen are in [providers.md](providers.md).
 
-Use the same file for both input and output:
+## B. A CLI you are already signed in to
+
+If `claude`, `agy` or `codex` is already logged in on this machine, no key is needed. Name the provider instead:
 
 ```bash
-OPENAI_API_KEY=your_key_here cargo run -- run \
+ATOMA_PROVIDER=claude-code atoma run --agent-def agent.md --prompt-file prompt.txt
+```
+
+| CLI you are signed in to | `ATOMA_PROVIDER` |
+| --- | --- |
+| `claude` | `claude-code` |
+| `agy` | `antigravity` |
+| `codex` | `codex` |
+
+Set `provider:` in the agent's front matter instead of the variable to make the choice part of the agent. Atoma spawns the CLI as a subprocess; it does not ship it. What each CLI needs installed, where its login lives, and how to pass a token on a machine with no login are in [providers.md](providers.md).
+
+## C. In CI
+
+CI has no login, so pass a credential, bound the run, and read the result by its exit code.
+
+```bash
+atoma run \
   --agent-def agent.md \
-  --in-session .atoma/session.json \
-  --out-session .atoma/session.json \
-  --prompt-file prompt.txt
+  --prompt-file prompt.txt \
+  --max-runtime-secs 3000 \
+  --out-session session.json \
+  --output json > result.json
+echo "exit: $?"
 ```
 
-Behavior:
+- **Credentials.** Set the provider's variable (for example `OPENAI_API_KEY`) from your CI secret store. To keep the value out of the process environment, write a flat `{"OPENAI_API_KEY": "..."}` JSON file and pass `--credentials-file FILE`: it becomes the only credential source and Atoma deletes it once read. To keep your own secrets (for example `CI_JOB_TOKEN`) away from tool servers, list them in `protect_env`; see [configuration.md](configuration.md#protect_env).
+- **Time limit.** A run has no ceiling unless you give one. Set `--max-runtime-secs` below the CI job's timeout, so the run stops on its own terms and saves its session instead of being killed with nothing written.
+- **Exit codes.** `0` is success. `2` is a deliberate stop (`--max-runtime-secs`, `--max-iterations` or `--stop-file`), and it is also what a command-line parse error returns. Any other failure is non-zero. Do not tell the stops apart by the number; read `ended_because` in the JSON.
+- **Machine-readable output.** `--output json` prints one envelope on stdout on every exit path, with `response`, `ended_because`, `usage`, `iterations` and `seconds`. Logs go to stderr.
 
-- If the session file does not exist, Atoma starts with an empty session.
-- If it exists, Atoma loads prior messages and appends new history.
-- At completion, Atoma writes the updated session atomically.
+The envelope's fields, every ending and the loop guard are in [runtime.md](runtime.md).
 
-## Next steps
+## Save and resume a session
 
-- Configure defaults and profiles: [configuration.md](configuration.md)
-- Get a CLI provider's credential: [provider-credentials.md](provider-credentials.md)
-- Define multi-agent contracts: [agents.md](agents.md)
-- Add MCP tools and dynamic skills: [tools.md](tools.md) and [skills.md](skills.md)
-- Learn runtime failure handling: [runtime.md](runtime.md)
+```bash
+atoma run --agent-def agent.md --prompt-file prompt.txt \
+  --in-session .atoma/session.json --out-session .atoma/session.json
+```
+
+If the `--in-session` file does not exist the run starts empty; if it does, the earlier messages are loaded and the new ones appended. The session is written once, at the end of the run. When only `--in-session` is given it is saved back to that file. A run stopped by a time limit or stop file is resumable the same way. Details are in [runtime.md](runtime.md).
+
+## Where next
+
+- Defaults, profiles and `atoma.toml`: [configuration.md](configuration.md)
+- Providers and credentials: [providers.md](providers.md)
+- Agent definitions and multi-agent calls: [agents.md](agents.md)
+- Tools and skills: [tools.md](tools.md), [skills.md](skills.md)
+- How a run executes, stops and exits: [runtime.md](runtime.md)
+- When something fails: [troubleshooting.md](troubleshooting.md)
