@@ -41,7 +41,7 @@ Success means the command prints an assistant response (default text mode) and e
 | Run my first agent | [docs/getting-started.md](docs/getting-started.md) |
 | Configure files, profiles, and providers | [docs/configuration.md](docs/configuration.md) |
 | Write agent definitions correctly | [docs/agents.md](docs/agents.md) |
-| Connect MCP tools and use skills | [docs/tools-and-skills.md](docs/tools-and-skills.md) |
+| Connect MCP tools and use skills | [docs/tools.md](docs/tools.md) |
 | Understand runtime behavior and failure modes | [docs/runtime.md](docs/runtime.md) |
 | Contribute to Atoma core | [CONTRIBUTING.md](CONTRIBUTING.md) |
 
@@ -62,7 +62,7 @@ flowchart LR
 ## Production concerns
 
 - Provider and credential resolution is explicit. See [docs/configuration.md](docs/configuration.md).
-- Tool hooks can fail closed before execution, and fail open after execution. See [docs/tools-and-skills.md](docs/tools-and-skills.md).
+- Tool hooks can fail closed before execution, and fail open after execution. See [docs/tools.md](docs/tools.md).
 - Session persistence is file-based and opt-in through `--in-session` and `--out-session`. See [docs/runtime.md](docs/runtime.md).
 - A run is unbounded by default; `--max-runtime-secs` and `--max-iterations` are opt-in ceilings that exit with status code 2 after saving the session when possible. See [docs/runtime.md](docs/runtime.md).
 
