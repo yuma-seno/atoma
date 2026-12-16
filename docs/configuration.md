@@ -131,7 +131,7 @@ Not retried, because the outcome cannot change:
 
 Worst case for one request is therefore about `3 × ATOMA_LLM_TIMEOUT` plus the waits. Allow for that when raising the timeout under a CI job limit.
 
-## Validate
+## Validation workflow
 
 Check definitions before running them. Nothing is sent to a model:
 
