@@ -14722,17 +14722,17 @@
   {
     "path": "sessions/pr-237/reviewer.json",
     "agent": "reviewer",
-    "messages": 26,
-    "calls": 7,
+    "messages": 35,
+    "calls": 10,
     "failed": 0,
     "refused": 0,
     "skills": [],
     "reported": true,
     "tools": {
       "get_pr": 2,
-      "grep": 2,
+      "grep": 4,
       "read": 1,
-      "check_merge_readiness": 2
+      "check_merge_readiness": 3
     },
     "acts": {},
     "runs": [
@@ -14767,6 +14767,24 @@
         "server_calls": {
           "files_readonly": {
             "grep": 1
+          },
+          "github": {
+            "check_merge_readiness": 1
+          }
+        },
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-17T04:41:47Z",
+        "ended": "2026-12-17T04:41:56Z",
+        "seconds": 9,
+        "ended_because": "completed",
+        "messages": 35,
+        "compactions": 0,
+        "iterations": 4,
+        "server_calls": {
+          "files_readonly": {
+            "grep": 2
           },
           "github": {
             "check_merge_readiness": 1
