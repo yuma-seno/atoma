@@ -1470,60 +1470,33 @@ mod tests {
     /// provider's side be shown to be the same call. Without it, "the cache hit on
     /// this turn and missed on the next" is a conclusion drawn from our own numbers
     /// and cannot be checked against theirs.
-    #[tokio::test]
-    async fn a_providers_request_id_is_read_off_the_response() {
-        let served = http_200_with("x-request-id: req_0123456789", VALID_BODY);
-        let (server, address, _) = spawn_server(vec![served]);
-
-        let reply = call(address).await.unwrap();
-
-        server.await.unwrap();
-        assert_eq!(reply.request_id.as_deref(), Some("req_0123456789"));
-    }
-
-    /// Anthropic spells it without the prefix, so both spellings are read here.
     ///
-    /// Which one arrives is the answering endpoint's choice, not the dialect's: this
-    /// call speaks chat-completions and still finds it, which is the point of keeping
-    /// the names in one list instead of one per adapter.
+    /// Which header a provider answers with is the endpoint's choice, not the dialect's,
+    /// so every spelling is read here. A missing or blank header is absent, never an
+    /// empty identifier: that would print as a measurement and no support conversation
+    /// could ever find it.
     #[tokio::test]
-    async fn the_unprefixed_spelling_is_read_as_well() {
-        let served = http_200_with("request-id: req_anthropic", VALID_BODY);
-        let (server, address, _) = spawn_server(vec![served]);
+    async fn a_providers_request_id_is_read_off_the_response_or_recorded_as_absent() {
+        let cases: [(Option<&str>, Option<&str>); 4] = [
+            (Some("x-request-id: req_0123456789"), Some("req_0123456789")),
+            // Anthropic spells it without the prefix.
+            (Some("request-id: req_anthropic"), Some("req_anthropic")),
+            (None, None),
+            // Present and empty: a gateway answering `x-request-id:` with nothing.
+            (Some("x-request-id:"), None),
+        ];
+        for (header, expected) in cases {
+            let served = match header {
+                Some(header) => http_200_with(header, VALID_BODY),
+                None => http_200(VALID_BODY),
+            };
+            let (server, address, _) = spawn_server(vec![served]);
 
-        let reply = call(address).await.unwrap();
+            let reply = call(address).await.unwrap();
 
-        server.await.unwrap();
-        assert_eq!(reply.request_id.as_deref(), Some("req_anthropic"));
-    }
-
-    /// A provider that sends none reports none. An empty string would read as an
-    /// identifier -- one that no support conversation could ever find, asked about by
-    /// somebody who believed they had one.
-    #[tokio::test]
-    async fn a_response_without_one_is_recorded_as_absent_rather_than_blank() {
-        let (server, address, _) = spawn_server(vec![http_200(VALID_BODY)]);
-
-        let reply = call(address).await.unwrap();
-
-        server.await.unwrap();
-        assert_eq!(reply.request_id, None);
-    }
-
-    /// A header that is present and empty is not an id. A gateway that answers
-    /// `x-request-id:` with nothing after it used to reach `LlmResponse` as
-    /// `Some("")`, and the log line then printed `request=` followed by nothing --
-    /// which reads as a measurement rather than as the absence it is. The test above
-    /// does not cover it: there the header is missing, not blank.
-    #[tokio::test]
-    async fn a_header_that_is_present_and_empty_is_absent_too() {
-        let served = http_200_with("x-request-id:", VALID_BODY);
-        let (server, address, _) = spawn_server(vec![served]);
-
-        let reply = call(address).await.unwrap();
-
-        server.await.unwrap();
-        assert_eq!(reply.request_id, None);
+            server.await.unwrap();
+            assert_eq!(reply.request_id.as_deref(), expected, "for {header:?}");
+        }
     }
 
     /// The failing side needs it at least as much: a 400 kills the run, and the
@@ -1547,59 +1520,36 @@ mod tests {
         assert!(rendered.contains("req_refused"), "got: {rendered}");
     }
 
-    /// The header three providers document, read from the one shape they all send.
+    /// What `retry_after` makes of each value a provider can send, and of none.
     ///
-    /// Delta-seconds is what OpenAI ("the minimum number of seconds"), Anthropic ("the
-    /// number of seconds") and OrcaRouter ("always … `<seconds>`") all send. The point of
-    /// the test is that the number arrives at all: before this, every provider's "come
-    /// back in N" was read by nothing and the repository waited its own backoff instead.
+    /// Delta-seconds is what OpenAI, Anthropic and OrcaRouter all send, so the number has
+    /// to arrive: before it was read, the run waited its own backoff instead. Everything
+    /// else is no hint rather than a guess, because the caller decides what absent means
+    /// and `delay_before_retry` is where the two are told apart.
     #[test]
-    fn a_retry_after_in_seconds_is_read() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::RETRY_AFTER, "37".parse().unwrap());
-        assert_eq!(retry_after(&headers), Some(Duration::from_secs(37)));
-    }
-
-    /// Absent is absent. Not zero, and not the backoff -- the caller decides that, and
-    /// `delay_before_retry` is where the two are told apart.
-    #[test]
-    fn no_retry_after_header_is_no_hint() {
-        assert_eq!(retry_after(&reqwest::header::HeaderMap::new()), None);
-    }
-
-    /// A number that is not a number is no hint rather than a panic or a zero.
-    ///
-    /// RFC 9110 allows an HTTP-date here, and nothing read in this repository sends one.
-    /// Ignoring it falls back to the backoff, which is the safe answer: parsing a date
-    /// against the server's own clock is a comparison atoma has no way to make correctly.
-    #[test]
-    fn an_unparseable_retry_after_is_ignored_rather_than_guessed() {
-        for value in ["Wed, 21 Oct 2026 07:28:00 GMT", "", "  ", "soon"] {
+    fn a_retry_after_is_read_as_seconds_or_is_no_hint() {
+        let cases: [(Option<&str>, Option<Duration>); 8] = [
+            (Some("37"), Some(Duration::from_secs(37))),
+            // Absent is absent: not zero, and not the backoff.
+            (None, None),
+            // RFC 9110 allows an HTTP-date; atoma cannot compare it with the server's
+            // clock correctly, so it falls back to the backoff. Blank and words likewise.
+            (Some("Wed, 21 Oct 2026 07:28:00 GMT"), None),
+            (Some(""), None),
+            (Some("  "), None),
+            (Some("soon"), None),
+            // A run has a clock it would otherwise sleep through, so a hint is bounded.
+            (Some("86400"), Some(MAX_RETRY_AFTER)),
+            // Zero means "no number here"; retrying at once is what the header prevents.
+            (Some("0"), None),
+        ];
+        for (value, expected) in cases {
             let mut headers = reqwest::header::HeaderMap::new();
-            headers.insert(reqwest::header::RETRY_AFTER, value.parse().unwrap());
-            assert_eq!(retry_after(&headers), None, "for {value:?}");
+            if let Some(value) = value {
+                headers.insert(reqwest::header::RETRY_AFTER, value.parse().unwrap());
+            }
+            assert_eq!(retry_after(&headers), expected, "for {value:?}");
         }
-    }
-
-    /// A hint is bounded, because a run has a clock it would otherwise sleep through.
-    ///
-    /// The cap exists for the case the value is absurd rather than informative: the run's
-    /// own `--max-runtime-secs` is the real ceiling, and a provider that says "an hour"
-    /// should end the run rather than stall it. OpenAI's guidance is the same shape.
-    #[test]
-    fn an_absurd_retry_after_is_capped() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::RETRY_AFTER, "86400".parse().unwrap());
-        assert_eq!(retry_after(&headers), Some(MAX_RETRY_AFTER));
-    }
-
-    /// Zero is not a hint either. A provider that sends it means "no number here", and
-    /// retrying immediately is what the number was supposed to prevent.
-    #[test]
-    fn a_zero_retry_after_is_not_a_hint_to_retry_now() {
-        let mut headers = reqwest::header::HeaderMap::new();
-        headers.insert(reqwest::header::RETRY_AFTER, "0".parse().unwrap());
-        assert_eq!(retry_after(&headers), None);
     }
 
     /// The two error-object paths must say what the provider called the error, because
