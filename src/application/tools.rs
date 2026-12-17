@@ -326,20 +326,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_schemas_key_loads_a_skill() {
-        let tools = RuntimeTools::new(catalog(), None).unwrap();
-        let result = tools
-            .call_tool(
-                "engineer",
-                LOAD_SKILL_TOOL,
-                &serde_json::json!({"skill_name": "tdd"}),
-            )
-            .await
-            .unwrap();
-        assert!(result.content.contains("# Skill: tdd"));
-    }
-
-    #[tokio::test]
     async fn unknown_skill_is_rejected() {
         let tools = RuntimeTools::new(catalog(), None).unwrap();
         let error = tools

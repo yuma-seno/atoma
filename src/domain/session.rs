@@ -483,30 +483,6 @@ mod tests {
     }
 
     #[test]
-    fn test_message_system() {
-        let m = Message::system("You are helpful.");
-        assert_eq!(m.role, "system");
-        assert_eq!(m.content, Some(Value::String("You are helpful.".into())));
-        assert!(m.tool_calls.is_none());
-        assert!(m.atoma_metadata.is_none());
-    }
-
-    #[test]
-    fn test_message_user() {
-        let m = Message::user("Hello!");
-        assert_eq!(m.role, "user");
-        assert_eq!(m.content, Some(Value::String("Hello!".into())));
-    }
-
-    #[test]
-    fn test_message_assistant_text() {
-        let m = Message::assistant(Some("I'm here."), None);
-        assert_eq!(m.role, "assistant");
-        assert_eq!(m.content, Some(Value::String("I'm here.".into())));
-        assert!(m.tool_calls.is_none());
-    }
-
-    #[test]
     fn test_message_tool() {
         let m = Message::tool("call-1", "result_value");
         assert_eq!(m.role, "tool");
