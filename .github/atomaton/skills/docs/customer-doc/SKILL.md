@@ -11,12 +11,12 @@ that puts the run's data into a template, and a **visual loop** that renders the
 result and reads every page of it. A run that fills and does not look has not
 finished the job; it has produced a file and does not know what is in it.
 
-The scripts, in `scripts/` beside this file in the shipped tree:
+The scripts, both under `scripts/` beside this file in the shipped tree:
 
 | Script | What it is for |
 | --- | --- |
-| `scripts/customer-doc.mjs` | `deps`, `template`, `fill`, `render`, `uno` — this procedure |
-| `scripts/deps.mjs` | the LibreOffice, CJK-font and venv install both legs below use |
+| `customer-doc.mjs` | `deps`, `template`, `fill`, `render`, `uno` — this procedure |
+| `deps.mjs` | the LibreOffice, CJK-font and venv install both legs below use |
 
 Dependencies are installed on demand into the cache directory and never into
 `environment.setup_commands`. `bun "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton/skills/docs/customer-doc/scripts/customer-doc.mjs" deps` installs and reports
