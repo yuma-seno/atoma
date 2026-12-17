@@ -210,7 +210,7 @@ merge:
 # starts noticing only the releases whose notes carry the mark
 # `<!-- atomaton:adopt -->` -- to keep noticing every release, set this to `all`.
 update:
-  on_new_release: pr-agent
+  on_new_release: pr
   detection_scope:
     # One of `marked` or `all`.
     #
@@ -284,12 +284,6 @@ agents:
   # off switch, because a report nobody asked to be acted on is a project's call
   # whether to act on; the rest name a run that always happens.
   on_agent_issue: atomaton
-
-  # Started on the update pull request whose overwrite replaced paths this repository
-  # had written, with the follow-up issue that names them. Required when
-  # `update.on_new_release` is `pr-agent` -- the shipped value above is that mode, so
-  # the name ships beside it: the two are checked as a pair.
-  on_update_conflict: engineer
 
 
 # What an agent can reach, and under what watch.
