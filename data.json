@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:49:14.524Z",
+  "generatedAt": "2026-12-17T06:53:54.333Z",
   "runNumber": "139",
   "issues": [
     {
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:49:13Z",
+      "updatedAt": "2026-12-17T06:53:52Z",
       "prs": [
+        {
+          "number": 247,
+          "title": "Make the two weak context-budget tests reach the compaction",
+          "url": "https://github.com/yuma-seno/atoma/pull/247",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T06:53:19Z"
+        },
         {
           "number": 245,
           "title": "Remove a tautological test in infra/llm",
