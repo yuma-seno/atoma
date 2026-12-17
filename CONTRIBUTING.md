@@ -12,7 +12,7 @@ cargo build
 
 ## Validation commands
 
-CI runs these three commands, in this order (see `checks` in `.github/atomaton/config.yaml`). Run the same ones before you push:
+CI runs these three commands, in this order. Run the same ones before you push:
 
 ```bash
 cargo fmt --check
@@ -25,7 +25,6 @@ Focused validation while you iterate:
 ```bash
 cargo test --test integration_test
 cargo test --test context_budget_test
-cargo test --test skill_catalog_test
 ```
 
 If you changed CLI behavior, run at least one manual smoke check:
