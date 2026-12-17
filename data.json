@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T07:16:09.533Z",
+  "generatedAt": "2026-12-17T07:17:28.521Z",
   "runNumber": "321",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T07:11:30Z",
+      "updatedAt": "2026-12-17T07:16:38Z",
       "prs": [
         {
           "number": 249,
           "title": "Assert the reasoning-loop abort by ending name",
           "url": "https://github.com/yuma-seno/atoma/pull/249",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T07:16:07Z"
+          "updatedAt": "2026-12-17T07:17:24Z"
         },
         {
           "number": 248,
