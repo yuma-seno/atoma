@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:16:07.429Z",
+  "generatedAt": "2026-12-17T06:17:34.620Z",
   "runNumber": "309",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:11:55Z",
+      "updatedAt": "2026-12-17T06:16:41Z",
       "prs": [
         {
           "number": 242,
           "title": "Add --skills-dir to atoma validate",
           "url": "https://github.com/yuma-seno/atoma/pull/242",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T06:16:05Z"
+          "updatedAt": "2026-12-17T06:17:30Z"
         },
         {
           "number": 241,
