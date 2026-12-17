@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T07:26:25.976Z",
+  "generatedAt": "2026-12-17T07:27:54.812Z",
   "runNumber": "323",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T07:22:34Z",
+      "updatedAt": "2026-12-17T07:26:58Z",
       "prs": [
         {
           "number": 250,
           "title": "Silence the dead-code errors clippy --tests reports in tests/common",
           "url": "https://github.com/yuma-seno/atoma/pull/250",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T07:26:23Z"
+          "updatedAt": "2026-12-17T07:27:50Z"
         },
         {
           "number": 249,
