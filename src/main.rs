@@ -178,6 +178,7 @@ async fn main() -> Result<()> {
             agent_def,
             tools_file,
             template,
+            skills_dir,
             credentials_present,
             with_live_tools,
             strict,
@@ -192,6 +193,12 @@ async fn main() -> Result<()> {
                 &agent_def_port,
                 &tool_def_port,
             )?;
+            if let Some(dir) = skills_dir {
+                application::validator::validate_skills(
+                    &dir,
+                    &infra::persistence::skill::FileSkillAdapter,
+                )?;
+            }
             // A separate question, asked only when a caller opts in. See
             // `validate_credentials` for why it is not a branch inside `validate`.
             if let Some(raw) = credentials_present {
