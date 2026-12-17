@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:25:48.722Z",
+  "generatedAt": "2026-12-17T06:27:16.018Z",
   "runNumber": "311",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:21:55Z",
+      "updatedAt": "2026-12-17T06:26:21Z",
       "prs": [
         {
           "number": 243,
           "title": "Remove three duplicate integration tests",
           "url": "https://github.com/yuma-seno/atoma/pull/243",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T06:25:46Z"
+          "updatedAt": "2026-12-17T06:27:11Z"
         },
         {
           "number": 242,
