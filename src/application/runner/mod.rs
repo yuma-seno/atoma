@@ -250,7 +250,7 @@ fn record_run(session: &mut Session, facts: &RunFacts) {
 /// names; every other error is `failed`. Naming them in one place is what keeps an
 /// ending from being recorded as a failure just because it was added to one of the
 /// two chains.
-fn ending_of(error: &anyhow::Error) -> &'static str {
+pub fn ending_of(error: &anyhow::Error) -> &'static str {
     execution::soft_stop_ending(error).unwrap_or("failed")
 }
 

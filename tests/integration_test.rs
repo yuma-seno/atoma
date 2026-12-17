@@ -440,12 +440,11 @@ async fn test_max_iterations_exceeded() {
     )
     .await;
 
-    assert!(result.is_err());
-    let msg = format!("{}", result.unwrap_err());
-    assert!(
-        msg.contains("maximum iterations"),
-        "Expected max iterations error, got: {}",
-        msg
+    let err = result.expect_err("a run past its iteration ceiling is an error");
+    assert_eq!(
+        atoma::application::runner::ending_of(&err),
+        "iterations",
+        "{err}"
     );
 }
 
@@ -516,11 +515,10 @@ async fn test_max_runtime_exceeded() {
         "a time limit is a ceiling the caller asked for, not a failure: {}",
         err
     );
-    let msg = format!("{}", err);
-    assert!(
-        msg.contains("time limit"),
-        "Expected a time limit error, got: {}",
-        msg
+    assert_eq!(
+        atoma::application::runner::ending_of(&err),
+        "runtime",
+        "{err}"
     );
 }
 
@@ -704,10 +702,10 @@ async fn test_stop_file_ends_the_run() {
         "being asked to stop is a hand-back, not a failure: {}",
         err
     );
-    assert!(
-        format!("{}", err).contains("Stop requested"),
-        "Expected a stop-requested error, got: {}",
-        err
+    assert_eq!(
+        atoma::application::runner::ending_of(&err),
+        "stopped",
+        "{err}"
     );
     // The facts survive the `Err`, which is the whole reason they are an out parameter:
     // this run produced no outcome to attach them to, and its caller still has to say
@@ -2177,8 +2175,9 @@ async fn test_a_loop_that_never_stops_is_stopped_by_the_stop_file() {
     .await
     .unwrap_err();
 
-    assert!(
-        error.to_string().contains("Stop requested"),
+    assert_eq!(
+        atoma::application::runner::ending_of(&error),
+        "stopped",
         "the stop file, not the loop, is what ended it: {error}"
     );
     assert_eq!(
