@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T07:20:53.225Z",
+  "generatedAt": "2026-12-17T07:22:35.900Z",
   "runNumber": "140",
   "issues": [
     {
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T07:20:52Z",
+      "updatedAt": "2026-12-17T07:22:34Z",
       "prs": [
+        {
+          "number": 250,
+          "title": "Silence the dead-code errors clippy --tests reports in tests/common",
+          "url": "https://github.com/yuma-seno/atoma/pull/250",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T07:22:02Z"
+        },
         {
           "number": 249,
           "title": "Assert the reasoning-loop abort by ending name",
