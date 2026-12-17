@@ -19,25 +19,37 @@ fn the_repositorys_skills_load_under_their_leaf_names() {
         .into_iter()
         .map(|metadata| metadata.name)
         .collect();
+    let mut on_disk = Vec::new();
+    collect_leaf_names(&root, &mut on_disk);
+    on_disk.sort();
+
+    assert!(!on_disk.is_empty(), "no SKILL.md found under {root:?}");
+    let mut unique = on_disk.clone();
+    unique.dedup();
+    assert_eq!(unique, on_disk, "two skills share a leaf name");
     assert_eq!(
-        names,
-        vec![
-            "agent-prompt-surface",
-            "customer-doc",
-            "diagram",
-            "environment",
-            "explainer-video",
-            "gh-actions-surface",
-            "invariant-shape",
-            "japanese",
-            "on-demand-audit",
-            "pipeline-setup",
-            "reference-repos",
-            "screenshot",
-            "secrets-in-a-check",
-            "vector-design",
-            "visual-design",
-            "web-search",
-        ]
+        names, on_disk,
+        "the loader skipped a skill, or found one that is not on disk"
     );
+}
+
+/// Every directory holding a `SKILL.md`, by leaf name. Like the loader, it does not
+/// descend into a skill, so a skill's resources are never read as skills.
+fn collect_leaf_names(directory: &Path, names: &mut Vec<String>) {
+    if directory.join("SKILL.md").is_file() {
+        names.push(
+            directory
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+        );
+        return;
+    }
+    for entry in std::fs::read_dir(directory).expect("the skills tree is readable") {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            collect_leaf_names(&path, names);
+        }
+    }
 }
