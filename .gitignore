@@ -31,7 +31,6 @@ Thumbs.db
 # Agent worktrees and scratch, never part of the source.
 .claude/
 
-# The antigravity probe's working directory (scripts/antigravity-headless-probe.sh,
-# its default --out). It holds the CLI's HOME, and therefore the OAuth token, so it
-# must never be committed by accident.
+# Output directory of a removed old antigravity probe. It can contain OAuth tokens,
+# so keep ignoring it.
 antigravity-probe/

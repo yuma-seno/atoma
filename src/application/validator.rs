@@ -39,7 +39,7 @@ use crate::infra::template::unknown_placeholders;
 /// The flag exists because the alternative was this function deciding. A server
 /// setting both `tool_allowlist` and `tool_denylist` was fatal HERE while
 /// `describe_hooks` warned about the same configuration and let the run proceed,
-/// `docs/tools-and-skills.md` said both may be set, and the field doc on
+/// `docs/tools.md` and `docs/skills.md` said both may be set, and the field doc on
 /// `domain::tool::Hooks` gave the precedence -- three places describing a
 /// well-defined configuration and a fourth refusing it, leaving a reader no way to
 /// know which one the program obeyed. The reason recorded for refusing was that a
