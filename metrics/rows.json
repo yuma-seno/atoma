@@ -14514,7 +14514,7 @@
   {
     "path": "sessions/pr-235/reviewer.json",
     "agent": "reviewer",
-    "messages": 23,
+    "messages": 25,
     "calls": 6,
     "failed": 0,
     "refused": 0,
@@ -14565,6 +14565,17 @@
             "fetch": 1
           }
         },
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-17T01:22:04Z",
+        "ended": "2026-12-17T01:22:09Z",
+        "seconds": 5,
+        "ended_because": "completed",
+        "messages": 25,
+        "compactions": 0,
+        "iterations": 3,
+        "server_calls": {},
         "loop_recoveries": 0
       }
     ]
