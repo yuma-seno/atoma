@@ -24881,10 +24881,10 @@ function getWorkflowRun(a) {
   });
 }
 function getJobLog(a) {
-  const { code, stdout, stderr } = gh("api", `repos/${REPO}/actions/jobs/${a.job_id}/logs`);
+  const { code, stdout, stderr } = gh("api", "--allow-escape-sequences", `repos/${REPO}/actions/jobs/${a.job_id}/logs`);
   if (code)
     mcpFail(stderr || stdout);
-  const lines = stdout.split(`
+  const lines = stdout.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(`
 `).map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ""));
   const total = lines.length;
   const end = Math.min(a.end_line ?? total, total);
