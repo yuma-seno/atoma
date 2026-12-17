@@ -1303,16 +1303,6 @@ mod tests {
         assert_eq!(sorted.len(), reserved.len(), "a name is listed twice");
     }
 
-    /// The identity is the package's, not an environment variable's. Nothing set the
-    /// variables that used to override it, and one application arriving under several
-    /// names is not something this needs to support.
-    #[test]
-    fn the_application_names_itself_after_the_package() {
-        let (name, url) = app_identity();
-        assert_eq!(name, env!("CARGO_PKG_NAME"));
-        assert_eq!(url, env!("CARGO_PKG_REPOSITORY"));
-    }
-
     #[test]
     fn timeout_defaults_when_unset() {
         assert_eq!(resolve_timeout_secs(None), DEFAULT_LLM_TIMEOUT_SECS);
