@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T11:30:10.534Z",
+  "generatedAt": "2026-12-17T11:31:01.426Z",
   "runNumber": "333",
   "issues": [
     {
       "number": 254,
       "title": "フォルダ整理：一時ファイルの削除と、構成の見直し",
       "url": "https://github.com/yuma-seno/atoma/issues/254",
-      "state": "running",
+      "state": "done",
       "parent": null,
       "children": [
         {
@@ -40,7 +40,7 @@
         "done": 1,
         "total": 1
       },
-      "updatedAt": "2026-12-17T11:30:10Z",
+      "updatedAt": "2026-12-17T11:30:59Z",
       "prs": [
         {
           "number": 257,
