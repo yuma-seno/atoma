@@ -1,0 +1,513 @@
+[Skip to content](#start-of-content)
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+-
+-
+-
+-
+-
+-
+
+## Navigation Menu
+
+[Sign in](/login?return_to=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton%2Fissues%2F1395)
+
+[Sign in](/login?return_to=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton%2Fissues%2F1395)
+
+[Sign up](/signup?ref_cta=Sign+up&ref_loc=header+logged+out&ref_page=%2F%3Cuser-name%3E%2F%3Crepo-name%3E%2Fvoltron%2Fissues_fragments%2Fissue_layout&source=header-repo&source_repo=yuma-seno%2Fatomaton)Appearance settings
+
+ You signed in with another tab or window. Reload to refresh your session.
+ You signed out in another tab or window. Reload to refresh your session.
+ You switched accounts on another tab or window. Reload to refresh your session.
+
+ Dismiss alert
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+## Repository navigation
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+-
+-
+
+# 開発の流れについて具体的な内容を用意したい #1395
+
+[New issue](/login?return_to=https://github.com/yuma-seno/atomaton/issues/1395)
+
+Copy link
+
+[New issue](/login?return_to=https://github.com/yuma-seno/atomaton/issues/1395)
+
+Copy link
+
+Backlog
+
+Backlog
+
+[開発の流れについて具体的な内容を用意したい](/yuma-seno/atomaton/issues/1395#top)#1395
+
+Copy link
+
+Labels
+
+[atomaton/waiting-for-person](https://github.com/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fwaiting-for-person%22)The turn is with a person on this issue or pull request
+
+## Description
+
+[yuma-seno](https://github.com/yuma-seno)
+
+opened [on Dec 14, 2026](https://github.com/yuma-seno/atomaton/issues/1395#issue-7005376638)
+
+Issue body actions
+
+議論して設計を固めてから進めたい。
+
+今atomatonを採用している各リポジトリでいろいろな実装の形になっているが、最初の環境構築・初期開発の流れ、テストのメンテナンス方法、e2eテストの実装有無、実装のアーキテクチャと原則などがかなりバラバラで、かつ実害を出している。
+
+これらの開発について、フェーズごと・内容ごとに整理して、スキルを作ったりエージェント定義に書いたりしたい。あるいは機械側の仕組みやツールを追加・変更する必要があるかも。
+
+自分の個人的な哲学として、テストは基本的にミニマルにふるまいだけを見るようにすべきで、e2eがその目的に最も適してる。インメモリで動く単体テスト・結合テストは量が増えると実装と蜜結合になりすぎるし、それが増えるメリットは基本的には薄い。なので増やしすぎず、各コードのふるまいを担保することでe2eがこけたときの原因究明を早急に行う、あるいはモジュールの開発を高速に行う、というのがメインの目的になると思う。つまり、基本的にテストはe2eがメインであるべきで、必須レベルである認識。時間がかかるのは事実なのでコスト次第ではある。また、できることならTDDで開発を進めたく、ふるまいを変えるテストの場合、テストだけを修正してPRを作成して、CIがこけることを見る、その状態でレビューしてもらう、実装を入れてCI通ることを見る、懸念点があるならレビューしてもらう、が適切な流れだと思ってる。
+
+過剰になったり内部に関心を持ち始めたりしたテストは、そもそも入れないようにしつつ途中での刈込も入れたいが、これはどのようにatomatonに実装すべきか悩んでる。この境界線も難しい。Webアプリを作ったとして、要素のクラス名をテストで見ていたらそれが過剰かというと場合によるだろうし、かなり難しい。相談したい。
+
+また、オブジェクト指向とクリーンアーキテクチャに忠実であるべきだと思っていて、オブジェクトにControlerなどの`er`がつく名前を付けるのは間違っている。各オブジェクトが概念をそのまま表す、まさにオブジェクトとして定義されているべきで、InterfaceでそれをDIできる形にし、クリーンアーキテクチャ的に依存の向きを整理する。例えばデータベースを操作するサービスを作ったりするのではなく、DBというクラスを作り、それをほかのオブジェクト、例えば手続きオブジェクトにDIして利用させるイメージ。ただし、昨今はフレームワークによって`er`が強制されていることがあるのでそれは仕方ない。フレームワークを使う場合は、フレームワークの定義する哲学・モデルに忠実に実装するのがいいと思ってる。
+
+最初の環境構築と初期開発はこれらの点を意識し、技術スタックやインフラを決めたうえで、CI/CDを最も美しく素直な形で完成させることが最初の目標。そのあと、そこにテストを足していきながら実装を進める。あるいはテストをすべて完成させてから実装を進める。多少テスト側の不備が出てくることはあるだろうから、そこは直しながら。
+
+ここまで自分の考えの殴り書き。何か違和感あるところとかがあればまず教えて。
+
+## Activity
+
+-
+
+[github-actions](/apps/github-actions)
+
+added [atomaton/in-progress](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fin-progress%22)Issue is being worked on by an Atomaton agent
+
+ [atomaton/waiting-for-person](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fwaiting-for-person%22)The turn is with a person on this issue or pull request
+
+ and removed [atomaton/in-progress](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fin-progress%22)Issue is being worked on by an Atomaton agent
+
+ [on Dec 14, 2026](https://github.com/yuma-seno/atomaton/issues/1395#event-39323536696)
+
+-
+
+Repository owner deleted a comment from [github-actions](/github-actions) [on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#event-39522295755)
+
+-
+
+Repository owner deleted a comment from [github-actions](/github-actions) [on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#event-39522299307)
+
+-
+
+### yuma-seno commented on Dec 16, 2026
+
+[yuma-seno](/yuma-seno)
+
+[on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#issuecomment-7756735856)
+
+OwnerAuthor
+
+More actions
+
+/architect
+
+-
+
+### github-actions commented on Dec 16, 2026
+
+[github-actions](/apps/github-actions)Bot
+
+[on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#issuecomment-7756887251) – with [GitHub Actions](https://help.github.com/en/actions)
+
+Contributor
+
+More actions
+
+Atomaton: claimed this turn.
+
+-
+
+[github-actions](/apps/github-actions)
+
+added [atomaton/in-progress](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fin-progress%22)Issue is being worked on by an Atomaton agent
+
+ and removed [atomaton/waiting-for-person](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fwaiting-for-person%22)The turn is with a person on this issue or pull request
+
+ [on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#event-39522876516)
+
+-
+
+### github-actions commented on Dec 16, 2026
+
+[github-actions](/apps/github-actions)Bot
+
+[on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#issuecomment-7756926253) – with [GitHub Actions](https://help.github.com/en/actions)
+
+Contributor
+
+More actions
+
+違和感は大きく三つあります。TDDの流れはatomatonの今の仕組みとぶつかります。「erを付けない」はクリーンアーキテクチャから来た原則ではありません。「e2eが必須」は、エージェントが開発する場合に一番高くつく選択です。方向性そのものには賛成で、どれも直せば成り立ちます。
+
+## 1. TDDの流れ：赤いテストを親ブランチに入れてはいけない
+
+赤い状態でレビューを受ける流れは、1枚のPRの中で次の順にコミットするなら成り立ちます。
+
+- テストだけをコミットし、CIが赤になるのを確認してレビューを受ける。
+
+- 実装をコミットし、CIが緑になるのを確認して、もう一度レビューを受ける。
+
+ただし今のatomatonには、これを妨げる点が二つあります。
+
+- **reviewerの扱い。** マージ判定は赤いチェックを `checks-failing` としてブロッカーにします（`src/domain/delivery/merge-readiness.ts`）。そのためテストだけの段階では、reviewerが「赤いので不可」と返すことになります。「赤であることが正しい段階」として扱うには、エージェント定義だけでは足りず、仕組み側の変更が要ります。赤いCIを見たときにreviewerがどう動くかの細部までは、今回確かめていません。
+
+- **テストを全部先に書く案。** これはIssueツリーと相性が悪いです。サブIssueのブランチは親ブランチに順にマージされます。赤いテスト群を親ブランチに先に入れると、兄弟IssueのCIがすべて赤になります。そうなると、自分の変更で落ちたのか元から赤なのかを誰も区別できません。[エージェント実行中は bun run test の run_environment_setup 3件が環境変数の継承で偽陽性になる #18](https://github.com/yuma-seno/atomaton/issues/18) と [エージェントの作業ツリーには dist/ が無い — bun run test が 59 件 ENOENT で赤、CI だけが test の前に synth を走らせている #23](https://github.com/yuma-seno/atomaton/issues/23) で実害が出たのと同じ状態です。「テストを先に」は、葉1枚の中で閉じる形に限るべきです。
+
+加えて、赤の段階では「正しい理由で赤いか」を確認する手順を明示すべきです。具体的には、importエラーやコンパイルエラーではなく、期待値のアサーションで落ちていることです。人間なら目で見ますが、エージェントは赤ならそれで良しとしがちです。レビューを受ける価値があるのは、この赤のほうです。
+
+## 2. 「erは間違い」とクリーンアーキテクチャは、出典が別
+
+Robert C. Martinのクリーンアーキテクチャ自体には、Controller・Presenter・Gatewayが登場します。「-erという名前のオブジェクトを作るな」は、Yegor Bugayenkoの *Elegant Objects* 系の主張です。二つは両立しますが、スキルに「クリーンアーキテクチャに忠実に、だからerは禁止」と書くと矛盾します。エージェントは本に書かれている形を正解として持ち出してくるからです。出典を分けて書くのがよいと考えます。依存の向きはクリーンアーキテクチャから、命名の原則はElegant Objectsから、という形です。
+
+DBの例は、そのままだと依存の向きが逆になります。手続きオブジェクトに `DB` クラスを注入すると、内側のユースケースが外側の技術の名前に依存します。クリーンアーキテクチャに沿うなら、手続きオブジェクトが受け取るのはドメインの言葉で名付けたインターフェースです。たとえば `Orders`（注文の集まり）です。`DB` や `PostgresOrders` は、外側でそれを実装する側に置きます。「概念をそのまま表すオブジェクト」という原則とも、こちらのほうが合っています。
+
+## 3. 「e2eがメインで必須」：密結合の原因はインメモリではなく境界
+
+単体テストが実装と密結合になる原因は、インメモリで動くことではありません。公開された境界より内側を見ていることが原因です。2の形でDIを組めば、ユースケースの境界にインメモリの偽実装を差してふるまいだけを見るテストが書けます。これは速く、リファクタリングでも壊れず、e2eと同じ「ふるまいを見る」テストです。つまり、ご自身のアーキテクチャの原則がそのまま、密結合しないテストの書き方を与えています。
+
+e2eを主にするコストは、エージェントでは人間より重くなります。理由は二つです。
+
+- 1回のrunの中で何度も検証を回すので、遅いe2eはそのままrunの時間と費用になります。
+
+- 不安定なe2eが落ちると、エージェントは自分の変更のせいだと考えて、無関係な修正を始めます。
+
+私の推奨は次の構成です。e2eは「主要なユーザーの流れ」を薄く押さえる必須の層にします。ふるまいの大部分は、ユースケース境界のテストで押さえます。
+
+## 4. テストを刈り込む境界線
+
+判断基準は一つにまとめられると考えます。**ふるまいを変えないリファクタリングで落ちるテストは、過剰なテストです。** クラス名の例はこれで判定できます。
+
+- クラス名がスタイルのためだけのものなら、変えても利用者は気づきません。それを見るテストは過剰です。代わりにrole・ラベル・表示テキストで要素を取得します（Testing Libraryの考え方）。
+
+- クラス名を外部の誰かが使う契約にしているなら、それ自体がふるまいなのでテストしてよいです。
+
+atomatonへの載せ方は、入口と見直しの二つに分けます。入口ではreviewerの観点に加え、この基準で入れさせないようにします。見直しでは、`on-demand-audit` と同じ形で、テストの監査を定期的に依頼できる仕組みにします。ツールで機械的に判定するのは難しいので、判断はエージェントの観点として持たせるのが現実的です。
+
+## 5. 最初にCI/CDを完成させる：賛成。完了条件をe2eで決める
+
+完了条件は、何もしないアプリを本番相当の環境へデプロイし、e2eを1本通すことにするとよいです（いわゆるwalking skeleton）。こうすると「CI/CDが完成した」が検証可能になり、e2eの土台も同時にできます。`config.yaml` の `checks` とデプロイ設定、`pipeline-setup` スキルが、この入口になります。
+
+---
+
+決めていただきたいことが一つあります。この哲学を、atomatonを採用する全リポジトリへの既定にしますか。それとも、ご自身のリポジトリで使う方針にしますか。
+
+前者なら、配布元（`src/content`）のスキルとエージェント定義に入れることになります。その場合、フレームワークの規約を優先させる例外や、e2eを置けない種類のプロジェクトの扱いまで、一般的な形で書く必要があります。後者なら、各リポジトリの `conventions` スキルに置けば済みます。ただし [#1463](https://github.com/yuma-seno/atomaton/issues/1463) で議論したとおり、改善が各リポジトリに届かない問題がついて回ります。
+
+回答がなければ、既定にする前提で進めます。そのうえで次の三つに分けて設計を書きます。
+
+- フェーズごとのスキル：立ち上げ、葉1枚でのTDD、テストの刈り込み。
+
+- 設計原則のスキル：依存の向きと命名。
+
+- reviewerが赤の段階を受け付けるための、仕組み側の変更。
+
+この分け方と、上の各点への異論があれば教えてください。
+
+[@yuma-seno](https://github.com/yuma-seno) — **architect** task completed. No agent runs next; review the results or say what to do.
+
+---
+
+*Tokens: 49777 total (44964 prompt + 4813 completion, 37731 of the prompt cached)*
+
+*run by [architect](https://github.com/yuma-seno/atomaton/actions/runs/49699907294) · [metrics](https://github.com/yuma-seno/atomaton/blob/atomaton-data/metrics/report.md)*
+
+-
+
+[github-actions](/apps/github-actions)
+
+added [atomaton/waiting-for-person](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fwaiting-for-person%22)The turn is with a person on this issue or pull request
+
+ and removed [atomaton/in-progress](/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fin-progress%22)Issue is being worked on by an Atomaton agent
+
+ [on Dec 16, 2026](https://github.com/yuma-seno/atomaton/issues/1395#event-39523098806)
+
+[Sign up for free](/signup?return_to=https://github.com/yuma-seno/atomaton/issues/1395)** to join this conversation on GitHub.** Already have an account? [Sign in to comment](/login?return_to=https://github.com/yuma-seno/atomaton/issues/1395)
+
+## Metadata
+
+## Metadata
+
+### Assignees
+
+No one assigned
+
+### Labels
+
+[atomaton/waiting-for-person](https://github.com/yuma-seno/atomaton/issues?q=state%3Aopen%20label%3A%22atomaton%2Fwaiting-for-person%22)The turn is with a person on this issue or pull request
+
+### Type
+
+No type
+
+### Projects
+
+No projects
+
+### Milestone
+
+No milestone
+
+### Relationships
+
+None yet
+
+### Development
+
+No branches or pull requests
+
+## Issue actions
+
+-
+
+ You can’t perform that action at this time.
