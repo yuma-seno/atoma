@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:36:42.723Z",
+  "generatedAt": "2026-12-17T06:40:10.155Z",
   "runNumber": "314",
   "issues": [
     {
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:36:42Z",
+      "updatedAt": "2026-12-17T06:40:09Z",
       "prs": [
+        {
+          "number": 245,
+          "title": "Remove a tautological test in infra/llm",
+          "url": "https://github.com/yuma-seno/atoma/pull/245",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T06:39:36Z"
+        },
         {
           "number": 244,
           "title": "Remove four redundant unit tests in domain and application",
