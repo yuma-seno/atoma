@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T07:28:11.468Z",
+  "generatedAt": "2026-12-17T07:31:42.540Z",
   "runNumber": "324",
   "issues": [
     {
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T07:28:11Z",
+      "updatedAt": "2026-12-17T07:31:41Z",
       "prs": [
+        {
+          "number": 251,
+          "title": "Merge near-identical retry-after and request-id tests in llm/shared.rs into tables",
+          "url": "https://github.com/yuma-seno/atoma/pull/251",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T07:31:13Z"
+        },
         {
           "number": 250,
           "title": "Silence the dead-code errors clippy --tests reports in tests/common",
