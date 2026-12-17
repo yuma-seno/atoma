@@ -114,6 +114,26 @@ jobs:
           NUMBER: ${{ github.event.issue.number }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "closing" --number "${NUMBER}"
+  resume-waiting:
+    runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
+    timeout-minutes: 5
+    steps:
+      - name: Checkout the default branch, whose machinery this is
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - name: Setup Bun
+        with:
+          bun-version: 1.4.2
+        uses: oven-sh/setup-bun@v2
+      - name: Resume the issue waiting for this one
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/resume-waiting-issue.ts" --number "${NUMBER}"
   prune:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5

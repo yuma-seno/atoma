@@ -2,8 +2,14 @@
 // @bun
 
 // src/entrypoints/machinery/validate-pull-request.ts
-import { existsSync as existsSync3, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync3, readFileSync as readFileSync6 } from "fs";
 import { parseArgs } from "util";
+
+// src/domain/work/closed-target.ts
+var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse detection|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+function classifyDispatchRejection(error) {
+  return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
+}
 
 // src/adapters/github/gh.ts
 function run(cmd, env) {
@@ -125,9 +131,6 @@ function splitConcatenatedJson(text) {
   }
   return results;
 }
-function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
-  return dispatchWorkflowAttempt(context, workflow, args, log).ok;
-}
 function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
   const { code, stdout, stderr } = runDispatch(argv);
@@ -138,6 +141,24 @@ function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => cons
   }
   log(`${context}: dispatched ${workflow}`);
   return { ok: true, error: "" };
+}
+var DISPATCH_RETRY_DELAY_MS = [1000, 2000];
+function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
+  const log = options.log ?? ((message) => console.error(message));
+  const attempts = DISPATCH_RETRY_DELAY_MS.length + 1;
+  for (let attempt = 1;; attempt++) {
+    const call = dispatchWorkflowAttempt(context, workflow, args, options.log);
+    if (call.ok)
+      return { started: true };
+    const rejection = classifyDispatchRejection(call.error);
+    options.onRefused?.({ attempt, rejection, error: call.error });
+    const delay = DISPATCH_RETRY_DELAY_MS[attempt - 1];
+    if (rejection === "permanent" || delay === undefined) {
+      return { started: false, cause: call.error, attempts: attempt, rejection };
+    }
+    log(`${context}: the dispatch was refused transiently (attempt ${attempt} of ${attempts}), waiting ${delay}ms and trying again`);
+    Bun.sleepSync(delay);
+  }
 }
 
 // src/adapters/github/comments.ts
@@ -774,6 +795,9 @@ function failureBrief(handOver, standing, anchor) {
   return claim !== undefined ? `${handOver.lead} A run already holds the turn (\`atomaton:took=${claim.ask}\`, run ${claim.run}), so this validation started nobody.` : `${handOver.lead} A newer turn is on the thread since this verdict, so this validation started nobody.`;
 }
 
+// src/adapters/runner/ops-log.ts
+var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+
 // src/domain/work/run-report.ts
 function parseRunTitle(displayTitle) {
   const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
@@ -951,6 +975,8 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
   return by === undefined || run === undefined ? { supersede: Number(supersede) } : { supersede: Number(supersede), by: Number(by), run: Number(run) };
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
+var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var RESUMED_BY_TAG = numericTag("resumed-by");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
@@ -979,6 +1005,7 @@ var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: 
   hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
 ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
 var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
@@ -1199,6 +1226,7 @@ function governedPathsIn(files, patterns) {
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var MODELS_FILE = `${USER_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -1530,11 +1558,77 @@ function readSecrets(raw, reserved, path, where, problems) {
   return found.length > 0 ? null : names;
 }
 
+// src/domain/delivery/environment-extras.ts
+var NAME_PATTERN3 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+function isRecord2(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readStrings(raw) {
+  if (raw === undefined || raw === null)
+    return [];
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || item.trim() === ""))
+    return null;
+  return raw.map((item) => item.trim());
+}
+function resolveExtras(raw) {
+  const extras = {};
+  const problems = [];
+  if (raw === undefined || raw === null)
+    return { extras, problems };
+  if (!isRecord2(raw))
+    return { extras, problems: ["`environment.extras` must be a map of name to {commands, cache}."] };
+  for (const [name, entry] of Object.entries(raw)) {
+    const where = `\`environment.extras.${name}\``;
+    if (!NAME_PATTERN3.test(name)) {
+      problems.push(`${where}: the name must be lowercase letters, digits and hyphens \u2014 e.g. 'android'.`);
+      continue;
+    }
+    if (!isRecord2(entry)) {
+      problems.push(`${where} must be an object with \`commands\` and optionally \`cache\`.`);
+      continue;
+    }
+    const unknown = Object.keys(entry).filter((key) => key !== "commands" && key !== "cache");
+    if (unknown.length > 0) {
+      problems.push(`${where}: unknown key(s) ${unknown.map((k) => `\`${k}\``).join(", ")}.`);
+      continue;
+    }
+    const commands = readStrings(entry.commands);
+    const cache = readStrings(entry.cache);
+    if (commands === null)
+      problems.push(`${where}: \`commands\` must be an array of non-empty shell commands.`);
+    else if (commands.length === 0)
+      problems.push(`${where}: \`commands\` is empty, so this extra would add nothing.`);
+    if (cache === null)
+      problems.push(`${where}: \`cache\` must be an array of non-empty paths.`);
+    if (commands === null || commands.length === 0 || cache === null)
+      continue;
+    extras[name] = { commands, cache };
+  }
+  return { extras, problems };
+}
+function resolveExtrasNames(raw, where, problems) {
+  if (raw === undefined || raw === null)
+    return [];
+  const names = readStrings(raw);
+  if (names === null) {
+    problems.push(`${where}: \`extras\` must be an array of extras names.`);
+    return null;
+  }
+  return [...new Set(names)];
+}
+
 // src/domain/delivery/check-jobs.ts
 var CHECKS = {
   where: "checks.jobs",
   secrets: CHECK_JOB_RESERVED,
-  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES
+  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+  extra: {
+    keys: ["extras"],
+    read: (entry, where, problems) => {
+      const extras = resolveExtrasNames(entry.extras, where, problems);
+      return extras === null ? null : { extras };
+    }
+  }
 };
 function resolveChecks(section, keys, defaultRunner) {
   const container = typeof section === "object" && section !== null ? section : {};
@@ -1559,7 +1653,7 @@ function quotedList(keys) {
   const quoted = keys.map((key) => `\`${key}\``);
   return quoted.length === 2 ? quoted.join(" and ") : quoted.join(", ");
 }
-function isRecord2(value) {
+function isRecord3(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readPatterns(raw, where, problems) {
@@ -1636,7 +1730,7 @@ function resolveMergeGates(raw, keys) {
   const gates = [];
   raw.forEach((entry, index) => {
     const where = `\`merge.gates[${index}]\``;
-    if (!isRecord2(entry)) {
+    if (!isRecord3(entry)) {
       problems.push(`${where} must be an object with ${quotedList(gateKeys)}.`);
       return;
     }
@@ -1649,7 +1743,7 @@ function resolveMergeGates(raw, keys) {
     if (reason === "") {
       problems.push(`${where}: \`reason\` must say why a person should merge this, in their words.`);
     }
-    if (!isRecord2(entry.when)) {
+    if (!isRecord3(entry.when)) {
       problems.push(`${where}: \`when\` must be an object naming at least one condition ` + `(${conditionKeys.join(", ")}).`);
       return;
     }
@@ -1791,11 +1885,11 @@ var DEPLOY_ARMS = {
   }
 };
 var TRIGGERS = Object.keys(DEPLOY_ARMS);
-function isRecord3(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function resolveDeployJobs(deploy, keys, defaultRunner) {
-  const section = isRecord3(deploy) ? deploy : {};
+  const section = isRecord4(deploy) ? deploy : {};
   const problems = [];
   const jobs = [];
   const seen = new Set;
@@ -1847,7 +1941,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, max_reloads: null } },
+    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -1882,7 +1976,7 @@ var CONFIG_SCHEMA = {
     }
   }
 };
-function isRecord4(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function valueList(values) {
@@ -1892,14 +1986,14 @@ function valueList(values) {
 function valueAt(config, path) {
   let node = config;
   for (const name of path.split(".")) {
-    if (!isRecord4(node))
+    if (!isRecord5(node))
       return;
     node = node[name];
   }
   return node;
 }
 function unknownKeys(value, section, prefix) {
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     return [];
   const unknown = [];
   for (const [name, child] of Object.entries(value)) {
@@ -1957,7 +2051,7 @@ function configProblems(facts) {
   const problems = [];
   const declaration = facts.declaration ?? DEPLOYED_CONFIG_DECLARATION;
   const { config, agentNames, workflowFiles } = facts;
-  if (!isRecord4(config)) {
+  if (!isRecord5(config)) {
     return ["`config.yaml` must be a YAML mapping."];
   }
   for (const key of unknownKeys(config, declaration.schema, "").sort()) {
@@ -1965,7 +2059,7 @@ function configProblems(facts) {
   }
   for (const { section, lists } of declaration.alternatives) {
     const value = config[section];
-    if (!isRecord4(value) || value.your_workflow === undefined)
+    if (!isRecord5(value) || value.your_workflow === undefined)
       continue;
     const declared = lists.filter((list) => value[list] !== undefined);
     if (declared.length === 0)
@@ -1973,16 +2067,27 @@ function configProblems(facts) {
     const named = declared.map((list) => `\`${list}\``).join(" and ");
     problems.push(`\`${section}\` sets ${named} and \`your_workflow\`. They are alternatives: \`your_workflow\` ` + `dispatches a workflow of your own and nothing reads ${named}. Remove whichever you did not mean.`);
   }
-  const merge = isRecord4(config.merge) ? config.merge : {};
+  const merge = isRecord5(config.merge) ? config.merge : {};
   problems.push(...resolveMergeGates(merge.gates, declaration.entryKeys.gates).problems);
   problems.push(...resolveDeployJobs(config.deploy, declaration.entryKeys.deploy).problems);
-  problems.push(...resolveChecks(config.checks, declaration.entryKeys.checks).problems);
-  const tools = isRecord4(config.tools) ? config.tools : {};
+  const checks = resolveChecks(config.checks, declaration.entryKeys.checks);
+  problems.push(...checks.problems);
+  const environment = isRecord5(config.environment) ? config.environment : {};
+  const declaredExtras = resolveExtras(environment.extras);
+  problems.push(...declaredExtras.problems);
+  for (const job of checks.jobs) {
+    for (const name of job.extras ?? []) {
+      if (!Object.hasOwn(declaredExtras.extras, name)) {
+        problems.push(`\`checks.jobs\` entry '${job.name}' names extra '${name}', which \`environment.extras\` does not declare.`);
+      }
+    }
+  }
+  const tools = isRecord5(config.tools) ? config.tools : {};
   problems.push(...resolveDeclaredSecrets(tools.secrets, TOOL_SECRETS).problems);
   if (agentNames.length === 0) {
     problems.push("No agent definitions were found. `.github/atomaton/agent-definitions/*.md` is empty or missing.");
   }
-  const agents = isRecord4(config.agents) ? config.agents : {};
+  const agents = isRecord5(config.agents) ? config.agents : {};
   for (const { key, also } of declaration.requiredAgents) {
     const value = agents[key];
     if (typeof value !== "string" || value.trim() === "") {
@@ -2010,7 +2115,7 @@ function configProblems(facts) {
       ["checks", DEFAULT_CI_WORKFLOW],
       ["deploy", DEFAULT_CD_WORKFLOW]
     ]) {
-      const named = isRecord4(config[section]) ? config[section].your_workflow : undefined;
+      const named = isRecord5(config[section]) ? config[section].your_workflow : undefined;
       const configured = typeof named === "string" ? named.trim() : "";
       const effective = configured || fallback;
       if (!present.has(effective)) {
@@ -2018,8 +2123,8 @@ function configProblems(facts) {
       }
     }
   }
-  const chain = isRecord4(config.chain) ? config.chain : {};
-  if (isRecord4(chain.labels)) {
+  const chain = isRecord5(config.chain) ? config.chain : {};
+  if (isRecord5(chain.labels)) {
     for (const [key, value] of Object.entries(chain.labels)) {
       if (typeof value !== "string" || value.trim() === "") {
         problems.push(`\`chain.labels.${key}\` must be a non-empty label name.`);
@@ -2097,7 +2202,7 @@ function loadConfig() {
     throw new ConfigMissing(read.path);
   if (read.status === "broken")
     throw new Error(`${read.path}: ${read.reason}`);
-  const config = isRecord4(read.config) ? read.config : {};
+  const config = isRecord5(read.config) ? read.config : {};
   const problems = configProblems({
     config: read.config,
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
@@ -2147,6 +2252,10 @@ var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
 var AWAITING_CHECKS_GRACE_MINUTES = 60;
 var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
+var VALIDATION_HOLD_STALE_MINUTES = 20;
+function validationHoldStale(heldAtMs, nowMs) {
+  return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
+}
 function ageMinutes(at, nowMs) {
   const parsed = Date.parse(at);
   if (!Number.isFinite(parsed))
@@ -2414,9 +2523,6 @@ function holdHealed(repo, number, shaped) {
   });
   return verdict === "release" ? { kind: "free" } : hold;
 }
-
-// src/adapters/runner/ops-log.ts
-var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
 // src/adapters/github/target-state.ts
 function readTargetState(number, repo) {
@@ -2795,15 +2901,14 @@ function upstreamWords(upstream) {
   }
 }
 function followUpBody(request) {
-  const { tag, from, branch, pullRequest, parentCommit, overwriteCommit, differences } = request;
+  const { tag, from, branch, pullRequest, parentCommit, overwriteCommit, differences, modified, refused } = request;
+  const refusedOnly = refused.filter((path) => !modified.includes(path));
   const short = overwriteCommit.slice(0, 12);
   const rows = differences.map((difference) => {
     const had = difference.inParentTree ? `\`${parentCommit.slice(0, 12)}:${difference.path}\`` : "nothing \u2014 removed here";
     return `| \`${difference.path}\` | ${upstreamWords(difference.upstream)} | ${had} | ${restoreHint(difference, tag)} |`;
   });
-  const lines = [
-    followUpMarker(branch, tag),
-    "",
+  const overwritten = differences.length === 0 ? [] : [
     `\`${tag}\` was taken onto this repository by overwriting the delivery tree with that release's ` + `own files, and ${differences.length} path(s) differed from \`${from}\`, the release the tree came ` + `from. Those are paths this repository had written itself, and #${pullRequest} carries \`${tag}\`'s ` + "copy of each rather than theirs.",
     "",
     "## What was overwritten",
@@ -2815,7 +2920,28 @@ function followUpBody(request) {
     "`what this repository had` is a path inside this repository's history, at the commit the " + `overwrite was made on top of \u2014 \`git show ${parentCommit.slice(0, 12)}:<path>\` from any clone ` + "carrying the update branch. Those bytes were in the tree until the overwrite replaced them, and " + "they are the copy to restore.",
     "",
     `The other side of every difference is \`${from}\`'s own release asset, at the same path: ` + `\`gh release download ${from} --pattern atomaton-delivery.zip\`, then the member the path names. ` + `That is what this repository had edited, deleted or shadowed, and \`${tag}\`'s version of the same ` + "path is what stands on the branch now. Nothing here is unrecoverable; what is missing is the " + "decision, per path, which of the two this repository wants.",
+    ""
+  ];
+  const toDelete = modified.length === 0 && refusedOnly.length === 0 ? [] : [
+    "## Delete these (\u3053\u3053\u3092\u6D88\u3057\u3066\u304F\u3060\u3055\u3044)",
     "",
+    ...modified.length === 0 ? [] : [
+      `\`${tag}\` no longer ships the paths below, and an earlier release did. The update did not delete ` + "them because their content matches no release that ever shipped them \u2014 somebody may have edited " + "them, and a deletion on that guess could lose work. If nothing here is needed any more, delete each " + `one in a commit on \`${branch}\` (\`git rm <path>\`); if one is, keep it and say so here.`,
+      ""
+    ],
+    ...refusedOnly.length === 0 ? [] : [
+      `\`${tag}\` no longer ships the paths marked \u6A29\u9650 below, and the update meant to delete them: their ` + "content is an unedited copy of a past release's file. The push was refused because the update " + "token's `workflow` scope was missing, so they stand on the branch. Delete each one in a commit on " + `\`${branch}\` (\`git rm <path>\`) with a token that has the scope.`,
+      ""
+    ],
+    ...modified.map((path) => `- \`${path}\``),
+    ...refusedOnly.map((path) => `- \`${path}\` \u2014 \u6A29\u9650 (the token's \`workflow\` scope was missing)`),
+    ""
+  ];
+  const lines = [
+    followUpMarker(branch, tag),
+    "",
+    ...overwritten,
+    ...toDelete,
     "## Where the work goes",
     "",
     `Commit straight onto \`${branch}\`, the branch #${pullRequest} is on: \`git switch ${branch}\`, ` + "restore the paths above, commit and push. Not a branch of its own and not a second pull request \u2014 " + "the update is already in review on that one, and splitting the restore away from it leaves the " + "reviewer judging a tree nobody described.",
@@ -2824,7 +2950,7 @@ function followUpBody(request) {
     "",
     "## Done when",
     "",
-    `#${pullRequest} carries the restored paths and passes the ordinary CI and the reviewer like any other ` + "pull request. Nothing else judges this work: the follow-up commits are the last thing between an " + "update that replaced these paths and an update that did not lose them."
+    `#${pullRequest} carries the restored paths${modified.length > 0 || refusedOnly.length > 0 ? " and the deletions above" : ""} and passes the ordinary CI and the reviewer like any other ` + "pull request. Nothing else judges this work: the follow-up commits are the last thing between an " + "update that replaced these paths and an update that did not lose them."
   ];
   return `${lines.join(`
 `).trimEnd()}
@@ -3027,7 +3153,47 @@ function findConflictMarkers(root) {
 }
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync3 } from "fs";
+import { readdirSync as readdirSync3, readFileSync as readFileSync3 } from "fs";
+
+// src/shared/tool-output.ts
+var TOOL_OUTPUT_BUDGET = 8000;
+var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
+var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
+
+// src/domain/machinery/delegates.ts
+var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
+var FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
+var SHELL_PROGRAM_TOOLS = ["bash"];
+var EXACT_DELEGATE_TOOL_SETS = [
+  {
+    delegate: "delegate",
+    servers: [
+      { server: "files", provides: FILES_PROGRAM_TOOLS },
+      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
+    ],
+    promise: "The writing sub-run holds the whole file surface and a shell \u2014 the description its caller " + "chooses it by promises reading, searching and changing files and one command to answer a " + "question, and its caller commits whatever the sub-run changes."
+  },
+  {
+    delegate: "delegate_large",
+    servers: [
+      { server: "files", provides: FILES_PROGRAM_TOOLS },
+      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
+    ],
+    promise: "The paid writing sub-run holds the same surface as the free one: the tier is a property of " + "the model, not of the tools, and a task the free tier could not finish is not a smaller task."
+  },
+  {
+    delegate: "delegate_readonly",
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
+  },
+  {
+    delegate: "delegate_readonly_large",
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+    promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
+  }
+];
+
+// src/adapters/runner/agent-definitions.ts
 function agentDefinitionsDir() {
   return machineryPath(AGENT_DEFINITIONS_DIR);
 }
@@ -3219,7 +3385,6 @@ function stackedMergeOf(repo, body, baseRefName) {
   }
   return null;
 }
-var VALIDATION_IN_FLIGHT_MS = 20 * 60000;
 function readValidationInFlight(repo, number) {
   let comments;
   try {
@@ -3228,6 +3393,10 @@ function readValidationInFlight(repo, number) {
     log3(`WARN could not read the thread on #${number} to see whether a validation is in flight: ${e}`);
     return false;
   }
+  const newest = newestValidationHoldAt(comments);
+  return newest !== undefined && !validationHoldStale(newest, Date.now());
+}
+function newestValidationHoldAt(comments) {
   let newest;
   for (const comment of comments) {
     if (actorOfUserType(comment.user?.type) === "person")
@@ -3240,7 +3409,7 @@ function readValidationInFlight(repo, number) {
     if (newest === undefined || written > newest)
       newest = written;
   }
-  return newest !== undefined && Date.now() - newest < VALIDATION_IN_FLIGHT_MS;
+  return newest;
 }
 function gatherMergeSignals(repo, num, throwOnFailure) {
   const json = (...args) => {
@@ -3516,28 +3685,12 @@ function isThisFollowUp(entry, marker) {
   return typeof issue.body === "string" && issue.body.includes(marker) && (issue.state === undefined || issue.state === "OPEN");
 }
 function ensureFollowUpIssue(request) {
-  const listed = ghRead("issue", "list", "--repo", request.repo, "--state", "all", "--search", request.query, "--json", "number,body,state");
-  if (listed.code !== 0) {
-    const why = listed.stderr.trim() || `gh exited ${listed.code}`;
-    log5(`WARN could not look for an existing follow-up in ${request.repo}: ${why}`);
-    return { number: 0, opened: false, why };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(listed.stdout || "[]");
-  } catch {
-    log5(`WARN the follow-up search in ${request.repo} did not answer with JSON`);
-    return { number: 0, opened: false, why: "the issue search did not answer with JSON" };
-  }
-  if (!Array.isArray(parsed)) {
-    log5(`WARN the follow-up search in ${request.repo} did not answer with a list`);
-    return { number: 0, opened: false, why: "the issue search did not answer with a list" };
-  }
-  const standing = parsed.find((entry) => isThisFollowUp(entry, request.marker));
-  const standingNumber = Number(standing?.number ?? 0);
-  if (Number.isInteger(standingNumber) && standingNumber > 0) {
-    log5(`#${standingNumber} already carries this update's follow-up; nothing was opened`);
-    return { number: standingNumber, opened: false, why: "" };
+  const found = findStanding(request);
+  if ("why" in found)
+    return { number: 0, opened: false, why: found.why };
+  if (found.number > 0) {
+    log5(`#${found.number} already carries this update's follow-up; nothing was opened`);
+    return { number: found.number, opened: false, why: "" };
   }
   const created = gh("issue", "create", "--repo", request.repo, "--title", request.title, "--body", request.body);
   if (created.code !== 0) {
@@ -3548,6 +3701,106 @@ function ensureFollowUpIssue(request) {
   const number = numberOf(created.stdout);
   log5(`opened${number > 0 ? ` #${number}` : ""}: ${created.stdout.trim()}`);
   return { number, opened: true, why: "" };
+}
+function closeStandingFollowUp(request, comment) {
+  const found = findStanding(request);
+  if ("why" in found || found.number === 0)
+    return 0;
+  const closed = gh("issue", "close", String(found.number), "--repo", request.repo, "--comment", comment);
+  if (closed.code !== 0) {
+    log5(`WARN could not close #${found.number} in ${request.repo}: ${closed.stderr.trim() || `gh exited ${closed.code}`}`);
+    return 0;
+  }
+  log5(`closed #${found.number}: ${comment}`);
+  return found.number;
+}
+function findStanding(request) {
+  const listed = ghRead("issue", "list", "--repo", request.repo, "--state", "all", "--search", request.query, "--json", "number,body,state");
+  if (listed.code !== 0) {
+    const why = listed.stderr.trim() || `gh exited ${listed.code}`;
+    log5(`WARN could not look for an existing follow-up in ${request.repo}: ${why}`);
+    return { why };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(listed.stdout || "[]");
+  } catch {
+    log5(`WARN the follow-up search in ${request.repo} did not answer with JSON`);
+    return { why: "the issue search did not answer with JSON" };
+  }
+  if (!Array.isArray(parsed)) {
+    log5(`WARN the follow-up search in ${request.repo} did not answer with a list`);
+    return { why: "the issue search did not answer with a list" };
+  }
+  const standing = parsed.find((entry) => isThisFollowUp(entry, request.marker));
+  const standingNumber = Number(standing?.number ?? 0);
+  return { number: Number.isInteger(standingNumber) && standingNumber > 0 ? standingNumber : 0 };
+}
+
+// src/entrypoints/machinery/lib/git-read.ts
+var OVERWRITE_TRAILER = "Atomaton-Overwrite";
+var FROM_TRAILER = "Atomaton-From";
+var REFUSED_TRAILER = "Atomaton-Refused";
+function git(root, args) {
+  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
+  return {
+    code: run.exitCode ?? 1,
+    bytes: run.stdout ?? Buffer.alloc(0),
+    text: run.stdout?.toString("utf8") ?? "",
+    stderr: run.stderr?.toString("utf8") ?? ""
+  };
+}
+function gitOrFail(root, args, what) {
+  const result = git(root, args);
+  if (result.code !== 0) {
+    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
+  }
+  return { stdout: result.text };
+}
+function trailerOf(root, commit, key) {
+  return trailersOf(root, commit, key).join(`
+`);
+}
+function trailersOf(root, commit, key) {
+  const read = git(root, ["log", "-1", `--format=%(trailers:key=${key},valueonly)`, commit]);
+  return read.code === 0 ? read.text.split(`
+`).map((line) => line.trim()).filter((line) => line !== "") : [];
+}
+
+// src/domain/machinery/abandoned-files.ts
+function classifyLeftovers(leftovers, history, treeContent) {
+  const abandoned = [];
+  const modified = [];
+  for (const path of leftovers) {
+    const shippedCopies = history.flatMap((release) => {
+      const content = release.files?.get(path);
+      return content === undefined ? [] : [content];
+    });
+    if (shippedCopies.length === 0)
+      continue;
+    const here = treeContent.get(path);
+    if (here !== undefined && shippedCopies.includes(here))
+      abandoned.push(path);
+    else
+      modified.push(path);
+  }
+  return { abandoned, modified };
+}
+
+// src/domain/machinery/machinery-code.ts
+var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
+function isMachineryCodePath(path) {
+  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
+}
+var MACHINERY_OVERWRITE_EXCEPTIONS = [RELEASE_MANIFEST];
+function isOverwrittenByUpdate(path) {
+  return isMachineryCodePath(path) || MACHINERY_OVERWRITE_EXCEPTIONS.includes(path);
+}
+
+// src/domain/machinery/release-manifest.ts
+function noLongerShipped(manifest, tree) {
+  const shipped = new Set(manifest.files);
+  return [...tree].map((path) => path.replace(/\\/g, "/")).filter((path) => !shipped.has(path)).sort();
 }
 
 // src/domain/machinery/update-plan.ts
@@ -3601,38 +3854,32 @@ function planUpdate(base, target, baseFiles, targetFiles, ours) {
     localDifferences: entries.filter((e) => e.oursModified)
   };
 }
-
-// src/entrypoints/machinery/lib/git-read.ts
-var OVERWRITE_TRAILER = "Atomaton-Overwrite";
-var FROM_TRAILER = "Atomaton-From";
-function git(root, args) {
-  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
+function restrictPlan(plan, keeps) {
+  const entries = plan.entries.filter((entry) => keeps(entry.path));
+  const by = (outcome) => entries.filter((e) => e.outcome === outcome).map((e) => e.path);
   return {
-    code: run.exitCode ?? 1,
-    bytes: run.stdout ?? Buffer.alloc(0),
-    text: run.stdout?.toString("utf8") ?? "",
-    stderr: run.stderr?.toString("utf8") ?? ""
+    base: plan.base,
+    target: plan.target,
+    entries,
+    take: by("take"),
+    add: by("add"),
+    delete: by("delete"),
+    merge: by("merge"),
+    kept: entries.filter((e) => e.outcome === "keep"),
+    localDifferences: entries.filter((e) => e.oursModified)
   };
 }
-function gitOrFail(root, args, what) {
-  const result = git(root, args);
-  if (result.code !== 0) {
-    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
-  }
-  return { stdout: result.text };
-}
-function trailerOf(root, commit, key) {
-  const read = git(root, ["log", "-1", `--format=%(trailers:key=${key},valueonly)`, commit]);
-  return read.code === 0 ? read.text.trim() : "";
+function leftoversOf(targetManifest, treePaths) {
+  return noLongerShipped(targetManifest, treePaths);
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync4, readdirSync as readdirSync4, rmSync } from "fs";
+import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync5, readdirSync as readdirSync4, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join as join2 } from "path";
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -3641,7 +3888,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync3(path);
+    buf = readFileSync4(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -3713,6 +3960,9 @@ function zipEntries(path) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
+function log6(message) {
+  console.error(`[release-files] ${message}`);
+}
 var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
 var ASSET_NAME = "atomaton-delivery.zip";
 function releaseFiles(tag) {
@@ -3759,6 +4009,24 @@ function releaseFiles(tag) {
     } catch {}
   }
 }
+function releaseTags() {
+  const result = ghRead("api", `repos/${UPSTREAM_REPOSITORY}/releases`, "--paginate", "--jq", ".[].tag_name");
+  if (result.code !== 0) {
+    log6(`WARN could not list ${UPSTREAM_REPOSITORY}'s releases: ${result.stderr.trim() || `gh exited ${result.code}`}`);
+    return null;
+  }
+  return result.stdout.split(`
+`).map((line) => line.trim()).filter((line) => line !== "");
+}
+function releaseHistory(target) {
+  const tags = releaseTags() ?? [];
+  return tags.filter((tag) => tag !== target).map((tag) => {
+    const release = releaseFiles(tag);
+    if ("why" in release)
+      log6(`WARN release ${tag} is unreadable, so it cannot vouch for any path: ${release.why}`);
+    return { tag, files: "why" in release ? null : release.files.files };
+  });
+}
 
 // src/entrypoints/machinery/lib/overwritten-paths.ts
 function downloadRelease(tag) {
@@ -3787,7 +4055,7 @@ function overwriteTrail(root) {
   const parentCommit = parent.stdout.trim();
   if (parentCommit === "")
     return { why: `${commit.slice(0, 12)} has no parent, so there is no tree it replaced` };
-  return { trail: { commit, parent: parentCommit, tag, from } };
+  return { trail: { commit, parent: parentCommit, tag, from, refused: trailersOf(root, commit, REFUSED_TRAILER) } };
 }
 function releaseAt(lookup, tag) {
   const read = lookup(tag);
@@ -3840,11 +4108,11 @@ function overwrittenPaths(input) {
   const target = releaseAt(lookup, trail.tag);
   if ("why" in target)
     return target;
-  const paths = [...new Set([...base.files.keys(), ...target.files.keys()])].sort();
+  const paths = [...new Set([...base.files.keys(), ...target.files.keys()])].filter(isOverwrittenByUpdate).sort();
   const ours = treeContents(input.root, trail.parent, paths);
   if ("why" in ours)
     return ours;
-  const plan = planUpdate(trail.from, trail.tag, base.files, target.files, ours);
+  const plan = restrictPlan(planUpdate(trail.from, trail.tag, base.files, target.files, ours), isOverwrittenByUpdate);
   return {
     differences: plan.localDifferences.map((entry) => ({
       path: entry.path,
@@ -3862,9 +4130,26 @@ function overwrittenByTheUpdate(input) {
     return differences;
   return { trail: read.trail, differences: differences.differences };
 }
+function modifiedLeftovers(input) {
+  const target = releaseAt(input.release ?? downloadRelease, input.trail.tag);
+  if ("why" in target)
+    return target;
+  const listed = gitOrFail(input.root, ["ls-tree", "-r", "--name-only", "HEAD", ".github"], "list the head tree's .github files");
+  if ("why" in listed)
+    return listed;
+  const leftovers = leftoversOf(target.manifest, listed.stdout.split(`
+`).filter((line) => line !== ""));
+  if (leftovers.length === 0)
+    return { modified: [] };
+  const contents = treeContents(input.root, "HEAD", leftovers);
+  if ("why" in contents)
+    return contents;
+  const history = (input.history ?? releaseHistory)(input.trail.tag);
+  return { modified: classifyLeftovers(leftovers, history, contents).modified };
+}
 
 // src/entrypoints/machinery/lib/update-follow-up.ts
-function log6(message) {
+function log7(message) {
   console.error(`[update-follow-up] ${message}`);
 }
 function fileUpdateFollowUp(filing) {
@@ -3874,11 +4159,27 @@ function fileUpdateFollowUp(filing) {
     ...filing.release ? { release: filing.release } : {}
   });
   if ("why" in read) {
-    log6(`WARN the paths this update replaced could not be established in ${filing.headTree}: ${read.why} \u2014 ` + `no follow-up issue was opened for #${filing.pullRequest}`);
+    log7(`WARN the paths this update replaced could not be established in ${filing.headTree}: ${read.why} \u2014 ` + `no follow-up issue was opened for #${filing.pullRequest}`);
     return { number: 0, opened: false, why: read.why };
   }
-  if (read.differences.length === 0) {
-    log6(`#${filing.pullRequest} replaced nothing this repository had written; there is nothing to follow up`);
+  const left = modifiedLeftovers({
+    root: filing.headTree,
+    trail: read.trail,
+    ...filing.release ? { release: filing.release } : {},
+    ...filing.history ? { history: filing.history } : {}
+  });
+  if ("why" in left) {
+    log7(`WARN the files the update left for a person could not be established: ${left.why} \u2014 the issue names none`);
+  }
+  const modified = "why" in left ? [] : left.modified;
+  const refused = read.trail.refused.filter((path) => git(filing.headTree, ["cat-file", "-e", `HEAD:${path}`]).code === 0);
+  if (read.differences.length === 0 && modified.length === 0 && refused.length === 0) {
+    log7(`#${filing.pullRequest} replaced nothing this repository had written and left nothing for a person; there is nothing to follow up`);
+    closeStandingFollowUp({
+      repo: filing.repo,
+      query: followUpTitleQuery(read.trail.tag),
+      marker: followUpMarker(filing.branch, read.trail.tag)
+    }, `No machinery path was overwritten by ${read.trail.tag}; this issue was a false positive of the earlier detection, which listed definition paths the update never writes.`);
     return nothing;
   }
   const request = {
@@ -3888,7 +4189,9 @@ function fileUpdateFollowUp(filing) {
     from: read.trail.from,
     overwriteCommit: read.trail.commit,
     parentCommit: read.trail.parent,
-    differences: read.differences
+    differences: read.differences,
+    modified,
+    refused
   };
   return ensureFollowUpIssue({
     repo: filing.repo,
@@ -3912,7 +4215,7 @@ function mirrorCheckRunBody(name, headSha, status, conclusion) {
 
 // src/entrypoints/machinery/validate-pull-request.ts
 var ref = defineScript(import.meta.url);
-function log7(message) {
+function log8(message) {
   console.error(`[atomaton-validate-pr] ${message}`);
 }
 function pickDispatchedRun(runs, headSha, since) {
@@ -3943,7 +4246,7 @@ function reportCommentFor(repo, number, headSha) {
   try {
     comments = listComments(repo, number);
   } catch (error) {
-    log7("WARN could not read this pull request's thread, so the report is posted as a new comment: " + error.message);
+    log8("WARN could not read this pull request's thread, so the report is posted as a new comment: " + error.message);
     return;
   }
   const standing = comments.filter((comment) => actorOfUserType(comment.user?.type) !== "person" && REPORT_HEAD_TAG.readProse(comment.body ?? "") === headSha);
@@ -3957,11 +4260,11 @@ function postReport(repo, number, headSha, text, what) {
     const updated = updateCommentDetailed(repo, standing, body);
     if (updated.ok)
       return;
-    log7(`WARN could not update this head's ${what} comment ${standing}, so a new one is posted: ` + `${updated.stderr || updated.stdout}`);
+    log8(`WARN could not update this head's ${what} comment ${standing}, so a new one is posted: ` + `${updated.stderr || updated.stdout}`);
   }
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok)
-    log7(`WARN could not post the ${what} comment: ${posted.stderr}`);
+    log8(`WARN could not post the ${what} comment: ${posted.stderr}`);
 }
 function reportFailure(repo, number, headSha, runUrl, summary, details = [], runLabel = "Failing run") {
   const runId = process.env.GITHUB_RUN_ID;
@@ -3980,13 +4283,13 @@ var LATE_CONCLUSION_READS = 2;
 function scannedHeadIsStillTheHead(repo, number, headSha) {
   const read = readPullRequest(repo, Number(number), ["headRefOid"]);
   if (!read.known) {
-    log7(`WARN could not read #${number}'s head again, so the marker notice is posted for ${headSha}: ${read.why}`);
+    log8(`WARN could not read #${number}'s head again, so the marker notice is posted for ${headSha}: ${read.why}`);
     return true;
   }
   const now = (read.value.headRefOid ?? "").trim();
   if (now === headSha)
     return true;
-  log7(`#${number}'s head moved to ${now || "(nothing)"} while CI ran, so the conflict-marker notice for ` + `${headSha} is not posted: that commit is no longer the head, and the tree that was scanned is not the one a reader sees`);
+  log8(`#${number}'s head moved to ${now || "(nothing)"} while CI ran, so the conflict-marker notice for ` + `${headSha} is not posted: that commit is no longer the head, and the tree that was scanned is not the one a reader sees`);
   return false;
 }
 function reportConflictMarkers(repo, number, headSha, markers, failingRunUrl, runLabel = "Failing run") {
@@ -4006,14 +4309,14 @@ function listCheckRuns(repo, headSha, name) {
   const path = `repos/${repo}/commits/${headSha}/check-runs` + `?check_name=${encodeURIComponent(name)}&filter=all&per_page=100`;
   const { code, stdout, stderr } = ghRead("api", path);
   if (code) {
-    log7(`WARN could not list the check runs named "${name}" on ${headSha.slice(0, 7)}: ${stderr || stdout}`);
+    log8(`WARN could not list the check runs named "${name}" on ${headSha.slice(0, 7)}: ${stderr || stdout}`);
     return null;
   }
   try {
     const { check_runs = [] } = JSON.parse(stdout || "{}");
     return check_runs.filter((run) => run.name === name);
   } catch {
-    log7(`WARN the check runs named "${name}" on ${headSha.slice(0, 7)} were not JSON`);
+    log8(`WARN the check runs named "${name}" on ${headSha.slice(0, 7)} were not JSON`);
     return null;
   }
 }
@@ -4021,14 +4324,14 @@ function sendCheckRun(repo, headSha, name, conclusion, verb, path, fields) {
   const send = () => gh("api", "--method", verb, path, ...Object.entries(fields).flatMap(([key, value]) => ["-f", `${key}=${value}`]));
   let written = send();
   if (written.code) {
-    log7(`WARN could not write check "${name}" as ${conclusion}: ${written.stderr || written.stdout}; retrying once`);
+    log8(`WARN could not write check "${name}" as ${conclusion}: ${written.stderr || written.stdout}; retrying once`);
     written = send();
   }
   if (written.code) {
     console.error(`::error::could not write the required check "${name}" on ${headSha.slice(0, 7)}: ` + `${written.stderr || written.stdout}`);
     return;
   }
-  log7(verb === "PATCH" ? `updated check "${name}" as ${conclusion}` : `wrote check "${name}" as ${conclusion}`);
+  log8(verb === "PATCH" ? `updated check "${name}" as ${conclusion}` : `wrote check "${name}" as ${conclusion}`);
 }
 function mirrorNames(requiredContexts) {
   return [...new Set([CHECK_JOB_NAME, ...requiredContexts])];
@@ -4046,7 +4349,7 @@ function writeCheckRun(repo, headSha, name, conclusion) {
     return;
   }
   if (mirrors.length > 0) {
-    log7(`check "${name}" is already ${conclusion} on ${headSha.slice(0, 7)}`);
+    log8(`check "${name}" is already ${conclusion} on ${headSha.slice(0, 7)}`);
     return;
   }
   sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion));
@@ -4057,7 +4360,7 @@ function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   const body = withLLMContext("exclude", `Atomaton: CI is running on this pull request (${runUrl}). Its result decides who works next.`);
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok)
-    log7(`WARN could not post the CI-waiting comment: ${posted.stderr}`);
+    log8(`WARN could not post the CI-waiting comment: ${posted.stderr}`);
 }
 function runStatusLabel(conclusion, runStatus) {
   const status = runStatus.trim().toLowerCase();
@@ -4083,25 +4386,27 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
   };
   const existing = findReusableCiRun(listRuns(), workflow, headSha);
   if (existing?.status === "completed") {
-    log7(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
+    log8(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
     return found(existing, existing.conclusion);
   }
   const alreadyRunning = existing !== undefined && existing.status !== "completed";
   const since = new Date().toISOString();
   let notified = alreadyRunning;
   if (alreadyRunning) {
-    log7(`CI run ${existing.id} is already ${existing.status} for ${headSha.slice(0, 7)}; waiting for it`);
+    log8(`CI run ${existing.id} is already ${existing.status} for ${headSha.slice(0, 7)}; waiting for it`);
     notifyCiWaiting(repo, number, askedByPerson, runUrlFor(existing.id));
   } else {
     const dispatch = ciDispatchArgs(repo, workflow, headSha, branch);
     if (dispatch.form === "refused") {
-      log7(`::error::${dispatch.reason}`);
+      log8(`::error::${dispatch.reason}`);
       if (dispatch.kind === "machinery") {
         process.exit(2);
       }
       return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: dispatch.reason };
     }
-    if (!dispatchWorkflow(`validate-pull-request: CI for ${branch}`, workflow, dispatch.args, log7)) {
+    const started = dispatchWorkflowRetrying(`validate-pull-request: CI for ${branch}`, workflow, dispatch.args, { log: log8 });
+    if (!started.started) {
+      log8(`::error::CI was not started for ${branch} after ${started.attempts} attempt(s): ${started.cause}`);
       process.exit(1);
     }
   }
@@ -4121,19 +4426,19 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     const concluded = run.conclusion ?? "";
     if (concluded === "" && lateConclusionReads < LATE_CONCLUSION_READS) {
       lateConclusionReads += 1;
-      log7(`CI run ${run.id} is completed with no conclusion yet; reading it again (${lateConclusionReads}/${LATE_CONCLUSION_READS})`);
+      log8(`CI run ${run.id} is completed with no conclusion yet; reading it again (${lateConclusionReads}/${LATE_CONCLUSION_READS})`);
       continue;
     }
-    log7(`CI run ${run.id} concluded ${concluded}`);
+    log8(`CI run ${run.id} concluded ${concluded}`);
     return found(run, concluded);
   }
   const finishedLate = alreadyRunning ? listRuns().find((candidate) => candidate.id === existing.id) : pickDispatchedRun(listRuns(), headSha, since);
   if (finishedLate) {
     if (finishedLate.status === "completed") {
-      log7(`CI run ${finishedLate.id} concluded ${finishedLate.conclusion}, found after the wait had ended`);
+      log8(`CI run ${finishedLate.id} concluded ${finishedLate.conclusion}, found after the wait had ended`);
       return found(finishedLate, finishedLate.conclusion);
     }
-    log7(`no conclusion within ${timeoutSeconds}s; run ${finishedLate.id} is still ${finishedLate.status}`);
+    log8(`no conclusion within ${timeoutSeconds}s; run ${finishedLate.id} is still ${finishedLate.status}`);
     return {
       conclusion: "",
       runId: finishedLate.id,
@@ -4142,7 +4447,7 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
       refused: ""
     };
   }
-  log7(`no conclusion within ${timeoutSeconds}s, and the run this dispatch started was not found`);
+  log8(`no conclusion within ${timeoutSeconds}s, and the run this dispatch started was not found`);
   return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" };
 }
 function checksPassedRecord(claim) {
@@ -4157,30 +4462,30 @@ function liftChecksPark(args) {
   const { repo, number, askId } = args;
   const standing = threadStandingOn({ repo, number });
   if (!standing.readable) {
-    log7("could not read the thread to write off the park this verdict ended, so it stands");
+    log8("could not read the thread to write off the park this verdict ended, so it stands");
     return;
   }
   const park = standing.newestTurnEvent;
   if (park === undefined || park.event !== "waiting") {
-    log7("no park is this thread's newest word, so this verdict has none to write off");
+    log8("no park is this thread's newest word, so this verdict has none to write off");
     return;
   }
   if (askId > 0 && askId !== park.id) {
-    log7(`the park on #${number} is not the wait this validation was armed for (ask ${askId}, park ${park.id}): ` + "the wait that is newer owns it, and its own verdict writes it off");
+    log8(`the park on #${number} is not the wait this validation was armed for (ask ${askId}, park ${park.id}): ` + "the wait that is newer owns it, and its own verdict writes it off");
     return;
   }
   const anchor = endingAnchor(standing, park.id);
   const verdict = handbackStands({ standing, checksScope: "none", anchor });
   if (!verdict.stands) {
-    log7(`the park is left as it is: ${verdict.why}`);
+    log8(`the park is left as it is: ${verdict.why}`);
     return;
   }
   const posted = commentOnWithIdDetailed(repo, number, checksPassedRecord(claimAftermath(standing, anchor)));
   if (!posted.ok) {
-    log7(`could not write the park off: ${posted.stderr || posted.stdout}`);
+    log8(`could not write the park off: ${posted.stderr || posted.stdout}`);
     return;
   }
-  log7(`wrote off the park this verdict ended (comment ${posted.id ?? "unknown"}); the turn is a person's`);
+  log8(`wrote off the park this verdict ended (comment ${posted.id ?? "unknown"}); the turn is a person's`);
   return posted.id ?? undefined;
 }
 function main() {
@@ -4217,12 +4522,12 @@ function main() {
     process.exit(1);
   }
   if (!existsSync3(updateReportPath)) {
-    log7(`cannot validate: no update overwrite report at ${updateReportPath}`);
+    log8(`cannot validate: no update overwrite report at ${updateReportPath}`);
     process.exit(1);
   }
-  const machineryProblems = readFileSync5(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const machineryProblems = readFileSync6(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (machineryProblems.length > 0) {
-    log7(`the machinery this pull request would deploy is not the release's ` + `(${machineryProblems.length} difference(s)); CI will not be dispatched`);
+    log8(`the machinery this pull request would deploy is not the release's ` + `(${machineryProblems.length} difference(s)); CI will not be dispatched`);
   }
   const updateExemptPath = values["update-exempt"] ?? "";
   if (!updateExemptPath) {
@@ -4230,12 +4535,12 @@ function main() {
     process.exit(1);
   }
   if (!existsSync3(updateExemptPath)) {
-    log7(`cannot validate: no update exemption at ${updateExemptPath}`);
+    log8(`cannot validate: no update exemption at ${updateExemptPath}`);
     process.exit(1);
   }
-  const updateExempt = readFileSync5(updateExemptPath, "utf8").trim();
+  const updateExempt = readFileSync6(updateExemptPath, "utf8").trim();
   if (updateExempt !== "")
-    log7(`the deliverable check does not apply: ${updateExempt}`);
+    log8(`the deliverable check does not apply: ${updateExempt}`);
   const deliverableRan = machineryProblems.length === 0 && updateExempt === "";
   let deliverableProblems = [];
   let cannotCheck = "";
@@ -4246,12 +4551,12 @@ function main() {
       process.exit(1);
     }
     if (!existsSync3(reportPath)) {
-      log7(`cannot validate: no deliverable report at ${reportPath}`);
+      log8(`cannot validate: no deliverable report at ${reportPath}`);
       process.exit(1);
     }
-    deliverableProblems = readFileSync5(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    deliverableProblems = readFileSync6(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (deliverableProblems.length > 0) {
-      log7(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
+      log8(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
     }
     const cannotCheckPath = values["cannot-check"] ?? "";
     if (!cannotCheckPath) {
@@ -4259,22 +4564,22 @@ function main() {
       process.exit(1);
     }
     if (!existsSync3(cannotCheckPath)) {
-      log7(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
+      log8(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
       process.exit(1);
     }
-    cannotCheck = readFileSync5(cannotCheckPath, "utf8").trim();
+    cannotCheck = readFileSync6(cannotCheckPath, "utf8").trim();
     if (cannotCheck !== "") {
-      log7(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
+      log8(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
     }
   }
   const headTree = values["head-tree"] ?? "";
   if (!headTree || !existsSync3(headTree)) {
-    log7(`cannot check for conflict markers: no pull request tree at ${headTree || "(nothing given)"}`);
+    log8(`cannot check for conflict markers: no pull request tree at ${headTree || "(nothing given)"}`);
     process.exit(1);
   }
   const conflictMarkers = findConflictMarkers(headTree);
   if (conflictMarkers.length > 0) {
-    log7(`the pull request's tree carries conflict markers in ${conflictMarkers.length} file(s): ` + "the checks are reporting on a half-merged tree, not on the work");
+    log8(`the pull request's tree carries conflict markers in ${conflictMarkers.length} file(s): ` + "the checks are reporting on a half-merged tree, not on the work");
   }
   const definitionsPath = values["definitions-report"] ?? "";
   if (!definitionsPath) {
@@ -4282,34 +4587,34 @@ function main() {
     process.exit(1);
   }
   if (!existsSync3(definitionsPath)) {
-    log7(`cannot validate: no second-stage definitions report at ${definitionsPath}`);
+    log8(`cannot validate: no second-stage definitions report at ${definitionsPath}`);
     process.exit(1);
   }
-  const definitionsProblems = readFileSync5(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const definitionsProblems = readFileSync6(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (definitionsProblems.length > 0) {
-    log7(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
+    log8(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
     deliverableProblems.push(...definitionsProblems);
   }
   const prRead = readPullRequest(repo, Number(values.number), ["headRefOid", "baseRefName"]);
   if (!prRead.known)
-    log7(prRead.why);
+    log8(prRead.why);
   const headSha = prRead.known ? prRead.value.headRefOid ?? "" : "";
   const baseRef = prRead.known ? prRead.value.baseRefName ?? "" : "";
   if (!headSha) {
-    log7("could not read the pull request's head SHA");
+    log8("could not read the pull request's head SHA");
     process.exit(1);
   }
   const required = readBranchRules(repo, baseRef);
   if (!required.known) {
-    log7(`cannot validate: ${required.why}`);
+    log8(`cannot validate: ${required.why}`);
     process.exit(1);
   }
   const requiredContexts = required.contexts;
-  log7(`required contexts on ${baseRef}: ${requiredContexts.join(", ") || "(none)"}`);
+  log8(`required contexts on ${baseRef}: ${requiredContexts.join(", ") || "(none)"}`);
   if (!required.enforceable) {
-    log7(`::notice::${required.why}. Atomaton enforces the CI result itself when merging.`);
+    log8(`::notice::${required.why}. Atomaton enforces the CI result itself when merging.`);
   } else if (requiredContexts.length === 0) {
-    log7(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
+    log8(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
   }
   const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]));
   const { conclusion, runId, runStatus, runUrl } = ci;
@@ -4320,7 +4625,7 @@ function main() {
     threadRequest = latestRequestOn(repo, values.number ?? "", resolver);
     hold = threadRequest.hold;
   } catch (e) {
-    log7(`could not read the thread for the routing gate: ${e.message}`);
+    log8(`could not read the thread for the routing gate: ${e.message}`);
     hold = { kind: "unreadable" };
   }
   const askId = Number((values.ask ?? "").trim());
@@ -4345,7 +4650,7 @@ function main() {
   for (const name of mirrorNames(requiredContexts))
     writeCheckRun(repo, headSha, name, conclusionForContexts);
   if (outcome.next === undefined) {
-    takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log7 });
+    takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log8 });
   }
   const parkRecord = handsToPerson(outcome, hold) && hold.kind === "parked" ? liftChecksPark({ repo, number: values.number ?? "", askId }) ?? "" : "";
   const brief = outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
@@ -4357,7 +4662,7 @@ function main() {
     reportFailure(repo, values.number ?? "", headSha, runUrl, brief, [...machineryProblems, ...deliverableProblems], runLabel);
   }
   if (outcome.next === undefined && isTrue(values["asked-by-person"]) && Number.isInteger(askId) && askId > 0) {
-    closeAsk({ repo, number: values.number ?? "", askId, closing: { kind: "never-run", reason: outcome.summary }, log: log7 });
+    closeAsk({ repo, number: values.number ?? "", askId, closing: { kind: "never-run", reason: outcome.summary }, log: log8 });
   }
   if (updateExempt !== "") {
     fileUpdateFollowUp({

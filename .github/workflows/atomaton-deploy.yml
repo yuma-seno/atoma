@@ -145,8 +145,24 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ''
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
       - name: Run configured environment setup
         shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this deployment's commands
@@ -219,8 +235,24 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ''
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
       - name: Run configured environment setup
         shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this deployment's commands
@@ -293,8 +325,24 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ''
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
       - name: Run configured environment setup
         shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this deployment's commands
@@ -367,8 +415,24 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ''
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
       - name: Run configured environment setup
         shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this deployment's commands
@@ -441,8 +505,24 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ''
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
       - name: Run configured environment setup
         shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Run this deployment's commands

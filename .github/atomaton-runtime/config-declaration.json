@@ -1,11 +1,12 @@
 {
-  "version": "v0.45.1",
+  "version": "v0.45.3",
   "schema": {
     "children": {
       "base_branch": null,
       "environment": {
         "children": {
           "setup_commands": null,
+          "extras": null,
           "max_reloads": null
         }
       },
@@ -149,7 +150,8 @@
       "commands",
       "secrets",
       "wave",
-      "timeout_minutes"
+      "timeout_minutes",
+      "extras"
     ],
     "deploy": {
       "on_merge": [
