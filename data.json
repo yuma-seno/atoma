@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T07:35:33.808Z",
+  "generatedAt": "2026-12-17T07:36:48.168Z",
   "runNumber": "325",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T07:31:41Z",
+      "updatedAt": "2026-12-17T07:36:00Z",
       "prs": [
         {
           "number": 251,
           "title": "Merge near-identical retry-after and request-id tests in llm/shared.rs into tables",
           "url": "https://github.com/yuma-seno/atoma/pull/251",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T07:35:32Z"
+          "updatedAt": "2026-12-17T07:36:45Z"
         },
         {
           "number": 250,
