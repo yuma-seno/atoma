@@ -106,6 +106,7 @@ pub enum Command {
   atoma validate --agent-def ./agent.md
   atoma validate --agent-def ./agent.md --tools-file ./tools.yml
   atoma validate --agent-def ./agent.md --template ./prompt-template.md
+  atoma validate --agent-def ./agent.md --skills-dir ./skills
   atoma validate --agent-def ./agent.md --credentials-present OPENAI_API_KEY")]
     Validate {
         #[arg(long, value_name = "FILE")]
@@ -119,6 +120,13 @@ pub enum Command {
         /// one, which is correct by construction.
         #[arg(long, value_name = "FILE")]
         template: Option<PathBuf>,
+        /// Skills directory to load the way `run --skills-dir` does
+        ///
+        /// Optional, like `--template`: absent means skills are not checked. Present,
+        /// every `SKILL.md` must load under the rules `run` enforces at start-up, so a
+        /// skills tree can be checked where no run happens.
+        #[arg(long, value_name = "DIR")]
+        skills_dir: Option<PathBuf>,
         /// Credential names that are set, to check the resolved provider's is among them
         ///
         /// Comma-separated NAMES and never values, so a caller can answer this holding

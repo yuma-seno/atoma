@@ -154,13 +154,15 @@ not part of the template: they travel in the request's `tools` field.
 atoma validate --agent-def ./reviewer.md
 atoma validate --agent-def ./reviewer.md --tools-file ./tools.yml
 atoma validate --agent-def ./reviewer.md --template ./prompt-template.md
+atoma validate --agent-def ./reviewer.md --skills-dir ./skills
 ```
 
 `validate` checks: the file parses; every `knows_about` target exists and parses;
 `extra_body` has no reserved key and `tools` is an array; `extra_headers` has no header
 atoma sets; `provider` is known and accepts `extra_body`/`extra_headers`; with
 `--tools-file`, the file parses and every `mcp_servers` entry is in it; with
-`--template`, every placeholder is known.
+`--template`, every placeholder is known; with `--skills-dir`, the skills load under the
+rules in [skills.md](skills.md).
 
 Some findings are warnings (printed, exit status unchanged): `mcp_servers` is set but no
 `--tools-file` was given, so those names were not checked; or a tool server sets both

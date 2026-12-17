@@ -1,7 +1,7 @@
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
-use crate::domain::ports::{AgentDefPort, ToolDefPort};
+use crate::domain::ports::{AgentDefPort, SkillPort, ToolDefPort};
 use crate::domain::tool::{unknown_server_message, ToolDef};
 use crate::infra::llm::{check_credentials, check_provider_name, provider_accepts_extra};
 use crate::infra::template::unknown_placeholders;
@@ -341,6 +341,22 @@ pub fn validate_credentials(
     Ok(())
 }
 
+/// Whether the skills under `dir` load, under the rules `run` applies at start-up.
+///
+/// Its own question rather than part of `validate`: skills belong to the tree a caller
+/// points at, not to the agent definition, and a tree is worth checking where no
+/// agent exists. It asks nothing about which skills there are, so adding one never
+/// needs this changed.
+pub fn validate_skills(dir: &Path, skill_port: &dyn SkillPort) -> Result<()> {
+    let catalog = skill_port.load(dir)?;
+    println!(
+        "  ✓ {} skill(s) load from {}",
+        catalog.metadata().len(),
+        dir.display()
+    );
+    Ok(())
+}
+
 /// What starting this definition's servers says about the tools file.
 ///
 /// Opt-in for the same reason as the credential check: it needs more than a pull
@@ -430,6 +446,7 @@ mod tests {
     }
     use super::*;
     use crate::infra::persistence::agent_def::FileAgentDefAdapter;
+    use crate::infra::persistence::skill::FileSkillAdapter;
     use crate::infra::persistence::tool_def::FileToolDefAdapter;
     use std::fs;
 
@@ -903,5 +920,30 @@ mod tests {
             &FileToolDefAdapter::default(),
         );
         assert!(result.is_err());
+    }
+
+    fn write_skill(dir: &std::path::Path, leaf: &str, name: &str) {
+        let skill = dir.join(leaf);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(
+            skill.join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: Does a thing.\n---\nBody.\n"),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_skills_tree_that_loads_passes_whatever_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(dir.path(), "one", "one");
+        write_skill(&dir.path().join("group"), "two", "two");
+        assert!(validate_skills(dir.path(), &FileSkillAdapter).is_ok());
+    }
+
+    #[test]
+    fn a_skill_that_breaks_the_loaders_rules_fails_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(dir.path(), "one", "not-one");
+        assert!(validate_skills(dir.path(), &FileSkillAdapter).is_err());
     }
 }
