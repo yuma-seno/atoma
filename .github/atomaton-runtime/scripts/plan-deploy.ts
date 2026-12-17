@@ -63,6 +63,7 @@ function runnerFromVariable(raw) {
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var MODELS_FILE = `${USER_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -656,11 +657,77 @@ var CI_WOULD_BE_WASTED = new Set([
   "checks-failing"
 ]);
 
+// src/domain/delivery/environment-extras.ts
+var NAME_PATTERN3 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+function isRecord3(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+function readStrings(raw) {
+  if (raw === undefined || raw === null)
+    return [];
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || item.trim() === ""))
+    return null;
+  return raw.map((item) => item.trim());
+}
+function resolveExtras(raw) {
+  const extras = {};
+  const problems = [];
+  if (raw === undefined || raw === null)
+    return { extras, problems };
+  if (!isRecord3(raw))
+    return { extras, problems: ["`environment.extras` must be a map of name to {commands, cache}."] };
+  for (const [name, entry] of Object.entries(raw)) {
+    const where = `\`environment.extras.${name}\``;
+    if (!NAME_PATTERN3.test(name)) {
+      problems.push(`${where}: the name must be lowercase letters, digits and hyphens \u2014 e.g. 'android'.`);
+      continue;
+    }
+    if (!isRecord3(entry)) {
+      problems.push(`${where} must be an object with \`commands\` and optionally \`cache\`.`);
+      continue;
+    }
+    const unknown = Object.keys(entry).filter((key) => key !== "commands" && key !== "cache");
+    if (unknown.length > 0) {
+      problems.push(`${where}: unknown key(s) ${unknown.map((k) => `\`${k}\``).join(", ")}.`);
+      continue;
+    }
+    const commands = readStrings(entry.commands);
+    const cache = readStrings(entry.cache);
+    if (commands === null)
+      problems.push(`${where}: \`commands\` must be an array of non-empty shell commands.`);
+    else if (commands.length === 0)
+      problems.push(`${where}: \`commands\` is empty, so this extra would add nothing.`);
+    if (cache === null)
+      problems.push(`${where}: \`cache\` must be an array of non-empty paths.`);
+    if (commands === null || commands.length === 0 || cache === null)
+      continue;
+    extras[name] = { commands, cache };
+  }
+  return { extras, problems };
+}
+function resolveExtrasNames(raw, where, problems) {
+  if (raw === undefined || raw === null)
+    return [];
+  const names = readStrings(raw);
+  if (names === null) {
+    problems.push(`${where}: \`extras\` must be an array of extras names.`);
+    return null;
+  }
+  return [...new Set(names)];
+}
+
 // src/domain/delivery/check-jobs.ts
 var CHECKS = {
   where: "checks.jobs",
   secrets: CHECK_JOB_RESERVED,
-  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES
+  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+  extra: {
+    keys: ["extras"],
+    read: (entry, where, problems) => {
+      const extras = resolveExtrasNames(entry.extras, where, problems);
+      return extras === null ? null : { extras };
+    }
+  }
 };
 function resolveChecks(section, keys, defaultRunner) {
   const container = typeof section === "object" && section !== null ? section : {};
@@ -689,7 +756,7 @@ function quotedList(keys) {
   const quoted = keys.map((key) => `\`${key}\``);
   return quoted.length === 2 ? quoted.join(" and ") : quoted.join(", ");
 }
-function isRecord3(value) {
+function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function readPatterns2(raw, where, problems) {
@@ -766,7 +833,7 @@ function resolveMergeGates(raw, keys) {
   const gates = [];
   raw.forEach((entry, index) => {
     const where = `\`merge.gates[${index}]\``;
-    if (!isRecord3(entry)) {
+    if (!isRecord4(entry)) {
       problems.push(`${where} must be an object with ${quotedList(gateKeys)}.`);
       return;
     }
@@ -779,7 +846,7 @@ function resolveMergeGates(raw, keys) {
     if (reason === "") {
       problems.push(`${where}: \`reason\` must say why a person should merge this, in their words.`);
     }
-    if (!isRecord3(entry.when)) {
+    if (!isRecord4(entry.when)) {
       problems.push(`${where}: \`when\` must be an object naming at least one condition ` + `(${conditionKeys.join(", ")}).`);
       return;
     }
@@ -835,7 +902,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, max_reloads: null } },
+    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -870,7 +937,7 @@ var CONFIG_SCHEMA = {
     }
   }
 };
-function isRecord4(value) {
+function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 function valueList(values) {
@@ -880,14 +947,14 @@ function valueList(values) {
 function valueAt(config, path) {
   let node = config;
   for (const name of path.split(".")) {
-    if (!isRecord4(node))
+    if (!isRecord5(node))
       return;
     node = node[name];
   }
   return node;
 }
 function unknownKeys(value, section, prefix) {
-  if (!isRecord4(value))
+  if (!isRecord5(value))
     return [];
   const unknown = [];
   for (const [name, child] of Object.entries(value)) {
@@ -945,7 +1012,7 @@ function configProblems(facts) {
   const problems = [];
   const declaration = facts.declaration ?? DEPLOYED_CONFIG_DECLARATION;
   const { config, agentNames, workflowFiles } = facts;
-  if (!isRecord4(config)) {
+  if (!isRecord5(config)) {
     return ["`config.yaml` must be a YAML mapping."];
   }
   for (const key of unknownKeys(config, declaration.schema, "").sort()) {
@@ -953,7 +1020,7 @@ function configProblems(facts) {
   }
   for (const { section, lists } of declaration.alternatives) {
     const value = config[section];
-    if (!isRecord4(value) || value.your_workflow === undefined)
+    if (!isRecord5(value) || value.your_workflow === undefined)
       continue;
     const declared = lists.filter((list) => value[list] !== undefined);
     if (declared.length === 0)
@@ -961,16 +1028,27 @@ function configProblems(facts) {
     const named = declared.map((list) => `\`${list}\``).join(" and ");
     problems.push(`\`${section}\` sets ${named} and \`your_workflow\`. They are alternatives: \`your_workflow\` ` + `dispatches a workflow of your own and nothing reads ${named}. Remove whichever you did not mean.`);
   }
-  const merge = isRecord4(config.merge) ? config.merge : {};
+  const merge = isRecord5(config.merge) ? config.merge : {};
   problems.push(...resolveMergeGates(merge.gates, declaration.entryKeys.gates).problems);
   problems.push(...resolveDeployJobs(config.deploy, declaration.entryKeys.deploy).problems);
-  problems.push(...resolveChecks(config.checks, declaration.entryKeys.checks).problems);
-  const tools = isRecord4(config.tools) ? config.tools : {};
+  const checks = resolveChecks(config.checks, declaration.entryKeys.checks);
+  problems.push(...checks.problems);
+  const environment = isRecord5(config.environment) ? config.environment : {};
+  const declaredExtras = resolveExtras(environment.extras);
+  problems.push(...declaredExtras.problems);
+  for (const job of checks.jobs) {
+    for (const name of job.extras ?? []) {
+      if (!Object.hasOwn(declaredExtras.extras, name)) {
+        problems.push(`\`checks.jobs\` entry '${job.name}' names extra '${name}', which \`environment.extras\` does not declare.`);
+      }
+    }
+  }
+  const tools = isRecord5(config.tools) ? config.tools : {};
   problems.push(...resolveDeclaredSecrets(tools.secrets, TOOL_SECRETS).problems);
   if (agentNames.length === 0) {
     problems.push("No agent definitions were found. `.github/atomaton/agent-definitions/*.md` is empty or missing.");
   }
-  const agents = isRecord4(config.agents) ? config.agents : {};
+  const agents = isRecord5(config.agents) ? config.agents : {};
   for (const { key, also } of declaration.requiredAgents) {
     const value = agents[key];
     if (typeof value !== "string" || value.trim() === "") {
@@ -998,7 +1076,7 @@ function configProblems(facts) {
       ["checks", DEFAULT_CI_WORKFLOW],
       ["deploy", DEFAULT_CD_WORKFLOW]
     ]) {
-      const named = isRecord4(config[section]) ? config[section].your_workflow : undefined;
+      const named = isRecord5(config[section]) ? config[section].your_workflow : undefined;
       const configured = typeof named === "string" ? named.trim() : "";
       const effective = configured || fallback;
       if (!present.has(effective)) {
@@ -1006,8 +1084,8 @@ function configProblems(facts) {
       }
     }
   }
-  const chain = isRecord4(config.chain) ? config.chain : {};
-  if (isRecord4(chain.labels)) {
+  const chain = isRecord5(config.chain) ? config.chain : {};
+  if (isRecord5(chain.labels)) {
     for (const [key, value] of Object.entries(chain.labels)) {
       if (typeof value !== "string" || value.trim() === "") {
         problems.push(`\`chain.labels.${key}\` must be a non-empty label name.`);
@@ -1085,7 +1163,7 @@ function loadConfig() {
     throw new ConfigMissing(read.path);
   if (read.status === "broken")
     throw new Error(`${read.path}: ${read.reason}`);
-  const config = isRecord4(read.config) ? read.config : {};
+  const config = isRecord5(read.config) ? read.config : {};
   const problems = configProblems({
     config: read.config,
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
@@ -1200,6 +1278,7 @@ function publishWaves(entries, options) {
         name: job.name,
         runs_on: runsOnOutput(job.runsOn),
         commands: job.commands,
+        ..."extras" in job ? { extras: job.extras } : {},
         secrets: job.secrets,
         wave: job.wave,
         timeout_minutes: job.timeoutMinutes,

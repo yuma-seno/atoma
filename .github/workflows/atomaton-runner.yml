@@ -41,7 +41,7 @@ run-name: '${{ inputs.agent }} on #${{ inputs.number }}'
         description: Atoma CLI version tag to install (e.g. v0.4.5). Use `source` to build from a checkout of yuma-seno/atoma@main.
         required: false
         type: string
-        default: v0.11.1
+        default: v0.12.0
       reload_count:
         description: How many times this work has already rebuilt its environment (set by reload_environment; leave at 0)
         required: false
@@ -91,7 +91,7 @@ run-name: '${{ inputs.agent }} on #${{ inputs.number }}'
         description: Atoma CLI version tag to install (e.g. v0.4.5). Use `source` to build from a checkout of yuma-seno/atoma@main.
         required: false
         type: string
-        default: v0.11.1
+        default: v0.12.0
       reload_count:
         description: How many times this work has already rebuilt its environment (set by reload_environment; leave at 0)
         required: false
@@ -207,6 +207,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/resolve-issue-branch.ts" --repo "${{ github.repository }}" --issue "${{ inputs.number }}"
+        if: inputs.type == 'issue'
+      - name: Bring the ancestor branches up to the base
+        id: ancestor-sync
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/sync-ancestor-branches.ts" --repo "${{ github.repository }}" --issue "${{ inputs.number }}" --agent "${{ inputs.agent }}" \
+            --dispatched-by "${{ inputs.dispatched_by }}" --ask "${{ inputs.ask }}" --run-id "${{ github.run_id }}"
         if: inputs.type == 'issue'
       - name: Check out the branch this run starts from
         shell: bash
@@ -514,8 +523,24 @@ jobs:
             echo "::error::this run's provider could not be resolved with the credentials this repository has. The atoma output above says why, and names what is involved. Stopped before the environment was built, so no runner was spent on it."
           fi
           exit 1
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ${{ inputs.agent }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
       - name: Run configured environment setup
         shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
       - name: Clone declared repositories
@@ -585,7 +610,7 @@ jobs:
           TYPE: ${{ inputs.type }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/claim-turn.ts" --number "${NUMBER}" --ask "${ASK}" --run-id "${RUN_ID}" --agent "${AGENT}" --type "${TYPE}"
-        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '')
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.ancestor-sync.outputs.held != 'true'
       - name: Read who this run may call
         shell: bash
         env:
@@ -1361,9 +1386,19 @@ jobs:
           TYPE: ${{ inputs.type }}
           NOTIFY: ${{ steps.notify.outputs.notify }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/dispatch-agent.ts" --agent "${DIRECTIVE}" --number "${NUMBER}" --type "${TYPE}" --notify "${NOTIFY}" \
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/dispatch-agent.ts" --agent "${DIRECTIVE}" --number "${NUMBER}" --to-parent "true" --type "${TYPE}" --notify "${NOTIFY}" \
             --context "the agent on ${TYPE} #${NUMBER} handed off to ${DIRECTIVE}" --ask "${{ steps.post-result.outputs.comment_id }}" --fulfils "${{ steps.post-result.outputs.comment_id }}" --run-id "${{ github.run_id }}"
         if: steps.turn-ending.outputs.dispatch_to != ''
+      - name: Wake the children held on this branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATOMATON_OPS_LOG: ${{ runner.temp }}/atomaton-run/atomaton_ops.log
+          NUMBER: ${{ inputs.number }}
+          TYPE: ${{ inputs.type }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/wake-held-children.ts" --repo "${{ github.repository }}" --issue "${{ inputs.number }}"
+        if: always() && inputs.type == 'issue'
       - name: Arm the wait for the required checks
         id: arm-checks-wait
         shell: bash

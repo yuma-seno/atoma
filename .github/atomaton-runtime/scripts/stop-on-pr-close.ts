@@ -199,6 +199,8 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
   return by === undefined || run === undefined ? { supersede: Number(supersede) } : { supersede: Number(supersede), by: Number(by), run: Number(run) };
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
+var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var RESUMED_BY_TAG = numericTag("resumed-by");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
@@ -227,6 +229,7 @@ var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: 
   hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
 ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
 var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
 var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
@@ -254,6 +257,28 @@ function stripTags(text) {
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
+}
+
+// src/domain/work/closed-target.ts
+function stopOnPullRequestCloseNotice(number, merged) {
+  if (merged) {
+    return [
+      "Atomaton: this pull request was merged while an agent was working on it, so the run has been asked to stop.",
+      "",
+      "Merging does not reach a run by itself \u2014 it kept going until this request arrived. The run stops after its current step, so it may take a minute.",
+      "",
+      "The work this pull request carried is merged already, so there is nothing here to resume. The run will report on this thread when it has stopped."
+    ].join(`
+`);
+  }
+  return [
+    `Atomaton: #${number} was closed while an agent was working on it, so the run has been asked to stop.`,
+    "",
+    "Closing does not reach a run by itself \u2014 it kept going until this request arrived. The run stops after its current step, so it may take a minute.",
+    "",
+    "The run will report on this thread when it has stopped."
+  ].join(`
+`);
 }
 
 // src/adapters/github/gh.ts
@@ -460,6 +485,7 @@ var CI_WOULD_BE_WASTED = new Set([
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var MODELS_FILE = `${USER_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -565,11 +591,37 @@ var DECLARED_JOB_KEYS = [
   "timeout_minutes"
 ];
 
+// src/domain/delivery/environment-extras.ts
+function readStrings(raw) {
+  if (raw === undefined || raw === null)
+    return [];
+  if (!Array.isArray(raw) || raw.some((item) => typeof item !== "string" || item.trim() === ""))
+    return null;
+  return raw.map((item) => item.trim());
+}
+function resolveExtrasNames(raw, where, problems) {
+  if (raw === undefined || raw === null)
+    return [];
+  const names = readStrings(raw);
+  if (names === null) {
+    problems.push(`${where}: \`extras\` must be an array of extras names.`);
+    return null;
+  }
+  return [...new Set(names)];
+}
+
 // src/domain/delivery/check-jobs.ts
 var CHECKS = {
   where: "checks.jobs",
   secrets: CHECK_JOB_RESERVED,
-  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES
+  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+  extra: {
+    keys: ["extras"],
+    read: (entry, where, problems) => {
+      const extras = resolveExtrasNames(entry.extras, where, problems);
+      return extras === null ? null : { extras };
+    }
+  }
 };
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
 
@@ -687,7 +739,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, max_reloads: null } },
+    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -1035,28 +1087,6 @@ function requesterLookup(repo, actor) {
     found.set(node, requester);
     return requester;
   };
-}
-
-// src/domain/work/closed-target.ts
-function stopOnPullRequestCloseNotice(number, merged) {
-  if (merged) {
-    return [
-      "Atomaton: this pull request was merged while an agent was working on it, so the run has been asked to stop.",
-      "",
-      "Merging does not reach a run by itself \u2014 it kept going until this request arrived. The run stops after its current step, so it may take a minute.",
-      "",
-      "The work this pull request carried is merged already, so there is nothing here to resume. The run will report on this thread when it has stopped."
-    ].join(`
-`);
-  }
-  return [
-    `Atomaton: #${number} was closed while an agent was working on it, so the run has been asked to stop.`,
-    "",
-    "Closing does not reach a run by itself \u2014 it kept going until this request arrived. The run stops after its current step, so it may take a minute.",
-    "",
-    "The run will report on this thread when it has stopped."
-  ].join(`
-`);
 }
 
 // src/domain/work/stop-receipt.ts
