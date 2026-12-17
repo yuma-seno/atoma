@@ -1,8 +1,22 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T11:37:29.417Z",
+  "generatedAt": "2026-12-17T22:00:58.065Z",
   "issues": [
+    {
+      "number": 259,
+      "title": "Restore the local changes v0.45.3 overwrote",
+      "url": "https://github.com/yuma-seno/atoma/issues/259",
+      "state": "done",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-17T22:00:46Z",
+      "prs": []
+    },
     {
       "number": 254,
       "title": "フォルダ整理：一時ファイルの削除と、構成の見直し",
