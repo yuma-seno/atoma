@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:58:00.491Z",
+  "generatedAt": "2026-12-17T06:59:33.369Z",
   "runNumber": "317",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:53:52Z",
+      "updatedAt": "2026-12-17T06:58:36Z",
       "prs": [
         {
           "number": 247,
           "title": "Make the two weak context-budget tests reach the compaction",
           "url": "https://github.com/yuma-seno/atoma/pull/247",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T06:57:58Z"
+          "updatedAt": "2026-12-17T06:59:29Z"
         },
         {
           "number": 245,
