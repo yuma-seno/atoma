@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T05:04:05.874Z",
+  "generatedAt": "2026-12-17T05:06:53.344Z",
   "runNumber": "306",
   "issues": [
     {
@@ -15,8 +15,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T05:04:05Z",
-      "prs": []
+      "updatedAt": "2026-12-17T05:06:52Z",
+      "prs": [
+        {
+          "number": 241,
+          "title": "Remove the test that reads atomaton's skills tree",
+          "url": "https://github.com/yuma-seno/atoma/pull/241",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T05:06:23Z"
+        }
+      ]
     },
     {
       "number": 240,
