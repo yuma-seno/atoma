@@ -34,7 +34,16 @@ cargo run -- --help
 cargo run -- validate --agent-def <path-to-agent.md>
 ```
 
-The subcommands are `run`, `validate` and `init`. `scripts/e2e/` holds an end-to-end harness (see `scripts/e2e/README.md`); the two `scripts/antigravity-*` files are probes for the Antigravity provider.
+The subcommands are `run`, `validate` and `init`. `scripts/e2e/` holds an end-to-end harness (see `scripts/e2e/README.md`); `scripts/antigravity-hook-meta-probe.py` is a probe for the Antigravity provider.
+
+## Where things go
+
+- `src/`: code (the layer map is the Architecture map below)
+- `tests/`: integration tests (`tests/common` holds the mocks)
+- `docs/`: user-facing documents (images in `docs/assets/`)
+- `scripts/`: tools run by hand (`e2e/` is the E2E harness; the rest investigate providers)
+- `.github/atomaton/`: Atomaton configuration
+- `.github/atomaton-runtime/` and `.github/workflows/`: generated, do not edit
 
 ## Architecture map
 
