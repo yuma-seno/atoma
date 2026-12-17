@@ -14514,16 +14514,18 @@
   {
     "path": "sessions/pr-235/reviewer.json",
     "agent": "reviewer",
-    "messages": 14,
-    "calls": 3,
+    "messages": 23,
+    "calls": 6,
     "failed": 0,
     "refused": 0,
     "skills": [],
     "reported": true,
     "tools": {
       "check_merge_readiness": 1,
-      "get_pr": 1,
-      "grep": 1
+      "get_pr": 2,
+      "grep": 1,
+      "get_check_runs": 1,
+      "fetch": 1
     },
     "acts": {},
     "runs": [
@@ -14542,6 +14544,25 @@
           "github": {
             "check_merge_readiness": 1,
             "get_pr": 1
+          }
+        },
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-17T01:15:07Z",
+        "ended": "2026-12-17T01:15:30Z",
+        "seconds": 23,
+        "ended_because": "completed",
+        "messages": 23,
+        "compactions": 0,
+        "iterations": 7,
+        "server_calls": {
+          "github": {
+            "get_check_runs": 1,
+            "get_pr": 1
+          },
+          "web": {
+            "fetch": 1
           }
         },
         "loop_recoveries": 0
