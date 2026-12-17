@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:47:05.388Z",
-  "runNumber": "316",
+  "generatedAt": "2026-12-17T06:49:14.524Z",
+  "runNumber": "139",
   "issues": [
     {
       "number": 239,
       "title": "skills を足すたびに tests/skill_catalog_test.rs の期待リストが赤になる",
       "url": "https://github.com/yuma-seno/atoma/issues/239",
-      "state": "needs",
+      "state": "running",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:47:04Z",
+      "updatedAt": "2026-12-17T06:49:13Z",
       "prs": [
         {
           "number": 245,
