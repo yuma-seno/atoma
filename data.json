@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T10:47:15.759Z",
+  "generatedAt": "2026-12-17T10:48:23.592Z",
   "runNumber": "327",
   "issues": [
     {
@@ -10,12 +10,27 @@
       "url": "https://github.com/yuma-seno/atoma/issues/254",
       "state": "running",
       "parent": null,
-      "children": [],
+      "children": [
+        {
+          "number": 255,
+          "title": "フォルダ整理：不要な probe の削除と置き場所規則の追記",
+          "url": "https://github.com/yuma-seno/atoma/issues/255",
+          "state": "open",
+          "parent": 254,
+          "children": [],
+          "progress": {
+            "done": 0,
+            "total": 0
+          },
+          "updatedAt": "2026-12-17T10:47:45Z",
+          "prs": []
+        }
+      ],
       "progress": {
         "done": 0,
-        "total": 0
+        "total": 1
       },
-      "updatedAt": "2026-12-17T10:47:14Z",
+      "updatedAt": "2026-12-17T10:48:22Z",
       "prs": []
     },
     {
