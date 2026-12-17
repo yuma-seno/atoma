@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:34:54.971Z",
+  "generatedAt": "2026-12-17T06:36:33.086Z",
   "runNumber": "313",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:31:30Z",
+      "updatedAt": "2026-12-17T06:35:30Z",
       "prs": [
         {
           "number": 244,
           "title": "Remove four redundant unit tests in domain and application",
           "url": "https://github.com/yuma-seno/atoma/pull/244",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T06:34:52Z"
+          "updatedAt": "2026-12-17T06:36:28Z"
         },
         {
           "number": 243,
