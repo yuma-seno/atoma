@@ -9651,12 +9651,12 @@
   {
     "path": "sessions/issue-239/engineer.json",
     "agent": "engineer",
-    "messages": 148,
+    "messages": 154,
     "calls": 57,
     "failed": 0,
     "refused": 0,
     "skills": [],
-    "reported": false,
+    "reported": true,
     "tools": {
       "read": 1,
       "bash": 44,
@@ -9797,6 +9797,17 @@
             "bash": 6
           }
         },
+        "loop_recoveries": 0
+      },
+      {
+        "started": "2026-12-17T06:46:18Z",
+        "ended": "2026-12-17T06:46:30Z",
+        "seconds": 12,
+        "ended_because": "completed",
+        "messages": 154,
+        "compactions": 0,
+        "iterations": 13,
+        "server_calls": {},
         "loop_recoveries": 0
       }
     ]
