@@ -57,31 +57,22 @@ impl McpFactory for StubMcpFactory {
     }
 }
 
-/// A session port that records every save, as (path, message count).
-#[derive(Clone, Default)]
-struct RecordingSessionPort {
-    saves: Arc<Mutex<Vec<(PathBuf, usize)>>>,
-}
-
-impl SessionPort for RecordingSessionPort {
-    fn load(&self, _path: &Path) -> Result<atoma::domain::session::Session> {
-        Ok(atoma::domain::session::Session::default())
-    }
-    fn save(&self, session: &atoma::domain::session::Session, path: &Path) -> Result<()> {
-        self.saves
-            .lock()
-            .unwrap()
-            .push((path.to_path_buf(), session.messages.len()));
-        Ok(())
-    }
-}
-
 /// An LLM that reports a configured prompt size with each response, so the budget
 /// check has a measurement to read. Every response carries the same fixed text,
 /// which serves as both the run's answer and the compaction's summary -- the test
 /// is about the wiring, and the domain fold asserts on the summary's placement.
 struct BudgetedLlm {
     prompt_tokens: u64,
+    calls: Mutex<u32>,
+}
+
+impl BudgetedLlm {
+    fn reporting(prompt_tokens: u64) -> Self {
+        Self {
+            prompt_tokens,
+            calls: Mutex::new(0),
+        }
+    }
 }
 
 #[async_trait]
@@ -104,11 +95,33 @@ impl LlmPort for BudgetedLlm {
         _extra_body: &HashMap<String, serde_json::Value>,
         _on_delta: &mut DeltaHandler<'_>,
     ) -> Result<LlmResponse> {
+        // The first reply asks for a tool, so the run takes a second turn: the budget
+        // is read between turns, and a run that stops on its first reply never reaches
+        // the check. Every later reply, the compaction's summary included, stops.
+        let first = {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            *calls == 1
+        };
+        let (message, finish_reason) = if first {
+            (
+                Message::assistant(
+                    None,
+                    Some(vec![common::mock_llm::make_tool_call("c1", "probe", "{}")]),
+                ),
+                FinishReason::ToolCalls,
+            )
+        } else {
+            (
+                Message::assistant(Some("work continues"), None),
+                FinishReason::Stop,
+            )
+        };
         Ok(LlmResponse {
             session_ended: false,
             choices: vec![LlmChoice {
-                message: Message::assistant(Some("work continues"), None),
-                finish_reason: Some(FinishReason::Stop),
+                message,
+                finish_reason: Some(finish_reason),
             }],
             usage: Some(LlmUsage {
                 prompt_tokens: self.prompt_tokens,
@@ -204,11 +217,12 @@ async fn run_with(
     llm: &BudgetedLlm,
     agent: AgentDef,
     dir: &::tempfile::TempDir,
-    session: Option<PathBuf>,
+    facts: &mut RunFacts,
 ) -> Result<RunOutcome> {
-    let session_port = RecordingSessionPort::default();
+    // Seeded, because a fresh session is all recent turns and has nothing to compact.
+    let session_port = SeededSessionPort::default();
     run(
-        settings(dir, session),
+        settings(dir, Some(dir.path().join("seeded.json"))),
         RunDeps {
             llm,
             agent_def: &StubAgentDefPort { agent_def: agent },
@@ -218,7 +232,7 @@ async fn run_with(
             template: &atoma::infra::template::FileTemplateAdapter,
             mcp_factory: &StubMcpFactory,
         },
-        &mut RunFacts::default(),
+        facts,
     )
     .await
 }
@@ -228,10 +242,9 @@ async fn run_with(
 #[tokio::test]
 async fn a_run_over_its_context_limit_compacts_and_finishes() {
     let dir = ::tempfile::tempdir().unwrap();
-    let llm = BudgetedLlm {
-        prompt_tokens: 50_000,
-    };
-    let outcome = run_with(&llm, agent_with_limit(Some(40_000)), &dir, None)
+    let llm = BudgetedLlm::reporting(50_000);
+    let mut facts = RunFacts::default();
+    let outcome = run_with(&llm, agent_with_limit(Some(40_000)), &dir, &mut facts)
         .await
         .expect("the run should survive its over-budget prompt");
     assert!(
@@ -239,6 +252,7 @@ async fn a_run_over_its_context_limit_compacts_and_finishes() {
         "expected a completed run, got {:?}",
         outcome
     );
+    assert_eq!(facts.compactions, 1, "the over-budget prompt was compacted");
 }
 
 /// A run with no `context_limit` never compacts, whatever the usage says -- the
@@ -246,13 +260,18 @@ async fn a_run_over_its_context_limit_compacts_and_finishes() {
 #[tokio::test]
 async fn a_run_without_a_context_limit_never_compacts() {
     let dir = ::tempfile::tempdir().unwrap();
-    let llm = BudgetedLlm {
-        prompt_tokens: 50_000,
-    };
-    let outcome = run_with(&llm, agent_with_limit(None), &dir, None)
+    let llm = BudgetedLlm::reporting(50_000);
+    let mut facts = RunFacts::default();
+    let outcome = run_with(&llm, agent_with_limit(None), &dir, &mut facts)
         .await
         .expect("a run without a limit cannot trip one");
     assert!(matches!(outcome, RunOutcome::Completed { .. }));
+    assert_eq!(facts.compactions, 0);
+    assert_eq!(
+        *llm.calls.lock().unwrap(),
+        2,
+        "the tool turn and the final reply, with no summary request between them"
+    );
 }
 
 /// The hooks the tools file declares REACH the compaction, and see the session
