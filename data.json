@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:44:23.540Z",
+  "generatedAt": "2026-12-17T06:45:44.300Z",
   "runNumber": "315",
   "issues": [
     {
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:40:09Z",
+      "updatedAt": "2026-12-17T06:44:52Z",
       "prs": [
         {
           "number": 245,
           "title": "Remove a tautological test in infra/llm",
           "url": "https://github.com/yuma-seno/atoma/pull/245",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-17T06:44:21Z"
+          "updatedAt": "2026-12-17T06:45:40Z"
         },
         {
           "number": 244,
