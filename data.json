@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T11:29:29.688Z",
-  "runNumber": "332",
+  "generatedAt": "2026-12-17T11:30:10.534Z",
+  "runNumber": "333",
   "issues": [
     {
       "number": 254,
@@ -40,7 +40,7 @@
         "done": 1,
         "total": 1
       },
-      "updatedAt": "2026-12-17T11:28:36Z",
+      "updatedAt": "2026-12-17T11:30:10Z",
       "prs": [
         {
           "number": 257,
