@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:27:47.085Z",
+  "generatedAt": "2026-12-17T06:31:31.628Z",
   "runNumber": "312",
   "issues": [
     {
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:27:46Z",
+      "updatedAt": "2026-12-17T06:31:30Z",
       "prs": [
+        {
+          "number": 244,
+          "title": "Remove four redundant unit tests in domain and application",
+          "url": "https://github.com/yuma-seno/atoma/pull/244",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T06:30:55Z"
+        },
         {
           "number": 243,
           "title": "Remove three duplicate integration tests",
