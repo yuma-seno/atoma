@@ -1962,11 +1962,12 @@ async fn test_a_reasoning_loop_is_cut_off_mid_stream() {
     .await
     .unwrap_err();
 
-    let message = error.to_string();
-    assert!(message.contains("distinct words"), "{message}");
-    assert!(message.contains("reasoning loop"), "{message}");
     // Cut off by the loop, not by the iteration budget.
-    assert!(!message.contains("maximum iterations"), "{message}");
+    assert_eq!(
+        atoma::application::runner::ending_of(&error),
+        "loop",
+        "{error}"
+    );
 }
 
 /// A loop is retried when the caller asked for it, and the run finishes.
