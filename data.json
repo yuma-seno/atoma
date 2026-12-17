@@ -1,8 +1,22 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T07:38:28.695Z",
+  "generatedAt": "2026-12-17T09:00:57.694Z",
   "issues": [
+    {
+      "number": 253,
+      "title": "Restore the local changes v0.45.2 overwrote",
+      "url": "https://github.com/yuma-seno/atoma/issues/253",
+      "state": "done",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-17T09:00:40Z",
+      "prs": []
+    },
     {
       "number": 239,
       "title": "skills を足すたびに tests/skill_catalog_test.rs の期待リストが赤になる",
