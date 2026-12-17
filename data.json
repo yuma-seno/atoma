@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T06:59:57.175Z",
+  "generatedAt": "2026-12-17T07:03:28.004Z",
   "runNumber": "318",
   "issues": [
     {
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-17T06:59:56Z",
+      "updatedAt": "2026-12-17T07:03:27Z",
       "prs": [
+        {
+          "number": 248,
+          "title": "Assert a run's ending by name, not by error wording (integration tests)",
+          "url": "https://github.com/yuma-seno/atoma/pull/248",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-17T07:02:56Z"
+        },
         {
           "number": 247,
           "title": "Make the two weak context-budget tests reach the compaction",
