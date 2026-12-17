@@ -2795,15 +2795,13 @@ function upstreamWords(upstream) {
   }
 }
 function followUpBody(request) {
-  const { tag, from, branch, pullRequest, parentCommit, overwriteCommit, differences } = request;
+  const { tag, from, branch, pullRequest, parentCommit, overwriteCommit, differences, modified } = request;
   const short = overwriteCommit.slice(0, 12);
   const rows = differences.map((difference) => {
     const had = difference.inParentTree ? `\`${parentCommit.slice(0, 12)}:${difference.path}\`` : "nothing \u2014 removed here";
     return `| \`${difference.path}\` | ${upstreamWords(difference.upstream)} | ${had} | ${restoreHint(difference, tag)} |`;
   });
-  const lines = [
-    followUpMarker(branch, tag),
-    "",
+  const overwritten = differences.length === 0 ? [] : [
     `\`${tag}\` was taken onto this repository by overwriting the delivery tree with that release's ` + `own files, and ${differences.length} path(s) differed from \`${from}\`, the release the tree came ` + `from. Those are paths this repository had written itself, and #${pullRequest} carries \`${tag}\`'s ` + "copy of each rather than theirs.",
     "",
     "## What was overwritten",
@@ -2815,7 +2813,21 @@ function followUpBody(request) {
     "`what this repository had` is a path inside this repository's history, at the commit the " + `overwrite was made on top of \u2014 \`git show ${parentCommit.slice(0, 12)}:<path>\` from any clone ` + "carrying the update branch. Those bytes were in the tree until the overwrite replaced them, and " + "they are the copy to restore.",
     "",
     `The other side of every difference is \`${from}\`'s own release asset, at the same path: ` + `\`gh release download ${from} --pattern atomaton-delivery.zip\`, then the member the path names. ` + `That is what this repository had edited, deleted or shadowed, and \`${tag}\`'s version of the same ` + "path is what stands on the branch now. Nothing here is unrecoverable; what is missing is the " + "decision, per path, which of the two this repository wants.",
+    ""
+  ];
+  const toDelete = modified.length === 0 ? [] : [
+    "## Delete these (\u3053\u3053\u3092\u6D88\u3057\u3066\u304F\u3060\u3055\u3044)",
     "",
+    `\`${tag}\` no longer ships the paths below, and an earlier release did. The update did not delete ` + "them because their content matches no release that ever shipped them \u2014 somebody may have edited " + "them, and a deletion on that guess could lose work. If nothing here is needed any more, delete each " + `one in a commit on \`${branch}\` (\`git rm <path>\`); if one is, keep it and say so here.`,
+    "",
+    ...modified.map((path) => `- \`${path}\``),
+    ""
+  ];
+  const lines = [
+    followUpMarker(branch, tag),
+    "",
+    ...overwritten,
+    ...toDelete,
     "## Where the work goes",
     "",
     `Commit straight onto \`${branch}\`, the branch #${pullRequest} is on: \`git switch ${branch}\`, ` + "restore the paths above, commit and push. Not a branch of its own and not a second pull request \u2014 " + "the update is already in review on that one, and splitting the restore away from it leaves the " + "reviewer judging a tree nobody described.",
@@ -2824,7 +2836,7 @@ function followUpBody(request) {
     "",
     "## Done when",
     "",
-    `#${pullRequest} carries the restored paths and passes the ordinary CI and the reviewer like any other ` + "pull request. Nothing else judges this work: the follow-up commits are the last thing between an " + "update that replaced these paths and an update that did not lose them."
+    `#${pullRequest} carries the restored paths${modified.length > 0 ? " and the deletions above" : ""} and passes the ordinary CI and the reviewer like any other ` + "pull request. Nothing else judges this work: the follow-up commits are the last thing between an " + "update that replaced these paths and an update that did not lose them."
   ];
   return `${lines.join(`
 `).trimEnd()}
@@ -3516,28 +3528,12 @@ function isThisFollowUp(entry, marker) {
   return typeof issue.body === "string" && issue.body.includes(marker) && (issue.state === undefined || issue.state === "OPEN");
 }
 function ensureFollowUpIssue(request) {
-  const listed = ghRead("issue", "list", "--repo", request.repo, "--state", "all", "--search", request.query, "--json", "number,body,state");
-  if (listed.code !== 0) {
-    const why = listed.stderr.trim() || `gh exited ${listed.code}`;
-    log5(`WARN could not look for an existing follow-up in ${request.repo}: ${why}`);
-    return { number: 0, opened: false, why };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(listed.stdout || "[]");
-  } catch {
-    log5(`WARN the follow-up search in ${request.repo} did not answer with JSON`);
-    return { number: 0, opened: false, why: "the issue search did not answer with JSON" };
-  }
-  if (!Array.isArray(parsed)) {
-    log5(`WARN the follow-up search in ${request.repo} did not answer with a list`);
-    return { number: 0, opened: false, why: "the issue search did not answer with a list" };
-  }
-  const standing = parsed.find((entry) => isThisFollowUp(entry, request.marker));
-  const standingNumber = Number(standing?.number ?? 0);
-  if (Number.isInteger(standingNumber) && standingNumber > 0) {
-    log5(`#${standingNumber} already carries this update's follow-up; nothing was opened`);
-    return { number: standingNumber, opened: false, why: "" };
+  const found = findStanding(request);
+  if ("why" in found)
+    return { number: 0, opened: false, why: found.why };
+  if (found.number > 0) {
+    log5(`#${found.number} already carries this update's follow-up; nothing was opened`);
+    return { number: found.number, opened: false, why: "" };
   }
   const created = gh("issue", "create", "--repo", request.repo, "--title", request.title, "--body", request.body);
   if (created.code !== 0) {
@@ -3548,6 +3544,76 @@ function ensureFollowUpIssue(request) {
   const number = numberOf(created.stdout);
   log5(`opened${number > 0 ? ` #${number}` : ""}: ${created.stdout.trim()}`);
   return { number, opened: true, why: "" };
+}
+function closeStandingFollowUp(request, comment) {
+  const found = findStanding(request);
+  if ("why" in found || found.number === 0)
+    return 0;
+  const closed = gh("issue", "close", String(found.number), "--repo", request.repo, "--comment", comment);
+  if (closed.code !== 0) {
+    log5(`WARN could not close #${found.number} in ${request.repo}: ${closed.stderr.trim() || `gh exited ${closed.code}`}`);
+    return 0;
+  }
+  log5(`closed #${found.number}: ${comment}`);
+  return found.number;
+}
+function findStanding(request) {
+  const listed = ghRead("issue", "list", "--repo", request.repo, "--state", "all", "--search", request.query, "--json", "number,body,state");
+  if (listed.code !== 0) {
+    const why = listed.stderr.trim() || `gh exited ${listed.code}`;
+    log5(`WARN could not look for an existing follow-up in ${request.repo}: ${why}`);
+    return { why };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(listed.stdout || "[]");
+  } catch {
+    log5(`WARN the follow-up search in ${request.repo} did not answer with JSON`);
+    return { why: "the issue search did not answer with JSON" };
+  }
+  if (!Array.isArray(parsed)) {
+    log5(`WARN the follow-up search in ${request.repo} did not answer with a list`);
+    return { why: "the issue search did not answer with a list" };
+  }
+  const standing = parsed.find((entry) => isThisFollowUp(entry, request.marker));
+  const standingNumber = Number(standing?.number ?? 0);
+  return { number: Number.isInteger(standingNumber) && standingNumber > 0 ? standingNumber : 0 };
+}
+
+// src/domain/machinery/abandoned-files.ts
+function classifyLeftovers(leftovers, history, treeContent) {
+  const abandoned = [];
+  const modified = [];
+  for (const path of leftovers) {
+    const shippedCopies = history.flatMap((release) => {
+      const content = release.files?.get(path);
+      return content === undefined ? [] : [content];
+    });
+    if (shippedCopies.length === 0)
+      continue;
+    const here = treeContent.get(path);
+    if (here !== undefined && shippedCopies.includes(here))
+      abandoned.push(path);
+    else
+      modified.push(path);
+  }
+  return { abandoned, modified };
+}
+
+// src/domain/machinery/machinery-code.ts
+var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
+function isMachineryCodePath(path) {
+  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
+}
+var MACHINERY_OVERWRITE_EXCEPTIONS = [RELEASE_MANIFEST];
+function isOverwrittenByUpdate(path) {
+  return isMachineryCodePath(path) || MACHINERY_OVERWRITE_EXCEPTIONS.includes(path);
+}
+
+// src/domain/machinery/release-manifest.ts
+function noLongerShipped(manifest, tree) {
+  const shipped = new Set(manifest.files);
+  return [...tree].map((path) => path.replace(/\\/g, "/")).filter((path) => !shipped.has(path)).sort();
 }
 
 // src/domain/machinery/update-plan.ts
@@ -3600,6 +3666,24 @@ function planUpdate(base, target, baseFiles, targetFiles, ours) {
     kept: entries.filter((e) => e.outcome === "keep"),
     localDifferences: entries.filter((e) => e.oursModified)
   };
+}
+function restrictPlan(plan, keeps) {
+  const entries = plan.entries.filter((entry) => keeps(entry.path));
+  const by = (outcome) => entries.filter((e) => e.outcome === outcome).map((e) => e.path);
+  return {
+    base: plan.base,
+    target: plan.target,
+    entries,
+    take: by("take"),
+    add: by("add"),
+    delete: by("delete"),
+    merge: by("merge"),
+    kept: entries.filter((e) => e.outcome === "keep"),
+    localDifferences: entries.filter((e) => e.oursModified)
+  };
+}
+function leftoversOf(targetManifest, treePaths) {
+  return noLongerShipped(targetManifest, treePaths);
 }
 
 // src/entrypoints/machinery/lib/git-read.ts
@@ -3713,6 +3797,9 @@ function zipEntries(path) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
+function log6(message) {
+  console.error(`[release-files] ${message}`);
+}
 var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
 var ASSET_NAME = "atomaton-delivery.zip";
 function releaseFiles(tag) {
@@ -3758,6 +3845,24 @@ function releaseFiles(tag) {
       rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {}
   }
+}
+function releaseTags() {
+  const result = ghRead("api", `repos/${UPSTREAM_REPOSITORY}/releases`, "--paginate", "--jq", ".[].tag_name");
+  if (result.code !== 0) {
+    log6(`WARN could not list ${UPSTREAM_REPOSITORY}'s releases: ${result.stderr.trim() || `gh exited ${result.code}`}`);
+    return null;
+  }
+  return result.stdout.split(`
+`).map((line) => line.trim()).filter((line) => line !== "");
+}
+function releaseHistory(target) {
+  const tags = releaseTags() ?? [];
+  return tags.filter((tag) => tag !== target).map((tag) => {
+    const release = releaseFiles(tag);
+    if ("why" in release)
+      log6(`WARN release ${tag} is unreadable, so it cannot vouch for any path: ${release.why}`);
+    return { tag, files: "why" in release ? null : release.files.files };
+  });
 }
 
 // src/entrypoints/machinery/lib/overwritten-paths.ts
@@ -3840,11 +3945,11 @@ function overwrittenPaths(input) {
   const target = releaseAt(lookup, trail.tag);
   if ("why" in target)
     return target;
-  const paths = [...new Set([...base.files.keys(), ...target.files.keys()])].sort();
+  const paths = [...new Set([...base.files.keys(), ...target.files.keys()])].filter(isOverwrittenByUpdate).sort();
   const ours = treeContents(input.root, trail.parent, paths);
   if ("why" in ours)
     return ours;
-  const plan = planUpdate(trail.from, trail.tag, base.files, target.files, ours);
+  const plan = restrictPlan(planUpdate(trail.from, trail.tag, base.files, target.files, ours), isOverwrittenByUpdate);
   return {
     differences: plan.localDifferences.map((entry) => ({
       path: entry.path,
@@ -3862,9 +3967,26 @@ function overwrittenByTheUpdate(input) {
     return differences;
   return { trail: read.trail, differences: differences.differences };
 }
+function modifiedLeftovers(input) {
+  const target = releaseAt(input.release ?? downloadRelease, input.trail.tag);
+  if ("why" in target)
+    return target;
+  const listed = gitOrFail(input.root, ["ls-tree", "-r", "--name-only", "HEAD", ".github"], "list the head tree's .github files");
+  if ("why" in listed)
+    return listed;
+  const leftovers = leftoversOf(target.manifest, listed.stdout.split(`
+`).filter((line) => line !== ""));
+  if (leftovers.length === 0)
+    return { modified: [] };
+  const contents = treeContents(input.root, "HEAD", leftovers);
+  if ("why" in contents)
+    return contents;
+  const history = (input.history ?? releaseHistory)(input.trail.tag);
+  return { modified: classifyLeftovers(leftovers, history, contents).modified };
+}
 
 // src/entrypoints/machinery/lib/update-follow-up.ts
-function log6(message) {
+function log7(message) {
   console.error(`[update-follow-up] ${message}`);
 }
 function fileUpdateFollowUp(filing) {
@@ -3874,11 +3996,26 @@ function fileUpdateFollowUp(filing) {
     ...filing.release ? { release: filing.release } : {}
   });
   if ("why" in read) {
-    log6(`WARN the paths this update replaced could not be established in ${filing.headTree}: ${read.why} \u2014 ` + `no follow-up issue was opened for #${filing.pullRequest}`);
+    log7(`WARN the paths this update replaced could not be established in ${filing.headTree}: ${read.why} \u2014 ` + `no follow-up issue was opened for #${filing.pullRequest}`);
     return { number: 0, opened: false, why: read.why };
   }
-  if (read.differences.length === 0) {
-    log6(`#${filing.pullRequest} replaced nothing this repository had written; there is nothing to follow up`);
+  const left = modifiedLeftovers({
+    root: filing.headTree,
+    trail: read.trail,
+    ...filing.release ? { release: filing.release } : {},
+    ...filing.history ? { history: filing.history } : {}
+  });
+  if ("why" in left) {
+    log7(`WARN the files the update left for a person could not be established: ${left.why} \u2014 the issue names none`);
+  }
+  const modified = "why" in left ? [] : left.modified;
+  if (read.differences.length === 0 && modified.length === 0) {
+    log7(`#${filing.pullRequest} replaced nothing this repository had written and left nothing for a person; there is nothing to follow up`);
+    closeStandingFollowUp({
+      repo: filing.repo,
+      query: followUpTitleQuery(read.trail.tag),
+      marker: followUpMarker(filing.branch, read.trail.tag)
+    }, `No machinery path was overwritten by ${read.trail.tag}; this issue was a false positive of the earlier detection, which listed definition paths the update never writes.`);
     return nothing;
   }
   const request = {
@@ -3888,7 +4025,8 @@ function fileUpdateFollowUp(filing) {
     from: read.trail.from,
     overwriteCommit: read.trail.commit,
     parentCommit: read.trail.parent,
-    differences: read.differences
+    differences: read.differences,
+    modified
   };
   return ensureFollowUpIssue({
     repo: filing.repo,
@@ -3912,7 +4050,7 @@ function mirrorCheckRunBody(name, headSha, status, conclusion) {
 
 // src/entrypoints/machinery/validate-pull-request.ts
 var ref = defineScript(import.meta.url);
-function log7(message) {
+function log8(message) {
   console.error(`[atomaton-validate-pr] ${message}`);
 }
 function pickDispatchedRun(runs, headSha, since) {
@@ -3943,7 +4081,7 @@ function reportCommentFor(repo, number, headSha) {
   try {
     comments = listComments(repo, number);
   } catch (error) {
-    log7("WARN could not read this pull request's thread, so the report is posted as a new comment: " + error.message);
+    log8("WARN could not read this pull request's thread, so the report is posted as a new comment: " + error.message);
     return;
   }
   const standing = comments.filter((comment) => actorOfUserType(comment.user?.type) !== "person" && REPORT_HEAD_TAG.readProse(comment.body ?? "") === headSha);
@@ -3957,11 +4095,11 @@ function postReport(repo, number, headSha, text, what) {
     const updated = updateCommentDetailed(repo, standing, body);
     if (updated.ok)
       return;
-    log7(`WARN could not update this head's ${what} comment ${standing}, so a new one is posted: ` + `${updated.stderr || updated.stdout}`);
+    log8(`WARN could not update this head's ${what} comment ${standing}, so a new one is posted: ` + `${updated.stderr || updated.stdout}`);
   }
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok)
-    log7(`WARN could not post the ${what} comment: ${posted.stderr}`);
+    log8(`WARN could not post the ${what} comment: ${posted.stderr}`);
 }
 function reportFailure(repo, number, headSha, runUrl, summary, details = [], runLabel = "Failing run") {
   const runId = process.env.GITHUB_RUN_ID;
@@ -3980,13 +4118,13 @@ var LATE_CONCLUSION_READS = 2;
 function scannedHeadIsStillTheHead(repo, number, headSha) {
   const read = readPullRequest(repo, Number(number), ["headRefOid"]);
   if (!read.known) {
-    log7(`WARN could not read #${number}'s head again, so the marker notice is posted for ${headSha}: ${read.why}`);
+    log8(`WARN could not read #${number}'s head again, so the marker notice is posted for ${headSha}: ${read.why}`);
     return true;
   }
   const now = (read.value.headRefOid ?? "").trim();
   if (now === headSha)
     return true;
-  log7(`#${number}'s head moved to ${now || "(nothing)"} while CI ran, so the conflict-marker notice for ` + `${headSha} is not posted: that commit is no longer the head, and the tree that was scanned is not the one a reader sees`);
+  log8(`#${number}'s head moved to ${now || "(nothing)"} while CI ran, so the conflict-marker notice for ` + `${headSha} is not posted: that commit is no longer the head, and the tree that was scanned is not the one a reader sees`);
   return false;
 }
 function reportConflictMarkers(repo, number, headSha, markers, failingRunUrl, runLabel = "Failing run") {
@@ -4006,14 +4144,14 @@ function listCheckRuns(repo, headSha, name) {
   const path = `repos/${repo}/commits/${headSha}/check-runs` + `?check_name=${encodeURIComponent(name)}&filter=all&per_page=100`;
   const { code, stdout, stderr } = ghRead("api", path);
   if (code) {
-    log7(`WARN could not list the check runs named "${name}" on ${headSha.slice(0, 7)}: ${stderr || stdout}`);
+    log8(`WARN could not list the check runs named "${name}" on ${headSha.slice(0, 7)}: ${stderr || stdout}`);
     return null;
   }
   try {
     const { check_runs = [] } = JSON.parse(stdout || "{}");
     return check_runs.filter((run) => run.name === name);
   } catch {
-    log7(`WARN the check runs named "${name}" on ${headSha.slice(0, 7)} were not JSON`);
+    log8(`WARN the check runs named "${name}" on ${headSha.slice(0, 7)} were not JSON`);
     return null;
   }
 }
@@ -4021,14 +4159,14 @@ function sendCheckRun(repo, headSha, name, conclusion, verb, path, fields) {
   const send = () => gh("api", "--method", verb, path, ...Object.entries(fields).flatMap(([key, value]) => ["-f", `${key}=${value}`]));
   let written = send();
   if (written.code) {
-    log7(`WARN could not write check "${name}" as ${conclusion}: ${written.stderr || written.stdout}; retrying once`);
+    log8(`WARN could not write check "${name}" as ${conclusion}: ${written.stderr || written.stdout}; retrying once`);
     written = send();
   }
   if (written.code) {
     console.error(`::error::could not write the required check "${name}" on ${headSha.slice(0, 7)}: ` + `${written.stderr || written.stdout}`);
     return;
   }
-  log7(verb === "PATCH" ? `updated check "${name}" as ${conclusion}` : `wrote check "${name}" as ${conclusion}`);
+  log8(verb === "PATCH" ? `updated check "${name}" as ${conclusion}` : `wrote check "${name}" as ${conclusion}`);
 }
 function mirrorNames(requiredContexts) {
   return [...new Set([CHECK_JOB_NAME, ...requiredContexts])];
@@ -4046,7 +4184,7 @@ function writeCheckRun(repo, headSha, name, conclusion) {
     return;
   }
   if (mirrors.length > 0) {
-    log7(`check "${name}" is already ${conclusion} on ${headSha.slice(0, 7)}`);
+    log8(`check "${name}" is already ${conclusion} on ${headSha.slice(0, 7)}`);
     return;
   }
   sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion));
@@ -4057,7 +4195,7 @@ function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   const body = withLLMContext("exclude", `Atomaton: CI is running on this pull request (${runUrl}). Its result decides who works next.`);
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok)
-    log7(`WARN could not post the CI-waiting comment: ${posted.stderr}`);
+    log8(`WARN could not post the CI-waiting comment: ${posted.stderr}`);
 }
 function runStatusLabel(conclusion, runStatus) {
   const status = runStatus.trim().toLowerCase();
@@ -4083,25 +4221,25 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
   };
   const existing = findReusableCiRun(listRuns(), workflow, headSha);
   if (existing?.status === "completed") {
-    log7(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
+    log8(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
     return found(existing, existing.conclusion);
   }
   const alreadyRunning = existing !== undefined && existing.status !== "completed";
   const since = new Date().toISOString();
   let notified = alreadyRunning;
   if (alreadyRunning) {
-    log7(`CI run ${existing.id} is already ${existing.status} for ${headSha.slice(0, 7)}; waiting for it`);
+    log8(`CI run ${existing.id} is already ${existing.status} for ${headSha.slice(0, 7)}; waiting for it`);
     notifyCiWaiting(repo, number, askedByPerson, runUrlFor(existing.id));
   } else {
     const dispatch = ciDispatchArgs(repo, workflow, headSha, branch);
     if (dispatch.form === "refused") {
-      log7(`::error::${dispatch.reason}`);
+      log8(`::error::${dispatch.reason}`);
       if (dispatch.kind === "machinery") {
         process.exit(2);
       }
       return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: dispatch.reason };
     }
-    if (!dispatchWorkflow(`validate-pull-request: CI for ${branch}`, workflow, dispatch.args, log7)) {
+    if (!dispatchWorkflow(`validate-pull-request: CI for ${branch}`, workflow, dispatch.args, log8)) {
       process.exit(1);
     }
   }
@@ -4121,19 +4259,19 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     const concluded = run.conclusion ?? "";
     if (concluded === "" && lateConclusionReads < LATE_CONCLUSION_READS) {
       lateConclusionReads += 1;
-      log7(`CI run ${run.id} is completed with no conclusion yet; reading it again (${lateConclusionReads}/${LATE_CONCLUSION_READS})`);
+      log8(`CI run ${run.id} is completed with no conclusion yet; reading it again (${lateConclusionReads}/${LATE_CONCLUSION_READS})`);
       continue;
     }
-    log7(`CI run ${run.id} concluded ${concluded}`);
+    log8(`CI run ${run.id} concluded ${concluded}`);
     return found(run, concluded);
   }
   const finishedLate = alreadyRunning ? listRuns().find((candidate) => candidate.id === existing.id) : pickDispatchedRun(listRuns(), headSha, since);
   if (finishedLate) {
     if (finishedLate.status === "completed") {
-      log7(`CI run ${finishedLate.id} concluded ${finishedLate.conclusion}, found after the wait had ended`);
+      log8(`CI run ${finishedLate.id} concluded ${finishedLate.conclusion}, found after the wait had ended`);
       return found(finishedLate, finishedLate.conclusion);
     }
-    log7(`no conclusion within ${timeoutSeconds}s; run ${finishedLate.id} is still ${finishedLate.status}`);
+    log8(`no conclusion within ${timeoutSeconds}s; run ${finishedLate.id} is still ${finishedLate.status}`);
     return {
       conclusion: "",
       runId: finishedLate.id,
@@ -4142,7 +4280,7 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
       refused: ""
     };
   }
-  log7(`no conclusion within ${timeoutSeconds}s, and the run this dispatch started was not found`);
+  log8(`no conclusion within ${timeoutSeconds}s, and the run this dispatch started was not found`);
   return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" };
 }
 function checksPassedRecord(claim) {
@@ -4157,30 +4295,30 @@ function liftChecksPark(args) {
   const { repo, number, askId } = args;
   const standing = threadStandingOn({ repo, number });
   if (!standing.readable) {
-    log7("could not read the thread to write off the park this verdict ended, so it stands");
+    log8("could not read the thread to write off the park this verdict ended, so it stands");
     return;
   }
   const park = standing.newestTurnEvent;
   if (park === undefined || park.event !== "waiting") {
-    log7("no park is this thread's newest word, so this verdict has none to write off");
+    log8("no park is this thread's newest word, so this verdict has none to write off");
     return;
   }
   if (askId > 0 && askId !== park.id) {
-    log7(`the park on #${number} is not the wait this validation was armed for (ask ${askId}, park ${park.id}): ` + "the wait that is newer owns it, and its own verdict writes it off");
+    log8(`the park on #${number} is not the wait this validation was armed for (ask ${askId}, park ${park.id}): ` + "the wait that is newer owns it, and its own verdict writes it off");
     return;
   }
   const anchor = endingAnchor(standing, park.id);
   const verdict = handbackStands({ standing, checksScope: "none", anchor });
   if (!verdict.stands) {
-    log7(`the park is left as it is: ${verdict.why}`);
+    log8(`the park is left as it is: ${verdict.why}`);
     return;
   }
   const posted = commentOnWithIdDetailed(repo, number, checksPassedRecord(claimAftermath(standing, anchor)));
   if (!posted.ok) {
-    log7(`could not write the park off: ${posted.stderr || posted.stdout}`);
+    log8(`could not write the park off: ${posted.stderr || posted.stdout}`);
     return;
   }
-  log7(`wrote off the park this verdict ended (comment ${posted.id ?? "unknown"}); the turn is a person's`);
+  log8(`wrote off the park this verdict ended (comment ${posted.id ?? "unknown"}); the turn is a person's`);
   return posted.id ?? undefined;
 }
 function main() {
@@ -4217,12 +4355,12 @@ function main() {
     process.exit(1);
   }
   if (!existsSync3(updateReportPath)) {
-    log7(`cannot validate: no update overwrite report at ${updateReportPath}`);
+    log8(`cannot validate: no update overwrite report at ${updateReportPath}`);
     process.exit(1);
   }
   const machineryProblems = readFileSync5(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (machineryProblems.length > 0) {
-    log7(`the machinery this pull request would deploy is not the release's ` + `(${machineryProblems.length} difference(s)); CI will not be dispatched`);
+    log8(`the machinery this pull request would deploy is not the release's ` + `(${machineryProblems.length} difference(s)); CI will not be dispatched`);
   }
   const updateExemptPath = values["update-exempt"] ?? "";
   if (!updateExemptPath) {
@@ -4230,12 +4368,12 @@ function main() {
     process.exit(1);
   }
   if (!existsSync3(updateExemptPath)) {
-    log7(`cannot validate: no update exemption at ${updateExemptPath}`);
+    log8(`cannot validate: no update exemption at ${updateExemptPath}`);
     process.exit(1);
   }
   const updateExempt = readFileSync5(updateExemptPath, "utf8").trim();
   if (updateExempt !== "")
-    log7(`the deliverable check does not apply: ${updateExempt}`);
+    log8(`the deliverable check does not apply: ${updateExempt}`);
   const deliverableRan = machineryProblems.length === 0 && updateExempt === "";
   let deliverableProblems = [];
   let cannotCheck = "";
@@ -4246,12 +4384,12 @@ function main() {
       process.exit(1);
     }
     if (!existsSync3(reportPath)) {
-      log7(`cannot validate: no deliverable report at ${reportPath}`);
+      log8(`cannot validate: no deliverable report at ${reportPath}`);
       process.exit(1);
     }
     deliverableProblems = readFileSync5(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (deliverableProblems.length > 0) {
-      log7(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
+      log8(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
     }
     const cannotCheckPath = values["cannot-check"] ?? "";
     if (!cannotCheckPath) {
@@ -4259,22 +4397,22 @@ function main() {
       process.exit(1);
     }
     if (!existsSync3(cannotCheckPath)) {
-      log7(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
+      log8(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
       process.exit(1);
     }
     cannotCheck = readFileSync5(cannotCheckPath, "utf8").trim();
     if (cannotCheck !== "") {
-      log7(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
+      log8(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
     }
   }
   const headTree = values["head-tree"] ?? "";
   if (!headTree || !existsSync3(headTree)) {
-    log7(`cannot check for conflict markers: no pull request tree at ${headTree || "(nothing given)"}`);
+    log8(`cannot check for conflict markers: no pull request tree at ${headTree || "(nothing given)"}`);
     process.exit(1);
   }
   const conflictMarkers = findConflictMarkers(headTree);
   if (conflictMarkers.length > 0) {
-    log7(`the pull request's tree carries conflict markers in ${conflictMarkers.length} file(s): ` + "the checks are reporting on a half-merged tree, not on the work");
+    log8(`the pull request's tree carries conflict markers in ${conflictMarkers.length} file(s): ` + "the checks are reporting on a half-merged tree, not on the work");
   }
   const definitionsPath = values["definitions-report"] ?? "";
   if (!definitionsPath) {
@@ -4282,34 +4420,34 @@ function main() {
     process.exit(1);
   }
   if (!existsSync3(definitionsPath)) {
-    log7(`cannot validate: no second-stage definitions report at ${definitionsPath}`);
+    log8(`cannot validate: no second-stage definitions report at ${definitionsPath}`);
     process.exit(1);
   }
   const definitionsProblems = readFileSync5(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (definitionsProblems.length > 0) {
-    log7(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
+    log8(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
     deliverableProblems.push(...definitionsProblems);
   }
   const prRead = readPullRequest(repo, Number(values.number), ["headRefOid", "baseRefName"]);
   if (!prRead.known)
-    log7(prRead.why);
+    log8(prRead.why);
   const headSha = prRead.known ? prRead.value.headRefOid ?? "" : "";
   const baseRef = prRead.known ? prRead.value.baseRefName ?? "" : "";
   if (!headSha) {
-    log7("could not read the pull request's head SHA");
+    log8("could not read the pull request's head SHA");
     process.exit(1);
   }
   const required = readBranchRules(repo, baseRef);
   if (!required.known) {
-    log7(`cannot validate: ${required.why}`);
+    log8(`cannot validate: ${required.why}`);
     process.exit(1);
   }
   const requiredContexts = required.contexts;
-  log7(`required contexts on ${baseRef}: ${requiredContexts.join(", ") || "(none)"}`);
+  log8(`required contexts on ${baseRef}: ${requiredContexts.join(", ") || "(none)"}`);
   if (!required.enforceable) {
-    log7(`::notice::${required.why}. Atomaton enforces the CI result itself when merging.`);
+    log8(`::notice::${required.why}. Atomaton enforces the CI result itself when merging.`);
   } else if (requiredContexts.length === 0) {
-    log7(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
+    log8(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
   }
   const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]));
   const { conclusion, runId, runStatus, runUrl } = ci;
@@ -4320,7 +4458,7 @@ function main() {
     threadRequest = latestRequestOn(repo, values.number ?? "", resolver);
     hold = threadRequest.hold;
   } catch (e) {
-    log7(`could not read the thread for the routing gate: ${e.message}`);
+    log8(`could not read the thread for the routing gate: ${e.message}`);
     hold = { kind: "unreadable" };
   }
   const askId = Number((values.ask ?? "").trim());
@@ -4345,7 +4483,7 @@ function main() {
   for (const name of mirrorNames(requiredContexts))
     writeCheckRun(repo, headSha, name, conclusionForContexts);
   if (outcome.next === undefined) {
-    takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log7 });
+    takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log8 });
   }
   const parkRecord = handsToPerson(outcome, hold) && hold.kind === "parked" ? liftChecksPark({ repo, number: values.number ?? "", askId }) ?? "" : "";
   const brief = outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
@@ -4357,7 +4495,7 @@ function main() {
     reportFailure(repo, values.number ?? "", headSha, runUrl, brief, [...machineryProblems, ...deliverableProblems], runLabel);
   }
   if (outcome.next === undefined && isTrue(values["asked-by-person"]) && Number.isInteger(askId) && askId > 0) {
-    closeAsk({ repo, number: values.number ?? "", askId, closing: { kind: "never-run", reason: outcome.summary }, log: log7 });
+    closeAsk({ repo, number: values.number ?? "", askId, closing: { kind: "never-run", reason: outcome.summary }, log: log8 });
   }
   if (updateExempt !== "") {
     fileUpdateFollowUp({

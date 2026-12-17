@@ -1885,7 +1885,7 @@ function handProcedureCommands(tag) {
     `unzip -o ${ASSET_NAME} '.github/atomaton-runtime/*' '.github/workflows/*' .github/atomaton-release.json   # run at the repository root`,
     "",
     "# Every path of the release, by what it is. A definition is merged three ways against the",
-    "# release this tree came from; markers are left where the two sides disagree. A machinery",
+    "# release this tree came from; a definition both sides changed on the same lines is not written, and is named. A machinery",
     "# path this tree had written itself is named: the extract replaced it.",
     "jq -r '.files[]' .github/atomaton-release.json | while IFS= read -r p; do",
     '  case "$p" in',
@@ -1896,7 +1896,7 @@ function handProcedureCommands(tag) {
     '      elif ! git show "HEAD:$p" > /dev/null 2>&1; then',
     '        cmp -s "$d/$p" "$n/$p" || echo "deleted here, changed in the release: $p"',
     '      elif git show "HEAD:$p" | cmp -s - "$d/$p"; then cp "$n/$p" "$p"',
-    '      else git merge-file -L ours -L base -L theirs "$p" "$d/$p" "$n/$p" || echo "conflict, markers in the file: $p"',
+    '      else t=$(mktemp); if git merge-file -p -L ours -L base -L theirs "$p" "$d/$p" "$n/$p" > "$t"; then cp "$t" "$p"; else echo "conflict, left as yours: $p"; fi; rm -f "$t"',
     "      fi ;;",
     "    *)",
     '      if [ ! -f "$d/$p" ]; then',
@@ -1965,7 +1965,7 @@ function noticeBody(input) {
       lines.push("These are the paths an overwrite would replace. Your copy of each is still in the branch's", "history, and the follow-up issue says which commit holds it:", "", ...plan.localDifferences.slice(0, 10).map((entry) => `- \`${entry.path}\` (upstream ${entry.upstream})`), ...plan.localDifferences.length > 10 ? [`- \u2026and ${plan.localDifferences.length - 10} more`] : [], "");
     }
   }
-  lines.push("**Or by hand.** This is the update's machinery route, run yourself, with your definitions", "merged three ways against the release your tree came from. The machinery paths this tree had written itself are the ones the overwrite", "replaced, and your copy of each is still in the commit, so nothing is lost \u2014 what is missing", "is the decision, per path, and the resolution of any definition the merge left markers in.", "What by hand does not give you is the pull request, the checks run on it, the record", "of what was decided, and the follow-up issue that names the replaced paths for you \u2014 the", "section below is the paths upstream stopped shipping, which this route does not delete either:", "", "```bash", ...handProcedureCommands(input.latestVersion), "```", "", `What a restore is, and which files an upgrade replaces: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
+  lines.push("**Or by hand.** This is the update's machinery route, run yourself, with your definitions", "merged three ways against the release your tree came from. The machinery paths this tree had written itself are the ones the overwrite", "replaced, and your copy of each is still in the commit, so nothing is lost \u2014 what is missing", "is the decision, per path, and the resolution of any definition the merge could not do.", "What by hand does not give you is the pull request, the checks run on it, the record", "of what was decided, and the follow-up issue that names the replaced paths for you \u2014 the", "section below is the paths upstream stopped shipping, which this route does not delete either:", "", "```bash", ...handProcedureCommands(input.latestVersion), "```", "", `What a restore is, and which files an upgrade replaces: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
   if (input.removed === null) {
     lines.push(`Not computed: ${input.removedWhy}`, "", `Compare by hand \u2014 [the page](${UPGRADE_DOC}) has the command.`);
   } else if (input.removed.length === 0) {

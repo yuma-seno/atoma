@@ -4303,12 +4303,22 @@ function refusalHandover(repo, number, refusal) {
     Bun.sleepSync(delay);
   }
 }
+function handoffNode(repo, type, number) {
+  if (type !== "issue")
+    return number;
+  const state = readTargetState(number, repo);
+  if (!state.known || state.state === "open")
+    return number;
+  const parent = parentIssueOf(repo, number);
+  return parent.known && parent.parent > 0 ? parent.parent : number;
+}
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: {
       agent: { type: "string" },
       number: { type: "string" },
+      "to-parent": { type: "string" },
       type: { type: "string" },
       notify: { type: "string" },
       repo: { type: "string" },
@@ -4322,9 +4332,9 @@ function main() {
     }
   });
   const agent = (values.agent ?? "").trim();
-  const number = Number((values.number ?? "").trim());
+  const ownNumber = Number((values.number ?? "").trim());
   const type = (values.type ?? "").trim();
-  const context = (values.context ?? "").trim();
+  let context = (values.context ?? "").trim();
   if (!isAgentName(agent)) {
     console.error(`::error::dispatch-agent: '${agent}' is not an agent name, so nothing was dispatched.`);
     process.exit(1);
@@ -4333,10 +4343,14 @@ function main() {
     console.error(`::error::dispatch-agent: --type must be 'issue' or 'pr', not '${type}'.`);
     process.exit(1);
   }
-  if (!Number.isInteger(number) || number <= 0) {
+  if (!Number.isInteger(ownNumber) || ownNumber <= 0) {
     console.error(`::error::dispatch-agent: --number must be a positive number, not '${values.number ?? ""}'.`);
     process.exit(1);
   }
+  const number = isTrue(values["to-parent"]) ? handoffNode((values.repo ?? "").trim() || process.env.GITHUB_REPOSITORY || "", type, ownNumber) : ownNumber;
+  const redirected = number !== ownNumber;
+  if (redirected)
+    context += ` (started on its parent #${number}, because #${ownNumber} is closed)`;
   if (!context) {
     console.error("::error::dispatch-agent: --context is required; it is what a person reads if this is refused.");
     process.exit(1);
@@ -4348,7 +4362,7 @@ function main() {
     console.error(`::error::dispatch-agent: --claim-kind ${claimKind} needs the request it names ` + (claimKind === "comment" ? `(--claim-id must be the comment's id, not '${values["claim-id"] ?? ""}'), ` : `(an agent to name in the body), `) + "so nothing was dispatched.");
     process.exit(1);
   }
-  const fulfils = (values.fulfils ?? "").trim();
+  const fulfils = redirected ? "" : (values.fulfils ?? "").trim();
   const fulfilsId = Number(fulfils);
   if (fulfils !== "" && !(Number.isInteger(fulfilsId) && fulfilsId > 0)) {
     console.error(`::error::dispatch-agent: --fulfils must be the id of the comment this dispatch serves, not '${fulfils}'.`);
@@ -4365,6 +4379,7 @@ function main() {
     number,
     notify: values.notify ?? "",
     repo: (values.repo ?? "").trim() || undefined,
+    ...redirected ? { continuesChain: true } : {},
     ...claim === undefined ? { ask: (values.ask ?? "").trim() || undefined, ...fulfils === "" ? {} : { fulfils: fulfilsId } } : { claim },
     verdictPassed: values["verdict-passed"] === undefined ? undefined : isTrue(values["verdict-passed"]),
     refusalEnding
@@ -4409,6 +4424,7 @@ function main() {
 if (import.meta.main)
   main();
 export {
+  handoffNode,
   ref,
   refusalAnchor
 };

@@ -1336,9 +1336,9 @@ class CannotCheck extends Error {
 function validatorProblems(output) {
   return output.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.startsWith("\u2717")).map((line) => line.replace(/^\u2717\s*/, ""));
 }
-function validateAgentDefinition(atoma, agentDef, toolsFile, label) {
+function validateAgentDefinition(atoma, agentDef, toolsFile, label, extraArgs = []) {
   const proc = Bun.spawnSync({
-    cmd: [atoma, "validate", "--agent-def", agentDef, "--tools-file", toolsFile],
+    cmd: [atoma, "validate", "--agent-def", agentDef, "--tools-file", toolsFile, ...extraArgs],
     stdout: "pipe",
     stderr: "pipe"
   });
@@ -1479,6 +1479,13 @@ function collect(root, atoma) {
       problems.push(`could not write the tools file from config.yaml: ${error.message}`);
       return problems;
     }
+    const skillsDir = join5(atomaDir, "skills");
+    if (existsSync3(skillsDir)) {
+      problems.push(...validateAgentDefinition(atoma, join5(agentDir, `${names[0]}.md`), toolsFile, "skills", [
+        "--skills-dir",
+        skillsDir
+      ]));
+    }
     for (const name of names) {
       problems.push(...validateAgentDefinition(atoma, join5(agentDir, `${name}.md`), toolsFile, `${name}.md`));
     }
@@ -1534,5 +1541,6 @@ export {
   deployedVersion,
   ref,
   treeVersion,
+  validateAgentDefinition,
   validatorProblems
 };
