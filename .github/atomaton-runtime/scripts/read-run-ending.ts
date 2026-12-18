@@ -67,6 +67,10 @@ function endedBecauseFromSession(session) {
 function reachedLimit(endedBecause) {
   return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
 }
+function promptTooLong(log) {
+  return log.split(`
+`).some((line) => line.includes("ATOMA_LLM_ERROR") && /prompt is too long/i.test(line));
+}
 
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
@@ -130,15 +134,26 @@ var SOFT_STOP = "2";
 function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
-    options: { session: { type: "string" }, "exit-code": { type: "string" }, "stop-file": { type: "string" } }
+    options: {
+      session: { type: "string" },
+      "exit-code": { type: "string" },
+      "stop-file": { type: "string" },
+      "logs-file": { type: "string" }
+    }
   });
   const exitCode = values["exit-code"] ?? "";
   const sessionPath = values.session ?? "";
   const session = parseSession(existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : undefined);
   const recorded = endedBecauseFromSession(session);
   const reported = leftClosingReport(session);
+  const logsFile = values["logs-file"] ?? "";
+  const tooLong = logsFile !== "" && existsSync(logsFile) && promptTooLong(readFileSync(logsFile, "utf8"));
+  if (!tooLong && exitCode !== "0" && exitCode !== SOFT_STOP)
+    return;
   let ending;
-  if (recorded !== undefined) {
+  if (tooLong) {
+    ending = "context_limit";
+  } else if (recorded !== undefined) {
     ending = recorded;
   } else if (exitCode === SOFT_STOP) {
     const stopFile = values["stop-file"] ?? "";
