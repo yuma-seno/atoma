@@ -1058,8 +1058,7 @@ pub async fn inference_loop(
                     }
                     attempt += 1;
                     tracing::warn!(
-                        "{} Re-asking this turn (attempt {}) with a note about the loop.",
-                        repetition,
+                        "Re-asking this turn (attempt {}) with a note about the loop.",
                         attempt,
                     );
                     // The note is a user message, because that is the role the model
