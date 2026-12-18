@@ -23,7 +23,7 @@ Add `--with-live-tools` to also start the servers and audit the file against wha
 | Field | Meaning |
 | --- | --- |
 | `command`, `args` | Program to start, speaking MCP over stdio. `args` expand `${NAME}` from the environment (`${NAME:-default}` is supported). |
-| `env` | Environment for the child. Values expand `${NAME}` from the run's credentials. |
+| `env` | Environment for the child. Values expand `${NAME}` from the run's credentials. A name with no value is warned about once per name; write `${NAME:-}` for an optional key and no warning is given. |
 | `url`, `headers` | A server reached over Streamable HTTP. `url` expands from the environment, `headers` from credentials. |
 | `hooks` | Allow/deny lists and scripts; see [Hooks](#hooks). |
 | `unprefixed` | `true` names this server's tools as they are, without `server__`. |
