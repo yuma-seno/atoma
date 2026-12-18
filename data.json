@@ -1,21 +1,20 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T03:11:45.971Z",
-  "runNumber": "337",
+  "generatedAt": "2026-12-18T04:01:19.896Z",
   "issues": [
     {
       "number": 260,
       "title": "要約リクエストから画像を外す／要約の「Prompt is too long」を context_limit のソフトストップにする",
       "url": "https://github.com/yuma-seno/atoma/issues/260",
-      "state": "needs",
+      "state": "done",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T03:11:44Z",
+      "updatedAt": "2026-12-18T04:01:05Z",
       "prs": [
         {
           "number": 261,
