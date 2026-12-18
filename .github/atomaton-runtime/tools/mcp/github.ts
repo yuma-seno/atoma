@@ -18485,7 +18485,11 @@ var LIST_ISSUES_SCHEMA = objectType({
 var CREATE_PR_SCHEMA = objectType({
   title: stringType().min(1).describe("Concise pull request title."),
   body: stringType().optional().describe("Pull request body in GitHub-flavored Markdown. Atomaton adds issue traceability metadata automatically."),
+  draft: booleanType().optional().describe("Open the pull request as a draft. A draft cannot be merged (`check_merge_readiness` reports `draft`) " + "but is validated and handed to the named agent exactly like any other, red included. Use it to put " + "a first stage up for review before the work is finished, then call `mark_ready_for_review`."),
   reviewer: stringType().describe("The pull request's next holder, as one value -- required, because there is no way to open a " + "pull request without saying who takes it next. Pass an existing agent's name (for example " + `'reviewer') and that agent is dispatched once CI passes. Pass "" to hand the pull request to ` + "a person: nobody is dispatched, a notice is left on the pull request, and it is labelled as " + "waiting for a person once CI is green. A name with no agent definition under " + "`.github/atomaton/agent-definitions` is refused, and the error lists the agents that have one.")
+});
+var MARK_READY_FOR_REVIEW_SCHEMA = objectType({
+  [PR_NUMBER_ARG]: positiveInt("Positive pull request number, without a leading '#'. Required: the target is never inferred from this run.")
 });
 var UPDATE_PR_SCHEMA = objectType({
   [PR_NUMBER_ARG]: positiveInt("Positive pull request number, without a leading '#'. Required: the body of any pull request can be " + "replaced, so the target is never inferred from this run."),
@@ -24066,6 +24070,8 @@ function createPr(a) {
     cmd.push("--body", body);
   if (base)
     cmd.push("--base", base);
+  if (a.draft)
+    cmd.push("--draft");
   log(`createPr: running gh ${cmd.join(" ")}`);
   const { code, stdout, stderr } = gh(...cmd);
   log(`createPr: gh pr create rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
@@ -24159,6 +24165,15 @@ function updatePr(a) {
     mcpFail(`gh pr edit failed (rc=${code}): ${stderr || stdout}`);
   logOp("update_pr", { number });
   return JSON.stringify({ number, url: typeof current.url === "string" ? current.url : "" });
+}
+function markReadyForReview(a) {
+  const number = a.pull_number;
+  const { code, stdout, stderr } = gh("pr", "ready", String(number), "--repo", REPO);
+  log(`markReadyForReview: gh pr ready rc=${code}, out=${JSON.stringify(stdout)}, err=${JSON.stringify(stderr)}`);
+  if (code)
+    mcpFail(`gh pr ready failed (rc=${code}): ${stderr || stdout}`);
+  logOp("mark_ready_for_review", { number });
+  return JSON.stringify({ number, draft: false });
 }
 async function openBaseEditPr(a) {
   for (const file of a.files) {
@@ -25394,7 +25409,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and `showing` always names which of how many against GitHub's count of the whole conversation, so a read that is not the whole of it says how to read the rest rather than looking like the end. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
   defineMcpTool({
     name: "create_pr",
-    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch, and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the reviewer when they pass and the engineer when they do not. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
+    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch, and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the agent you named in `reviewer`, on green and on red alike (red is not routed back to the engineer; the named agent reads the failure comment). Pass `draft: true` to open a draft: it is validated and handed over the same way, but cannot be merged until `mark_ready_for_review`. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
     schema: CREATE_PR_SCHEMA,
     handler: createPr,
     guidance: (args) => ("reviewer" in args) ? undefined : "create_pr needs `reviewer`: name the pull request's next holder with one value -- an " + `existing agent's name (for example "reviewer") to have that agent dispatched once CI ` + 'passes, or "" to hand the pull request to a person. There is no default and no way to ' + "leave it unnamed; call it again with one of those."
@@ -25404,6 +25419,12 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
     description: "Replace one pull request's body, keeping the parts of it the machinery wrote. Use this after a review round " + "or a conflict resolution has changed what the pull request does: its body is what a later reader reads " + "first, and this is the only tool that writes one. `pull_number` is required \u2014 the target is never inferred " + "from this run. The text you pass replaces the prose, and these are kept from the body being replaced and " + "written around it: the `/<agent>` reviewer line, the parent-issue, notify and origin-agent tags, the " + "`Part of #N` line and the `Opened by` footnote. None of those may appear in the body you pass \u2014 the call is " + "refused rather than duplicating one \u2014 and neither may a closing keyword (`Closes #N`) or a command on a " + "line of its own. The title is not changed. Returns {number, url}.",
     schema: UPDATE_PR_SCHEMA,
     handler: updatePr
+  }),
+  defineMcpTool({
+    name: "mark_ready_for_review",
+    description: "Take a draft pull request out of draft, so it can be merged. `pull_number` is required \u2014 the target is never " + "inferred from this run. Call it after `commit_and_push` has pushed the work the draft was waiting for; the push " + "already started the validation, and this starts nothing. Returns {number, draft: false}.",
+    schema: MARK_READY_FOR_REVIEW_SCHEMA,
+    handler: markReadyForReview
   }),
   defineMcpTool({ name: "get_pr", description: "Retrieve one pull request's metadata, including state and base/head branches. Use this for PR status and identity; use get_pr_diff or review tools for code and review details. Returns a JSON object and does not mutate GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPr }),
   defineMcpTool({ name: "get_pr_diff", description: "Retrieve one pull request's unified diff, saved to a file rather than returned as text: the result is that path and a summary, never the diff itself. The file holds the whole diff when it fits; past that it holds the first part, with a note where the cut falls and `truncated` plus `dropped` saying how much is missing, so read it as partial rather than as all of it. Read the part you need from that path with the `read` tool and a line range, and `grep -n '^diff --git' <path>` shows where each file's section starts. Calling it again for the same pull request overwrites the file with the diff as it is at that call. Returns {saved_to, files_changed, insertions, deletions, truncated, dropped} and does not change GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPrDiff }),

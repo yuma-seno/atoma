@@ -4535,8 +4535,10 @@ function patrolUnvalidatedHead(repo, node, standing) {
   const { standing: pullRequest, refs } = gatherMergeSignals(repo, number, (why) => {
     throw new Error(why);
   });
-  if (!pullRequest.isOpen || pullRequest.headStarted)
-    return "skipped";
+  if (!pullRequest.isOpen || pullRequest.headStarted) {
+    log7(`#${number}: the head already had CI started or the pull request is closed, so no validation is restarted`);
+    return;
+  }
   if (heldAt === undefined) {
     const pushedAt = headCommitTime(repo, refs.headRefOid);
     if (pushedAt === undefined) {
@@ -4544,11 +4546,11 @@ function patrolUnvalidatedHead(repo, node, standing) {
       return "skipped";
     }
     if (!validationHoldStale(pushedAt, Date.now()))
-      return "skipped";
+      return;
   }
   const records = patrolRecords(standing.comments);
   if (records.escalated)
-    return "skipped";
+    return;
   const hold = standing.comments.findLast((entry) => !entry.isHuman && HOLD_TAG.hasProse(entry.body));
   const refused = standing.comments.findLast((entry) => !entry.isHuman && VALIDATION_REFUSED_TAG.hasProse(entry.body));
   const anchor = hold?.id ?? refused?.id ?? standing.comments.at(-1)?.id ?? number;

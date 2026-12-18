@@ -214,9 +214,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/sync-ancestor-branches.ts" --repo "${{ github.repository }}" --issue "${{ inputs.number }}" --agent "${{ inputs.agent }}" \
-            --dispatched-by "${{ inputs.dispatched_by }}" --ask "${{ inputs.ask }}" --run-id "${{ github.run_id }}"
-        if: inputs.type == 'issue'
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/sync-ancestor-branches.ts" --repo "${{ github.repository }}" --issue "${{ inputs.number }}" --type "${{ inputs.type }}" \
+            --agent "${{ inputs.agent }}" --dispatched-by "${{ inputs.dispatched_by }}" --ask "${{ inputs.ask }}" --run-id "${{ github.run_id }}"
+        if: inputs.type == 'issue' || inputs.type == 'pr'
       - name: Check out the branch this run starts from
         shell: bash
         env:
@@ -239,133 +239,6 @@ jobs:
           BRANCH_NAME: ${{ steps.pr-branch.outputs.branch }}
         run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/checkout-pr-branch.ts"
         if: inputs.type == 'pr'
-      - name: Cache MCP server package downloads
-        with:
-          path: ~/.npm
-          key: mcp-npm-${{ hashFiles('atomaton-machinery/.github/atomaton-runtime/tools/packages.json', 'atomaton-machinery/.github/atomaton/config.yaml') }}
-          restore-keys: mcp-npm-
-        uses: actions/cache@v4
-      - name: Install MCP server packages
-        shell: bash
-        run: |
-          # Two lists: what the shipped servers need, and what a project declared
-          # for a server of its own in `tools.packages`. Installed as one set, because a
-          # runner does not care which half asked.
-          MCP_PKGS_FILE="${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools/packages.json"
-          PROJECT_CONFIG="${ATOMATON_MACHINERY_ROOT}/.github/atomaton/config.yaml"
-          if [ ! -f "$MCP_PKGS_FILE" ]; then
-            echo "::error::$MCP_PKGS_FILE is missing. The shipped tool servers cannot be installed."
-            exit 1
-          fi
-
-          # Merged here rather than in a script, so the jq below reads one shape.
-          MERGED_PKGS="${RUNNER_TEMP}/atomaton-run/packages.json"
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/merge-tool-packages.ts" --shipped "$MCP_PKGS_FILE" --config "$PROJECT_CONFIG" --out "$MERGED_PKGS"
-          MCP_PKGS_FILE="$MERGED_PKGS"
-
-          # Executables a tool server is started by name, installed globally.
-          NPM_PKGS=$(jq -r '.npm[]? // empty' "$MCP_PKGS_FILE" 2>/dev/null || true)
-          if [ -n "$NPM_PKGS" ]; then
-            echo "Installing npm MCP packages: $NPM_PKGS"
-            for pkg in $NPM_PKGS; do
-              npm install -g "$pkg"
-            done
-          fi
-
-          # The Claude Code CLI and its ACP adapter (`claude-agent-acp`), which atoma's
-          # `claude-code` provider runs since v0.11.0. Not in `packages.json`: that npm list
-          # is the executables a tool server is started BY, and atoma runs these itself. A
-          # run's own shell is not a route to them -- `shell-guard` refuses `claude` and
-          # `claude-agent-acp`.
-          #
-          # Unconditional, and here rather than in a project's `environment.setup_commands`:
-          # every agent run may pick a CLI provider, and a provider's binary is the
-          # machinery's to install.
-          npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
-
-          # The Antigravity CLI (`agy`), which atoma's antigravity provider runs
-          # (`agy acp --stdio`), from Google's own installer for the same reason and with
-          # the same refusal in `shell-guard`.
-          #
-          # Installed into a directory this step owns and then placed by `sudo install`,
-          # rather than piped straight into a root shell: the installer is fetched from the
-          # network, and what a run needs from it is one binary at the path atoma looks for.
-          # Its own default, `~/.local/bin`, is the runner user's home -- neither where
-          # atoma looks nor readable by the user the agent runs as.
-          curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir "${RUNNER_TEMP}/antigravity-bin"
-          sudo install -m 0755 "${RUNNER_TEMP}/antigravity-bin/agy" /usr/local/bin/agy
-
-          # The Codex ACP adapter (`codex-acp`), which atoma's `codex` provider spawns
-          # since v0.11.0 (`CODEX_API_KEY`). Distributed directly on npm alongside the two
-          # adapters above, and refused in `shell-guard` like them; adopters with a custom
-          # binary can still override `ATOMA_CODEX_ACP_BIN` or `ATOMA_CODEX_BIN`.
-          npm install -g @agentclientprotocol/codex-acp
-
-          # Put the global bin directory on PATH so those names resolve. Outside the block
-          # above because the shipped npm list is empty and this install is not.
-          NPM_BIN=$(npm prefix -g)/bin
-          echo "$NPM_BIN" >> "$GITHUB_PATH"
-          echo "Added npm global bin to PATH: $NPM_BIN"
-
-          # Packages a bundled script imports rather than spawns.
-          #
-          # The npm list above installs executables globally, which is right for a server
-          # started by name. This list is for libraries a tool server imports; they are
-          # excluded from the bundle because they reach native code a JavaScript bundler
-          # cannot carry, so they have to be resolvable at run time.
-          #
-          # Installed NEXT TO THE MACHINERY, not in the work tree. Module resolution walks
-          # up from the importing file looking for `node_modules`, and the servers now live
-          # in `$RUNNER_TEMP/atomaton-machinery` -- so the walk goes to `$RUNNER_TEMP` and stops
-          # at the root, never reaching the workspace. This was measured, not reasoned about:
-          # moving the machinery out killed the search server with
-          #
-          #   Failed to initialize MCP server 'search': MCP server closed connection
-          #   error: Unexpected while resolving package 'onnxruntime-common'
-          #
-          # and atoma treats a server that will not initialise as fatal, so one missing
-          # library took the whole run down.
-          #
-          # Separate from the project's own `node_modules` is the better arrangement anyway.
-          # A project whose `environment.setup_commands` install a conflicting version of one
-          # of these would otherwise break a tool server, and nothing would connect the two.
-          BUN_PKGS=$(jq -r '.bun[]? // empty' "$MCP_PKGS_FILE" 2>/dev/null || true)
-          if [ -n "$BUN_PKGS" ]; then
-            echo "Installing bun MCP libraries: $BUN_PKGS"
-            # A manifest of its own, so `bun add` has somewhere to work and does not read a
-            # project's. `--no-save` still applies; this only gives it a directory to own.
-            if [ ! -f "${RUNNER_TEMP}/package.json" ]; then
-              echo '{"name":"atomaton-mcp-libraries","private":true}' > "${RUNNER_TEMP}/package.json"
-            fi
-            (cd "${RUNNER_TEMP}" && bun add --no-save $BUN_PKGS)
-            echo "MCP libraries installed at ${RUNNER_TEMP}/node_modules, beside the machinery"
-          fi
-
-          # Python packages, for a tool server that ships as one.
-          PIP_PKGS=$(jq -r '.pip[]? // empty' "$MCP_PKGS_FILE" 2>/dev/null || true)
-          if [ -n "$PIP_PKGS" ]; then
-            echo "Installing pip MCP packages: $PIP_PKGS"
-            for pkg in $PIP_PKGS; do
-              pip install "$pkg"
-            done
-          fi
-      - name: Read which reranker to cache
-        id: reranker
-        shell: bash
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/resolve-reranker.ts"
-      - name: Cache the reranker model
-        with:
-          path: ${{ runner.temp }}/atomaton-tool-cache/atomaton-transformers
-          key: ${{ steps.reranker.outputs.cache_key }}
-          restore-keys: atomaton-reranker-
-        uses: actions/cache@v4
-      - name: Make tool hooks executable
-        shell: bash
-        run: |
-          if [ -d "${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools/hooks" ]; then
-            find "${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools/hooks" -name '*.ts' -exec chmod +x {} +
-          fi
       - name: 'Checkout Atoma source (for atoma_version: source)'
         uses: actions/checkout@v4
         with:
@@ -523,36 +396,6 @@ jobs:
             echo "::error::this run's provider could not be resolved with the credentials this repository has. The atoma output above says why, and names what is involved. Stopped before the environment was built, so no runner was spent on it."
           fi
           exit 1
-      - name: Plan the environment extras
-        id: environment-extras
-        shell: bash
-        env:
-          ATOMATON_EXTRAS: '[]'
-          ATOMATON_EXTRAS_AGENT: ${{ inputs.agent }}
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/plan-environment-extras.ts"
-      - name: Restore the environment extras' cache
-        with:
-          path: ${{ steps.environment-extras.outputs.cache-paths }}
-          key: ${{ steps.environment-extras.outputs.cache-key }}
-        uses: actions/cache@v4
-        if: steps.environment-extras.outputs.cache-key != ''
-      - name: Run configured environment setup
-        shell: bash
-        env:
-          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
-      - name: Clone declared repositories
-        shell: bash
-        run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/clone-declared-repositories.ts" \
-            --defaults "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/defaults.yaml" --dest "${RUNNER_TEMP}/atomaton-repositories"
-      - name: Configure git identity
-        shell: bash
-        run: |
-          git config user.name "atomaton-${{ inputs.agent }}"
-          git config user.email "atomaton-${{ inputs.agent }}@users.noreply.github.com"
       - name: Resolve effective notify login
         id: notify
         shell: bash
@@ -645,6 +488,163 @@ jobs:
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts" --run-number "${{ github.run_number }}"
         if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
+      - name: Cache MCP server package downloads
+        with:
+          path: ~/.npm
+          key: mcp-npm-${{ hashFiles('atomaton-machinery/.github/atomaton-runtime/tools/packages.json', 'atomaton-machinery/.github/atomaton/config.yaml') }}
+          restore-keys: mcp-npm-
+        uses: actions/cache@v4
+      - name: Install MCP server packages
+        shell: bash
+        run: |
+          # Two lists: what the shipped servers need, and what a project declared
+          # for a server of its own in `tools.packages`. Installed as one set, because a
+          # runner does not care which half asked.
+          MCP_PKGS_FILE="${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools/packages.json"
+          PROJECT_CONFIG="${ATOMATON_MACHINERY_ROOT}/.github/atomaton/config.yaml"
+          if [ ! -f "$MCP_PKGS_FILE" ]; then
+            echo "::error::$MCP_PKGS_FILE is missing. The shipped tool servers cannot be installed."
+            exit 1
+          fi
+
+          # Merged here rather than in a script, so the jq below reads one shape.
+          MERGED_PKGS="${RUNNER_TEMP}/atomaton-run/packages.json"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/merge-tool-packages.ts" --shipped "$MCP_PKGS_FILE" --config "$PROJECT_CONFIG" --out "$MERGED_PKGS"
+          MCP_PKGS_FILE="$MERGED_PKGS"
+
+          # Executables a tool server is started by name, installed globally.
+          NPM_PKGS=$(jq -r '.npm[]? // empty' "$MCP_PKGS_FILE" 2>/dev/null || true)
+          if [ -n "$NPM_PKGS" ]; then
+            echo "Installing npm MCP packages: $NPM_PKGS"
+            for pkg in $NPM_PKGS; do
+              npm install -g "$pkg"
+            done
+          fi
+
+          # The Claude Code CLI and its ACP adapter (`claude-agent-acp`), which atoma's
+          # `claude-code` provider runs since v0.11.0. Not in `packages.json`: that npm list
+          # is the executables a tool server is started BY, and atoma runs these itself. A
+          # run's own shell is not a route to them -- `shell-guard` refuses `claude` and
+          # `claude-agent-acp`.
+          #
+          # Unconditional, and here rather than in a project's `environment.setup_commands`:
+          # every agent run may pick a CLI provider, and a provider's binary is the
+          # machinery's to install.
+          npm install -g @anthropic-ai/claude-code @agentclientprotocol/claude-agent-acp
+
+          # The Antigravity CLI (`agy`), which atoma's antigravity provider runs
+          # (`agy acp --stdio`), from Google's own installer for the same reason and with
+          # the same refusal in `shell-guard`.
+          #
+          # Installed into a directory this step owns and then placed by `sudo install`,
+          # rather than piped straight into a root shell: the installer is fetched from the
+          # network, and what a run needs from it is one binary at the path atoma looks for.
+          # Its own default, `~/.local/bin`, is the runner user's home -- neither where
+          # atoma looks nor readable by the user the agent runs as.
+          curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir "${RUNNER_TEMP}/antigravity-bin"
+          sudo install -m 0755 "${RUNNER_TEMP}/antigravity-bin/agy" /usr/local/bin/agy
+
+          # The Codex ACP adapter (`codex-acp`), which atoma's `codex` provider spawns
+          # since v0.11.0 (`CODEX_API_KEY`). Distributed directly on npm alongside the two
+          # adapters above, and refused in `shell-guard` like them; adopters with a custom
+          # binary can still override `ATOMA_CODEX_ACP_BIN` or `ATOMA_CODEX_BIN`.
+          npm install -g @agentclientprotocol/codex-acp
+
+          # Put the global bin directory on PATH so those names resolve. Outside the block
+          # above because the shipped npm list is empty and this install is not.
+          NPM_BIN=$(npm prefix -g)/bin
+          echo "$NPM_BIN" >> "$GITHUB_PATH"
+          echo "Added npm global bin to PATH: $NPM_BIN"
+
+          # Packages a bundled script imports rather than spawns.
+          #
+          # The npm list above installs executables globally, which is right for a server
+          # started by name. This list is for libraries a tool server imports; they are
+          # excluded from the bundle because they reach native code a JavaScript bundler
+          # cannot carry, so they have to be resolvable at run time.
+          #
+          # Installed NEXT TO THE MACHINERY, not in the work tree. Module resolution walks
+          # up from the importing file looking for `node_modules`, and the servers now live
+          # in `$RUNNER_TEMP/atomaton-machinery` -- so the walk goes to `$RUNNER_TEMP` and stops
+          # at the root, never reaching the workspace. This was measured, not reasoned about:
+          # moving the machinery out killed the search server with
+          #
+          #   Failed to initialize MCP server 'search': MCP server closed connection
+          #   error: Unexpected while resolving package 'onnxruntime-common'
+          #
+          # and atoma treats a server that will not initialise as fatal, so one missing
+          # library took the whole run down.
+          #
+          # Separate from the project's own `node_modules` is the better arrangement anyway.
+          # A project whose `environment.setup_commands` install a conflicting version of one
+          # of these would otherwise break a tool server, and nothing would connect the two.
+          BUN_PKGS=$(jq -r '.bun[]? // empty' "$MCP_PKGS_FILE" 2>/dev/null || true)
+          if [ -n "$BUN_PKGS" ]; then
+            echo "Installing bun MCP libraries: $BUN_PKGS"
+            # A manifest of its own, so `bun add` has somewhere to work and does not read a
+            # project's. `--no-save` still applies; this only gives it a directory to own.
+            if [ ! -f "${RUNNER_TEMP}/package.json" ]; then
+              echo '{"name":"atomaton-mcp-libraries","private":true}' > "${RUNNER_TEMP}/package.json"
+            fi
+            (cd "${RUNNER_TEMP}" && bun add --no-save $BUN_PKGS)
+            echo "MCP libraries installed at ${RUNNER_TEMP}/node_modules, beside the machinery"
+          fi
+
+          # Python packages, for a tool server that ships as one.
+          PIP_PKGS=$(jq -r '.pip[]? // empty' "$MCP_PKGS_FILE" 2>/dev/null || true)
+          if [ -n "$PIP_PKGS" ]; then
+            echo "Installing pip MCP packages: $PIP_PKGS"
+            for pkg in $PIP_PKGS; do
+              pip install "$pkg"
+            done
+          fi
+      - name: Read which reranker to cache
+        id: reranker
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/resolve-reranker.ts"
+      - name: Cache the reranker model
+        with:
+          path: ${{ runner.temp }}/atomaton-tool-cache/atomaton-transformers
+          key: ${{ steps.reranker.outputs.cache_key }}
+          restore-keys: atomaton-reranker-
+        uses: actions/cache@v4
+      - name: Make tool hooks executable
+        shell: bash
+        run: |
+          if [ -d "${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools/hooks" ]; then
+            find "${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools/hooks" -name '*.ts' -exec chmod +x {} +
+          fi
+      - name: Plan the environment extras
+        id: environment-extras
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: '[]'
+          ATOMATON_EXTRAS_AGENT: ${{ inputs.agent }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+      - name: Restore the environment extras' cache
+        with:
+          path: ${{ steps.environment-extras.outputs.cache-paths }}
+          key: ${{ steps.environment-extras.outputs.cache-key }}
+        uses: actions/cache@v4
+        if: steps.environment-extras.outputs.cache-key != ''
+      - name: Run configured environment setup
+        shell: bash
+        env:
+          ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
+      - name: Clone declared repositories
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/clone-declared-repositories.ts" \
+            --defaults "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/defaults.yaml" --dest "${RUNNER_TEMP}/atomaton-repositories"
+      - name: Configure git identity
+        shell: bash
+        run: |
+          git config user.name "atomaton-${{ inputs.agent }}"
+          git config user.email "atomaton-${{ inputs.agent }}@users.noreply.github.com"
       - name: Put the tool servers on users without sudo
         shell: bash
         run: |
