@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-17T22:00:58.065Z",
+  "generatedAt": "2026-12-18T02:54:11.321Z",
+  "runNumber": "33",
   "issues": [
+    {
+      "number": 260,
+      "title": "要約リクエストから画像を外す／要約の「Prompt is too long」を context_limit のソフトストップにする",
+      "url": "https://github.com/yuma-seno/atoma/issues/260",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-18T02:54:10Z",
+      "prs": []
+    },
     {
       "number": 259,
       "title": "Restore the local changes v0.45.3 overwrote",
