@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T03:00:34.373Z",
+  "generatedAt": "2026-12-18T03:04:10.587Z",
   "runNumber": "335",
   "issues": [
     {
@@ -15,8 +15,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T03:00:33Z",
-      "prs": []
+      "updatedAt": "2026-12-18T03:04:09Z",
+      "prs": [
+        {
+          "number": 261,
+          "title": "Keep images out of ACP summaries; ACP summary failure ends as context_limit",
+          "url": "https://github.com/yuma-seno/atoma/pull/261",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-18T03:03:40Z"
+        }
+      ]
     },
     {
       "number": 259,
