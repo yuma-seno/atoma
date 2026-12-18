@@ -2851,7 +2851,8 @@ async function main() {
     }
   }
   const stopped = howItWasCutShort(values["ended-because"]);
-  const notice = values.notify ? `@${values.notify} Atomaton: \`${values.agent}\` ${stopped}. Review the issue and comment \`/${values.agent}\` to retry.` : `Atomaton: \`${values.agent}\` ${stopped}. Comment \`/${values.agent}\` to retry.`;
+  const recover = values["ended-because"] === "context_limit" ? ` If it stops the same way again, comment \`/${values.agent} recover\` to rebuild the conversation from the thread within a budget.` : "";
+  const notice = values.notify ? `@${values.notify} Atomaton: \`${values.agent}\` ${stopped}. Review the issue and comment \`/${values.agent}\` to retry.${recover}` : `Atomaton: \`${values.agent}\` ${stopped}. Comment \`/${values.agent}\` to retry.${recover}`;
   await postCommentVerified({
     repo: process.env.GITHUB_REPOSITORY ?? "",
     number: values.number,
