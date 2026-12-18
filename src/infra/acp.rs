@@ -32,6 +32,7 @@ use agent_client_protocol::v1::{ActiveSession, ConnectionTo, SessionMessage, Ses
 use agent_client_protocol::{Agent, ByteStreams, Client, ConnectTo};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
+use futures_util::FutureExt;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -652,34 +653,11 @@ async fn initialize_and_open_session<'a>(
         .map_err(|e| anyhow::anyhow!("ACP initialize failed: {e}"))?;
 
     // Attempt native resume if a session id was supplied and agent supports it.
+    // `session/resume` is preferred: `session/load` replays the whole history
+    // as `session/update` notifications, which would otherwise be read as the
+    // next turn's reply.
     if let Some(sid) = resume_session_id {
-        if init_resp.agent_capabilities.load_session {
-            let req = LoadSessionRequest::new(sid.to_string(), cwd.to_path_buf())
-                .mcp_servers(mcp_servers.clone());
-            match cx.load_session_from(req).block_task().start_session().await {
-                Ok(SessionSetup {
-                    session, response, ..
-                }) => {
-                    apply_session_config(
-                        cx,
-                        session.session_id(),
-                        response.config_options.as_deref(),
-                        &spec.model,
-                        extra_config_options,
-                        tolerate_unlisted_model,
-                    )
-                    .await?;
-                    return Ok((session, true));
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        session_id = sid,
-                        "ACP session/load failed; starting fresh session with full history: {}",
-                        err
-                    );
-                }
-            }
-        } else if init_resp
+        if init_resp
             .agent_capabilities
             .session_capabilities
             .resume
@@ -711,6 +689,37 @@ async fn initialize_and_open_session<'a>(
                     tracing::warn!(
                         session_id = sid,
                         "ACP session/resume failed; starting fresh session with full history: {}",
+                        err
+                    );
+                }
+            }
+        } else if init_resp.agent_capabilities.load_session {
+            let req = LoadSessionRequest::new(sid.to_string(), cwd.to_path_buf())
+                .mcp_servers(mcp_servers.clone());
+            match cx.load_session_from(req).block_task().start_session().await {
+                Ok(SessionSetup {
+                    mut session,
+                    response,
+                    ..
+                }) => {
+                    // The replay finishes before the load response, so every
+                    // update queued now is history, not part of the next reply.
+                    while session.read_update().now_or_never().is_some() {}
+                    apply_session_config(
+                        cx,
+                        session.session_id(),
+                        response.config_options.as_deref(),
+                        &spec.model,
+                        extra_config_options,
+                        tolerate_unlisted_model,
+                    )
+                    .await?;
+                    return Ok((session, true));
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        session_id = sid,
+                        "ACP session/load failed; starting fresh session with full history: {}",
                         err
                     );
                 }
@@ -1595,5 +1604,153 @@ mod tests {
 
         let _ = handle.shutdown(1).await;
         let _ = agent_task.await;
+    }
+
+    /// Runs one prompt against a mock agent resumed from "sess-old". The
+    /// agent replays "前の返事" on `session/load`, as the ACP spec says it
+    /// must. Returns the turn text, observed deltas and the session methods
+    /// the client called.
+    async fn resume_with_mock(supports_resume: bool) -> (String, Vec<String>, Vec<&'static str>) {
+        use agent_client_protocol::v1::schema::{
+            LoadSessionRequest as LoadReq, LoadSessionResponse, ResumeSessionRequest as ResumeReq,
+            ResumeSessionResponse, SessionCapabilities, SessionResumeCapabilities,
+        };
+        let calls: Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();
+        let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
+        let (c_read, c_write) = tokio::io::split(client_io);
+        let (a_read, a_write) = tokio::io::split(agent_io);
+
+        let (c_load, c_resume) = (calls.clone(), calls.clone());
+        let agent_task = tokio::spawn(async move {
+            let transport = ByteStreams::new(TokioWriteCompat(a_write), TokioReadCompat(a_read));
+            Agent
+                .v1()
+                .name("mock-agent")
+                .on_receive_request(
+                    async move |_req: InitializeRequest, responder, _cx| {
+                        let mut caps = AgentCapabilities::new()
+                            .load_session(true)
+                            .mcp_capabilities(McpCapabilities::new().http(true))
+                            .prompt_capabilities(PromptCapabilities::new());
+                        if supports_resume {
+                            caps = caps.session_capabilities(
+                                SessionCapabilities::new().resume(SessionResumeCapabilities::new()),
+                            );
+                        }
+                        responder.respond(
+                            AgentInitResp::new(ProtocolVersion::V1).agent_capabilities(caps),
+                        )
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: LoadReq, responder, cx| {
+                        c_load.lock().unwrap().push("load");
+                        let _ = cx.send_notification(SessionNotification::new(
+                            req.session_id.clone(),
+                            SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::from(
+                                "前の質問",
+                            ))),
+                        ));
+                        let _ = cx.send_notification(SessionNotification::new(
+                            req.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::from("前の返事"),
+                            )),
+                        ));
+                        responder.respond(LoadSessionResponse::new())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |_req: ResumeReq, responder, _cx| {
+                        c_resume.lock().unwrap().push("resume");
+                        responder.respond(ResumeSessionResponse::new())
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: PromptRequest, responder, cx| {
+                        let _ = cx.send_notification(SessionNotification::new(
+                            req.session_id.clone(),
+                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                ContentBlock::from("新しい返事"),
+                            )),
+                        ));
+                        responder.respond(PromptResponse::new(StopReason::EndTurn))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(transport, async move |cx| {
+                    cx.incoming_closed().await;
+                    Ok(())
+                })
+                .await
+        });
+
+        let bridge = McpHttpBridge::start(Arc::new(DummyHost)).await.unwrap();
+        let config = AcpLaunchConfig {
+            provider_name: "mock",
+            binary: "mock".into(),
+            args: vec![],
+            allowed_credential_vars: vec![],
+            extra_env: HashMap::new(),
+            cwd: std::env::current_dir().unwrap(),
+            system_prompt_wiring: SystemPromptWiring::Append,
+            new_session_meta: serde_json::Map::new(),
+            extra_config_options: vec![],
+            usage_reporting: UsageReporting::PerTurn,
+            tolerate_unlisted_model_option: true,
+            isolated_home: None,
+            resume_session_id: Some("sess-old".into()),
+            state_sync: None,
+        };
+        let spec = AcpSessionSpec {
+            model: String::new(),
+            system_prompt: "Be helpful.".into(),
+            resume_state: None,
+        };
+        let transport = ByteStreams::new(TokioWriteCompat(c_write), TokioReadCompat(c_read));
+        let mut handle = connect_over_transport(config, spec, bridge, None, transport)
+            .await
+            .unwrap();
+        let (_cancel_tx, cancel_rx) = watch::channel(false);
+        let mut observer = StubObserver {
+            deltas: vec![],
+            rounds: 0,
+            last_context: None,
+        };
+        let outcome = handle
+            .run_prompt(
+                vec![AcpPromptBlock::Text("Hi".into())],
+                &mut observer,
+                cancel_rx,
+            )
+            .await
+            .unwrap();
+        let text = match outcome {
+            AcpTurnOutcome::Completed { text, .. } => text,
+            other => panic!("unexpected outcome: {other:?}"),
+        };
+        let _ = handle.shutdown(1).await;
+        let _ = agent_task.await;
+        let called = calls.lock().unwrap().clone();
+        (text, observer.deltas, called)
+    }
+
+    #[tokio::test]
+    async fn resume_via_load_does_not_leak_replayed_history_into_the_new_turn() {
+        let (text, deltas, calls) = resume_with_mock(false).await;
+        assert_eq!(calls, vec!["load"]);
+        assert_eq!(text, "新しい返事");
+        assert_eq!(deltas, vec!["新しい返事"]);
+    }
+
+    #[tokio::test]
+    async fn resume_prefers_session_resume_when_agent_supports_both() {
+        let (text, deltas, calls) = resume_with_mock(true).await;
+        assert_eq!(calls, vec!["resume"]);
+        assert_eq!(text, "新しい返事");
+        assert_eq!(deltas, vec!["新しい返事"]);
     }
 }
