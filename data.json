@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T09:12:00.018Z",
-  "runNumber": "353",
+  "generatedAt": "2026-12-18T09:13:24.181Z",
+  "runNumber": "354",
   "issues": [
     {
       "number": 270,
       "title": "要約の推論が、画像を含む履歴で「Prompt is too long」になる",
       "url": "https://github.com/yuma-seno/atoma/issues/270",
-      "state": "running",
+      "state": "needs",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T09:11:38Z",
+      "updatedAt": "2026-12-18T09:13:22Z",
       "prs": [
         {
           "number": 272,
