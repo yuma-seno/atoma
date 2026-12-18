@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T05:01:39.024Z",
+  "generatedAt": "2026-12-18T05:02:36.337Z",
   "runNumber": "349",
   "issues": [
     {
       "number": 262,
       "title": "run のログの警告「a tools file references something...」が使っていないプロバイダの鍵まで出て紛らわしい",
       "url": "https://github.com/yuma-seno/atoma/issues/262",
-      "state": "running",
+      "state": "needs",
       "parent": null,
       "children": [
         {
@@ -64,7 +64,7 @@
         "done": 2,
         "total": 2
       },
-      "updatedAt": "2026-12-18T05:01:38Z",
+      "updatedAt": "2026-12-18T05:02:35Z",
       "prs": [
         {
           "number": 267,
