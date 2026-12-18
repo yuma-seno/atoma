@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T07:01:36.049Z",
+  "generatedAt": "2026-12-18T08:49:57.518Z",
+  "runNumber": "35",
   "issues": [
+    {
+      "number": 270,
+      "title": "要約の推論が、画像を含む履歴で「Prompt is too long」になる",
+      "url": "https://github.com/yuma-seno/atoma/issues/270",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-18T08:49:56Z",
+      "prs": []
+    },
     {
       "number": 262,
       "title": "run のログの警告「a tools file references something...」が使っていないプロバイダの鍵まで出て紛らわしい",
