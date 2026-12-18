@@ -349,7 +349,7 @@ pub(crate) async fn delay_before_retry(
 ) {
     let hinted = headers.and_then(retry_after);
     let delay = hinted.unwrap_or_else(|| retry_backoff(attempt));
-    tracing::warn!(
+    tracing::info!(
         "Transient LLM HTTP failure on attempt {}/{}: {}. Retrying in {:?}{}.",
         attempt,
         MAX_HTTP_ATTEMPTS,
@@ -1261,7 +1261,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        tracing::warn!(
+        tracing::debug!(
             "Provider reported usage but no cached-prompt figure under any name this \
              adapter reads. Usage fields it sent that nothing here reads: {}. If one of \
              them is the cache figure, it belongs in `Usage`.",
