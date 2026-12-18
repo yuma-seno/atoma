@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.5",
+  "version": "v0.45.6",
   "schema": {
     "children": {
       "base_branch": null,
@@ -54,6 +54,11 @@
       "patrol": {
         "children": {
           "mode": null
+        }
+      },
+      "api_quota": {
+        "children": {
+          "defer_below": null
         }
       },
       "agents": {

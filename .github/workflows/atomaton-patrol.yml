@@ -37,6 +37,12 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Log the API quota (start of job)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/log-rate-limit.ts" --phase "start"
       - name: Look for a turn nobody is taking up
         shell: bash
         env:
@@ -54,3 +60,10 @@ jobs:
           ATOMATON_RUNS_ON_WATCH: ${{ vars.ATOMATON_RUNS_ON_WATCH }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/patrol-runner-health.ts" --repo "${REPO}"
+      - name: Log the API quota (end of job)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/log-rate-limit.ts" --phase "end"
+        if: always()

@@ -109,7 +109,89 @@ function dispatchUnconfirmedNotice(unconfirmed) {
 `);
 }
 
+// src/domain/delivery/api-usage.ts
+var VALUE_FLAGS = new Set([
+  "-X",
+  "--method",
+  "-f",
+  "--raw-field",
+  "-F",
+  "--field",
+  "-H",
+  "--header",
+  "-q",
+  "--jq",
+  "-t",
+  "--template",
+  "--input",
+  "-R",
+  "--repo",
+  "--cache",
+  "--hostname"
+]);
+function endpointKey(args) {
+  const positional = [];
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith("-")) {
+      if (VALUE_FLAGS.has(arg))
+        i++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  if (positional[0] !== "api")
+    return positional.slice(0, 2).join(" ") || "(none)";
+  const path = (positional[1] ?? "(none)").split(/[?#]/)[0].replace(/^\//, "");
+  return `api ${path.replace(/^repos\/[^/]+\/[^/]+/, "repos/:repo").replace(/\/\d+(?=\/|$)/g, "/:n")}`;
+}
+
+class CallCounter {
+  counts = new Map;
+  record(args) {
+    const key = endpointKey(args);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+  get total() {
+    let sum = 0;
+    for (const n of this.counts.values())
+      sum += n;
+    return sum;
+  }
+  summary() {
+    if (this.total === 0)
+      return "";
+    const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+  }
+}
+function parseCoreRateLimit(response) {
+  const core = response?.resources?.core;
+  if (core === undefined)
+    return null;
+  const { limit, used, remaining, reset } = core;
+  if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+    return null;
+  return { limit, used, remaining, reset };
+}
+function quotaLow(core, threshold) {
+  return core.remaining < threshold;
+}
+
 // src/adapters/github/gh.ts
+var calls = new CallCounter;
+var exitHookRegistered = false;
+function countCall(args) {
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.on("exit", () => {
+      const line = calls.summary();
+      if (line !== "")
+        console.error(line);
+    });
+  }
+  calls.record(args);
+}
 function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
@@ -141,9 +223,11 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
+  countCall(args);
   return run([...ghCommand(), ...args], env);
 }
 function runDispatch(argv) {
+  countCall(argv);
   return run([...ghCommand(), ...argv]);
 }
 function ghRead(...args) {
@@ -166,6 +250,13 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function ghJson(...args) {
+  const { code, stdout, stderr } = gh(...args);
+  if (code !== 0) {
+    throw new Error(`gh ${args.join(" ")}: ${stderr || stdout}`);
+  }
+  return stdout ? JSON.parse(stdout) : null;
 }
 function graphqlArgs(query, variables) {
   const args = ["api", "graphql", "-f", `query=${query}`];
@@ -1419,6 +1510,7 @@ function isPatrolMode(value) {
   return typeof value === "string" && PATROL_MODES.includes(value);
 }
 var PATROL_OFF = "off";
+var DEFAULT_DEFER_BELOW = 200;
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
@@ -1434,6 +1526,7 @@ var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
+var PR_ENTRY_WORKFLOW = "atomaton-pr-entry.yml";
 
 // src/domain/delivery/deliverable-integrity.ts
 var REQUIRED_AGENT_KEYS = [
@@ -1467,6 +1560,7 @@ var CONFIG_SCHEMA = {
       }
     },
     patrol: { children: { mode: null } },
+    api_quota: { children: { defer_below: null } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1761,6 +1855,10 @@ function getWorkflowName(kind, fallback) {
     return dispatchableWorkflow(named);
   return fallback ?? null;
 }
+function getDeferBelow() {
+  const value = loadConfig().api_quota?.defer_below;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : DEFAULT_DEFER_BELOW;
+}
 
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
@@ -1940,8 +2038,8 @@ function askingRunId() {
   const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
-function liveRunForNode(repo, number, ownRunId) {
-  const listed = liveRunsFor(TURN_WORKFLOWS, repo, number, ownRunId);
+function liveRunForNode(repo, number, ownRunId, listing) {
+  const listed = liveRunsFor(TURN_WORKFLOWS, repo, number, ownRunId, listing);
   if (!listed.read)
     return { read: false, why: listed.why };
   return { read: true, live: listed.runs.length > 0 };
@@ -1953,7 +2051,7 @@ function liveValidationRun(repo, number, ownRunId) {
   const createdAt = listed.runs.map((run) => run.createdAt).filter((time) => time !== "").sort()[0] ?? "";
   return { read: true, live: listed.runs.length > 0, createdAt };
 }
-function liveRunsFor(workflows, repo, number, ownRunId) {
+function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
   const found = [];
   for (const workflow of workflows) {
     const read = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--limit", "50", "--json", "databaseId,displayTitle,status,createdAt");
@@ -1975,22 +2073,28 @@ function liveRunsFor(workflows, repo, number, ownRunId) {
       const run = raw;
       if (typeof run.displayTitle !== "string" || typeof run.status !== "string")
         continue;
-      if (typeof run.databaseId === "number" && run.databaseId === ownRunId)
-        continue;
-      if (parseRunTitle(run.displayTitle)?.number !== number)
-        continue;
       if (runFinished(run.status))
         continue;
-      found.push({ createdAt: typeof run.createdAt === "string" ? run.createdAt : "" });
+      found.push({
+        id: typeof run.databaseId === "number" ? run.databaseId : undefined,
+        number: parseRunTitle(run.displayTitle)?.number,
+        createdAt: typeof run.createdAt === "string" ? run.createdAt : ""
+      });
     }
   }
   return { read: true, runs: found };
 }
-function runLivenessOn(repo, number, claim) {
+function liveRunsFor(workflows, repo, number, ownRunId, listing) {
+  const listed = listing ?? listLiveRuns(repo, workflows);
+  if (!listed.read)
+    return listed;
+  return { read: true, runs: listed.runs.filter((run) => run.number === number && (run.id === undefined || run.id !== ownRunId)) };
+}
+function runLivenessOn(repo, number, claim, listing) {
   const anchor = { source: "run-infrastructure" };
   return {
     ...claim === undefined ? anchor : claimLivenessOn(repo, claim.run),
-    node: liveRunForNode(repo, number, askingRunId())
+    node: liveRunForNode(repo, number, askingRunId(), listing)
   };
 }
 function claimLivenessOn(repo, run) {
@@ -3454,22 +3558,26 @@ function refusalEndingLines(d) {
 }
 function refuseClosedTarget(d, state) {
   const log = d.log ?? ((message) => console.error(message));
-  const body = [
-    ...refusalEndingLines(d),
-    dispatchRefusedNotice({
-      agent: d.agent,
-      number: Number(d.number),
-      context: d.context,
-      state,
-      notify: d.notify ?? ""
-    })
-  ].join(`
-`);
-  const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
-  if (code !== 0) {
-    log(`${d.context}: refused to dispatch onto #${d.number} (not open), and could not post the notice: ${stderr || stdout}`);
+  if (state.known && state.kind === "pr") {
+    log(`${d.context}: refused to dispatch onto #${d.number} (pull request, not open); no notice posted`);
   } else {
-    log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
+    const body = [
+      ...refusalEndingLines(d),
+      dispatchRefusedNotice({
+        agent: d.agent,
+        number: Number(d.number),
+        context: d.context,
+        state,
+        notify: d.notify ?? ""
+      })
+    ].join(`
+`);
+    const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
+    if (code !== 0) {
+      log(`${d.context}: refused to dispatch onto #${d.number} (not open), and could not post the notice: ${stderr || stdout}`);
+    } else {
+      log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
+    }
   }
   closeAskOf(d, {
     kind: "never-run",
@@ -3765,6 +3873,7 @@ function startRun(d, args) {
   });
   if (result.started)
     return result;
+  d.onStartFailed?.(result.cause);
   log(`${d.context}: GitHub rejected the dispatch of ${d.agent} on #${d.number} ` + `(${result.rejection === "permanent" ? "permanently" : `still, after ${result.attempts} attempts`}), so nothing was started`);
   return { started: false, cause: result.cause, attempts: result.attempts };
 }
@@ -4010,6 +4119,22 @@ function holdAnnouncing(repo, prNumber, head) {
     return comment.created_at ?? "";
   }
   return;
+}
+
+// src/adapters/github/quota-gate.ts
+function deferReason(what) {
+  const threshold = getDeferBelow();
+  if (threshold === 0)
+    return;
+  let core;
+  try {
+    core = parseCoreRateLimit(ghJson("api", "rate_limit"));
+  } catch {
+    return;
+  }
+  if (core === null || !quotaLow(core, threshold))
+    return;
+  return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -4453,6 +4578,8 @@ function log7(message) {
 function openNodes(repo) {
   return ghPaginated("api", `repos/${repo}/issues?state=open&per_page=100`);
 }
+var NO_REFUSAL_TEXT = "GitHub gave no reason for the refusals. Check the dispatch workflow.";
+var NO_CI_STARTED = "GitHub gave no reason, and no CI run started for the head commit.";
 function redispatchRecordBody(agent, attempt, refusal) {
   return withLLMContext("exclude", [
     PATROL_TAG.write(PATROL_REDISPATCHED),
@@ -4462,14 +4589,24 @@ function redispatchRecordBody(agent, attempt, refusal) {
   ].join(`
 `));
 }
-function validationRecordBody(attempt, refusal) {
+function validationRecordBody(attempt, refusal, entryFailure) {
   return withLLMContext("exclude", [
     PATROL_TAG.write(PATROL_REDISPATCHED),
     "",
     "Atomaton: no CI run was ever started for this pull request's head commit, so the patrol started " + `validation again (attempt ${attempt} of ${PATROL_ATTEMPT_LIMIT}).`,
+    ...entryFailureLines(entryFailure),
     ...refusal === undefined ? [] : ["", "GitHub refused this attempt:", "", "```text", refusal.replaceAll("```", "'''"), "```"]
   ].join(`
 `));
+}
+function entryFailureLines(runUrl) {
+  if (runUrl === undefined)
+    return [];
+  return [
+    "",
+    `\`Atomaton PR Entry\` failed to start for this pull request (\`startup_failure\`): ${runUrl}`,
+    "Check the repository's Actions settings and the account that opened the pull request, " + "not the workflow file."
+  ];
 }
 function escalationBody(args) {
   const what = args.type === "pr" ? "pull request" : "issue";
@@ -4478,7 +4615,8 @@ function escalationBody(args) {
     PATROL_TAG.write(PATROL_ESCALATED),
     "",
     tried,
-    ...args.lastRefusal === undefined ? [] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
+    ...args.lastRefusal === undefined ? args.recordFailed === true ? [] : ["", args.agent === "validation" ? NO_CI_STARTED : NO_REFUSAL_TEXT] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
+    ...entryFailureLines(args.entryFailure),
     "",
     `@${args.notify} \u2014 nothing is running here, and the patrol has stopped trying. Start it by hand, ` + `or close this ${what} if the work is no longer wanted.`
   ].join(`
@@ -4487,8 +4625,8 @@ function escalationBody(args) {
 function postBody(repo, number, body) {
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
-    console.error(`[patrol-turns] could not record on #${number}: ${(posted.stderr || posted.stdout).trim().split(`
-`)[0]}`);
+    console.error(`[patrol-turns] could not record on #${number}, so the patrol cannot count this attempt: ` + `${(posted.stderr || posted.stdout).trim().split(`
+`)[0] || "no reason given by gh"}`);
   }
   return posted.ok;
 }
@@ -4507,25 +4645,23 @@ function escalate(args) {
     attempts,
     notify: resolveNotify(repo, number),
     recordFailed: args.recordFailed === true,
-    lastRefusal: args.lastRefusal
+    lastRefusal: args.lastRefusal,
+    entryFailure: args.entryFailure
   }));
   if (!posted)
     return false;
   applyTurnLabels(projectTurnLabels(standing, "giving-back").phase, repo, String(number));
   return true;
 }
-function patrolUnvalidatedHead(repo, node, standing) {
+function patrolUnvalidatedHead(repo, node, standing, runs) {
   const number = node.number;
   const heldAt = newestValidationHoldAt(listComments(repo, number));
   if (heldAt !== undefined && standing.holder !== "machine")
     return;
-  const agentOpened = ORIGIN_AGENT_TAG.readProse(node.body ?? "") !== undefined;
-  if (heldAt === undefined && !agentOpened)
-    return;
   const startedAt = heldAt ?? Date.parse(node.created_at ?? "");
   if (!Number.isFinite(startedAt) || !validationHoldStale(startedAt, Date.now()))
     return;
-  const live = liveRunForNode(repo, number, undefined);
+  const live = liveRunForNode(repo, number, undefined, runs());
   if (!live.read) {
     log7(`#${number}: the run listing did not answer (${live.why}), so an unvalidated head is not restarted`);
     return "skipped";
@@ -4551,6 +4687,7 @@ function patrolUnvalidatedHead(repo, node, standing) {
   const records = patrolRecords(standing.comments);
   if (records.escalated)
     return;
+  const entryFailure = startupFailedEntryRun(repo, refs.headRefName);
   const hold = standing.comments.findLast((entry) => !entry.isHuman && HOLD_TAG.hasProse(entry.body));
   const refused = standing.comments.findLast((entry) => !entry.isHuman && VALIDATION_REFUSED_TAG.hasProse(entry.body));
   const anchor = hold?.id ?? refused?.id ?? standing.comments.at(-1)?.id ?? number;
@@ -4563,7 +4700,8 @@ function patrolUnvalidatedHead(repo, node, standing) {
       agent,
       attempts: records.attempts,
       ask: anchor,
-      lastRefusal: records.lastRefusal ?? (refused === undefined ? undefined : REFUSAL_FENCE.exec(refused.body)?.[1])
+      lastRefusal: records.lastRefusal ?? (refused === undefined ? undefined : REFUSAL_FENCE.exec(refused.body)?.[1]),
+      entryFailure
     });
     log7(`#${number}: ${records.attempts} validation restarts and no CI run, so ` + `${told ? "a person was told" : "nothing was written"}`);
     return told ? "escalated" : "skipped";
@@ -4584,10 +4722,15 @@ function patrolUnvalidatedHead(repo, node, standing) {
     ask: anchor,
     attempt,
     started,
-    body: validationRecordBody(attempt, refusal),
+    body: validationRecordBody(attempt, refusal, entryFailure),
     lastRefusal: refusal,
     done: started ? "validation started again for the head commit" : "validation attempted and the dispatch was refused"
   });
+}
+function startupFailedEntryRun(repo, branch) {
+  const read = ghRead("api", `repos/${repo}/actions/workflows/${PR_ENTRY_WORKFLOW}/runs?branch=${encodeURIComponent(branch)}&per_page=1`, "--jq", '.workflow_runs[0] | select(.conclusion == "startup_failure") | .html_url');
+  const url = read.code === 0 ? read.stdout.trim() : "";
+  return url === "" ? undefined : url;
 }
 function headCommitTime(repo, sha) {
   if (sha === "")
@@ -4598,7 +4741,7 @@ function headCommitTime(repo, sha) {
   const at = Date.parse(read.stdout.trim());
   return Number.isFinite(at) ? at : undefined;
 }
-function patrolNode(repo, node) {
+function patrolNode(repo, node, runs) {
   const number = node.number;
   const type = node.pull_request === undefined ? "issue" : "pr";
   const standing = threadStandingOn({ repo, number, nodeClosed: false });
@@ -4606,13 +4749,13 @@ function patrolNode(repo, node) {
     return "skipped";
   const settledPast = standing.newestTurnEvent?.event === "wrapped-up";
   if (type === "pr") {
-    const restarted = patrolUnvalidatedHead(repo, node, standing);
+    const restarted = patrolUnvalidatedHead(repo, node, standing, runs);
     if (restarted !== undefined)
       return restarted;
   }
   if (standing.holder === "person" && !settledPast)
     return "skipped";
-  const judgement = standingAskVerdict(repo, number, runLivenessOn(repo, Number(number)));
+  const judgement = standingAskVerdict(repo, number, runLivenessOn(repo, Number(number), undefined, runs()));
   if (judgement.standing === undefined || judgement.verdict !== "release")
     return "skipped";
   const ask = judgement.standing.ask;
@@ -4725,7 +4868,14 @@ function main() {
     log7("`patrol.mode` is off, so this pass started nothing.");
     return;
   }
+  const deferred = deferReason("this patrol pass");
+  if (deferred !== undefined) {
+    log7(deferred);
+    return;
+  }
   const nodes = openNodes(repo);
+  let listing;
+  const runs = () => listing ??= listLiveRuns(repo);
   const tally = {
     skipped: 0,
     redispatched: 0,
@@ -4735,7 +4885,7 @@ function main() {
   };
   for (const node of nodes) {
     try {
-      tally[patrolNode(repo, node)] += 1;
+      tally[patrolNode(repo, node, runs)] += 1;
     } catch (error) {
       console.error(`[patrol-turns] #${node.number}: ${error.message}`);
     }

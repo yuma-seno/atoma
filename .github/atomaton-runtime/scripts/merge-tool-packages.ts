@@ -308,6 +308,7 @@ var CONFIG_SCHEMA = {
       }
     },
     patrol: { children: { mode: null } },
+    api_quota: { children: { defer_below: null } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {

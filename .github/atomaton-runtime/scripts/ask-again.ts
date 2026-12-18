@@ -122,9 +122,10 @@ function lastAssistantMessage(session) {
   }
   return;
 }
-function lastTurnText(session, from) {
+function lastTurnText(session, from, previous) {
   const messages = session?.messages ?? [];
-  if (messages.length < from)
+  const compacted = messages.length < from;
+  if (compacted)
     from = 0;
   const last = lastAssistantMessage(session);
   if (last === undefined || messages.indexOf(last) < from)
@@ -133,7 +134,9 @@ function lastTurnText(session, from) {
   const calls = last.tool_calls;
   if (Array.isArray(calls) && calls.length > 0)
     return;
-  return typeof content === "string" && content.trim() !== "" ? content : undefined;
+  if (typeof content !== "string" || content.trim() === "")
+    return;
+  return compacted && content === previous ? undefined : content;
 }
 
 // src/entrypoints/machinery/lib/atoma-launch.ts
@@ -150,8 +153,17 @@ function sessionMessageCount(path) {
     return 0;
   }
 }
+function sessionLastReply(path) {
+  try {
+    const content = lastAssistantMessage(parseSession(readFileSync(path, "utf8")))?.content;
+    return typeof content === "string" ? content : undefined;
+  } catch {
+    return;
+  }
+}
 async function launchAtoma(opts) {
   const boundary = sessionMessageCount(opts.session);
+  const previousReply = sessionLastReply(opts.session);
   const argv = [
     "sudo",
     "-n",
@@ -193,7 +205,7 @@ async function launchAtoma(opts) {
   });
   let text = "";
   try {
-    text = lastTurnText(parseSession(readFileSync(opts.session, "utf8")), boundary) ?? "";
+    text = lastTurnText(parseSession(readFileSync(opts.session, "utf8")), boundary, previousReply) ?? "";
   } catch {}
   writeFileSync(opts.outFile, text);
   return status;
