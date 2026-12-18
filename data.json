@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T04:52:58.575Z",
+  "generatedAt": "2026-12-18T04:54:02.991Z",
   "runNumber": "346",
   "issues": [
     {
@@ -15,14 +15,14 @@
           "number": 264,
           "title": "「失敗に見えるが正常」なログのレベルを見直す",
           "url": "https://github.com/yuma-seno/atoma/issues/264",
-          "state": "running",
+          "state": "done",
           "parent": 262,
           "children": [],
           "progress": {
             "done": 0,
             "total": 0
           },
-          "updatedAt": "2026-12-18T04:52:57Z",
+          "updatedAt": "2026-12-18T04:54:00Z",
           "prs": [
             {
               "number": 266,
@@ -61,10 +61,10 @@
         }
       ],
       "progress": {
-        "done": 1,
+        "done": 2,
         "total": 2
       },
-      "updatedAt": "2026-12-18T04:45:48Z",
+      "updatedAt": "2026-12-18T04:53:20Z",
       "prs": []
     },
     {
