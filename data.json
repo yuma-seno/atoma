@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T11:24:43.330Z",
-  "runNumber": "357",
+  "generatedAt": "2026-12-18T11:26:51.883Z",
+  "runNumber": "358",
   "issues": [
     {
       "number": 274,
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T11:21:20Z",
+      "updatedAt": "2026-12-18T11:26:50Z",
       "prs": [
         {
           "number": 275,
           "title": "acp: keep session/load replay out of the resumed turn's reply",
           "url": "https://github.com/yuma-seno/atoma/pull/275",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-18T11:24:41Z"
+          "updatedAt": "2026-12-18T11:26:52Z"
         }
       ]
     },
