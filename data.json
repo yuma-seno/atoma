@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T10:06:41.473Z",
+  "generatedAt": "2026-12-18T11:08:46.497Z",
+  "runNumber": "36",
   "issues": [
+    {
+      "number": 274,
+      "title": "再開（ask-again の 2 ターン目）で、最後の assistant メッセージに前の返事が入る",
+      "url": "https://github.com/yuma-seno/atoma/issues/274",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-18T11:08:45Z",
+      "prs": []
+    },
     {
       "number": 270,
       "title": "要約の推論が、画像を含む履歴で「Prompt is too long」になる",
@@ -14,7 +29,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T10:06:33Z",
+      "updatedAt": "2026-12-18T10:06:46Z",
       "prs": [
         {
           "number": 272,
