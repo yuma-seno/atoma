@@ -496,17 +496,62 @@ pub(super) const IMAGE_WITHHELD: &str =
 /// carry. Dropping this usage made 31 observed compactions spend at least six
 /// million tokens that no report counted (#436).
 ///
-/// `Err` when there is nothing to compact (`select` found no older history, or even
-/// the smallest replacement would overflow the window) or when the summarizing
-/// inference failed. The session is untouched on both paths -- the caller turns that
-/// into the soft stop whose message says the session on disk is intact and
-/// resumable.
+/// `Err(ContextBudgetExceeded)` whatever the cause: nothing to compact (`select` found
+/// no older history, or even the smallest replacement would overflow the window), the
+/// summarizing inference failed, or it returned nothing. The session is untouched on
+/// every failure path, and the cause is logged here. Every caller -- the HTTP loop and
+/// both ACP call sites -- therefore ends in the soft stop whose message says the
+/// session on disk is intact and resumable (#9, #441). The error text is deliberately
+/// not inspected: splitting on "Prompt is too long" would leave other failures `failed`.
+///
+/// On success `facts.compactions` is counted here, so no caller can forget it.
 ///
 /// Ten parameters, and the clippy lint is allowed rather than obeyed for the same
 /// reason `inference_loop`'s is: they are one call's own facts, and a struct to carry
 /// them would move the names one hop away from the code that reads them.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn compact_session(
+    session: &mut Session,
+    session_path: Option<&Path>,
+    llm_client: &dyn LlmPort,
+    model: &str,
+    extra_body: &HashMap<String, Value>,
+    agent_name: &str,
+    compaction_hooks: &[String],
+    exceeded: context_budget::BudgetExceeded,
+    iteration: u32,
+    facts: &mut RunFacts,
+) -> std::result::Result<(), ContextBudgetExceeded> {
+    match summarize_and_replace(
+        session,
+        session_path,
+        llm_client,
+        model,
+        extra_body,
+        agent_name,
+        compaction_hooks,
+        exceeded,
+        iteration,
+        facts,
+    )
+    .await
+    {
+        Ok(()) => {
+            facts.compactions += 1;
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!("{:#}", e);
+            Err(ContextBudgetExceeded {
+                prompt_tokens: exceeded.prompt_tokens,
+                context_limit: exceeded.context_limit,
+            })
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn summarize_and_replace(
     session: &mut Session,
     session_path: Option<&Path>,
     llm_client: &dyn LlmPort,
@@ -849,7 +894,7 @@ pub async fn inference_loop(
         if let Some(exceeded) =
             context_budget::budget_exceeded(context_limit, facts.last_prompt_tokens)
         {
-            match compact_session(
+            compact_session(
                 session,
                 out_session_path,
                 llm_client,
@@ -861,31 +906,19 @@ pub async fn inference_loop(
                 iteration,
                 facts,
             )
-            .await
-            {
-                Ok(()) => {
-                    facts.compactions += 1;
-                    // The session no longer holds what the model had read, so reading
-                    // the same file again is recovery rather than a loop.
-                    loop_tracker.reset_after_compaction();
-                    // The count rides the run's record and the envelope; this log
-                    // line is the person-facing note that the session changed
-                    // shape underneath the work (the per-compaction detail is in
-                    // the ATOMA_COMPACTION line the helper wrote).
-                    tracing::info!(
-                        "Context budget compacted the session (prompt was {} of {} tokens)",
-                        exceeded.prompt_tokens,
-                        exceeded.context_limit
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!("{}", e);
-                    return Err(anyhow::Error::new(ContextBudgetExceeded {
-                        prompt_tokens: exceeded.prompt_tokens,
-                        context_limit: exceeded.context_limit,
-                    }));
-                }
-            }
+            .await?;
+            // The session no longer holds what the model had read, so reading
+            // the same file again is recovery rather than a loop.
+            loop_tracker.reset_after_compaction();
+            // The count rides the run's record and the envelope; this log
+            // line is the person-facing note that the session changed
+            // shape underneath the work (the per-compaction detail is in
+            // the ATOMA_COMPACTION line the helper wrote).
+            tracing::info!(
+                "Context budget compacted the session (prompt was {} of {} tokens)",
+                exceeded.prompt_tokens,
+                exceeded.context_limit
+            );
         }
 
         match max_iterations {

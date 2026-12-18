@@ -171,6 +171,33 @@ impl AcpTurnObserver for SummaryObserver {
     fn on_model_round_started(&mut self) {}
 }
 
+/// One message's content as summary-request text. Array content is written part by
+/// part: a `data:…;base64,` image rendered as JSON would count as text tokens, one
+/// per base64 character, and overflow the summarizer's window (the conversation itself
+/// sends it as an image block). Only this ACP path strips images: doing it in
+/// `compact_session` would break the HTTP prefix cache (#436).
+fn summary_text(content: &Value) -> String {
+    let Value::Array(parts) = content else {
+        return match content {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+    };
+    parts
+        .iter()
+        .map(|part| match part.get("type").and_then(Value::as_str) {
+            Some("text") => part
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            Some("image_url") | Some("image") => "[image omitted]".to_string(),
+            _ => part.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// Execute a stateless, tool-less ACP turn (used for `compact_session` summaries).
 pub async fn summarize_outside_session(
     config: AcpLaunchConfig,
@@ -191,10 +218,7 @@ pub async fn summarize_outside_session(
     let mut prompt_text = String::new();
     for msg in messages {
         if let Some(content) = &msg.content {
-            let body = match content {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            };
+            let body = summary_text(content);
             if !body.trim().is_empty() {
                 prompt_text.push_str(&format!("[{}]\n{}\n\n", msg.role, body));
             }
@@ -1128,6 +1152,18 @@ mod tests {
         ToolCallUpdateFields,
     };
     use agent_client_protocol::Agent;
+
+    #[test]
+    fn summary_text_omits_base64_images() {
+        let content = serde_json::json!([
+            {"type": "text", "text": "look at this"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAABBBBCCCC"}}
+        ]);
+        let text = summary_text(&content);
+        assert!(!text.contains("AAAABBBB"));
+        assert!(text.contains("[image omitted]"));
+        assert!(text.contains("look at this"));
+    }
 
     fn perm_req(name: Option<&str>, raw_input: Option<Value>) -> RequestPermissionRequest {
         let mut fields = ToolCallUpdateFields::new();
