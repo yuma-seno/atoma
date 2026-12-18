@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T04:45:42.397Z",
-  "runNumber": "344",
+  "generatedAt": "2026-12-18T04:46:44.447Z",
+  "runNumber": "343",
   "issues": [
     {
       "number": 262,
@@ -11,30 +11,6 @@
       "state": "running",
       "parent": null,
       "children": [
-        {
-          "number": 263,
-          "title": "tools の env/headers 参照の警告を名前ごとに 1 回にし、サーバー名を入れる",
-          "url": "https://github.com/yuma-seno/atoma/issues/263",
-          "state": "running",
-          "parent": 262,
-          "children": [],
-          "progress": {
-            "done": 0,
-            "total": 0
-          },
-          "updatedAt": "2026-12-18T04:44:17Z",
-          "prs": [
-            {
-              "number": 265,
-              "title": "tools の参照警告を名前ごとに 1 回にし、サーバー名を入れる",
-              "url": "https://github.com/yuma-seno/atoma/pull/265",
-              "state": "MERGED",
-              "draft": false,
-              "checks": "PENDING",
-              "updatedAt": "2026-12-18T04:43:43Z"
-            }
-          ]
-        },
         {
           "number": 264,
           "title": "「失敗に見えるが正常」なログのレベルを見直す",
@@ -58,13 +34,37 @@
               "updatedAt": "2026-12-18T04:45:40Z"
             }
           ]
+        },
+        {
+          "number": 263,
+          "title": "tools の env/headers 参照の警告を名前ごとに 1 回にし、サーバー名を入れる",
+          "url": "https://github.com/yuma-seno/atoma/issues/263",
+          "state": "done",
+          "parent": 262,
+          "children": [],
+          "progress": {
+            "done": 0,
+            "total": 0
+          },
+          "updatedAt": "2026-12-18T04:46:42Z",
+          "prs": [
+            {
+              "number": 265,
+              "title": "tools の参照警告を名前ごとに 1 回にし、サーバー名を入れる",
+              "url": "https://github.com/yuma-seno/atoma/pull/265",
+              "state": "MERGED",
+              "draft": false,
+              "checks": "PENDING",
+              "updatedAt": "2026-12-18T04:43:43Z"
+            }
+          ]
         }
       ],
       "progress": {
-        "done": 0,
+        "done": 1,
         "total": 2
       },
-      "updatedAt": "2026-12-18T04:34:54Z",
+      "updatedAt": "2026-12-18T04:45:48Z",
       "prs": []
     },
     {
