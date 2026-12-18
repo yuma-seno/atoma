@@ -1,0 +1,107 @@
+diff --git a/src/application/runner/execution.rs b/src/application/runner/execution.rs
+index 322f261..907b6b6 100644
+--- a/src/application/runner/execution.rs
++++ b/src/application/runner/execution.rs
+@@ -378,7 +378,7 @@ async fn execute_tool_calls(
+                 // Not dispatched, and not a failure of the tool either: what is wrong
+                 // is in the call, and the message says so in the same place a tool
+                 // failure arrives, so the model can write the call again.
+-                tracing::error!("Tool '{}' not executed: {}", call.name, refusal);
++                tracing::warn!("Tool '{}' not executed: {}", call.name, refusal);
+                 session.messages.push(Message::tool(&call.id, refusal));
+                 loop_tracker.record(&call.signature, CallOutcome::Failed)
+             }
+@@ -430,7 +430,7 @@ async fn execute_tool_calls(
+                             &call.name,
+                         );
+                         let msg = format!("Error: {}", e);
+-                        tracing::error!("Tool '{}' failed: {}", call.name, e);
++                        tracing::warn!("Tool '{}' failed: {}", call.name, e);
+                         session.messages.push(Message::tool(&call.id, &msg));
+                         loop_tracker
+                             .record(&call.signature, CallOutcome::Failed)
+@@ -856,7 +856,7 @@ pub async fn inference_loop(
+         // every one ended on a tool result with no unanswered call.
+         if let Some(path) = stop_file {
+             if path.exists() {
+-                tracing::warn!(
++                tracing::info!(
+                     "Stop requested ({}) after {} iterations",
+                     path.display(),
+                     iteration - 1,
+@@ -1058,8 +1058,7 @@ pub async fn inference_loop(
+                     }
+                     attempt += 1;
+                     tracing::warn!(
+-                        "{} Re-asking this turn (attempt {}) with a note about the loop.",
+-                        repetition,
++                        "Re-asking this turn (attempt {}) with a note about the loop.",
+                         attempt,
+                     );
+                     // The note is a user message, because that is the role the model
+@@ -1176,7 +1175,7 @@ pub async fn inference_loop(
+             }
+             consecutive_empty = 0;
+             if finish_reason != FinishReason::ToolCalls {
+-                tracing::warn!(
++                tracing::debug!(
+                     "LLM returned finish_reason '{}' with tool_calls — processing anyway",
+                     finish_reason
+                 );
+diff --git a/src/infra/hooks.rs b/src/infra/hooks.rs
+index d205fd4..2062688 100644
+--- a/src/infra/hooks.rs
++++ b/src/infra/hooks.rs
+@@ -29,7 +29,7 @@ pub fn glob_matches(pattern: &str, value: &str) -> bool {
+ /// 2. Allowlist — if non-empty and no match → blocked.
+ pub fn check_access(hooks: &Hooks, tool_name: &str) -> Result<()> {
+     if let Some(message) = access_denial_reason(hooks, tool_name) {
+-        tracing::warn!("{}", message);
++        tracing::info!("{}", message);
+         anyhow::bail!(message);
+     }
+ 
+@@ -184,7 +184,7 @@ pub async fn run_before_hook(script: &str, payload: Value) -> Result<()> {
+             .and_then(|v| v.as_str())
+             .unwrap_or("hook denied the request");
+         let msg = format!("Tool blocked by hook '{}': {}", script, reason);
+-        tracing::warn!("{}", msg);
++        tracing::info!("{}", msg);
+         anyhow::bail!("{}", msg);
+     }
+ 
+diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
+index e83991b..c647657 100644
+--- a/src/infra/llm/shared.rs
++++ b/src/infra/llm/shared.rs
+@@ -349,7 +349,7 @@ pub(crate) async fn delay_before_retry(
+ ) {
+     let hinted = headers.and_then(retry_after);
+     let delay = hinted.unwrap_or_else(|| retry_backoff(attempt));
+-    tracing::warn!(
++    tracing::info!(
+         "Transient LLM HTTP failure on attempt {}/{}: {}. Retrying in {:?}{}.",
+         attempt,
+         MAX_HTTP_ATTEMPTS,
+@@ -1261,7 +1261,7 @@ pub(crate) fn report_unread_usage(unread: &BTreeMap<String, Value>) {
+     }
+     static ONCE: std::sync::Once = std::sync::Once::new();
+     ONCE.call_once(|| {
+-        tracing::warn!(
++        tracing::debug!(
+             "Provider reported usage but no cached-prompt figure under any name this \
+              adapter reads. Usage fields it sent that nothing here reads: {}. If one of \
+              them is the cache figure, it belongs in `Usage`.",
+diff --git a/src/infra/mcp.rs b/src/infra/mcp.rs
+index 1b8580c..62cbccc 100644
+--- a/src/infra/mcp.rs
++++ b/src/infra/mcp.rs
+@@ -373,7 +373,7 @@ impl McpConnection {
+                     config.name,
+                     e,
+                 ),
+-                Err(_) => tracing::warn!(
++                Err(_) => tracing::debug!(
+                     "MCP server '{}' did not answer logging/setLevel",
+                     config.name,
+                 ),
