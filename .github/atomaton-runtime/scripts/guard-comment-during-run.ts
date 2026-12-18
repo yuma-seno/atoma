@@ -4,7 +4,77 @@
 // src/entrypoints/machinery/guard-comment-during-run.ts
 import { parseArgs } from "util";
 
+// src/domain/delivery/api-usage.ts
+var VALUE_FLAGS = new Set([
+  "-X",
+  "--method",
+  "-f",
+  "--raw-field",
+  "-F",
+  "--field",
+  "-H",
+  "--header",
+  "-q",
+  "--jq",
+  "-t",
+  "--template",
+  "--input",
+  "-R",
+  "--repo",
+  "--cache",
+  "--hostname"
+]);
+function endpointKey(args) {
+  const positional = [];
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith("-")) {
+      if (VALUE_FLAGS.has(arg))
+        i++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  if (positional[0] !== "api")
+    return positional.slice(0, 2).join(" ") || "(none)";
+  const path = (positional[1] ?? "(none)").split(/[?#]/)[0].replace(/^\//, "");
+  return `api ${path.replace(/^repos\/[^/]+\/[^/]+/, "repos/:repo").replace(/\/\d+(?=\/|$)/g, "/:n")}`;
+}
+
+class CallCounter {
+  counts = new Map;
+  record(args) {
+    const key = endpointKey(args);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+  get total() {
+    let sum = 0;
+    for (const n of this.counts.values())
+      sum += n;
+    return sum;
+  }
+  summary() {
+    if (this.total === 0)
+      return "";
+    const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+  }
+}
+
 // src/adapters/github/gh.ts
+var calls = new CallCounter;
+var exitHookRegistered = false;
+function countCall(args) {
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.on("exit", () => {
+      const line = calls.summary();
+      if (line !== "")
+        console.error(line);
+    });
+  }
+  calls.record(args);
+}
 function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
@@ -36,6 +106,7 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
+  countCall(args);
   return run([...ghCommand(), ...args], env);
 }
 function ghRead(...args) {
@@ -531,13 +602,13 @@ function askingRunId() {
   const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
-function liveRunForNode(repo, number, ownRunId) {
-  const listed = liveRunsFor(TURN_WORKFLOWS, repo, number, ownRunId);
+function liveRunForNode(repo, number, ownRunId, listing) {
+  const listed = liveRunsFor(TURN_WORKFLOWS, repo, number, ownRunId, listing);
   if (!listed.read)
     return { read: false, why: listed.why };
   return { read: true, live: listed.runs.length > 0 };
 }
-function liveRunsFor(workflows, repo, number, ownRunId) {
+function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
   const found = [];
   for (const workflow of workflows) {
     const read = ghRead("run", "list", "--repo", repo, "--workflow", workflow, "--limit", "50", "--json", "databaseId,displayTitle,status,createdAt");
@@ -559,22 +630,28 @@ function liveRunsFor(workflows, repo, number, ownRunId) {
       const run = raw;
       if (typeof run.displayTitle !== "string" || typeof run.status !== "string")
         continue;
-      if (typeof run.databaseId === "number" && run.databaseId === ownRunId)
-        continue;
-      if (parseRunTitle(run.displayTitle)?.number !== number)
-        continue;
       if (runFinished(run.status))
         continue;
-      found.push({ createdAt: typeof run.createdAt === "string" ? run.createdAt : "" });
+      found.push({
+        id: typeof run.databaseId === "number" ? run.databaseId : undefined,
+        number: parseRunTitle(run.displayTitle)?.number,
+        createdAt: typeof run.createdAt === "string" ? run.createdAt : ""
+      });
     }
   }
   return { read: true, runs: found };
 }
-function runLivenessOn(repo, number, claim) {
+function liveRunsFor(workflows, repo, number, ownRunId, listing) {
+  const listed = listing ?? listLiveRuns(repo, workflows);
+  if (!listed.read)
+    return listed;
+  return { read: true, runs: listed.runs.filter((run) => run.number === number && (run.id === undefined || run.id !== ownRunId)) };
+}
+function runLivenessOn(repo, number, claim, listing) {
   const anchor = { source: "run-infrastructure" };
   return {
     ...claim === undefined ? anchor : claimLivenessOn(repo, claim.run),
-    node: liveRunForNode(repo, number, askingRunId())
+    node: liveRunForNode(repo, number, askingRunId(), listing)
   };
 }
 function claimLivenessOn(repo, run) {
@@ -1444,6 +1521,7 @@ var CONFIG_SCHEMA = {
       }
     },
     patrol: { children: { mode: null } },
+    api_quota: { children: { defer_below: null } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -2190,9 +2268,9 @@ function opening(opts) {
   if (opts.several)
     return `${opts.mention}${what} it carries more than one command (${opts.commands.join(", ")}). Atomaton acts on one command per ` + "comment: it acts on the first and drops the rest, and which one won is not visible on the page. " + "Comment each command on its own, with what you want done on the lines under it.";
   if (!opts.now.known)
-    return `${opts.mention}${what} the turn was held when it arrived. The thread could not be read again before this ` + `notice was written, so nothing here can say whether it is still held (${opts.now.why}).`;
+    return `${opts.mention}${what} a run was still working here when it arrived. The thread could not be read again before this ` + `notice was written, so it is not known whether that run is still going (${opts.now.why}).`;
   if (!heldNow(opts.now))
-    return `${opts.mention}${what} the turn was held when it arrived. Nothing holds it now, so comment again.`;
+    return `${opts.mention}${what} a run was still working here when it arrived. That run has ended and the turn is free, so please comment again.`;
   return `${opts.mention}${what} ${holdReason(opts.now.standing)}`;
 }
 function holdReason(standing) {
@@ -2201,10 +2279,10 @@ function holdReason(standing) {
 var STOP_HINT = "To take the turn back yourself, comment `!stop`.";
 function holdWait(standing) {
   if (standing.parked)
-    return "this node's agent parked the turn on the agents working under it, and the ball comes back when " + "they finish and the parent resumes. Nothing here reaches anyone before then, so please comment " + "again once the parent has picked the work back up.";
+    return "this issue's run is waiting for its sub-issues to finish. Nothing here reaches anyone before then, " + "so please comment again once they are done and the parent has resumed.";
   if (standing.awaitingChecks)
-    return "the machinery is holding the turn on this issue/PR for the checks a validation is waiting on, " + "and what happens next is their verdict. Please comment again once the turn is back with a person.";
-  return standing.holder === "machine" ? "the machinery holds the turn on this issue/PR: a run has been asked for here and has not taken " + "it up yet. Please wait until the turn is back with a person, then comment again." : "the ball is with an agent on this issue/PR: a run has claimed the turn and has not handed it back yet. " + "Please wait for that to finish, then comment again.";
+    return "the turn is on hold while the required checks run, and what happens next depends on their result. " + "Please comment again once they have finished.";
+  return standing.holder === "machine" ? "a run has been requested here and has not started yet. Please wait until it has finished, " + "then comment again." : "an agent is running here. Please wait for it to finish, then comment again.";
 }
 function turnLine(now) {
   if (!now.known)
@@ -2263,8 +2341,8 @@ function main() {
   }
   const removed = arrived?.removed === true;
   if (arrived?.abandoned === true && !several) {
-    const stale = arrived.holder === "machine" ? "the request standing on the node has no run behind it" : "the run that claimed the node's turn has finished with its claim still standing";
-    console.error(`#${values.number}'s lock is stale \u2014 ${stale} \u2014 so the lock is abandoned and this ` + "comment is kept; the next dispatch heals the thread on read");
+    const stale = arrived.holder === "machine" ? "the run that was requested never started" : "the run that held it has already finished";
+    console.error(`Ignoring the in-progress mark on #${values.number}: ${stale}, so no live run is working there. ` + "The comment is kept. Nothing to do.");
   }
   if (!removed && !several) {
     writeStepOutput({ blocked: false });
@@ -2273,7 +2351,7 @@ function main() {
   const { code: delCode, stdout: delOut, stderr: delErr } = gh("api", "--method", "DELETE", `repos/${repo}/issues/comments/${values["comment-id"]}`);
   const deleted = delCode === 0;
   if (!deleted) {
-    console.error(`Warning: failed to delete comment #${values["comment-id"]} on #${values.number}: ${delErr || delOut}`);
+    console.error(`Warning: could not delete comment #${values["comment-id"]} on #${values.number} (${delErr || delOut || "no output"}). The comment stays and its notifications continue.`);
   }
   let now;
   try {
@@ -2296,7 +2374,7 @@ function main() {
   }));
   writeStepOutput({ blocked: true });
   if (!notice.ok) {
-    console.error(`::error::comment #${values["comment-id"]} on #${values.number} was removed ` + `(${several ? "more than one command" : "in-progress guard"}), but the notice telling ` + `${values.commenter || "(unknown)"} could not be posted: ${notice.stderr || notice.stdout}`);
+    console.error(`::error::comment #${values["comment-id"]} on #${values.number} was removed ` + `(${several ? "more than one command" : "in-progress guard"}), but the notice telling ` + `${values.commenter || "(unknown)"} could not be posted: ${notice.stderr || notice.stdout || "no output"}. ` + "The comment is gone and the author has not been told, so let them know by hand.");
     process.exit(1);
   }
   console.error(`Deleted comment #${values["comment-id"]} on #${values.number} ` + `(${several ? "more than one command" : "in-progress guard"}) and notified ${values.commenter || "(unknown)"}.`);

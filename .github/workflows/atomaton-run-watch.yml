@@ -41,6 +41,12 @@ jobs:
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+      - name: Log the API quota (start of job)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/log-rate-limit.ts" --phase "start"
       - name: Reconcile the run's ending
         shell: bash
         env:
@@ -53,3 +59,10 @@ jobs:
           STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/reconcile-run-ending.ts" --display-title "${DISPLAY_TITLE}" --run-id "${RUN_ID}" --run-url "${RUN_URL}" --conclusion "${CONCLUSION}" --started-at "${STARTED_AT}"
+      - name: Log the API quota (end of job)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/log-rate-limit.ts" --phase "end"
+        if: always()

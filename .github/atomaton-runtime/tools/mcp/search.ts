@@ -18823,6 +18823,7 @@ var NEW_RELEASE_MODES = ["issue", "pr"];
 var NEW_RELEASE_SCOPES = ["all", "marked"];
 var MERGE_POLICIES = ["auto", "manual"];
 var PATROL_MODES = ["on", "off"];
+var DEFAULT_DEFER_BELOW = 200;
 var CHAIN_LABELS = ["in_progress", "waiting_for_person", "sub_issue", "launched"];
 
 // src/domain/delivery/shipped-workflows.ts
@@ -18871,6 +18872,7 @@ var CONFIG_SCHEMA = {
       }
     },
     patrol: { children: { mode: null } },
+    api_quota: { children: { defer_below: null } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -19127,6 +19129,10 @@ function getRerankerModel() {
   const model = settings?.reranker_model?.trim() || DEFAULT_RERANKER;
   return model.toLowerCase() === NO_RERANKER ? undefined : model;
 }
+function getDeferBelow() {
+  const value = loadConfig().api_quota?.defer_below;
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : DEFAULT_DEFER_BELOW;
+}
 
 // src/domain/machinery/model-cache.ts
 var MODEL_CACHE_DIR = "atomaton-transformers";
@@ -19134,7 +19140,89 @@ var MODEL_CACHE_DIR = "atomaton-transformers";
 // src/entrypoints/tools/mcp/search.ts
 import { readFileSync as readFileSync2 } from "fs";
 
+// src/domain/delivery/api-usage.ts
+var VALUE_FLAGS = new Set([
+  "-X",
+  "--method",
+  "-f",
+  "--raw-field",
+  "-F",
+  "--field",
+  "-H",
+  "--header",
+  "-q",
+  "--jq",
+  "-t",
+  "--template",
+  "--input",
+  "-R",
+  "--repo",
+  "--cache",
+  "--hostname"
+]);
+function endpointKey(args) {
+  const positional = [];
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith("-")) {
+      if (VALUE_FLAGS.has(arg))
+        i++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  if (positional[0] !== "api")
+    return positional.slice(0, 2).join(" ") || "(none)";
+  const path = (positional[1] ?? "(none)").split(/[?#]/)[0].replace(/^\//, "");
+  return `api ${path.replace(/^repos\/[^/]+\/[^/]+/, "repos/:repo").replace(/\/\d+(?=\/|$)/g, "/:n")}`;
+}
+
+class CallCounter {
+  counts = new Map;
+  record(args) {
+    const key = endpointKey(args);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+  get total() {
+    let sum = 0;
+    for (const n of this.counts.values())
+      sum += n;
+    return sum;
+  }
+  summary() {
+    if (this.total === 0)
+      return "";
+    const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+  }
+}
+function parseCoreRateLimit(response) {
+  const core = response?.resources?.core;
+  if (core === undefined)
+    return null;
+  const { limit, used, remaining, reset } = core;
+  if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+    return null;
+  return { limit, used, remaining, reset };
+}
+function quotaLow(core, threshold) {
+  return core.remaining < threshold;
+}
+
 // src/adapters/github/gh.ts
+var calls = new CallCounter;
+var exitHookRegistered = false;
+function countCall(args) {
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.on("exit", () => {
+      const line = calls.summary();
+      if (line !== "")
+        console.error(line);
+    });
+  }
+  calls.record(args);
+}
 function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
@@ -19166,6 +19254,7 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
+  countCall(args);
   return run([...ghCommand(), ...args], env);
 }
 function ghRead(...args) {
@@ -19188,6 +19277,13 @@ function looksTransient(result) {
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
     return true;
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
+function ghJson(...args) {
+  const { code, stdout, stderr } = gh(...args);
+  if (code !== 0) {
+    throw new Error(`gh ${args.join(" ")}: ${stderr || stdout}`);
+  }
+  return stdout ? JSON.parse(stdout) : null;
 }
 function gitRun(...args) {
   return run(["git", ...args]);
@@ -19244,6 +19340,22 @@ function ghPaginated(...args) {
       flat.push(...page);
   }
   return flat;
+}
+
+// src/adapters/github/quota-gate.ts
+function deferReason(what) {
+  const threshold = getDeferBelow();
+  if (threshold === 0)
+    return;
+  let core;
+  try {
+    core = parseCoreRateLimit(ghJson("api", "rate_limit"));
+  } catch {
+    return;
+  }
+  if (core === null || !quotaLow(core, threshold))
+    return;
+  return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
 }
 
 // src/domain/work/control-commands.ts
@@ -19444,6 +19556,16 @@ function sweepDue(lastSweep, now) {
     return true;
   const last = Date.parse(lastSweep);
   return Number.isNaN(last) || now.getTime() - last >= SWEEP_INTERVAL_MS;
+}
+function planIndexLoad(previous, now, defer) {
+  if (previous === undefined) {
+    const deferred = defer("the full index build");
+    return deferred === undefined ? { kind: "refresh", sweep: false } : { kind: "empty", deferred };
+  }
+  if (!sweepDue(previous.lastSweep, now))
+    return { kind: "refresh", sweep: false };
+  const deferred = defer("the index sweep");
+  return deferred === undefined ? { kind: "refresh", sweep: true } : { kind: "refresh", sweep: false, deferred };
 }
 function fetchIssueBodies(repo) {
   const raw = ghJsonPaged(`repos/${repo}/issues?state=all&per_page=100`);
@@ -19665,10 +19787,16 @@ function loadIndex() {
       log2("the stored index was not valid JSON; rebuilding it");
     }
   }
+  const now = new Date;
+  const plan = planIndexLoad(previous, now, deferReason);
+  if (plan.deferred !== undefined)
+    log2(plan.deferred);
+  if (plan.kind === "empty") {
+    return withDerived({ version: INDEX_VERSION, updatedThrough: "1970-01-01T00:00:00Z", issues: [] });
+  }
   const since = previous?.updatedThrough;
   const fresh = fetchIssues(REPO, since);
-  const now = new Date;
-  const sweep = previous !== undefined && sweepDue(previous.lastSweep, now);
+  const sweep = plan.sweep;
   const swept = sweep && previous ? sweepIssues(REPO, previous.issues) : undefined;
   if (sweep)
     log2(`sweep: ${swept.length} issues after listing every one`);
