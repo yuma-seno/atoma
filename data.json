@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T04:59:30.838Z",
+  "generatedAt": "2026-12-18T05:00:57.815Z",
   "runNumber": "348",
   "issues": [
     {
@@ -64,16 +64,16 @@
         "done": 2,
         "total": 2
       },
-      "updatedAt": "2026-12-18T04:55:33Z",
+      "updatedAt": "2026-12-18T05:00:03Z",
       "prs": [
         {
           "number": 267,
           "title": "tools の参照警告を名前ごとに 1 回にし、「失敗に見えるが正常」なログのレベルを見直す",
           "url": "https://github.com/yuma-seno/atoma/pull/267",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-18T04:59:28Z"
+          "updatedAt": "2026-12-18T05:00:53Z"
         }
       ]
     },
