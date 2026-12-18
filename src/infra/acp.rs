@@ -172,10 +172,11 @@ impl AcpTurnObserver for SummaryObserver {
 }
 
 /// One message's content as summary-request text. Array content is written part by
-/// part: a `data:…;base64,` image rendered as JSON would count as text tokens, one
-/// per base64 character, and overflow the summarizer's window (the conversation itself
-/// sends it as an image block). Only this ACP path strips images: doing it in
-/// `compact_session` would break the HTTP prefix cache (#436).
+/// part: a base64 image rendered as JSON would count as text tokens, one per base64
+/// character, and overflow the summarizer's window (the conversation itself sends it
+/// as an image block). Images become `[N image(s)]`, as in the ordinary turn's
+/// transcript (`format_prompt_from_slice`). Only this ACP path strips images: doing it
+/// in `compact_session` would break the HTTP prefix cache (#436).
 fn summary_text(content: &Value) -> String {
     let Value::Array(parts) = content else {
         return match content {
@@ -183,19 +184,38 @@ fn summary_text(content: &Value) -> String {
             other => other.to_string(),
         };
     };
-    parts
-        .iter()
-        .map(|part| match part.get("type").and_then(Value::as_str) {
-            Some("text") => part
-                .get("text")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
-            Some("image_url") | Some("image") => "[image omitted]".to_string(),
-            _ => part.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
+    let mut lines = Vec::new();
+    let mut images = 0usize;
+    for part in parts {
+        match part.get("type").and_then(Value::as_str) {
+            Some("text") => lines.push(
+                part.get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+            ),
+            Some("image_url") | Some("image") => images += 1,
+            _ => lines.push(part.to_string()),
+        }
+    }
+    if images > 0 {
+        lines.push(format!("[{images} image(s)]"));
+    }
+    lines.join("\n")
+}
+
+/// The whole summary request as one text block.
+fn summary_prompt_text(messages: &[Message]) -> String {
+    let mut prompt_text = String::new();
+    for msg in messages {
+        if let Some(content) = &msg.content {
+            let body = summary_text(content);
+            if !body.trim().is_empty() {
+                prompt_text.push_str(&format!("[{}]\n{}\n\n", msg.role, body));
+            }
+        }
+    }
+    prompt_text
 }
 
 /// Execute a stateless, tool-less ACP turn (used for `compact_session` summaries).
@@ -215,15 +235,7 @@ pub async fn summarize_outside_session(
     )
     .await?;
 
-    let mut prompt_text = String::new();
-    for msg in messages {
-        if let Some(content) = &msg.content {
-            let body = summary_text(content);
-            if !body.trim().is_empty() {
-                prompt_text.push_str(&format!("[{}]\n{}\n\n", msg.role, body));
-            }
-        }
-    }
+    let prompt_text = summary_prompt_text(messages);
 
     let (_tx, rx) = watch::channel(false);
     let mut obs = SummaryObserver;
@@ -1161,8 +1173,28 @@ mod tests {
         ]);
         let text = summary_text(&content);
         assert!(!text.contains("AAAABBBB"));
-        assert!(text.contains("[image omitted]"));
+        assert!(text.contains("[1 image(s)]"));
         assert!(text.contains("look at this"));
+    }
+
+    #[test]
+    fn summary_prompt_has_no_long_base64_run() {
+        let big = "A".repeat(200_000);
+        let messages = vec![
+            Message::user("start"),
+            Message {
+                role: "user".into(),
+                content: Some(serde_json::json!([
+                    {"type": "image", "data": big, "mimeType": "image/png"},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{big}")}}
+                ])),
+                ..Message::user("")
+            },
+        ];
+        let text = summary_prompt_text(&messages);
+        assert!(text.len() < 1000, "summary request is {} bytes", text.len());
+        assert!(!text.contains("AAAAAAAAAAAAAAAA"));
+        assert!(text.contains("[2 image(s)]"));
     }
 
     fn perm_req(name: Option<&str>, raw_input: Option<Value>) -> RequestPermissionRequest {
