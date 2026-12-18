@@ -1511,4 +1511,59 @@ mod tests {
             IMAGE_WITHHELD
         );
     }
+
+    /// A provider rejecting the summary request ("Prompt is too long") ends the run as
+    /// the `context_limit` soft stop, with the session untouched.
+    #[tokio::test]
+    async fn a_rejected_summary_request_is_the_context_limit_soft_stop() {
+        use crate::domain::ports::{LlmPort, LlmResponse};
+        use async_trait::async_trait;
+
+        struct Rejecting;
+        #[async_trait]
+        impl LlmPort for Rejecting {
+            async fn chat_completion(
+                &self,
+                _model: &str,
+                _messages: &[Message],
+                _tools: Option<&[Value]>,
+                _extra_body: &HashMap<String, Value>,
+            ) -> Result<LlmResponse> {
+                bail!("ACP prompt failed: Internal error: Prompt is too long")
+            }
+        }
+
+        let mut session = Session {
+            messages: vec![
+                Message::system("sys"),
+                Message::user("one"),
+                Message::assistant(Some("two"), None),
+                Message::user("three"),
+                Message::assistant(Some("four"), None),
+            ],
+            ..Session::default()
+        };
+        let before = session.messages.len();
+        let mut facts = RunFacts::default();
+        let err = compact_session(
+            &mut session,
+            None,
+            &Rejecting,
+            "m",
+            &HashMap::new(),
+            "agent",
+            &[],
+            context_budget::BudgetExceeded {
+                prompt_tokens: 20,
+                context_limit: 10,
+            },
+            1,
+            &mut facts,
+        )
+        .await
+        .unwrap_err();
+        assert!(is_soft_stop(&anyhow::Error::new(err)));
+        assert_eq!(session.messages.len(), before);
+        assert_eq!(facts.compactions, 0);
+    }
 }

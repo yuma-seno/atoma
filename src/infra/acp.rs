@@ -224,7 +224,7 @@ pub async fn summarize_outside_session(
     model: &str,
     messages: &[Message],
 ) -> Result<LlmResponse> {
-    let mut handle = start_subprocess_session(
+    let handle = start_subprocess_session(
         config,
         AcpSessionSpec {
             model: model.to_string(),
@@ -234,7 +234,15 @@ pub async fn summarize_outside_session(
         Arc::new(NoopHost),
     )
     .await?;
+    summarize_on(handle, messages).await
+}
 
+/// The summary turn on an already-open session. Split from the spawn so a test can
+/// drive it over an in-process agent and inspect what goes over the wire.
+async fn summarize_on(
+    mut handle: Box<dyn AcpSessionHandle>,
+    messages: &[Message],
+) -> Result<LlmResponse> {
     let prompt_text = summary_prompt_text(messages);
 
     let (_tx, rx) = watch::channel(false);
@@ -1195,6 +1203,138 @@ mod tests {
         assert!(text.len() < 1000, "summary request is {} bytes", text.len());
         assert!(!text.contains("AAAAAAAAAAAAAAAA"));
         assert!(text.contains("[2 image(s)]"));
+    }
+
+    /// A mock agent that records the text of every prompt it receives and answers
+    /// with `reply` (`Err` is an ACP internal error, as a provider's rejection is).
+    async fn summarize_against_mock_agent(
+        messages: &[Message],
+        reply: std::result::Result<&'static str, &'static str>,
+    ) -> (Result<LlmResponse>, Vec<String>) {
+        let (client_io, agent_io) = tokio::io::duplex(1024 * 1024);
+        let (c_read, c_write) = tokio::io::split(client_io);
+        let (a_read, a_write) = tokio::io::split(agent_io);
+        let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen_in_agent = seen.clone();
+
+        let agent_task = tokio::spawn(async move {
+            let transport = ByteStreams::new(TokioWriteCompat(a_write), TokioReadCompat(a_read));
+            Agent
+                .v1()
+                .name("mock-agent")
+                .on_receive_request(
+                    async move |_req: InitializeRequest, responder, _cx| {
+                        responder.respond(
+                            AgentInitResp::new(ProtocolVersion::V1).agent_capabilities(
+                                AgentCapabilities::new()
+                                    .mcp_capabilities(McpCapabilities::new().http(true))
+                                    .prompt_capabilities(PromptCapabilities::new()),
+                            ),
+                        )
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |_req: NewSessionRequest, responder, _cx| {
+                        responder.respond(NewSessionResponse::new("sess-mock-1"))
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .on_receive_request(
+                    async move |req: PromptRequest, responder, cx| {
+                        let wire = serde_json::to_string(&req.prompt).unwrap();
+                        seen_in_agent.lock().unwrap().push(wire);
+                        match reply {
+                            Ok(text) => {
+                                let _ = cx.send_notification(SessionNotification::new(
+                                    req.session_id.clone(),
+                                    SessionUpdate::AgentMessageChunk(ContentChunk::new(
+                                        ContentBlock::from(text),
+                                    )),
+                                ));
+                                responder.respond(PromptResponse::new(StopReason::EndTurn))
+                            }
+                            Err(msg) => responder.respond_with_error(
+                                agent_client_protocol::Error::internal_error().data(msg),
+                            ),
+                        }
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(transport, async move |cx| {
+                    cx.incoming_closed().await;
+                    Ok(())
+                })
+                .await
+        });
+
+        let bridge = McpHttpBridge::start(Arc::new(NoopHost)).await.unwrap();
+        let config = AcpLaunchConfig {
+            provider_name: "mock",
+            binary: "mock".into(),
+            args: vec![],
+            allowed_credential_vars: vec![],
+            extra_env: HashMap::new(),
+            cwd: std::env::current_dir().unwrap(),
+            system_prompt_wiring: SystemPromptWiring::Append,
+            new_session_meta: serde_json::Map::new(),
+            extra_config_options: vec![],
+            usage_reporting: UsageReporting::PerTurn,
+            tolerate_unlisted_model_option: true,
+            isolated_home: None,
+            resume_session_id: None,
+            state_sync: None,
+        };
+        let spec = AcpSessionSpec {
+            model: String::new(),
+            system_prompt: String::new(),
+            resume_state: None,
+        };
+        let transport = ByteStreams::new(TokioWriteCompat(c_write), TokioReadCompat(c_read));
+        let handle = connect_over_transport(config, spec, bridge, None, transport)
+            .await
+            .unwrap();
+        let result = summarize_on(handle, messages).await;
+        let _ = agent_task.await;
+        let seen = seen.lock().unwrap().clone();
+        (result, seen)
+    }
+
+    fn history_with_big_images() -> Vec<Message> {
+        let big = "A".repeat(200_000);
+        vec![
+            Message::user("start"),
+            Message {
+                content: Some(serde_json::json!([
+                    {"type": "image", "data": big, "mimeType": "image/png"},
+                    {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{big}")}}
+                ])),
+                ..Message::user("")
+            },
+        ]
+    }
+
+    #[tokio::test]
+    async fn summary_request_on_the_wire_carries_no_base64_run() {
+        let (result, seen) =
+            summarize_against_mock_agent(&history_with_big_images(), Ok("the summary")).await;
+        let response = result.unwrap();
+        assert_eq!(
+            response.choices[0].message.content,
+            Some(serde_json::json!("the summary"))
+        );
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].len() < 2000, "prompt is {} bytes", seen[0].len());
+        assert!(!seen[0].contains("AAAAAAAAAAAAAAAA"));
+        assert!(seen[0].contains("[2 image(s)]"));
+    }
+
+    #[tokio::test]
+    async fn a_rejected_summary_request_is_an_error_not_an_empty_summary() {
+        let (result, _) =
+            summarize_against_mock_agent(&history_with_big_images(), Err("Prompt is too long"))
+                .await;
+        assert!(format!("{:#}", result.unwrap_err()).contains("Prompt is too long"));
     }
 
     fn perm_req(name: Option<&str>, raw_input: Option<Value>) -> RequestPermissionRequest {
