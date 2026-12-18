@@ -2196,6 +2196,10 @@ function opening(opts) {
   return `${opts.mention}${what} ${holdReason(opts.now.standing)}`;
 }
 function holdReason(standing) {
+  return `${holdWait(standing)} ${STOP_HINT}`;
+}
+var STOP_HINT = "To take the turn back yourself, comment `!stop`.";
+function holdWait(standing) {
   if (standing.parked)
     return "this node's agent parked the turn on the agents working under it, and the ball comes back when " + "they finish and the parent resumes. Nothing here reaches anyone before then, so please comment " + "again once the parent has picked the work back up.";
   if (standing.awaitingChecks)

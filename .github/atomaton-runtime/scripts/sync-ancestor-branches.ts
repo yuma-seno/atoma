@@ -1664,6 +1664,30 @@ function commentOnWithIdDetailed(repo, number, body) {
   return { ...result, ok: result.code === 0, id };
 }
 
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+
 // src/shared/fence.ts
 function fenceSegments(text) {
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -1922,6 +1946,23 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
+// src/domain/work/workspace.ts
+var WORKSPACE_PATH = "/tmp/atomaton-workspace";
+var WORKSPACE_SENTENCE = `Anything under ${WORKSPACE_PATH} survives into the next run on this issue and is shared with the other ` + `agents working on it. Nothing else outside the repository survives. Put notes, scratch scripts and ` + `intermediate output there rather than in the repository, where they would be committed as part of the work.`;
+
+// src/adapters/github/workspace-scope.ts
+function log6(message) {
+  console.error(`[atomaton-workspace] ${message}`);
+}
+function issueOfPullRequest(repo, number) {
+  const read = readPullRequest(repo, number, "body");
+  if (!read.known) {
+    log6(`WARN ${read.why}`);
+    return;
+  }
+  return PARENT_ISSUE_TAG.readProse(read.value.body ?? "");
+}
+
 // src/domain/work/actor.ts
 function actorFrom(declaresMachinery) {
   return declaresMachinery ? "machinery" : "person";
@@ -1936,25 +1977,25 @@ function actorOfIsBot(isBot) {
 }
 
 // src/adapters/github/notify.ts
-function log6(message) {
+function log7(message) {
   console.error(`[atomaton-notify] ${message}`);
 }
 function repositoryOwner(repo) {
   const owner = repo.split("/")[0]?.trim() ?? "";
   if (!owner)
-    log6(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
+    log7(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
   return owner;
 }
 function fetchIssueLookup(repo, number) {
   const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
   if (code !== 0 || !stdout.trim()) {
-    log6(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
+    log7(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
     return {};
   }
   try {
     return JSON.parse(stdout);
   } catch {
-    log6(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
+    log7(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
     return {};
   }
 }
@@ -1979,7 +2020,7 @@ function resolveNotify(repo, number) {
   }
   const owner = repositoryOwner(repo);
   if (owner)
-    log6(`no requester found for #${number}; falling back to the repository owner @${owner}`);
+    log7(`no requester found for #${number}; falling back to the repository owner @${owner}`);
   return owner;
 }
 
@@ -3659,7 +3700,7 @@ function dispatchRunner(d) {
 }
 
 // src/adapters/actions/workflow-change-notice.ts
-function log7(message) {
+function log8(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 var WORKFLOWS_DIR2 = ".github/workflows/";
@@ -3680,13 +3721,13 @@ function notifyWorkflowChanges(repo, prNumber) {
     return;
   const posted = commentOnDetailed(repo, prNumber, noticeBody());
   if (!posted.ok) {
-    log7(`WARN could not post the workflow-change notice on #${prNumber}: ${posted.stderr || posted.stdout}`);
+    log8(`WARN could not post the workflow-change notice on #${prNumber}: ${posted.stderr || posted.stdout}`);
   }
 }
 function changesWorkflows(repo, prNumber) {
   const { code, stdout } = ghRead("api", `repos/${repo}/pulls/${prNumber}/files?per_page=100`, "--paginate", "--jq", '.[] | [.filename, (.previous_filename // "")] | @json');
   if (code) {
-    log7(`WARN could not read the changed files of #${prNumber}; not asking whether they touch a workflow`);
+    log8(`WARN could not read the changed files of #${prNumber}; not asking whether they touch a workflow`);
     return false;
   }
   for (const line of stdout.split(`
@@ -3697,7 +3738,7 @@ function changesWorkflows(repo, prNumber) {
     try {
       paths = JSON.parse(line);
     } catch {
-      log7(`WARN the changed-file list of #${prNumber} could not be parsed; not asking whether it touches a workflow`);
+      log8(`WARN the changed-file list of #${prNumber} could not be parsed; not asking whether it touches a workflow`);
       return false;
     }
     if (Array.isArray(paths) && paths.some((path) => typeof path === "string" && path.startsWith(WORKFLOWS_DIR2))) {
@@ -3710,19 +3751,19 @@ function noticeAlreadyPosted(repo, prNumber) {
   try {
     return listComments(repo, prNumber).map(shapeComment).some((entry) => !entry.isHuman && WORKFLOW_NOTICE_TAG.hasProse(entry.body));
   } catch (error) {
-    log7(`WARN could not read the thread of #${prNumber}; leaving the workflow-change notice for a later entry: ${String(error)}`);
+    log8(`WARN could not read the thread of #${prNumber}; leaving the workflow-change notice for a later entry: ${String(error)}`);
     return;
   }
 }
 
 // src/adapters/actions/dispatch-targets.ts
-function log8(message) {
+function log9(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchPrValidation(repo, prNumber, branch, options = {}) {
   notifyWorkflowChanges(repo, prNumber);
   if (options.head !== undefined && validationAlreadyRunning(repo, prNumber, options.head)) {
-    log8(`dispatchPrValidation: PR #${prNumber} at ${options.head.slice(0, 7)} is already being validated, ` + "so no second run was started");
+    log9(`dispatchPrValidation: PR #${prNumber} at ${options.head.slice(0, 7)} is already being validated, ` + "so no second run was started");
     return true;
   }
   const context = `dispatchPrValidation: validating PR #${prNumber}`;
@@ -3738,7 +3779,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     "-f",
     `ask=${options.ask ?? ""}`
   ], {
-    log: log8,
+    log: log9,
     onRefused: ({ attempt, rejection, error }) => logOp("dispatch-validation-attempt", { number: prNumber, head: options.head, attempt, rejection, error })
   });
   if (result.started)
@@ -3755,7 +3796,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
   ].join(`
 `));
   if (!commentOn(repo, prNumber, body)) {
-    log8(`${context}: WARN the refusal could not be recorded on the pull request`);
+    log9(`${context}: WARN the refusal could not be recorded on the pull request`);
   }
   return false;
 }
@@ -3789,15 +3830,16 @@ function holdAnnouncing(repo, prNumber, head) {
 }
 
 // src/adapters/github/base-sync-hold.ts
-var HOLD = new RegExp(String.raw`<!--\s*atomaton:base-sync-hold on=#(\d+) agent=(${AGENT_NAME_PATTERN}) by=(${AGENT_NAME_PATTERN})?\s*-->`, "g");
+var HOLD = new RegExp(String.raw`<!--\s*atomaton:base-sync-hold on=#(\d+) agent=(${AGENT_NAME_PATTERN}) by=(${AGENT_NAME_PATTERN})?(?:\s+pr=(\d+))?\s*-->`, "g");
 function writeBaseSyncHold(hold) {
-  return `<!-- atomaton:base-sync-hold on=#${hold.on} agent=${hold.agent} by=${hold.by} -->`;
+  return `<!-- atomaton:base-sync-hold on=#${hold.on} agent=${hold.agent} by=${hold.by}${hold.pr ? ` pr=${hold.pr}` : ""} -->`;
 }
 function readBaseSyncHolds(body) {
   return [...proseOnly(body).matchAll(HOLD)].map((match) => ({
     on: Number(match[1]),
     agent: match[2],
-    by: match[3] ?? ""
+    by: match[3] ?? "",
+    pr: Number(match[4] ?? 0)
   }));
 }
 
@@ -3818,6 +3860,18 @@ function turnCommentBody(h) {
 
 // src/entrypoints/machinery/lib/base-sync-gate.ts
 var RESOLVER_AGENT = "engineer";
+function inFlightFrom(standing) {
+  if (!standing.readable)
+    return;
+  if (standing.holder === "person")
+    return false;
+  if (standing.holder === "machine")
+    return standing.newestTurnEvent?.id !== standing.machineryHold;
+  const claim = standing.runLiveness?.claim;
+  if (claim === undefined || !claim.read)
+    return;
+  return !claim.finished;
+}
 function endingOn(run, ended, body) {
   return turnCommentBody({
     ended,
@@ -3846,7 +3900,7 @@ function gateRun(fx, run) {
   const asked = thread.some((body) => readBaseSyncHolds(body).some((hold) => hold.on === at));
   const inFlight = fx.inFlight(at);
   if (!asked) {
-    const record = writeBaseSyncHold({ on: at, agent: run.agent, by: run.dispatchedBy });
+    const record = writeBaseSyncHold({ on: at, agent: run.agent, by: run.dispatchedBy, pr: run.pr ?? 0 });
     const note = endingOn(run, "waiting", `Atomaton: on hold. The branch of #${at} would not take the base (merge conflict), so this run would start from a stale tree. #${at} is asked to resolve it; this issue goes on once its branch is up to date.`);
     if (!fx.comment(run.issue, `${record}
 ${note}`)) {
@@ -3902,30 +3956,6 @@ function block(name, value) {
 ${body}${delimiter}
 `;
 }
-
-// src/adapters/github/pull-request.ts
-function viewArgs(repo, number, fields) {
-  const json = typeof fields === "string" ? fields : fields.join(",");
-  return ["pr", "view", String(number), "--repo", repo, "--json", json];
-}
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequest(repo, number, fields) {
-  const what = `gh pr view ${number} --repo ${repo}`;
-  const result = ghRead(...viewArgs(repo, number, fields));
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
-var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 
 // src/adapters/github/branch-rules.ts
 var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
@@ -4001,7 +4031,7 @@ function standingVerdict(runs, name) {
 }
 
 // src/adapters/github/merge-signals.ts
-function log9(message) {
+function log10(message) {
   console.error(`[atomaton-merge-signals] ${message}`);
 }
 function governedPathProblems() {
@@ -4036,7 +4066,7 @@ function mergeVerdict(reported) {
 function readChangedFiles(repo, num) {
   const { code, stdout } = ghRead("api", `repos/${repo}/pulls/${num}/files?per_page=100`, "--paginate", "--jq", '.[] | [.status, .filename, (.previous_filename // "")] | @json');
   if (code) {
-    log9(`WARN could not read changed files for #${num}; treating the merge as a person's`);
+    log10(`WARN could not read changed files for #${num}; treating the merge as a person's`);
     return { files: [], problem: `the changed files of #${num} could not be read` };
   }
   const files = [];
@@ -4071,14 +4101,14 @@ function readChangedFiles(repo, num) {
 function readActiveRuns(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/runs?head_sha=${sha}`);
   if (code) {
-    log9(`WARN could not list the workflow runs for ${sha}: ${stderr || stdout}`);
+    log10(`WARN could not list the workflow runs for ${sha}: ${stderr || stdout}`);
     return [];
   }
   let answer;
   try {
     answer = stdout ? JSON.parse(stdout) : {};
   } catch {
-    log9(`WARN could not parse the workflow runs for ${sha}`);
+    log10(`WARN could not parse the workflow runs for ${sha}`);
     return [];
   }
   return (answer?.workflow_runs ?? []).filter((run) => (run.status ?? "completed") !== "completed").map((run) => ({
@@ -4090,14 +4120,14 @@ function readCiRunsNamingHead(repo, sha) {
   const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/workflows/${workflow}/runs?per_page=100`);
   if (code) {
-    log9(`WARN could not list the runs of ${workflow} that name ${sha}: ${stderr || stdout}`);
+    log10(`WARN could not list the runs of ${workflow} that name ${sha}: ${stderr || stdout}`);
     return { active: [], namesHead: false };
   }
   let answer;
   try {
     answer = stdout ? JSON.parse(stdout) : {};
   } catch {
-    log9(`WARN could not parse the runs of ${workflow}`);
+    log10(`WARN could not parse the runs of ${workflow}`);
     return { active: [], namesHead: false };
   }
   const naming = (answer?.workflow_runs ?? []).filter((run) => (run.display_title ?? "").includes(sha));
@@ -4131,7 +4161,7 @@ function readValidationInFlight(repo, number) {
   try {
     comments = listComments(repo, number);
   } catch (e) {
-    log9(`WARN could not read the thread on #${number} to see whether a validation is in flight: ${e}`);
+    log10(`WARN could not read the thread on #${number} to see whether a validation is in flight: ${e}`);
     return false;
   }
   const newest = newestValidationHoldAt(comments);
@@ -4175,7 +4205,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const view = pr.value;
   const mergeState = readPullRequest(repo, num, "mergeStateStatus");
   if (!mergeState.known)
-    log9(`WARN ${mergeState.why}`);
+    log10(`WARN ${mergeState.why}`);
   const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
   const sha = view.headRefOid ?? "";
   const runs = sha ? json("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`) : null;
@@ -4187,7 +4217,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const state = view.state ?? "UNKNOWN";
   const required = readBranchRules(repo, baseRefName);
   if (!required.known)
-    log9(`WARN ${required.why}; blockers will be less specific`);
+    log10(`WARN ${required.why}; blockers will be less specific`);
   const changed = readChangedFiles(repo, num);
   const gates = getMergeGates();
   const gateProblems = [...gates.problems, ...governedPathProblems()];
@@ -4293,13 +4323,13 @@ function listSessionRefs(dir) {
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
-function log10(message) {
+function log11(message) {
   console.error(`[atomaton-handoff] ${message}`);
 }
 function readChecks(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
-    log10(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    log11(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
   }
   try {
@@ -4311,7 +4341,7 @@ function readChecks(repo, sha) {
       external_id: run.external_id ?? null
     }));
   } catch {
-    log10(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    log11(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
     return [];
   }
 }
@@ -4388,7 +4418,7 @@ function siblingsOn(repo, parent) {
 
 // src/entrypoints/machinery/sync-ancestor-branches.ts
 var ref = defineScript(import.meta.url);
-function log11(message) {
+function log12(message) {
   console.error(`[atomaton-ancestor-sync] ${message}`);
 }
 function effects(repo, issue) {
@@ -4398,24 +4428,12 @@ function effects(repo, issue) {
       try {
         return listComments(repo, number).map((comment) => comment.body ?? "");
       } catch (e) {
-        log11(`WARN ${e}`);
+        log12(`WARN ${e}`);
         return;
       }
     },
     comment: (number, body) => commentOn(repo, number, body),
-    inFlight: (number) => {
-      const standing = threadStandingOn({ repo, number, runLiveness: true });
-      if (!standing.readable)
-        return;
-      if (standing.holder === "person")
-        return false;
-      if (standing.holder === "machine")
-        return true;
-      const claim = standing.runLiveness?.claim;
-      if (claim === undefined || !claim.read)
-        return;
-      return !claim.finished;
-    },
+    inFlight: (number) => inFlightFrom(threadStandingOn({ repo, number, runLiveness: true })),
     requestResolution: (ancestor, child) => {
       const request = withLLMContext("include", [
         DISPATCH_TAG.write(RESOLVER_AGENT),
@@ -4426,7 +4444,7 @@ function effects(repo, issue) {
 `));
       const id = commentOnWithId(repo, ancestor, request);
       if (id === null) {
-        log11(`WARN could not post the resolution request on #${ancestor}`);
+        log12(`WARN could not post the resolution request on #${ancestor}`);
         return;
       }
       const outcome = dispatchRunner({
@@ -4437,13 +4455,13 @@ function effects(repo, issue) {
         repo,
         markerCommentId: id
       });
-      log11(`resolution request to ${RESOLVER_AGENT} on #${ancestor}: ${outcome}`);
+      log12(`resolution request to ${RESOLVER_AGENT} on #${ancestor}: ${outcome}`);
     },
     validateOpenPullRequests: (branches) => {
       for (const branch of branches) {
         const open = ghRead("pr", "list", "--repo", repo, "--head", branch, "--state", "open", "--json", "number,isCrossRepository");
         if (open.code) {
-          log11(`WARN could not list pull requests from ${branch}: ${open.stderr}`);
+          log12(`WARN could not list pull requests from ${branch}: ${open.stderr}`);
           continue;
         }
         const listed = JSON.parse(open.stdout || "[]");
@@ -4456,7 +4474,7 @@ function effects(repo, issue) {
       const login = resolveNotify(repo, ancestor);
       return login ? `@${login}` : "";
     },
-    log: log11
+    log: log12
   };
 }
 function main() {
@@ -4465,6 +4483,7 @@ function main() {
     options: {
       repo: { type: "string" },
       issue: { type: "string" },
+      type: { type: "string" },
       agent: { type: "string" },
       "dispatched-by": { type: "string" },
       ask: { type: "string" },
@@ -4472,7 +4491,9 @@ function main() {
     }
   });
   const repo = (values.repo ?? "").trim();
-  const issue = Number(values.issue);
+  const number = Number(values.issue);
+  const isPr = (values.type ?? "").trim() === "pr";
+  const issue = isPr && Number.isInteger(number) && number > 0 && repo ? issueOfPullRequest(repo, number) ?? 0 : number;
   let held = false;
   if (repo && Number.isInteger(issue) && issue > 0) {
     try {
@@ -4481,10 +4502,11 @@ function main() {
         agent: (values.agent ?? "").trim(),
         dispatchedBy: (values["dispatched-by"] ?? "").trim(),
         ask: Number(values.ask) || 0,
-        runId: Number(values["run-id"]) || 0
+        runId: Number(values["run-id"]) || 0,
+        ...isPr ? { pr: number } : {}
       }).held;
     } catch (e) {
-      log11(`WARN ${e}`);
+      log12(`WARN ${e}`);
     }
   }
   writeStepOutput({ held });

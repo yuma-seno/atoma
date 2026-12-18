@@ -3225,7 +3225,7 @@ function dispatchRunner(d) {
 }
 
 // src/adapters/github/base-sync-hold.ts
-var HOLD = new RegExp(String.raw`<!--\s*atomaton:base-sync-hold on=#(\d+) agent=(${AGENT_NAME_PATTERN}) by=(${AGENT_NAME_PATTERN})?\s*-->`, "g");
+var HOLD = new RegExp(String.raw`<!--\s*atomaton:base-sync-hold on=#(\d+) agent=(${AGENT_NAME_PATTERN}) by=(${AGENT_NAME_PATTERN})?(?:\s+pr=(\d+))?\s*-->`, "g");
 function withoutBaseSyncHolds(body) {
   return body.replace(HOLD, "").replace(/^[ \t]*\n/, "");
 }
@@ -3233,7 +3233,8 @@ function readBaseSyncHolds(body) {
   return [...proseOnly(body).matchAll(HOLD)].map((match) => ({
     on: Number(match[1]),
     agent: match[2],
-    by: match[3] ?? ""
+    by: match[3] ?? "",
+    pr: Number(match[4] ?? 0)
   }));
 }
 
@@ -3555,7 +3556,7 @@ function wakeHeldChildren(fx, node) {
         fx.rewrite(comment.id, comment.body);
       continue;
     }
-    if (fx.redispatch(child, hold.agent, hold.by)) {
+    if (fx.redispatch(child, hold.agent, hold.by, hold.pr)) {
       woken.push(child);
     } else {
       fx.log(`WARN dispatching ${hold.agent} on #${child} was refused; putting the hold back`);
@@ -3589,11 +3590,11 @@ function effects(repo) {
     },
     followsBase: (node) => branchFollowsBase(repo, node),
     rewrite: (commentId, body) => updateCommentDetailed(repo, commentId, body).ok,
-    redispatch: (child, agent, dispatchedBy) => dispatchRunner({
-      context: `waking #${child}, held on a base conflict, as ${agent}`,
+    redispatch: (child, agent, dispatchedBy, pr) => dispatchRunner({
+      context: `waking #${pr || child}, held on a base conflict, as ${agent}`,
       agent,
-      type: "issue",
-      number: child,
+      type: pr ? "pr" : "issue",
+      number: pr || child,
       repo,
       ...dispatchedBy ? { dispatchedBy } : {}
     }) === "dispatched",
