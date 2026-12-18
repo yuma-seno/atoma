@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T04:34:55.999Z",
-  "runNumber": "338",
+  "generatedAt": "2026-12-18T04:35:11.390Z",
+  "runNumber": "339",
   "issues": [
     {
       "number": 262,
@@ -11,6 +11,20 @@
       "state": "running",
       "parent": null,
       "children": [
+        {
+          "number": 263,
+          "title": "tools の env/headers 参照の警告を名前ごとに 1 回にし、サーバー名を入れる",
+          "url": "https://github.com/yuma-seno/atoma/issues/263",
+          "state": "running",
+          "parent": 262,
+          "children": [],
+          "progress": {
+            "done": 0,
+            "total": 0
+          },
+          "updatedAt": "2026-12-18T04:35:10Z",
+          "prs": []
+        },
         {
           "number": 264,
           "title": "「失敗に見えるが正常」なログのレベルを見直す",
@@ -23,20 +37,6 @@
             "total": 0
           },
           "updatedAt": "2026-12-18T04:34:19Z",
-          "prs": []
-        },
-        {
-          "number": 263,
-          "title": "tools の env/headers 参照の警告を名前ごとに 1 回にし、サーバー名を入れる",
-          "url": "https://github.com/yuma-seno/atoma/issues/263",
-          "state": "open",
-          "parent": 262,
-          "children": [],
-          "progress": {
-            "done": 0,
-            "total": 0
-          },
-          "updatedAt": "2026-12-18T04:34:14Z",
           "prs": []
         }
       ],
