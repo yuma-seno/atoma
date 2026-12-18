@@ -3034,3 +3034,62 @@ async fn acp_vision_false_withholds_images_from_cli_but_stores_them_in_session()
     assert_eq!(blocks[1]["type"], "image");
     assert_eq!(blocks[1]["data"], "QUFB");
 }
+
+/// #260: the summary failing in the ACP loop is the `context_limit` soft stop, not a
+/// `failed` run. The mock's `chat_completion` bails, which is the summarizing inference
+/// failing.
+#[tokio::test]
+async fn acp_summary_failure_ends_as_context_limit() {
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    let prompt_path = dir.path().join("prompt.txt");
+    std::fs::write(&agent_path, "").unwrap();
+    std::fs::write(&prompt_path, "go").unwrap();
+
+    let llm = MockAcpLlm::new(serde_json::json!({ "session_id": "s1" })).enqueue_turn(
+        |_prompt, _host, obs, _cancel| {
+            obs.on_context_usage(500_000);
+            async move {
+                Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                    text: "partial".into(),
+                    finish_reason: FinishReason::Stop,
+                    usage: None,
+                })
+            }
+        },
+    );
+
+    let mut agent = minimal_agent("AcpBudgetAgent");
+    agent.context_limit = Some(1_000);
+    let agent_port = StubAgentDefPort { agent_def: agent };
+    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
+    let mut facts = RunFacts::default();
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: Some(prompt_path),
+            out_session: None,
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &agent_port,
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &mcp_factory,
+        },
+        &mut facts,
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(facts.ended_because, "context_limit");
+}
