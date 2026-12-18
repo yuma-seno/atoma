@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T09:01:23.354Z",
-  "runNumber": "351",
+  "generatedAt": "2026-12-18T09:05:53.156Z",
+  "runNumber": "352",
   "issues": [
     {
       "number": 270,
@@ -15,8 +15,17 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T09:01:04Z",
+      "updatedAt": "2026-12-18T09:05:52Z",
       "prs": [
+        {
+          "number": 272,
+          "title": "Wire-level test for the ACP summary request, and soft-stop test for a rejected summary",
+          "url": "https://github.com/yuma-seno/atoma/pull/272",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-18T09:05:19Z"
+        },
         {
           "number": 271,
           "title": "ACP summary request: `[N image(s)]` and a no-base64 regression test",
