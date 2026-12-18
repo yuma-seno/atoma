@@ -373,7 +373,7 @@ impl McpConnection {
                     config.name,
                     e,
                 ),
-                Err(_) => tracing::warn!(
+                Err(_) => tracing::debug!(
                     "MCP server '{}' did not answer logging/setLevel",
                     config.name,
                 ),

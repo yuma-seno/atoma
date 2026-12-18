@@ -250,7 +250,6 @@ impl RepetitionDetector {
             word,
             count,
         };
-        tracing::warn!("{}", verdict);
         self.tripped = Some(verdict.clone());
         Some(verdict)
     }
