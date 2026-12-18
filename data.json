@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T08:59:21.408Z",
-  "runNumber": "351",
+  "generatedAt": "2026-12-18T09:01:05.417Z",
+  "runNumber": "352",
   "issues": [
     {
       "number": 270,
@@ -15,16 +15,16 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T08:56:18Z",
+      "updatedAt": "2026-12-18T09:01:04Z",
       "prs": [
         {
           "number": 271,
           "title": "ACP summary request: `[N image(s)]` and a no-base64 regression test",
           "url": "https://github.com/yuma-seno/atoma/pull/271",
-          "state": "OPEN",
+          "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-18T08:59:19Z"
+          "updatedAt": "2026-12-18T09:00:48Z"
         }
       ]
     },
