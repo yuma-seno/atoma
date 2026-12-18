@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-18T11:26:56.165Z",
-  "runNumber": "357",
+  "generatedAt": "2026-12-18T11:28:21.654Z",
+  "runNumber": "358",
   "issues": [
     {
       "number": 274,
       "title": "再開（ask-again の 2 ターン目）で、最後の assistant メッセージに前の返事が入る",
       "url": "https://github.com/yuma-seno/atoma/issues/274",
-      "state": "running",
+      "state": "done",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-18T11:26:50Z",
+      "updatedAt": "2026-12-18T11:28:19Z",
       "prs": [
         {
           "number": 275,
