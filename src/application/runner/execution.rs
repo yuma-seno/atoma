@@ -378,7 +378,7 @@ async fn execute_tool_calls(
                 // Not dispatched, and not a failure of the tool either: what is wrong
                 // is in the call, and the message says so in the same place a tool
                 // failure arrives, so the model can write the call again.
-                tracing::error!("Tool '{}' not executed: {}", call.name, refusal);
+                tracing::warn!("Tool '{}' not executed: {}", call.name, refusal);
                 session.messages.push(Message::tool(&call.id, refusal));
                 loop_tracker.record(&call.signature, CallOutcome::Failed)
             }
@@ -430,7 +430,7 @@ async fn execute_tool_calls(
                             &call.name,
                         );
                         let msg = format!("Error: {}", e);
-                        tracing::error!("Tool '{}' failed: {}", call.name, e);
+                        tracing::warn!("Tool '{}' failed: {}", call.name, e);
                         session.messages.push(Message::tool(&call.id, &msg));
                         loop_tracker
                             .record(&call.signature, CallOutcome::Failed)
@@ -856,7 +856,7 @@ pub async fn inference_loop(
         // every one ended on a tool result with no unanswered call.
         if let Some(path) = stop_file {
             if path.exists() {
-                tracing::warn!(
+                tracing::info!(
                     "Stop requested ({}) after {} iterations",
                     path.display(),
                     iteration - 1,
@@ -1058,8 +1058,7 @@ pub async fn inference_loop(
                     }
                     attempt += 1;
                     tracing::warn!(
-                        "{} Re-asking this turn (attempt {}) with a note about the loop.",
-                        repetition,
+                        "Re-asking this turn (attempt {}) with a note about the loop.",
                         attempt,
                     );
                     // The note is a user message, because that is the role the model
@@ -1176,7 +1175,7 @@ pub async fn inference_loop(
             }
             consecutive_empty = 0;
             if finish_reason != FinishReason::ToolCalls {
-                tracing::warn!(
+                tracing::debug!(
                     "LLM returned finish_reason '{}' with tool_calls — processing anyway",
                     finish_reason
                 );

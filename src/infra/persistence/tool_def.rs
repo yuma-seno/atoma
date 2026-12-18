@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
 
@@ -258,7 +258,9 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
     let file_wide_after = resolve(file.hooks.after_tool)?;
     let file_wide_compaction = resolve(file.hooks.before_compaction)?;
 
-    file.servers
+    let mut missing = MissingRefs::default();
+    let servers = file
+        .servers
         .into_iter()
         .map(|(name, cfg)| {
             transport_of(&name, &cfg)?;
@@ -303,7 +305,7 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
                 args: cfg
                     .args
                     .into_iter()
-                    .map(|arg| expand_from_environment(&arg))
+                    .map(|arg| missing.note(&name, "args", expand_from_environment(&arg)))
                     .collect(),
                 // `${NAME}` resolved here, against the run's credentials rather
                 // than the environment. This is what routes a credential to one
@@ -315,14 +317,16 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
                 env: cfg
                     .env
                     .into_iter()
-                    .map(|(key, value)| (key, credentials.expand(&value)))
+                    .map(|(key, value)| {
+                        (key, missing.note(&name, "env", credentials.expand(&value)))
+                    })
                     .collect(),
                 // The environment, not the credentials -- a url is an address and
                 // the delivery runner already points server paths at a checkout
                 // the same way. Same reasoning as `args` above.
                 url: cfg
                     .url
-                    .map(|url| expand_from_environment(url.trim()))
+                    .map(|url| missing.note(&name, "url", expand_from_environment(url.trim())))
                     .filter(|url| !url.is_empty()),
                 // The credentials, like `env` -- these carry the token. Same
                 // routing rule: a value reaches a server only by being named in
@@ -330,7 +334,12 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
                 headers: cfg
                     .headers
                     .into_iter()
-                    .map(|(key, value)| (key, credentials.expand(&value)))
+                    .map(|(key, value)| {
+                        (
+                            key,
+                            missing.note(&name, "headers", credentials.expand(&value)),
+                        )
+                    })
                     .collect(),
                 hooks,
                 // Zero means the default, the same as absent. `infra::timeouts`
@@ -349,7 +358,75 @@ pub fn load(path: &Path, credentials: &Credentials) -> Result<HashMap<String, To
             };
             Ok((name, def))
         })
-        .collect()
+        .collect::<Result<HashMap<_, _>>>()?;
+    missing.warn();
+    Ok(servers)
+}
+
+/// Names a tools file references that have no value, and which server field
+/// referenced each.
+///
+/// Collected across the whole file and reported at the end, so one name is one log
+/// line however many servers use it. The same name repeated once per occurrence is
+/// what buried the real warnings.
+#[derive(Default)]
+struct MissingRefs {
+    /// (source, name) -> "server field" entries. `BTree*` so the line is stable.
+    by_name: BTreeMap<(&'static str, String), BTreeSet<(String, &'static str)>>,
+}
+
+impl MissingRefs {
+    /// Record the names an expansion could not resolve and return its text.
+    /// `${NAME:-}` is already absent from `missing`: it is the way to write an
+    /// optional key, so it gets no warning.
+    fn note(
+        &mut self,
+        server: &str,
+        field: &'static str,
+        (text, missing): (String, Vec<String>),
+    ) -> String {
+        // `env` and `headers` resolve against credentials, `args` and `url` against
+        // the process environment.
+        let source = match field {
+            "env" | "headers" => "認証情報",
+            _ => "環境変数",
+        };
+        for name in missing {
+            self.by_name
+                .entry((source, name))
+                .or_default()
+                .insert((server.to_string(), field));
+        }
+        text
+    }
+
+    fn messages(&self) -> Vec<String> {
+        self.by_name
+            .iter()
+            .map(|((source, name), users)| {
+                let servers: BTreeSet<_> = users.iter().map(|(server, _)| server).collect();
+                let subject = if servers.len() > 1 {
+                    "これらのサーバー"
+                } else {
+                    "このサーバー"
+                };
+                let users = users
+                    .iter()
+                    .map(|(server, field)| format!("tools server `{server}` の {field}"))
+                    .collect::<Vec<_>>()
+                    .join("、");
+                format!(
+                    "{users} が参照する{source} `{name}` がありません。{subject}は値なしで起動します"
+                )
+            })
+            .collect()
+    }
+
+    fn warn(&self) {
+        for message in self.messages() {
+            tracing::warn!("{message}");
+        }
+    }
 }
 
 // ── Port adapter ──────────────────────────────────────────────────────────────
@@ -390,6 +467,37 @@ impl crate::domain::ports::ToolDefPort for FileToolDefAdapter {
 
 #[cfg(test)]
 mod tests {
+    use super::MissingRefs;
+    use crate::infra::credentials::Credentials;
+
+    fn messages_for(servers: &[(&str, &str)]) -> Vec<String> {
+        let credentials = Credentials::from_environment();
+        let mut missing = MissingRefs::default();
+        for (server, template) in servers {
+            missing.note(server, "env", credentials.expand(template));
+        }
+        missing.messages()
+    }
+
+    #[test]
+    fn a_name_two_servers_reference_is_warned_about_once() {
+        let messages = messages_for(&[
+            ("github", "${ATOMA_TEST_UNSET_TOKEN}"),
+            (
+                "other",
+                "x${ATOMA_TEST_UNSET_TOKEN}${ATOMA_TEST_UNSET_TOKEN}",
+            ),
+        ]);
+        assert_eq!(messages.len(), 1, "{messages:?}");
+        assert!(messages[0].contains("`github`") && messages[0].contains("`other`"));
+        assert!(messages[0].contains("`ATOMA_TEST_UNSET_TOKEN`"));
+    }
+
+    #[test]
+    fn an_optional_reference_is_not_warned_about() {
+        assert!(messages_for(&[("github", "${ATOMA_TEST_UNSET_TOKEN:-}")]).is_empty());
+    }
+
     use super::*;
     use std::io::Write;
 

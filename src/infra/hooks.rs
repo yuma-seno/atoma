@@ -29,7 +29,7 @@ pub fn glob_matches(pattern: &str, value: &str) -> bool {
 /// 2. Allowlist — if non-empty and no match → blocked.
 pub fn check_access(hooks: &Hooks, tool_name: &str) -> Result<()> {
     if let Some(message) = access_denial_reason(hooks, tool_name) {
-        tracing::warn!("{}", message);
+        tracing::info!("{}", message);
         anyhow::bail!(message);
     }
 
@@ -184,7 +184,7 @@ pub async fn run_before_hook(script: &str, payload: Value) -> Result<()> {
             .and_then(|v| v.as_str())
             .unwrap_or("hook denied the request");
         let msg = format!("Tool blocked by hook '{}': {}", script, reason);
-        tracing::warn!("{}", msg);
+        tracing::info!("{}", msg);
         anyhow::bail!("{}", msg);
     }
 
