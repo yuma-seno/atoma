@@ -31,7 +31,6 @@ jobs:
       number: ${{ steps.resolve.outputs.number }}
       type: ${{ steps.resolve.outputs.type }}
       notify: ${{ steps.resolve.outputs.notify }}
-    if: contains(fromJson('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association)
     steps:
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
