@@ -6,6 +6,8 @@
 
 Atoma is a stateless command-line orchestrator. You describe an agent in a Markdown file, point it at a model and any MCP tool servers, and `atoma run` drives the loop until the agent answers. It is one Rust binary, with no daemon and no state kept between runs unless you ask for a session file.
 
+This repository's name is `atoma`.
+
 - **Two ways to get a model.** One API key (`OPENAI_API_KEY`, OpenRouter, Anthropic, GitHub Copilot), or a CLI you are already signed in to (`claude`, `agy`, `codex`).
 - **Tools over MCP.** Connect stdio or HTTP MCP servers from a `tools.yaml`, and load skills on demand.
 - **Built for CI.** Bounded runs, stable exit codes, one JSON envelope on stdout, resumable sessions.
