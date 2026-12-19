@@ -5,6 +5,341 @@
 import { existsSync as existsSync6, readFileSync as readFileSync7 } from "fs";
 import { parseArgs } from "util";
 
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+function resolver(roster) {
+  let snapshot;
+  return (name) => {
+    const trimmed = name.trim();
+    if (trimmed === "")
+      return { kind: "nobody" };
+    const known = snapshot ??= roster();
+    if (known.length === 0)
+      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
+    if (!known.includes(trimmed))
+      return { kind: "unknown", name: trimmed, known };
+    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
+  };
+}
+function addresseeName(addressee) {
+  return addressee[resolvedAgainstRoster];
+}
+function addresseeOf(resolution) {
+  return resolution.kind === "resolved" ? resolution.addressee : undefined;
+}
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/control-commands.ts
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+function isControlCommand(name) {
+  return CONTROL_COMMAND_NAMES.includes(name);
+}
+function controlLabel(name) {
+  return name ? `!${name}` : "";
+}
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+function recoveryLines(agent) {
+  return [
+    `- Continue: comment \`/${agent}\` and put what to do next on the following lines.`,
+    `- Start clean: comment \`/${agent} recover\`, which archives this session and rebuilds`,
+    "  it from the issue."
+  ];
+}
+var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+function parseCommentCommand(body) {
+  if (!body)
+    return NOTHING;
+  for (const rawLine of body.split(`
+`)) {
+    const parsed = parseCommandLine(rawLine);
+    if (parsed !== undefined)
+      return parsed;
+  }
+  return NOTHING;
+}
+function parseCommandLine(rawLine) {
+  const line = rawLine.trim();
+  const bangMatch = CONTROL_RE.exec(line);
+  if (bangMatch && isControlCommand(bangMatch[1])) {
+    return readControl(bangMatch[1], bangMatch[2]);
+  }
+  const commandMatch = COMMAND_RE.exec(line);
+  if (commandMatch) {
+    const name = commandMatch[1];
+    const modifier = commandMatch[2]?.trim() ?? "";
+    if (!modifier)
+      return { ...NOTHING, agent: name };
+    if (modifier === "recover")
+      return { ...NOTHING, agent: name, sessionMode: "recover" };
+    return {
+      ...NOTHING,
+      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
+    };
+  }
+  const dispatchMatch = DISPATCH_RE.exec(line);
+  if (dispatchMatch)
+    return { ...NOTHING, agent: dispatchMatch[1] };
+  return;
+}
+function readControl(name, modifier) {
+  if (!modifier)
+    return { ...NOTHING, control: name };
+  return {
+    ...NOTHING,
+    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+  };
+}
+function lineForms(rawLine) {
+  let line = rawLine.trim();
+  if (!line)
+    return [];
+  line = line.replace(/^(?:[-*+]\s+|>\s*)+/, "");
+  const variants = [line];
+  if (line.startsWith("`") && line.endsWith("`") && line.length > 2) {
+    variants.push(line.slice(1, -1).trim());
+  }
+  if (line.startsWith("/`") && line.endsWith("`") && line.length > 3) {
+    variants.push("/" + line.slice(2, -1).trim());
+  }
+  return variants;
+}
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/shared/fence.ts
+function fenceSegments(text) {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const segments = [];
+  let open = null;
+  let current = { text: "", code: false };
+  let startsBlock = true;
+  let previousDepth = 0;
+  const flush = () => {
+    if (current.text)
+      segments.push(current);
+    current = { text: "", code: false };
+  };
+  for (let index = 0;index < lines.length; index += 1) {
+    const line = lines[index];
+    const bare = line.replace(/\r?\n$/, "");
+    const { depth, rest } = stripQuotes(bare, Number.POSITIVE_INFINITY);
+    if (depth > previousDepth)
+      startsBlock = true;
+    previousDepth = depth;
+    if (open !== null && depth < open.depth) {
+      flush();
+      open = null;
+      startsBlock = true;
+    }
+    if (open === null) {
+      const fence = FENCE.exec(rest);
+      if (fence !== null && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
+        flush();
+        open = { char: fence[1][0], length: fence[1].length, depth, indent: null };
+        current = { text: line, code: true };
+        startsBlock = false;
+        continue;
+      }
+      const indented = INDENTED_FENCE.exec(rest);
+      const opensIndented = indented !== null && startsBlock && (indented[2][0] !== "`" || !indented[3].includes("`")) && hasIndentedCloser(lines, index, depth, indented[1].length, indented[2]);
+      if (opensIndented) {
+        flush();
+        open = {
+          char: indented[2][0],
+          length: indented[2].length,
+          depth,
+          indent: indented[1].length
+        };
+        current = { text: line, code: true };
+        startsBlock = false;
+        continue;
+      }
+      current.text += line;
+      startsBlock = indented !== null && !startsBlock ? false : endsBlock(rest);
+      continue;
+    }
+    current.text += line;
+    if (closesFence(stripQuotes(bare, open.depth).rest, open)) {
+      flush();
+      open = null;
+      startsBlock = true;
+    }
+  }
+  flush();
+  return segments;
+}
+var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
+var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+function endsBlock(rest) {
+  if (rest.trim() === "")
+    return true;
+  return ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || LIST_ITEM.test(rest) || FENCE.test(rest) || INDENTED_FENCE.test(rest);
+}
+function closesFence(rest, open) {
+  if (open.indent === null) {
+    const normal = FENCE.exec(rest);
+    return normal !== null && normal[1][0] === open.char && normal[1].length >= open.length && normal[2].trim() === "";
+  }
+  const indented = INDENTED_FENCE.exec(rest);
+  if (indented === null)
+    return false;
+  const indent = indented[1].length;
+  return indent >= 4 && indent <= open.indent + 3 && indented[2][0] === open.char && indented[2].length >= open.length && indented[3].trim() === "";
+}
+function hasIndentedCloser(lines, opener, depth, indent, marker) {
+  for (let index = opener + 1;index < lines.length; index += 1) {
+    const bare = lines[index].replace(/\r?\n$/, "");
+    const { depth: lineDepth, rest } = stripQuotes(bare, depth);
+    if (lineDepth < depth)
+      return false;
+    if (rest.trim() !== "" && rest.length - rest.trimStart().length < indent)
+      return false;
+    if (closesFence(rest, { char: marker[0], length: marker.length, depth, indent }))
+      return true;
+  }
+  return false;
+}
+function stripQuotes(line, limit) {
+  let rest = line;
+  let depth = 0;
+  while (depth < limit) {
+    const marker = /^ {0,3}> ?/.exec(rest);
+    if (marker === null)
+      break;
+    rest = rest.slice(marker[0].length);
+    depth += 1;
+  }
+  return { depth, rest };
+}
+function codeSegments(text) {
+  return fenceSegments(text).flatMap((segment) => segment.code ? [segment] : spans(segment.text));
+}
+function spans(text) {
+  const segments = [];
+  let prose = "";
+  let at = 0;
+  while (at < text.length) {
+    if (text[at] !== "`") {
+      prose += text[at];
+      at += 1;
+      continue;
+    }
+    const opening = runLength(text, at);
+    const lineEnd = text.indexOf(`
+`, at);
+    const closing = closingRun(text, at + opening, opening, lineEnd === -1 ? text.length : lineEnd);
+    if (closing === -1) {
+      prose += text.slice(at, at + opening);
+      at += opening;
+      continue;
+    }
+    if (prose)
+      segments.push({ text: prose, code: false });
+    prose = "";
+    segments.push({ text: text.slice(at, closing + opening), code: true });
+    at = closing + opening;
+  }
+  if (prose)
+    segments.push({ text: prose, code: false });
+  return segments;
+}
+function runLength(text, at) {
+  let length = 0;
+  while (text[at + length] === "`")
+    length += 1;
+  return length;
+}
+function closingRun(text, from, length, end) {
+  let at = from;
+  for (;; ) {
+    const found = text.indexOf("`", at);
+    if (found === -1 || found + length > end)
+      return -1;
+    const run = runLength(text, found);
+    if (run === length)
+      return found;
+    at = found + run;
+  }
+}
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+function mentionsIn(text) {
+  const found = [];
+  const seen = new Set;
+  const prose = codeSegments(text).map((segment) => segment.code ? " " : segment.text).join("");
+  for (const match of prose.matchAll(new RegExp(MENTION.source, "g"))) {
+    const login = match[2];
+    const key = login.toLowerCase();
+    if (seen.has(key))
+      continue;
+    seen.add(key);
+    found.push(login);
+  }
+  return found;
+}
+function mentionPrefix(login) {
+  const name = (login ?? "").trim();
+  return name ? `@${name} ` : "";
+}
+function escapeUnknownMentions(text, known) {
+  const allowed = new Set([...known].map((login) => login.trim().toLowerCase()).filter(Boolean));
+  const escaped = [];
+  const transform = (segment) => segment.replace(MENTION, (whole, before, login) => {
+    if (allowed.has(login.toLowerCase()))
+      return whole;
+    if (!escaped.includes(login))
+      escaped.push(login);
+    return `${before}\`@${login}\``;
+  });
+  return {
+    text: codeSegments(text).map((segment) => segment.code ? segment.text : transform(segment.text)).join(""),
+    escaped
+  };
+}
+function escapedMentionNotice(escaped, reason = "unknown") {
+  if (escaped.length === 0)
+    return;
+  const names = escaped.map((login) => `\`@${login}\``).join(", ");
+  const one = escaped.length === 1;
+  if (reason === "not-a-call") {
+    return `> [!NOTE]
+` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run's text was not a call, so nothing in it ` + `was made. Nobody was notified. If ${one ? "the mention was" : "a mention was"} meant, mention them yourself.`;
+  }
+  return `> [!NOTE]
+` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run could not confirm ${one ? "that account" : "those accounts"} ` + `as a participant in this repository or this thread. Nobody was notified. If the mention was meant, mention them yourself.`;
+}
+
+// src/domain/work/ending-calls.ts
+function calledHumans(text, humans) {
+  const allowed = new Set([...humans].map((login) => login.trim().toLowerCase()).filter(Boolean));
+  const called = [];
+  for (const login of mentionsIn(text)) {
+    if (!allowed.has(login.toLowerCase()))
+      continue;
+    if (called.some((seen) => seen.toLowerCase() === login.toLowerCase()))
+      continue;
+    called.push(login);
+  }
+  return called;
+}
+var NOT_ONE_CALL = "calls more than one thing, or has a call-shaped line no reader would start";
+var ENDING_ROUTES = {
+  "no-time": "no time was left to ask for it again",
+  "asked-again-still-invalid": "it was asked for again and the second message still broke the rule",
+  "asked-again-failed": "it was asked for again and the second attempt died or wrote nothing, so the first message stands"
+};
+
 // src/adapters/github/ending-comment.ts
 import { existsSync, readFileSync, writeFileSync } from "fs";
 
@@ -216,294 +551,17 @@ function readEndingComment(path) {
   }
 }
 
-// src/adapters/github/parent-issue.ts
-function log(message) {
-  console.error(`[atomaton-parent] ${message}`);
-}
-function parentIssueOf(repo, issue) {
-  const [owner, name] = repo.split("/", 2);
-  if (!owner || !name) {
-    const why = `'${repo}' is not an owner/name repository, so #${issue}'s parent could not be asked for`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-  try {
-    const data = ghGraphqlRead("query($owner:String!,$repo:String!,$num:Int!){repository(owner:$owner,name:$repo){issue(number:$num){parent{number}}}}", { owner, repo: name, num: issue });
-    return { known: true, parent: data.repository.issue.parent?.number ?? 0 };
-  } catch (error) {
-    const why = `could not read the parent of #${issue}: ${error.message}`;
-    log(`WARN ${why}`);
-    return { known: false, why };
-  }
-}
-var MAX_PARENT_HOPS = 6;
-function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
-  const visited = new Set;
-  let current = start;
-  for (let hop = 0;hop < maxHops; hop++) {
-    if (visited.has(current))
-      return;
-    visited.add(current);
-    const { data, parent } = read(current);
-    yield { number: current, data, parent };
-    if (!parent.known || parent.parent === 0)
-      return;
-    current = parent.parent;
-  }
+// src/domain/work/actor.ts
+function actorFrom(declaresMachinery) {
+  return declaresMachinery ? "machinery" : "person";
 }
 
-// src/adapters/github/outcome.ts
-function issueOutcome(reason) {
-  const said = (reason ?? "").toLowerCase();
-  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
+// src/adapters/github/actor.ts
+function actorOfUserType(type) {
+  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
 }
-function pullRequestOutcome(merged) {
-  return merged ? "done" : "abandoned";
-}
-function saysOpen(state) {
-  return (state ?? "").toLowerCase() === "open";
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
-// src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
-
-// src/shared/fence.ts
-function fenceSegments(text) {
-  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const segments = [];
-  let open = null;
-  let current = { text: "", code: false };
-  let startsBlock = true;
-  let previousDepth = 0;
-  const flush = () => {
-    if (current.text)
-      segments.push(current);
-    current = { text: "", code: false };
-  };
-  for (let index = 0;index < lines.length; index += 1) {
-    const line = lines[index];
-    const bare = line.replace(/\r?\n$/, "");
-    const { depth, rest } = stripQuotes(bare, Number.POSITIVE_INFINITY);
-    if (depth > previousDepth)
-      startsBlock = true;
-    previousDepth = depth;
-    if (open !== null && depth < open.depth) {
-      flush();
-      open = null;
-      startsBlock = true;
-    }
-    if (open === null) {
-      const fence = FENCE.exec(rest);
-      if (fence !== null && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
-        flush();
-        open = { char: fence[1][0], length: fence[1].length, depth, indent: null };
-        current = { text: line, code: true };
-        startsBlock = false;
-        continue;
-      }
-      const indented = INDENTED_FENCE.exec(rest);
-      const opensIndented = indented !== null && startsBlock && (indented[2][0] !== "`" || !indented[3].includes("`")) && hasIndentedCloser(lines, index, depth, indented[1].length, indented[2]);
-      if (opensIndented) {
-        flush();
-        open = {
-          char: indented[2][0],
-          length: indented[2].length,
-          depth,
-          indent: indented[1].length
-        };
-        current = { text: line, code: true };
-        startsBlock = false;
-        continue;
-      }
-      current.text += line;
-      startsBlock = indented !== null && !startsBlock ? false : endsBlock(rest);
-      continue;
-    }
-    current.text += line;
-    if (closesFence(stripQuotes(bare, open.depth).rest, open)) {
-      flush();
-      open = null;
-      startsBlock = true;
-    }
-  }
-  flush();
-  return segments;
-}
-var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
-var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
-function endsBlock(rest) {
-  if (rest.trim() === "")
-    return true;
-  return ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || LIST_ITEM.test(rest) || FENCE.test(rest) || INDENTED_FENCE.test(rest);
-}
-function closesFence(rest, open) {
-  if (open.indent === null) {
-    const normal = FENCE.exec(rest);
-    return normal !== null && normal[1][0] === open.char && normal[1].length >= open.length && normal[2].trim() === "";
-  }
-  const indented = INDENTED_FENCE.exec(rest);
-  if (indented === null)
-    return false;
-  const indent = indented[1].length;
-  return indent >= 4 && indent <= open.indent + 3 && indented[2][0] === open.char && indented[2].length >= open.length && indented[3].trim() === "";
-}
-function hasIndentedCloser(lines, opener, depth, indent, marker) {
-  for (let index = opener + 1;index < lines.length; index += 1) {
-    const bare = lines[index].replace(/\r?\n$/, "");
-    const { depth: lineDepth, rest } = stripQuotes(bare, depth);
-    if (lineDepth < depth)
-      return false;
-    if (rest.trim() !== "" && rest.length - rest.trimStart().length < indent)
-      return false;
-    if (closesFence(rest, { char: marker[0], length: marker.length, depth, indent }))
-      return true;
-  }
-  return false;
-}
-function stripQuotes(line, limit) {
-  let rest = line;
-  let depth = 0;
-  while (depth < limit) {
-    const marker = /^ {0,3}> ?/.exec(rest);
-    if (marker === null)
-      break;
-    rest = rest.slice(marker[0].length);
-    depth += 1;
-  }
-  return { depth, rest };
-}
-function codeSegments(text) {
-  return fenceSegments(text).flatMap((segment) => segment.code ? [segment] : spans(segment.text));
-}
-function spans(text) {
-  const segments = [];
-  let prose = "";
-  let at = 0;
-  while (at < text.length) {
-    if (text[at] !== "`") {
-      prose += text[at];
-      at += 1;
-      continue;
-    }
-    const opening = runLength(text, at);
-    const lineEnd = text.indexOf(`
-`, at);
-    const closing = closingRun(text, at + opening, opening, lineEnd === -1 ? text.length : lineEnd);
-    if (closing === -1) {
-      prose += text.slice(at, at + opening);
-      at += opening;
-      continue;
-    }
-    if (prose)
-      segments.push({ text: prose, code: false });
-    prose = "";
-    segments.push({ text: text.slice(at, closing + opening), code: true });
-    at = closing + opening;
-  }
-  if (prose)
-    segments.push({ text: prose, code: false });
-  return segments;
-}
-function runLength(text, at) {
-  let length = 0;
-  while (text[at + length] === "`")
-    length += 1;
-  return length;
-}
-function closingRun(text, from, length, end) {
-  let at = from;
-  for (;; ) {
-    const found = text.indexOf("`", at);
-    if (found === -1 || found + length > end)
-      return -1;
-    const run = runLength(text, found);
-    if (run === length)
-      return found;
-    at = found + run;
-  }
-}
-
-// src/domain/work/mention.ts
-var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
-var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
-function mentionsIn(text) {
-  const found = [];
-  const seen = new Set;
-  const prose = codeSegments(text).map((segment) => segment.code ? " " : segment.text).join("");
-  for (const match of prose.matchAll(new RegExp(MENTION.source, "g"))) {
-    const login = match[2];
-    const key = login.toLowerCase();
-    if (seen.has(key))
-      continue;
-    seen.add(key);
-    found.push(login);
-  }
-  return found;
-}
-function mentionPrefix(login) {
-  const name = (login ?? "").trim();
-  return name ? `@${name} ` : "";
-}
-function escapeUnknownMentions(text, known) {
-  const allowed = new Set([...known].map((login) => login.trim().toLowerCase()).filter(Boolean));
-  const escaped = [];
-  const transform = (segment) => segment.replace(MENTION, (whole, before, login) => {
-    if (allowed.has(login.toLowerCase()))
-      return whole;
-    if (!escaped.includes(login))
-      escaped.push(login);
-    return `${before}\`@${login}\``;
-  });
-  return {
-    text: codeSegments(text).map((segment) => segment.code ? segment.text : transform(segment.text)).join(""),
-    escaped
-  };
-}
-function escapedMentionNotice(escaped, reason = "unknown") {
-  if (escaped.length === 0)
-    return;
-  const names = escaped.map((login) => `\`@${login}\``).join(", ");
-  const one = escaped.length === 1;
-  if (reason === "not-a-call") {
-    return `> [!NOTE]
-` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run's text was not a call, so nothing in it ` + `was made. Nobody was notified. If ${one ? "the mention was" : "a mention was"} meant, mention them yourself.`;
-  }
-  return `> [!NOTE]
-` + `> ${names} ${one ? "was" : "were"} written as ${one ? "a mention" : "mentions"} ` + `and had the notification removed: this run could not confirm ${one ? "that account" : "those accounts"} ` + `as a participant in this repository or this thread. Nobody was notified. If the mention was meant, mention them yourself.`;
+function actorOfIsBot(isBot) {
+  return actorFrom(isBot);
 }
 
 // src/adapters/github/tags.ts
@@ -598,6 +656,7 @@ var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
 var CHANGED_TAG = stringTag("changed", "yes|no");
 var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
+var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
 var SUB_RESULT_TAG = numericTag("sub-result");
 var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
   const head = match[1];
@@ -643,85 +702,269 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
-// src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
-function isControlCommand(name) {
-  return CONTROL_COMMAND_NAMES.includes(name);
+// src/domain/work/effective-parent.ts
+function startedBy(startedAt, node, at) {
+  const started = startedAt.get(node);
+  return started !== undefined && Date.parse(started) <= at;
 }
-function controlLabel(name) {
-  return name ? `!${name}` : "";
+function admitted(event, startedAt, machineryActor) {
+  if (event.actor === machineryActor)
+    return true;
+  const at = Date.parse(event.at);
+  return !startedBy(startedAt, event.child, at) && !startedBy(startedAt, event.parent, at);
+}
+function effectiveParent(linkEvents, child, startedAt, machineryActor) {
+  const ordered = linkEvents.filter((event) => event.child === child).map((event, index) => ({ event, index, at: Date.parse(event.at) })).sort((a, b) => a.at - b.at || a.index - b.index);
+  let parent;
+  for (const { event } of ordered) {
+    if (!admitted(event, startedAt, machineryActor))
+      continue;
+    if (event.kind === "added")
+      parent = event.parent;
+    else if (parent === event.parent)
+      parent = undefined;
+  }
+  return parent;
 }
 
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-function recoveryLines(agent) {
-  return [
-    `- Continue: comment \`/${agent}\` and put what to do next on the following lines.`,
-    `- Start clean: comment \`/${agent} recover\`, which archives this session and rebuilds`,
-    "  it from the issue."
-  ];
-}
-var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
-function parseCommentCommand(body) {
-  if (!body)
-    return NOTHING;
-  for (const rawLine of body.split(`
-`)) {
-    const parsed = parseCommandLine(rawLine);
-    if (parsed !== undefined)
-      return parsed;
+// src/adapters/github/link-history.ts
+var MACHINERY_ACTOR = "[machinery]";
+var MAX_PAGES = 20;
+var BATCH = 25;
+var PAGE = 50;
+var LABEL_LIMIT = 20;
+var LINK_EVENT_TYPES = "PARENT_ISSUE_ADDED_EVENT, PARENT_ISSUE_REMOVED_EVENT, SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT";
+var PAGE_INFO = "pageInfo { hasNextPage endCursor }";
+var EVENT_NODES = `nodes {
+  __typename
+  ... on ParentIssueAddedEvent { id createdAt actor { __typename login } parent { number } }
+  ... on ParentIssueRemovedEvent { id createdAt actor { __typename login } parent { number } }
+  ... on SubIssueAddedEvent { createdAt actor { __typename login } subIssue { number } }
+  ... on SubIssueRemovedEvent { createdAt actor { __typename login } subIssue { number } }
+}`;
+var COMMENT_NODES = "nodes { createdAt body author { __typename login } }";
+var FIRST_PAGES = `
+fragment History on IssueOrPullRequest {
+  __typename
+  ... on Issue {
+    number title state stateReason
+    labels(first: $labelLimit) { nodes { name } }
+    linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
+    comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
   }
-  return NOTHING;
-}
-function parseCommandLine(rawLine) {
-  const line = rawLine.trim();
-  const bangMatch = CONTROL_RE.exec(line);
-  if (bangMatch && isControlCommand(bangMatch[1])) {
-    return readControl(bangMatch[1], bangMatch[2]);
+}`;
+var MORE_EVENTS = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) {
+      linkEvents: timelineItems(first: $limit, after: $after, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
+    }
   }
-  const commandMatch = COMMAND_RE.exec(line);
-  if (commandMatch) {
-    const name = commandMatch[1];
-    const modifier = commandMatch[2]?.trim() ?? "";
-    if (!modifier)
-      return { ...NOTHING, agent: name };
-    if (modifier === "recover")
-      return { ...NOTHING, agent: name, sessionMode: "recover" };
-    return {
-      ...NOTHING,
-      error: `Unknown command syntax: '/${name} ${modifier}'. Put instructions on the lines after '/${name}', or use '/${name} recover'.`
-    };
+}`;
+var MORE_COMMENTS = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) { comments(first: $limit, after: $after) { ${PAGE_INFO} ${COMMENT_NODES} } }
   }
-  const dispatchMatch = DISPATCH_RE.exec(line);
-  if (dispatchMatch)
-    return { ...NOTHING, agent: dispatchMatch[1] };
-  return;
+}`;
+function checkedTime(raw, what) {
+  if (typeof raw !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(raw) || Number.isNaN(Date.parse(raw))) {
+    throw new Error(`${what} has no valid time (${JSON.stringify(raw ?? null)})`);
+  }
+  return raw;
 }
-function readControl(name, modifier) {
-  if (!modifier)
-    return { ...NOTHING, control: name };
+function actorName(actor) {
+  if (actorOfUserType(actor?.__typename) === "machinery")
+    return MACHINERY_ACTOR;
+  return actor?.login ?? "ghost";
+}
+function startsWork(comment) {
+  if (actorOfUserType(comment.author?.__typename) !== "machinery")
+    return false;
+  const body = comment.body ?? "";
+  return DISPATCH_TAG.readProse(body) !== undefined || AGENT_TAG.readProse(body) !== undefined;
+}
+function allPages(first, more, stop = () => false) {
+  const nodes = [...first.nodes];
+  let page = first;
+  for (let n = 1;page.pageInfo.hasNextPage && !stop(nodes); n++) {
+    if (n >= MAX_PAGES || !page.pageInfo.endCursor)
+      throw new Error(`a list is longer than ${MAX_PAGES} pages`);
+    page = more(page.pageInfo.endCursor);
+    nodes.push(...page.nodes);
+  }
+  return nodes;
+}
+function shape(raw, events, comments) {
+  const own = [];
+  const candidates = [];
+  for (const event of events) {
+    const at = () => checkedTime(event.createdAt, `a ${event.__typename} on #${raw.number}`);
+    if (event.__typename === "ParentIssueAddedEvent" || event.__typename === "ParentIssueRemovedEvent") {
+      if (!event.parent)
+        continue;
+      own.push({
+        kind: event.__typename === "ParentIssueAddedEvent" ? "added" : "removed",
+        child: raw.number,
+        parent: event.parent.number,
+        at: at(),
+        actor: actorName(event.actor),
+        id: event.id
+      });
+    } else if (event.subIssue) {
+      candidates.push(event.subIssue.number);
+    }
+  }
+  const started = comments.find(startsWork);
   return {
-    ...NOTHING,
-    error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
+    facts: {
+      number: raw.number,
+      title: raw.title,
+      state: raw.state,
+      stateReason: raw.stateReason,
+      labels: (raw.labels?.nodes ?? []).map((label) => label.name)
+    },
+    events: own,
+    candidates: [...new Set(candidates)],
+    startedAt: started ? checkedTime(started.createdAt, `the comment that started #${raw.number}`) : undefined
   };
 }
-function lineForms(rawLine) {
-  let line = rawLine.trim();
-  if (!line)
-    return [];
-  line = line.replace(/^(?:[-*+]\s+|>\s*)+/, "");
-  const variants = [line];
-  if (line.startsWith("`") && line.endsWith("`") && line.length > 2) {
-    variants.push(line.slice(1, -1).trim());
+function readBatch(reading, numbers) {
+  const { repo, read, histories } = reading;
+  const [owner, name] = repo.split("/");
+  if (!owner || !name)
+    throw new Error(`"${repo}" is not an owner/name repository`);
+  const aliases = numbers.map((n) => `n${n}: issueOrPullRequest(number: ${n}) { ...History }`).join(`
+`);
+  const query = `
+query($owner:String!, $name:String!, $limit:Int!, $labelLimit:Int!) {
+  repository(owner:$owner, name:$name) {
+    ${aliases}
   }
-  if (line.startsWith("/`") && line.endsWith("`") && line.length > 3) {
-    variants.push("/" + line.slice(2, -1).trim());
+}${FIRST_PAGES}`;
+  const data = read(query, {
+    owner,
+    name,
+    limit: PAGE,
+    labelLimit: LABEL_LIMIT
+  });
+  for (const n of numbers) {
+    const raw = data.repository?.[`n${n}`];
+    if (!raw || raw.__typename !== "Issue")
+      continue;
+    const more = (after) => ({ owner, name, number: n, limit: PAGE, after });
+    const events = allPages(raw.linkEvents, (after) => read(MORE_EVENTS, more(after)).repository.issue.linkEvents);
+    const comments = allPages(raw.comments, (after) => read(MORE_COMMENTS, more(after)).repository.issue.comments, (nodes) => nodes.some(startsWork));
+    histories.set(n, shape(raw, events, comments));
   }
-  return variants;
 }
-var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+function readMissing(reading, numbers) {
+  const missing = [...new Set(numbers)].filter((n) => !reading.asked.has(n));
+  for (let i = 0;i < missing.length; i += BATCH) {
+    const chunk = missing.slice(i, i + BATCH);
+    for (const n of chunk)
+      reading.asked.add(n);
+    readBatch(reading, chunk);
+  }
+}
+function replayLinks(repo, number, currentChildren, read = ghGraphqlRead) {
+  const reading = { repo, read, histories: new Map, asked: new Set };
+  const { histories } = reading;
+  readMissing(reading, [number]);
+  const self = histories.get(number);
+  if (!self)
+    return { children: [], events: [] };
+  const candidates = currentChildren === undefined ? [] : [...new Set([...currentChildren, ...self.candidates])];
+  readMissing(reading, candidates);
+  const involved = [number, ...candidates].flatMap((n) => (histories.get(n)?.events ?? []).map((e) => e.parent));
+  readMissing(reading, involved);
+  const startedAt = new Map;
+  for (const [n, history] of histories)
+    if (history.startedAt)
+      startedAt.set(n, history.startedAt);
+  const parent = effectiveParent(self.events, number, startedAt, MACHINERY_ACTOR);
+  const children = candidates.flatMap((candidate) => {
+    const history = histories.get(candidate);
+    if (!history)
+      return [];
+    return effectiveParent(history.events, candidate, startedAt, MACHINERY_ACTOR) === number ? [history] : [];
+  });
+  return { parent, parentHistory: parent === undefined ? undefined : histories.get(parent), children, events: self.events };
+}
+function replayedParent(repo, number, read = ghGraphqlRead) {
+  return replayLinks(repo, number, undefined, read).parent ?? 0;
+}
+
+// src/adapters/github/parent-issue.ts
+function log(message) {
+  console.error(`[atomaton-parent] ${message}`);
+}
+function parentIssueOf(repo, issue) {
+  try {
+    return { known: true, parent: replayedParent(repo, issue) };
+  } catch (error) {
+    const why = `could not read the parent of #${issue}: ${error.message}`;
+    log(`WARN ${why}`);
+    return { known: false, why };
+  }
+}
+var MAX_PARENT_HOPS = 6;
+function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
+  const visited = new Set;
+  let current = start;
+  for (let hop = 0;hop < maxHops; hop++) {
+    if (visited.has(current))
+      return;
+    visited.add(current);
+    const { data, parent } = read(current);
+    yield { number: current, data, parent };
+    if (!parent.known || parent.parent === 0)
+      return;
+    current = parent.parent;
+  }
+}
+
+// src/adapters/github/outcome.ts
+function issueOutcome(reason) {
+  const said = (reason ?? "").toLowerCase();
+  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
+}
+function pullRequestOutcome(merged) {
+  return merged ? "done" : "abandoned";
+}
+function saysOpen(state) {
+  return (state ?? "").toLowerCase() === "open";
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
 
 // src/domain/work/parked-parent.ts
 function parkedParentLine(wait) {
@@ -856,15 +1099,13 @@ function dedupeByNumber(...lists) {
 
 // src/adapters/github/issue-links.ts
 var LINK_LIMIT = 50;
-var LABEL_LIMIT = 20;
 var QUERY = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $labelLimit:Int!) {
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!) {
   repository(owner:$owner, name:$name) {
     issueOrPullRequest(number:$number) {
       __typename
       ... on Issue {
-        parent { number title state stateReason }
-        subIssues(first:$limit) { nodes { number title state stateReason labels(first:$labelLimit) { nodes { name } } } }
+        subIssues(first:$limit) { nodes { number } }
         closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
           nodes { number title state merged body }
         }
@@ -886,7 +1127,7 @@ function normalise(node) {
   };
 }
 function asChild(node) {
-  return { ...normalise(node), labels: (node.labels?.nodes ?? []).map((label) => label.name) };
+  return { ...normalise(node.facts), labels: node.facts.labels, startedAt: node.startedAt };
 }
 function asPr(node) {
   return {
@@ -902,7 +1143,7 @@ function issueLinks(repo, number) {
   }
   let issue = null;
   try {
-    issue = ghGraphqlRead(QUERY, { owner, name, number, limit: LINK_LIMIT, labelLimit: LABEL_LIMIT }).repository?.issueOrPullRequest ?? null;
+    issue = ghGraphqlRead(QUERY, { owner, name, number, limit: LINK_LIMIT }).repository?.issueOrPullRequest ?? null;
   } catch (error) {
     const why = error.message;
     console.error(`[atomaton-github] WARN could not read links for #${number}: ${why}`);
@@ -919,12 +1160,20 @@ function issueLinks(repo, number) {
       pullRequests: []
     };
   }
+  let replay;
+  try {
+    replay = replayLinks(repo, number, (issue.subIssues?.nodes ?? []).map((node) => node.number));
+  } catch (error) {
+    const why = error.message;
+    console.error(`[atomaton-github] WARN could not replay the links of #${number}: ${why}`);
+    return { children: [], pullRequests: [], unavailable: `the link history could not be read: ${why}` };
+  }
   const declared = (issue.closedByPullRequestsReferences?.nodes ?? []).map(asPr);
   const referenced = (issue.timelineItems?.nodes ?? []).map((node) => node.source).filter((source) => Boolean(source?.number) && PARENT_ISSUE_TAG.readProse(source?.body ?? "") === number).map(asPr);
   return {
     kind: "issue",
-    parent: issue.parent ? normalise(issue.parent) : undefined,
-    children: (issue.subIssues?.nodes ?? []).map(asChild),
+    parent: replay.parentHistory ? normalise(replay.parentHistory.facts) : undefined,
+    children: replay.children.map(asChild),
     pullRequests: dedupeByNumber(declared, referenced)
   };
 }
@@ -1072,7 +1321,6 @@ var AGENT_ENV_NAMES = [
   "PIP_CACHE_DIR",
   "CARGO_HOME",
   "OPENAI_BASE_URL",
-  "ATOMA_PROVIDER",
   "ATOMA_CLAUDE_BIN",
   "ATOMA_CLAUDE_ACP_BIN",
   "ATOMA_ANTIGRAVITY_BIN",
@@ -1085,7 +1333,7 @@ var RUN_STEP_NAMES = [
   "ORCAROUTER_BASE_URL",
   "ANTHROPIC_BASE_URL",
   "COPILOT_BASE_URL",
-  "ATOMA_PROVIDER_IN",
+  "ATOMA_PROVIDER",
   "OPENAI_BASE_URL_IN",
   "ATOMA_CLAUDE_BIN_IN",
   "ATOMA_CLAUDE_ACP_BIN_IN",
@@ -2014,46 +2262,10 @@ function getWorkflowName(kind, fallback) {
   return fallback ?? null;
 }
 
-// src/domain/work/addressee.ts
-var resolvedAgainstRoster = Symbol("atomaton.addressee");
-function resolver(roster) {
-  let snapshot;
-  return (name) => {
-    const trimmed = name.trim();
-    if (trimmed === "")
-      return { kind: "nobody" };
-    const known = snapshot ??= roster();
-    if (known.length === 0)
-      return { kind: "unverified", addressee: { [resolvedAgainstRoster]: trimmed } };
-    if (!known.includes(trimmed))
-      return { kind: "unknown", name: trimmed, known };
-    return { kind: "resolved", addressee: { [resolvedAgainstRoster]: trimmed } };
-  };
-}
-function addresseeName(addressee) {
-  return addressee[resolvedAgainstRoster];
-}
-function addresseeOf(resolution) {
-  return resolution.kind === "resolved" ? resolution.addressee : undefined;
-}
-
 // src/domain/work/stale-lock.ts
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
-}
-
-// src/domain/work/actor.ts
-function actorFrom(declaresMachinery) {
-  return declaresMachinery ? "machinery" : "person";
-}
-
-// src/adapters/github/actor.ts
-function actorOfUserType(type) {
-  return actorFrom((type ?? "").trim().toLowerCase() === "bot");
-}
-function actorOfIsBot(isBot) {
-  return actorFrom(isBot);
 }
 
 // src/domain/work/author-membership.ts
@@ -2434,21 +2646,6 @@ function toolCallTally(session) {
   }
   return `Spent on: ${names.length} tool calls \u2014 ${shown.join(", ")}.`;
 }
-
-// src/domain/work/ending-calls.ts
-function calledHumans(text, humans) {
-  const allowed = new Set([...humans].map((login) => login.trim().toLowerCase()).filter(Boolean));
-  const called = [];
-  for (const login of mentionsIn(text)) {
-    if (!allowed.has(login.toLowerCase()))
-      continue;
-    if (called.some((seen) => seen.toLowerCase() === login.toLowerCase()))
-      continue;
-    called.push(login);
-  }
-  return called;
-}
-var NOT_ONE_CALL = "calls more than one thing, or has a call-shaped line no reader would start";
 
 // src/shared/redaction.ts
 var PATTERNS = [
@@ -3031,7 +3228,9 @@ function dispatchComing(standing) {
     return "unknown";
   return liveness.node.live ? "coming" : "gone";
 }
-function checksStanding(standing) {
+function checksStanding(standing, isPullRequest) {
+  if (!isPullRequest)
+    return "not-asked";
   if (!standing.readable)
     return "unread";
   const merge = standing.mergeSignals;
@@ -3055,7 +3254,7 @@ function standingFor(checks, context) {
 function endingFromStanding(standing, word) {
   const dispatch = dispatchComing(standing);
   const openUnder = openUnderOf2(standing);
-  const checks = checksStanding(standing);
+  const checks = checksStanding(standing, word.isPullRequest);
   return {
     chainContinues: dispatch !== "gone",
     ending: endingOf({
@@ -3172,7 +3371,8 @@ function endingHere(standing, word) {
     endedBecause: word.endedBecause ?? "",
     loopLimitReached: false,
     reported: word.reported === true,
-    directive: word.directive
+    directive: word.directive,
+    isPullRequest: word.isPullRequest
   }).ending;
 }
 function makesCompletionMention(standing, word) {
@@ -3183,7 +3383,8 @@ function makesCompletionMention(standing, word) {
     endedBecause: word.endedBecause ?? "",
     loopLimitReached: false,
     reported: word.reported === true,
-    directive: word.directive
+    directive: word.directive,
+    isPullRequest: word.isPullRequest
   });
   return shouldMentionOnCompletion({
     ending: derived.ending,
@@ -3199,7 +3400,7 @@ function buildCommentBody(args) {
   const failed = args.endedBecause === "failed";
   const lines = [
     AGENT_TAG.write(args.agent),
-    CHANGED_TAG.write(args.changed === true ? "yes" : "no"),
+    ...ending.ended === "parked" ? [] : [CHANGED_TAG.write(args.changed === true ? "yes" : "no")],
     ENDED_TAG.write({
       verb: endedTag(ending),
       answers: Number(args.ask ?? 0) || 0,
@@ -3214,7 +3415,7 @@ function buildCommentBody(args) {
     lines.push(...loopAbortLines(args.loopAbort).map((line) => redact(line)), "");
   }
   if (args.endingInvalid === true) {
-    lines.push("> [!WARNING]", `> This run's closing message ${NOT_ONE_CALL}, so none of its calls was made`, "> and nothing it named was started or notified. Below is what it wrote.", "");
+    lines.push("> [!WARNING]", `> This run's closing message ${NOT_ONE_CALL}, so none of its calls was made`, "> and nothing it named was started or notified. Below is what it wrote.", ...args.endingProblem ? [">", `> Refused because the message ${redact(args.endingProblem.replace(/\s+/g, " ").trim())}.`] : [], ...args.endingRoute ? [`> How it came to this: ${ENDING_ROUTES[args.endingRoute]}.`] : [], "");
   } else if (args.salvaged === true) {
     lines.push("> [!WARNING]", "> This run ended before it wrote a report. Below is the last thing it said,", "> from the middle of the work \u2014 not a conclusion.", "");
   } else if (args.wroteNothing === true) {
@@ -3943,6 +4144,14 @@ function siblingsOn(repo, parent) {
 
 // src/entrypoints/machinery/post-result-comment.ts
 var ref = defineScript(import.meta.url);
+function readTrimmed(path) {
+  if (path === undefined || !existsSync6(path))
+    return;
+  return readFileSync7(path, "utf8").trim() || undefined;
+}
+function endingRoute(word) {
+  return word !== undefined && word in ENDING_ROUTES ? word : undefined;
+}
 function colourForStepFailure(stepFailed, atomaFailed, note) {
   if (!stepFailed || atomaFailed)
     return;
@@ -3967,6 +4176,8 @@ async function main() {
       "logs-file": { type: "string" },
       "ending-comment": { type: "string" },
       "ending-invalid": { type: "string" },
+      "ending-problem-file": { type: "string" },
+      "ending-route-file": { type: "string" },
       "people-file": { type: "string" },
       ask: { type: "string" },
       "run-id": { type: "string" },
@@ -4054,7 +4265,8 @@ async function main() {
     endedBecause,
     loopLimitReached: false,
     reported: isTrue(values.reported),
-    directive
+    directive,
+    isPullRequest
   };
   const standingEnding = endingFromStanding(standing, word);
   const ending = standingEnding.ending;
@@ -4065,7 +4277,8 @@ async function main() {
     reported: word.reported,
     agentCalledHuman: called.length === 1,
     isSubIssue: facts.isSubIssue,
-    issueClosed: facts.issueClosed
+    issueClosed: facts.issueClosed,
+    isPullRequest
   };
   const advice = { target: facts.target, parentIssue: facts.parentIssue };
   const parentWait = endedEarly && makesCompletionMention(standing, mentionSignals) && values.type === "issue" ? parkedParentOf(process.env.GITHUB_REPOSITORY ?? "", Number(values.number)) : undefined;
@@ -4095,6 +4308,8 @@ async function main() {
     salvaged,
     wroteNothing,
     endingInvalid,
+    endingProblem: endingInvalid ? readTrimmed(values["ending-problem-file"]) : undefined,
+    endingRoute: endingInvalid ? endingRoute(readTrimmed(values["ending-route-file"])) : undefined,
     runUrl: values["run-url"],
     ask: values.ask,
     "run-id": values["run-id"],
