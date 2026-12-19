@@ -1,35 +1,20 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-19T17:50:27.405Z",
-  "runNumber": "38",
+  "generatedAt": "2026-12-19T17:55:49.678Z",
   "issues": [
-    {
-      "number": 282,
-      "title": "Atomaton 動作確認（v0.45.10 入れ替え後）",
-      "url": "https://github.com/yuma-seno/atoma/issues/282",
-      "state": "needs",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-19T17:50:26Z",
-      "prs": []
-    },
     {
       "number": 280,
       "title": "Atomaton 動作確認（全リポ入れ替え後）",
       "url": "https://github.com/yuma-seno/atoma/issues/280",
-      "state": "needs",
+      "state": "done",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-19T16:21:57Z",
+      "updatedAt": "2026-12-19T17:54:16Z",
       "prs": [
         {
           "number": 281,
@@ -41,6 +26,20 @@
           "updatedAt": "2026-12-19T16:20:35Z"
         }
       ]
+    },
+    {
+      "number": 282,
+      "title": "Atomaton 動作確認（v0.45.10 入れ替え後）",
+      "url": "https://github.com/yuma-seno/atoma/issues/282",
+      "state": "done",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-19T17:54:14Z",
+      "prs": []
     },
     {
       "number": 274,
