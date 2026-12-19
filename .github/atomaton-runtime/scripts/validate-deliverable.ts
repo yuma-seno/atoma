@@ -74,7 +74,6 @@ var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
 var MODELS_FILE = `${USER_ROOT}/models.yaml`;
-var SHIPPED_MODELS_FILE = `${RUNTIME_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -5338,14 +5337,11 @@ import { join as join2 } from "path";
 function readModelsConfig(path) {
   return parseModelsConfig(readFileSync4(path, "utf8"), path);
 }
-function readResolvedModels(atomatonDir, runtimeDir) {
-  const own = join2(atomatonDir, "models.yaml");
-  const shipped = existsSync3(own) ? undefined : join2(runtimeDir, "models.yaml");
-  const file = shipped ?? own;
-  if (shipped !== undefined && !existsSync3(shipped)) {
-    throw new ModelsConfigError(shipped, [`${shipped} is missing (no models.yaml of its own and no shipped copy in the runtime)`]);
-  }
-  console.error(`models: using ${shipped === undefined ? file : `shipped defaults (${file})`}`);
+var MODELS_MISSING_MESSAGE = ".github/atomaton/models.yaml is missing. Atomaton reads it to choose the provider and model of every agent and delegate, and runs nothing without it. Copy .github/atomaton/models.yaml from the release archive (atomaton-delivery.zip) of the version you are installing, or write one; see .github/atomaton/README.md.";
+function readProjectModels(atomatonDir) {
+  const file = join2(atomatonDir, "models.yaml");
+  if (!existsSync3(file))
+    throw new ModelsConfigError(file, [MODELS_MISSING_MESSAGE]);
   return { config: readModelsConfig(file), file };
 }
 function readDefinitions(atomatonDir) {
@@ -5645,9 +5641,9 @@ function atomaVersion(atoma) {
     return null;
   }
 }
-function composeForValidation(atomaDir, runtimeDir, composedDir, problems) {
+function composeForValidation(atomaDir, composedDir, problems) {
   try {
-    const config = readResolvedModels(atomaDir, runtimeDir).config;
+    const config = readProjectModels(atomaDir).config;
     const definitions = readDefinitions(atomaDir);
     problems.push(...definitionProblems(config, definitions));
     const agents = definitions.filter((d) => d.kind === "agent" && config.agents[d.name] !== undefined);
@@ -5660,9 +5656,9 @@ function composeForValidation(atomaDir, runtimeDir, composedDir, problems) {
     return [];
   }
 }
-function definitionsToValidate(atomaDir, runtimeDir, problems) {
+function definitionsToValidate(atomaDir, problems) {
   const dir = join6(mkdtempSync2(join6(tmpdir2(), "validate-deliverable-composed-")), "agent-definitions");
-  return { dir, names: composeForValidation(atomaDir, runtimeDir, dir, problems) };
+  return { dir, names: composeForValidation(atomaDir, dir, problems) };
 }
 function pinnedAtoma(atoma, pinned = ATOMA_DEFAULT_VERSION, download = downloadAtoma) {
   if (atomaVersion(atoma) === pinned.replace(/^v/, ""))
@@ -5715,7 +5711,7 @@ function collect(root, requestedAtoma, download) {
       }));
     }
   }
-  const { dir: definitionDir, names: definitionNames } = definitionsToValidate(atomaDir, join6(root, ".github", "atomaton-runtime"), problems);
+  const { dir: definitionDir, names: definitionNames } = definitionsToValidate(atomaDir, problems);
   if (names.length > 0) {
     let toolsFile;
     try {

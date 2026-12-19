@@ -10,7 +10,6 @@ var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
 var MODELS_FILE = `${USER_ROOT}/models.yaml`;
-var SHIPPED_MODELS_FILE = `${RUNTIME_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -4029,14 +4028,11 @@ import { join } from "path";
 function readModelsConfig(path) {
   return parseModelsConfig(readFileSync(path, "utf8"), path);
 }
-function readResolvedModels(atomatonDir, runtimeDir) {
-  const own = join(atomatonDir, "models.yaml");
-  const shipped = existsSync(own) ? undefined : join(runtimeDir, "models.yaml");
-  const file = shipped ?? own;
-  if (shipped !== undefined && !existsSync(shipped)) {
-    throw new ModelsConfigError(shipped, [`${shipped} is missing (no models.yaml of its own and no shipped copy in the runtime)`]);
-  }
-  console.error(`models: using ${shipped === undefined ? file : `shipped defaults (${file})`}`);
+var MODELS_MISSING_MESSAGE = ".github/atomaton/models.yaml is missing. Atomaton reads it to choose the provider and model of every agent and delegate, and runs nothing without it. Copy .github/atomaton/models.yaml from the release archive (atomaton-delivery.zip) of the version you are installing, or write one; see .github/atomaton/README.md.";
+function readProjectModels(atomatonDir) {
+  const file = join(atomatonDir, "models.yaml");
+  if (!existsSync(file))
+    throw new ModelsConfigError(file, [MODELS_MISSING_MESSAGE]);
   return { config: readModelsConfig(file), file };
 }
 function readDefinitions(atomatonDir) {
@@ -4112,7 +4108,7 @@ function main() {
   const credentials = values.present.split(",").filter((entry) => entry !== "");
   const atomatonDir = machineryPath(USER_ROOT);
   try {
-    const { config, file } = readResolvedModels(atomatonDir, machineryPath(RUNTIME_ROOT));
+    const { config, file } = readProjectModels(atomatonDir);
     const definitions = readDefinitions(atomatonDir);
     const problems = definitionProblems(config, definitions);
     if (problems.length > 0)

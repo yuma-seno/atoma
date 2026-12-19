@@ -681,6 +681,7 @@ jobs:
           id "atomaton-tools"
           sudo useradd -M -U -s /usr/sbin/nologin "atomaton-untrusted" 2>/dev/null || true
           id "atomaton-untrusted"
+          sudo install -d -o "atomaton-untrusted" -g "atomaton-untrusted" -m 0700 "/run/user/$(id -u atomaton-untrusted)"
 
           # The one privilege the tool user has: run a command as the untrusted user.
           #
