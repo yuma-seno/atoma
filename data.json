@@ -1,21 +1,21 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-19T19:24:39.383Z",
+  "generatedAt": "2026-12-19T19:26:12.086Z",
   "runNumber": "39",
   "issues": [
     {
       "number": 283,
       "title": "v0.45.11 入れ替え後の動作確認",
       "url": "https://github.com/yuma-seno/atoma/issues/283",
-      "state": "running",
+      "state": "needs",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-19T19:24:38Z",
+      "updatedAt": "2026-12-19T19:26:11Z",
       "prs": []
     },
     {
