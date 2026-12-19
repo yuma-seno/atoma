@@ -1,6 +1,6 @@
 ---
 name: screenshot
-description: Load when a run must deliver a raster image — a summary card, a comparison table, or a step list as PNG. Renders self-contained HTML with playwright-core and a system Chrome, and requires visual confirmation of the PNG before delivery.
+description: Load when explaining something to a person as an image — a summary card, a comparison table, or a step list as PNG — or when any run must deliver a raster image. Renders self-contained HTML with playwright-core and a system Chrome, then publishes the PNG into the comment.
 ---
 
 # HTML を指定サイズで PNG にする
@@ -63,9 +63,19 @@ description: Load when a run must deliver a raster image — a summary card, a c
   出発点であり上限ではない。文字数が合わない、色を変えたい、段を増やしたい
   場合は HTML を直接編集してよい。ただし自己完結(インライン CSS のみ)と
   ライトテーマだけは保つ。
-- **生成後は必ず PNG を read ツールで目視確認してから出す。** 文字の
-  折り返し・はみ出し、余白の崩れは HTML を見てもわからない。確認は
-  1 回の変更ごとに挟む。
+- **`vision` のある run は、生成後に必ず PNG を read ツールで目視確認
+  してから出す。** 文字の折り返し・はみ出し、余白の崩れは HTML を見ても
+  わからない。確認は 1 回の変更ごとに挟む。`vision` の無い run は見られ
+  ないので、`shot.mjs` の豆腐検出を通し、コメントに「画像は目視して
+  いない」と一行書く。
+
+## コメントに出す
+
+1. PNG を `publish_draft` で公開する(`target` は `images/<issue>/<名前>.png`
+   のように issue ごとに分ける)。
+2. 返ってきた `markdown`(`![alt](raw_url)`)を、その画像が説明する箇所の
+   コメント本文に貼る。alt は次の指針に従う。
+3. `publish_draft` を持たないエージェントは、画像を出さず文で説明する。
 
 ## alt テキスト指針
 

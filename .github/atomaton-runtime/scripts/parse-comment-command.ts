@@ -376,8 +376,50 @@ function readBody(path) {
   }
   return { known: true, body: stdout === "null" ? "" : stdout };
 }
+function readAuthor(path) {
+  const { code, stdout, stderr } = ghRead("api", path, "--jq", '[.user.type, .user.login] | join(" ")');
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  const [type = "", login = ""] = stdout.trim().split(" ");
+  return login === "" ? { known: false, why: "the node has no author" } : { known: true, login, type };
+}
+function readCommentAuthor(commentId, repo) {
+  return readAuthor(bodyPath("issues/comments", commentId, repo));
+}
 function readCommentBody(commentId, repo) {
   return readBody(bodyPath("issues/comments", commentId, repo));
+}
+
+// src/domain/work/author-membership.ts
+var WRITE_PERMISSIONS = ["admin", "write"];
+function permissionAllowsWrite(permission) {
+  if (typeof permission !== "string")
+    return false;
+  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
+}
+
+// src/adapters/github/author-can-write.ts
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var answered = new Map;
+function authorCanWrite(repo, login) {
+  if (!repo || !login || !LOGIN.test(login))
+    return false;
+  const key = `${repo}/${login.toLowerCase()}`;
+  const known = answered.get(key);
+  if (known !== undefined)
+    return known;
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
+  if (code !== 0) {
+    if (/HTTP 404/.test(`${stderr}
+${stdout}`))
+      answered.set(key, false);
+    return false;
+  }
+  const can = permissionAllowsWrite(stdout);
+  answered.set(key, can);
+  return can;
 }
 
 // src/domain/work/control-commands.ts
@@ -503,9 +545,18 @@ function main() {
     console.error("parse-comment-command: ATOMATON_COMMENT_ID is not set; there is no comment to read");
     process.exit(2);
   }
-  const read = readCommentBody(commentId, process.env.GITHUB_REPOSITORY ?? "");
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  const read = readCommentBody(commentId, repo);
   if (!read.known) {
     throw new Error(`could not read comment ${commentId} to find a command in it: ${read.why}`);
+  }
+  const author = readCommentAuthor(commentId, repo);
+  if (!author.known) {
+    throw new Error(`could not read the author of comment ${commentId}: ${author.why}`);
+  }
+  if (author.type !== "Bot" && !authorCanWrite(repo, author.login)) {
+    console.error(`parse-comment-command: ${author.login} cannot write to ${repo}, so the comment is not read`);
+    return;
   }
   const body = proseOnly(read.body);
   const { agent, control, sessionMode, error } = parseCommentCommand(body);

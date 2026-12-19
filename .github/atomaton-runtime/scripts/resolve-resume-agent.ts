@@ -426,6 +426,36 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
+// src/domain/work/author-membership.ts
+var WRITE_PERMISSIONS = ["admin", "write"];
+function permissionAllowsWrite(permission) {
+  if (typeof permission !== "string")
+    return false;
+  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
+}
+
+// src/adapters/github/author-can-write.ts
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var answered = new Map;
+function authorCanWrite(repo, login) {
+  if (!repo || !login || !LOGIN.test(login))
+    return false;
+  const key = `${repo}/${login.toLowerCase()}`;
+  const known = answered.get(key);
+  if (known !== undefined)
+    return known;
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
+  if (code !== 0) {
+    if (/HTTP 404/.test(`${stderr}
+${stdout}`))
+      answered.set(key, false);
+    return false;
+  }
+  const can = permissionAllowsWrite(stdout);
+  answered.set(key, can);
+  return can;
+}
+
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
 function isControlCommand(name) {
@@ -879,14 +909,6 @@ var DEPLOYED_CONFIG_DECLARATION = configDeclaration();
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
-// src/domain/work/author-membership.ts
-var MEMBER_ASSOCIATIONS = ["OWNER", "MEMBER", "COLLABORATOR"];
-function isMemberAssociation(value) {
-  if (typeof value !== "string")
-    return false;
-  return MEMBER_ASSOCIATIONS.includes(value.trim().toUpperCase());
-}
-
 // src/adapters/github/thread.ts
 function claimOf(body) {
   if (ENDED_TAG.readProse(body) !== undefined)
@@ -938,7 +960,7 @@ function shapeComment(comment) {
     body: isHuman ? withoutTags(body) : body,
     isHuman,
     quoted: !isHuman && isQuotation(body),
-    authorIsMember: isMemberAssociation(comment.author_association),
+    authorLogin: comment.user?.login,
     at: comment.created_at
   };
 }
@@ -955,19 +977,20 @@ function listComments(repo, number) {
 }
 
 // src/adapters/github/agent-on-issue.ts
-function agentNamedBy(entry) {
+function agentNamedBy(entry, canWrite) {
   if (entry.quoted === true)
     return "";
   const reported = entry.isHuman ? undefined : AGENT_TAG.readProse(entry.body);
   if (reported !== undefined)
     return reported;
-  if (entry.isHuman && entry.authorIsMember !== true)
+  const agent = parseCommentCommand(proseOnly(entry.body)).agent;
+  if (agent !== "" && entry.isHuman && !canWrite(entry.authorLogin))
     return "";
-  return parseCommentCommand(proseOnly(entry.body)).agent;
+  return agent;
 }
-function mostRecentAgent(comments) {
+function mostRecentAgent(comments, canWrite) {
   for (let i = comments.length - 1;i >= 0; i--) {
-    const named = agentNamedBy(shapeComment(comments[i]));
+    const named = agentNamedBy(shapeComment(comments[i]), canWrite);
     if (named !== "")
       return named;
   }
@@ -975,7 +998,7 @@ function mostRecentAgent(comments) {
 }
 function mostRecentAgentOn(repo, number) {
   try {
-    return mostRecentAgent(listComments(repo, number));
+    return mostRecentAgent(listComments(repo, number), (login) => authorCanWrite(repo, login));
   } catch {
     return "";
   }
@@ -1038,7 +1061,7 @@ function main() {
 }
 function resumeTarget(repo, number) {
   try {
-    return { readable: true, agent: mostRecentAgent(listComments(repo, number)) };
+    return { readable: true, agent: mostRecentAgent(listComments(repo, number), (login) => authorCanWrite(repo, login)) };
   } catch (error) {
     const reason = error instanceof Error ? error.message : error;
     return { readable: false, problem: `could not read the thread on #${number}: ${reason}` };

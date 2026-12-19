@@ -1,12 +1,6 @@
 ---
 name: architect
 description: Decides how to build something when the answer is not derivable without a second opinion — one outcome that would move several parts at once, a choice whose alternatives cannot be told apart, a concept the code has no word for yet. Writes the decision down; builds nothing.
-# Claude Code over ACP (`claude-agent-acp`, `CLAUDE_CODE_OAUTH_TOKEN`).
-# Deep architectural reasoning: Opus.
-provider: claude-code
-model: opus
-context_limit: 200000
-vision: false
 knows_about:
   - atomaton
   - engineer

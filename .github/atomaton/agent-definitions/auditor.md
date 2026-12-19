@@ -1,12 +1,6 @@
 ---
 name: auditor
 description: Audits one area of a repository for security weaknesses on request, and reports evidence-backed findings without changing anything or opening a pull request.
-# Claude Code over ACP (`claude-agent-acp`, `CLAUDE_CODE_OAUTH_TOKEN`).
-# Deep security reasoning without image noise: Opus, vision off.
-provider: claude-code
-model: opus
-context_limit: 200000
-vision: false
 knows_about:
   - atomaton
   - engineer

@@ -23,12 +23,13 @@ Then the paths, because the path of each thing here is how you know what it is.
 | Path | What it holds |
 | --- | --- |
 | `config.yaml` | Every setting this project declares. |
-| `agent-definitions/<name>.md` | One agent: which model, which tools, and the role prompt. `<name>` is what `/<name>` dispatches. |
+| `models.yaml` | Which provider and model each agent and delegate runs, as rows in priority order; the first row whose provider has its secret set is used. Yours: an upgrade never overwrites it. |
+| `agent-definitions/<name>.md` | One agent: which tools, and the role prompt. `<name>` is what `/<name>` dispatches. |
 | `prompt-template.md` | The system prompt each role prompt is placed into. |
 | `skills/<category>/<skill-name>/SKILL.md` | One skill: instructions loaded on demand, beside the `scripts/` and `assets/` they reach for. `<skill-name>` is the name an agent asks for, and the directory is named after it. |
 | `rulesets/main.json` | Branch protection, in GitHub's import format rather than ours. It ships already requiring the check the shipped workflow reports. |
 | `delegates/delegates.yaml` | Which server offers which delegate folders. Edit it to add one, or to change what they are called. |
-| `delegates/<name>/agent.md` | One delegate: the provider, the model, and the role prompt its sub-run is started with. **The model is the field you are most likely to want.** |
+| `delegates/<name>/agent.md` | One delegate: the role prompt its sub-run is started with and the servers it names. Its model is chosen in `models.yaml`, **which is the thing you are most likely to want to change.** |
 | `delegates/<name>/tools.yaml` | What that sub-run may reach. Narrowing it here is what makes a delegate safe to give to an agent that must not write. |
 | `scripts/` | Yours to create: the commands `config.yaml` names under `checks` and `deploy`. Nothing ships here, and nothing replaces it on upgrade. |
 
@@ -57,17 +58,20 @@ themselves.
 | --- | --- | --- |
 | `agent-prompt-surface` | `security/` | An audit covers an agent, its prompts, or its tool configuration. |
 | `customer-doc` | `docs/` | A run must deliver a document a customer will open — a docx report, a pptx deck or an xlsx estimate. |
-| `diagram` | `design/` | A run needs an explanatory figure — a loop, a before/after, a branch, a message exchange, a breakdown, or numbers as the headline — rendered from a JSON spec to SVG. |
+| `diagram` | `design/` | Explaining a shape to a person — a loop, a before/after, a branch, who hands what to whom, a breakdown, or numbers as the headline — drawn from a JSON spec and published into the comment as a PNG. |
 | `environment` | `engineering/` | Something needed is not installed, an install fails, or the work tree is broken. |
 | `explainer-video` | `design/` | A run must deliver a short narrated explainer video — a concept, a flow, a mechanism — as an MP4. |
 | `gh-actions-surface` | `security/` | An audit covers CI and workflow files. |
 | `invariant-shape` | `engineering/` | A design or review touches a boundary, a handover, a permission, or a value other code will trust. |
 | `japanese` | `writing/` | Writing for a person in Japanese — the report, a question, a pull request body. |
+| `object-design` | `engineering/` | Writing or reviewing new code that names classes or sets dependencies between layers. |
 | `on-demand-audit` | `security/` | Asked to run a security audit, or dispatching one — the procedure both ends follow. |
 | `pipeline-setup` | `delivery/` | `checks` is empty, a pull request comes back with no required check, or nothing deploys on merge. |
+| `project-bootstrap` | `engineering/` | Decomposing a new project that has no application yet: stack, then a deployed do-nothing app with one end-to-end test, then the features. |
 | `reference-repos` | `research/` | The answer may live in another repository — a prior implementation, a worked example, or the discussion that decided it. |
-| `screenshot` | `design/` | A run must deliver a raster image — a summary card, a comparison table, or a step list as PNG — rendered from HTML with a system Chrome. |
+| `screenshot` | `design/` | Explaining something to a person as an image — a summary card, a comparison table, or a step list — or any run that must deliver a raster image, rendered from HTML with a system Chrome. |
 | `secrets-in-a-check` | `engineering/` | A check you were asked for needs a real credential to mean anything. |
+| `testing` | `engineering/` | Writing, changing, or reviewing tests; diagnosing a failing or flaky test. |
 | `vector-design` | `design/` | A run makes a mark as vector art — a logo, an icon, a mascot, an illustration — written by hand and rendered to be looked at. |
 | `visual-design` | `design/` | A run designs visual work for a product or a document: the brief, judging candidates, and what a handover names. |
 | `web-search` | `research/` | The answer is not in this repository. |
@@ -153,7 +157,7 @@ free tier can be used at all: a top-level run starts from the issue, every comme
 and the pull request's diff, which exceeds the tier's per-request cap before the
 model says anything, whereas a delegate is handed only the task its caller wrote.
 
-**Which of the two is free is read from the `model:` line, not from the name.** A
+**Which of the two is free is read from the chosen `models.yaml` row's `model`, not from the name.** A
 folder whose model ends in `/free` is described to the caller as free, with a limit
 shared across every agent on that tier, and the caller is told to try it and read a
 refusal as an answer. Point the folder at another model and the description moves
@@ -235,7 +239,7 @@ reach. Paths describe structure, and structure is what a name is for.
 
 ## Changing any of this
 
-Everything here except `config.yaml` is replaced wholesale on upgrade. Edit it and
+Everything here except `config.yaml` and `models.yaml` is replaced wholesale on upgrade. Edit it and
 the next upgrade takes your edit with it.
 
 The file `atoma --tools-file` reads is in neither directory, so there is nothing
@@ -252,7 +256,7 @@ runtime moved still has `.github/scripts/` and `.github/atomaton/tools/` sitting
 there, read by nothing — the workflows name the new paths. Delete them, so that
 nobody edits a copy that no run will ever load.
 
-`config.yaml` is yours: the upgrade deliberately restores it. If you need a
+`config.yaml` and `models.yaml` are yours: the upgrade deliberately restores them. If you need a
 different agent, a different skill or a different tool, that is what a fork is
 for — and `merge.governed_paths` is what puts such a change in front of a person
 first.

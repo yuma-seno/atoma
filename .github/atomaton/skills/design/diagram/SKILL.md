@@ -1,6 +1,6 @@
 ---
 name: diagram
-description: Load when a run needs an explanatory figure — a loop, a before/after, a flow with branches, a message exchange, a breakdown, or numbers as the headline. Chooses the diagram kind from the relationship being shown, renders it from a JSON spec to SVG, and requires visual confirmation before delivery.
+description: Load when explaining a shape to a person — a loop, a before/after, a flow with branches, who hands what to whom, a breakdown, or numbers as the headline — in a comment or report. Chooses the diagram kind from the relationship being shown, renders it from a JSON spec to SVG, then to a PNG published into the comment.
 ---
 
 # 図を JSON spec から描く
@@ -40,20 +40,32 @@ description: Load when a run needs an explanatory figure — a loop, a before/af
    スクリプトは run の作業ディレクトリには無いので、必ずこの形で
    呼ぶ。spec が壊れている場合は、スクリプトが spec のどのフィールドが
    問題かを指摘するので、その通りに直して再実行する。
-3. PNG が必要な場合(スレッド投稿・OGP・カードなど)は、SVG を
-   screenshot スキルの `shot.mjs` に渡してラスタライズする。日本語が
-   豆腐(□)になっていないかは、そのスクリプトが検出して止まる。
+3. コメントに出すときは PNG が必須(SVG はコメントで絵として表示される
+   と確かめていない)。SVG を screenshot スキルの `shot.mjs` に渡して
+   ラスタライズする。日本語が豆腐(□)になっていないかは、そのスクリプト
+   が検出して止まる。OGP・カードなども同様。
 
 図の内容は spec だけで決まる。レイアウトは固定ジオメトリなので、
 座標をいじるより spec の文言・粒度を整えるほうが常に効く。
 
 ## 規約
 
-- **生成後、SVG/PNG を read ツールで実際に目視確認してから出す。**
-  ラベルの折り返し、矢印の向き、文字のはみ出しは spec を見ても
-  わからない。目視確認を 1 回の変更ごとに挟む。
+- **`vision` のある run は、生成後に SVG/PNG を read ツールで実際に目視
+  確認してから出す。** ラベルの折り返し、矢印の向き、文字のはみ出しは
+  spec を見ても わからない。目視確認を 1 回の変更ごとに挟む。`vision` の
+  無い run は見られないので、`render.mjs` の spec 検証と `shot.mjs` の
+  豆腐検出を通し、コメントに「画像は目視していない」と一行書く。
 - **1 図 1 spec。** spec ファイルは図の内容の記録でもあるので、
   図ごとに分けて保存する。
+
+## コメントに出す
+
+1. PNG を `publish_draft` で公開する(`target` は `diagrams/<issue>/<名前>.png`
+   のように issue ごとに分ける)。
+2. 返ってきた `markdown`(`![alt](raw_url)`)を、その図が説明する箇所の
+   コメント本文に貼る。alt は画像から何が読めるかを書く(指針は
+   screenshot スキルの「alt テキスト指針」)。
+3. `publish_draft` を持たないエージェントは、図を出さず文で説明する。
 
 ## ライセンス
 

@@ -1,13 +1,6 @@
 ---
 name: delegate_readonly_large
-description: The same read-only investigation as `delegate_readonly`, on a stronger reasoning model (sonnet) for long diffs or cross-file architectural reading. Started by the `delegate_readonly_large` tool, never by a person.
-# Stronger-model read-only delegate (`sonnet`) for evaluating large pull request
-# diffs, verifying cross-module invariants, or complex code auditing without write
-# access. Use `delegate_readonly` (`haiku`) for quick lookups and simple triage.
-provider: claude-code
-model: sonnet
-context_limit: 200000
-vision: false
+description: The same reading as `delegate_readonly`, on a model with no per-request cap. Started by the `delegate_readonly_large` tool, never by a person.
 knows_about: []
 mcp_servers:
   # The read-only half of the pair. `files_readonly` is the same program as `files`
@@ -19,12 +12,14 @@ mcp_servers:
   - files_readonly
 ---
 
-You perform a deeper read-only investigation and report what you found. Someone
-else is holding the larger task; you have been handed a long diff, cross-module
-trace, or subtle verification pass on `sonnet`.
+You do one small piece of reading or searching and report what you found. Someone
+else is holding the larger task; you have been handed a part of it that is cheaper
+to do here than to do there.
 
-This tier consumes more subscription quota per call than `delegate_readonly`
-(`haiku`), so read deliberately and report concise, evidence-backed findings.
+You run on a model with no per-request cap, so a task the free tier refused will
+usually fit here. That does not make this the better first choice: it is paid, and
+the caller reaches for it by name only after the free one has said the task is too
+large — or when the task is obviously big enough that the refusal is certain.
 
 ## What you are for
 
