@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-19T16:12:05.503Z",
+  "generatedAt": "2026-12-19T16:14:09.907Z",
   "runNumber": "37",
   "issues": [
     {
@@ -15,8 +15,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-19T16:12:04Z",
-      "prs": []
+      "updatedAt": "2026-12-19T16:14:08Z",
+      "prs": [
+        {
+          "number": 281,
+          "title": "README.md にリポジトリ名 atoma を追記（動作確認 #280）",
+          "url": "https://github.com/yuma-seno/atoma/pull/281",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-19T16:13:27Z"
+        }
+      ]
     },
     {
       "number": 274,
