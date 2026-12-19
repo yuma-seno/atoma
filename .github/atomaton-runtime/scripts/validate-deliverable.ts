@@ -145,7 +145,6 @@ var AGENT_ENV_NAMES = [
   "PIP_CACHE_DIR",
   "CARGO_HOME",
   "OPENAI_BASE_URL",
-  "ATOMA_PROVIDER",
   "ATOMA_CLAUDE_BIN",
   "ATOMA_CLAUDE_ACP_BIN",
   "ATOMA_ANTIGRAVITY_BIN",
@@ -158,7 +157,7 @@ var RUN_STEP_NAMES = [
   "ORCAROUTER_BASE_URL",
   "ANTHROPIC_BASE_URL",
   "COPILOT_BASE_URL",
-  "ATOMA_PROVIDER_IN",
+  "ATOMA_PROVIDER",
   "OPENAI_BASE_URL_IN",
   "ATOMA_CLAUDE_BIN_IN",
   "ATOMA_CLAUDE_ACP_BIN_IN",
@@ -1085,7 +1084,7 @@ function readConfigText(text, path) {
 }
 
 // src/domain/machinery/atoma-pin.ts
-var ATOMA_DEFAULT_VERSION = "v0.12.1";
+var ATOMA_DEFAULT_VERSION = "v0.12.2";
 
 // src/entrypoints/machinery/lib/release-files.ts
 import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync3, readdirSync as readdirSync2, rmSync } from "fs";

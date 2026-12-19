@@ -61,7 +61,6 @@ function buildAgentEnv(source, paths) {
   ];
   for (const name of [
     "OPENAI_BASE_URL",
-    "ATOMA_PROVIDER",
     "ATOMA_CLAUDE_BIN",
     "ATOMA_CLAUDE_ACP_BIN",
     "ATOMA_ANTIGRAVITY_BIN",
@@ -130,6 +129,9 @@ var KILL_GRACE_SECS = 10;
 function launchCeilingSecs(budgetSecs) {
   return budgetSecs + LAUNCH_HEADROOM_SECS;
 }
+function agentDefinitionPath(agent, machineryRoot) {
+  return process.env.ATOMA_COMPOSED_AGENT_DEF || join(machineryRoot, AGENT_DEFINITIONS_DIR, `${agent}.md`);
+}
 function sessionMessageCount(path) {
   try {
     return parseSession(readFileSync(path, "utf8"))?.messages?.length ?? 0;
@@ -158,7 +160,7 @@ async function launchAtoma(opts) {
     "atoma",
     "run",
     "--agent-def",
-    join(opts.machineryRoot, AGENT_DEFINITIONS_DIR, `${opts.agent}.md`),
+    agentDefinitionPath(opts.agent, opts.machineryRoot),
     "--in-session",
     opts.session,
     "--out-session",

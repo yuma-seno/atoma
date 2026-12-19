@@ -83,7 +83,6 @@ function buildAgentEnv(source, paths) {
   ];
   for (const name of [
     "OPENAI_BASE_URL",
-    "ATOMA_PROVIDER",
     "ATOMA_CLAUDE_BIN",
     "ATOMA_CLAUDE_ACP_BIN",
     "ATOMA_ANTIGRAVITY_BIN",
@@ -146,6 +145,9 @@ var KILL_GRACE_SECS = 10;
 function launchCeilingSecs(budgetSecs) {
   return budgetSecs + LAUNCH_HEADROOM_SECS;
 }
+function agentDefinitionPath(agent, machineryRoot) {
+  return process.env.ATOMA_COMPOSED_AGENT_DEF || join(machineryRoot, AGENT_DEFINITIONS_DIR, `${agent}.md`);
+}
 function sessionMessageCount(path) {
   try {
     return parseSession(readFileSync(path, "utf8"))?.messages?.length ?? 0;
@@ -174,7 +176,7 @@ async function launchAtoma(opts) {
     "atoma",
     "run",
     "--agent-def",
-    join(opts.machineryRoot, AGENT_DEFINITIONS_DIR, `${opts.agent}.md`),
+    agentDefinitionPath(opts.agent, opts.machineryRoot),
     "--in-session",
     opts.session,
     "--out-session",
@@ -354,6 +356,7 @@ async function main() {
   const output = join2(runDir, "atomaton_output.txt");
   const outputAgain = join2(runDir, "atomaton_output_again.txt");
   const problemFile = join2(runDir, "ending-problem.txt");
+  const routeFile = join2(runDir, "ending-route.txt");
   const peopleFile = join2(runDir, "callees.json");
   const stopFile = values["stop-file"];
   const root = machineryRoot() ?? ".";
@@ -391,6 +394,7 @@ async function main() {
     if (readFileSync2(problemFile, "utf8").length > 0) {
       console.error(`::warning::the closing message still ${NOT_ONE_CALL}; nothing it calls will be started`);
       endingInvalid = true;
+      writeFileSync2(routeFile, "asked-again-still-invalid");
     }
   } else if (existsSync(stopFile)) {
     exitCode = "2";
@@ -400,8 +404,10 @@ async function main() {
     rmSync(outputAgain, { force: true });
   } else {
     copyFileSync(sessionBefore, session);
-    if (reask === "ending")
+    if (reask === "ending") {
       endingInvalid = true;
+      writeFileSync2(routeFile, "asked-again-failed");
+    }
     rmSync(outputAgain, { force: true });
   }
   console.error(`ask-again: exit_code=${exitCode} ending_invalid=${endingInvalid}`);

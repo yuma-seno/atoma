@@ -25,7 +25,7 @@ var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
 function rejectionMessage(problem) {
   return `Your closing message was not posted, and nothing it named was started or notified.
 
-Your closing message ${problem}. A closing message calls at most one thing:
+Your closing message ${problem}. A closing message calls at most one thing. Every call in the text counts, wherever it stands: a \`@login\` inside a sentence, a line inside a quotation or a code block, and a bullet such as "- \`/name\` ..." are all read, so write a name you do not mean to call without the \`@\` or the leading slash.
 
 - one agent, as a line holding nothing but \`/name\`, taken from the colleagues named in your instructions, with the request on the lines after it;
 - or one person, as a single \`@login\` mention of somebody who is a collaborator or has taken part in this thread;
