@@ -1,10 +1,11 @@
 {
-  "version": "v0.45.9",
+  "version": "v0.45.10",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
     ".github/atomaton-runtime/config-declaration.json",
     ".github/atomaton-runtime/defaults.yaml",
+    ".github/atomaton-runtime/models.yaml",
     ".github/atomaton-runtime/scripts/aggregate-sub-issues.ts",
     ".github/atomaton-runtime/scripts/ask-again.ts",
     ".github/atomaton-runtime/scripts/check-ending.ts",
@@ -133,7 +134,6 @@
     ".github/atomaton/delegates/delegate_readonly_large/agent.md",
     ".github/atomaton/delegates/delegate_readonly_large/tools.yaml",
     ".github/atomaton/delegates/delegates.yaml",
-    ".github/atomaton/models.yaml",
     ".github/atomaton/prompt-template.md",
     ".github/atomaton/rulesets/main.json",
     ".github/atomaton/skills/delivery/pipeline-setup/SKILL.md",

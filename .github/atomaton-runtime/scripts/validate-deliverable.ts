@@ -74,6 +74,7 @@ var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
 var MODELS_FILE = `${USER_ROOT}/models.yaml`;
+var SHIPPED_MODELS_FILE = `${RUNTIME_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -5337,6 +5338,16 @@ import { join as join2 } from "path";
 function readModelsConfig(path) {
   return parseModelsConfig(readFileSync4(path, "utf8"), path);
 }
+function readResolvedModels(atomatonDir, runtimeDir) {
+  const own = join2(atomatonDir, "models.yaml");
+  const shipped = existsSync3(own) ? undefined : join2(runtimeDir, "models.yaml");
+  const file = shipped ?? own;
+  if (shipped !== undefined && !existsSync3(shipped)) {
+    throw new ModelsConfigError(shipped, [`${shipped} is missing (no models.yaml of its own and no shipped copy in the runtime)`]);
+  }
+  console.error(`models: using ${shipped === undefined ? file : `shipped defaults (${file})`}`);
+  return { config: readModelsConfig(file), file };
+}
 function readDefinitions(atomatonDir) {
   const found = [];
   const agentsDir = join2(atomatonDir, "agent-definitions");
@@ -5634,9 +5645,9 @@ function atomaVersion(atoma) {
     return null;
   }
 }
-function composeForValidation(modelsFile, atomaDir, composedDir, problems) {
+function composeForValidation(atomaDir, runtimeDir, composedDir, problems) {
   try {
-    const config = readModelsConfig(modelsFile);
+    const config = readResolvedModels(atomaDir, runtimeDir).config;
     const definitions = readDefinitions(atomaDir);
     problems.push(...definitionProblems(config, definitions));
     const agents = definitions.filter((d) => d.kind === "agent" && config.agents[d.name] !== undefined);
@@ -5649,12 +5660,9 @@ function composeForValidation(modelsFile, atomaDir, composedDir, problems) {
     return [];
   }
 }
-function definitionsToValidate(atomaDir, rawNames, problems) {
-  const modelsFile = join6(atomaDir, "models.yaml");
-  if (!existsSync4(modelsFile))
-    return { dir: join6(atomaDir, "agent-definitions"), names: rawNames };
+function definitionsToValidate(atomaDir, runtimeDir, problems) {
   const dir = join6(mkdtempSync2(join6(tmpdir2(), "validate-deliverable-composed-")), "agent-definitions");
-  return { dir, names: composeForValidation(modelsFile, atomaDir, dir, problems) };
+  return { dir, names: composeForValidation(atomaDir, runtimeDir, dir, problems) };
 }
 function pinnedAtoma(atoma, pinned = ATOMA_DEFAULT_VERSION, download = downloadAtoma) {
   if (atomaVersion(atoma) === pinned.replace(/^v/, ""))
@@ -5707,7 +5715,7 @@ function collect(root, requestedAtoma, download) {
       }));
     }
   }
-  const { dir: definitionDir, names: definitionNames } = definitionsToValidate(atomaDir, names, problems);
+  const { dir: definitionDir, names: definitionNames } = definitionsToValidate(atomaDir, join6(root, ".github", "atomaton-runtime"), problems);
   if (names.length > 0) {
     let toolsFile;
     try {

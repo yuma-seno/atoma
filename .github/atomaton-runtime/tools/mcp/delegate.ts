@@ -6603,7 +6603,7 @@ var require_dist = __commonJS(function(exports, module) {
 // src/entrypoints/tools/mcp/delegate.ts
 import { mkdtempSync, readFileSync as readFileSync2, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
-import { join as join3 } from "path";
+import { join as join4 } from "path";
 import { existsSync as existsSync2 } from "fs";
 import { parseArgs } from "util";
 
@@ -17649,6 +17649,7 @@ var WAITING_ISSUE_TAG = numericTag("waiting-issue");
 var RESUMED_BY_TAG = numericTag("resumed-by");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
+var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
 var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
 var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
@@ -17932,6 +17933,7 @@ var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
 var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
 var MODELS_FILE = `${USER_ROOT}/models.yaml`;
+var SHIPPED_MODELS_FILE = `${RUNTIME_ROOT}/models.yaml`;
 var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
 var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
 var SKILLS_DIR = `${USER_ROOT}/skills`;
@@ -17959,6 +17961,7 @@ function machineryPath(relative) {
 
 // src/adapters/runner/models.ts
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { join } from "path";
 // src/domain/machinery/models-config.ts
 var PROVIDERS = [
   "openai",
@@ -18094,9 +18097,19 @@ ${Bun.YAML.stringify(composed, null, 2)}
 function readModelsConfig(path) {
   return parseModelsConfig(readFileSync(path, "utf8"), path);
 }
+function readResolvedModels(atomatonDir, runtimeDir) {
+  const own = join(atomatonDir, "models.yaml");
+  const shipped = existsSync(own) ? undefined : join(runtimeDir, "models.yaml");
+  const file = shipped ?? own;
+  if (shipped !== undefined && !existsSync(shipped)) {
+    throw new ModelsConfigError(shipped, [`${shipped} is missing (no models.yaml of its own and no shipped copy in the runtime)`]);
+  }
+  console.error(`models: using ${shipped === undefined ? file : `shipped defaults (${file})`}`);
+  return { config: readModelsConfig(file), file };
+}
 
 // src/domain/machinery/tools-file.ts
-import { isAbsolute as isAbsolute2, join as join2, resolve as resolve2 } from "path";
+import { isAbsolute as isAbsolute2, join as join3, resolve as resolve2 } from "path";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
@@ -18126,7 +18139,7 @@ function capText(text, budget = TOOL_OUTPUT_BUDGET, keep = "head") {
 var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
 
 // src/domain/machinery/untrusted-servers.ts
-import { isAbsolute, join, resolve } from "path";
+import { isAbsolute, join as join2, resolve } from "path";
 var RUN_AS_UNTRUSTED = "run_as_untrusted.sh";
 var SHIPPED_UNTRUSTED = new Set(["shell"]);
 function asUntrustedServer(server, toolsDir) {
@@ -18141,7 +18154,7 @@ function asUntrustedServer(server, toolsDir) {
 }
 function wrapperPath(toolsDir) {
   const from = isAbsolute(toolsDir) ? toolsDir : resolve(toolsDir);
-  return join(from, RUN_AS_UNTRUSTED).split("\\").join("/");
+  return join2(from, RUN_AS_UNTRUSTED).split("\\").join("/");
 }
 
 // src/domain/machinery/tools-file.ts
@@ -18164,7 +18177,7 @@ function absolutePath(script, base) {
   if (isAbsolute2(script))
     return script;
   const from = isAbsolute2(base) ? base : resolve2(base);
-  return join2(from, script).split("\\").join("/");
+  return join3(from, script).split("\\").join("/");
 }
 
 // src/domain/machinery/delegates.ts
@@ -18408,7 +18421,7 @@ function callerServers() {
   if (!agent) {
     throw new Error("Cannot delegate: this run does not know which agent it is \u2014 `AGENT` is unset \u2014 so the servers " + "a sub-run would be handed cannot be checked against the ones this run holds. A sub-run's " + "servers must be a subset of its caller's, so no sub-run was started. Call the delegate from " + "an agent run rather than from outside one.");
   }
-  const path = join3(machineryPath(AGENT_DEFINITIONS_DIR), `${agent}.md`);
+  const path = join4(machineryPath(AGENT_DEFINITIONS_DIR), `${agent}.md`);
   let text;
   try {
     text = readFileSync2(path, "utf8");
@@ -18457,7 +18470,7 @@ if (!ROSTER_KEY) {
   console.error("[atomaton-delegate] no --roster given. Pass the roster key this server should offer, " + "which is its own name in `defaults.yaml`: `delegate` offers the writing folders " + "and `delegate_readonly` the read-only ones. There is no default, because which entry is " + "wanted is what tells the two apart.");
   process.exit(2);
 }
-var { defs, problems } = resolveRoster(join3(DELEGATES_ROOT, "delegates.yaml"), (path) => readFileSync2(path, "utf8"), (path) => existsSync2(path));
+var { defs, problems } = resolveRoster(join4(DELEGATES_ROOT, "delegates.yaml"), (path) => readFileSync2(path, "utf8"), (path) => existsSync2(path));
 if (problems.length > 0) {
   for (const problem of problems)
     console.error(`[atomaton-delegate] ${problem}`);
@@ -18514,9 +18527,10 @@ function subRunEnv(env) {
   return out;
 }
 function delegateModels(name) {
-  const entry = readModelsConfig(machineryPath(MODELS_FILE)).agents[name];
+  const { config, file } = readResolvedModels(machineryPath(USER_ROOT), machineryPath(RUNTIME_ROOT));
+  const entry = config.agents[name];
   if (entry === undefined)
-    throw new Error(`${MODELS_FILE} has no entry for delegate '${name}'.`);
+    throw new Error(`${file} has no entry for delegate '${name}'.`);
   return entry;
 }
 async function handleDelegateRun(def, args) {
@@ -18529,15 +18543,15 @@ async function handleDelegateRun(def, args) {
   if (Object.keys(credentials).length === 0) {
     throw new Error("Cannot delegate: this run holds no provider credential, so the sub-run could not call a model. " + "Do the work here instead.");
   }
-  const dir = mkdtempSync(join3(tmpdir(), "atomaton-delegate-"));
-  const toolsFile = join3(dir, "tools.yaml");
-  const credentialsFile = join3(dir, "credentials.json");
+  const dir = mkdtempSync(join4(tmpdir(), "atomaton-delegate-"));
+  const toolsFile = join4(dir, "tools.yaml");
+  const credentialsFile = join4(dir, "credentials.json");
   try {
     writeFileSync2(toolsFile, Bun.YAML.stringify(def.tools, null, 2));
     writeFileSync2(credentialsFile, JSON.stringify(credentials), { mode: 384 });
     const models = delegateModels(def.name);
     const row = selectRow(def.name, models, Object.keys(credentials));
-    const agentDef = join3(dir, "agent.md");
+    const agentDef = join4(dir, "agent.md");
     writeFileSync2(agentDef, composeDefinition({ name: def.name, path: def.agentFile, kind: "delegate", text: readFileSync2(def.agentFile, "utf8") }, models.vision, row));
     const prompt = buildPrompt(args.task, args.context);
     log(`delegating: ${args.task.slice(0, 120).replace(/\s+/g, " ")}`);

@@ -23,7 +23,7 @@ Then the paths, because the path of each thing here is how you know what it is.
 | Path | What it holds |
 | --- | --- |
 | `config.yaml` | Every setting this project declares. |
-| `models.yaml` | Which provider and model each agent and delegate runs, as rows in priority order; the first row whose provider has its secret set is used. Yours: an upgrade never overwrites it. |
+| `models.yaml` | Which provider and model each agent and delegate runs, as rows in priority order; the first row whose provider has its secret set is used. Optional and yours: without it the copy the release ships in `atomaton-runtime/` is used, and with it that copy is ignored entirely — the file is read whole, never merged row by row. An upgrade never writes it. |
 | `agent-definitions/<name>.md` | One agent: which tools, and the role prompt. `<name>` is what `/<name>` dispatches. |
 | `prompt-template.md` | The system prompt each role prompt is placed into. |
 | `skills/<category>/<skill-name>/SKILL.md` | One skill: instructions loaded on demand, beside the `scripts/` and `assets/` they reach for. `<skill-name>` is the name an agent asks for, and the directory is named after it. |
@@ -239,7 +239,7 @@ reach. Paths describe structure, and structure is what a name is for.
 
 ## Changing any of this
 
-Everything here except `config.yaml` and `models.yaml` is replaced wholesale on upgrade. Edit it and
+Everything here except `config.yaml` and a `models.yaml` you added is replaced wholesale on upgrade. Edit it and
 the next upgrade takes your edit with it.
 
 The file `atoma --tools-file` reads is in neither directory, so there is nothing
@@ -256,7 +256,7 @@ runtime moved still has `.github/scripts/` and `.github/atomaton/tools/` sitting
 there, read by nothing — the workflows name the new paths. Delete them, so that
 nobody edits a copy that no run will ever load.
 
-`config.yaml` and `models.yaml` are yours: the upgrade deliberately restores them. If you need a
+`config.yaml` is yours, and so is `models.yaml` if you add one: the upgrade deliberately restores them. If you need a
 different agent, a different skill or a different tool, that is what a fork is
 for — and `merge.governed_paths` is what puts such a change in front of a person
 first.
