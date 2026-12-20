@@ -699,23 +699,9 @@ jobs:
           sudo install -m 0440 -o root -g root "$SUDOERS_TMP" /etc/sudoers.d/atomaton-untrusted
           rm -f "$SUDOERS_TMP"
 
-          # Traverse-only down to the workspace and the run's temp directory, walked rather
-          # than hardcoded: the path between HOME and either is the runner's business, not
-          # ours. Both tool users need it: the trusted one to reach the work tree the runner
-          # owns, and the untrusted one to reach the machinery and the run's own files.
-          for start in "$GITHUB_WORKSPACE" "${RUNNER_TEMP}"; do
-            DIR="$start"
-            while [ "$DIR" != "/" ]; do
-              DIR=$(dirname "$DIR")
-              # Stop before "/" itself, and before anything world-traversable already: a
-              # self-hosted runner's workspace is often nowhere near $HOME, and walking to the
-              # root would put an ACL on "/".
-              [ "$DIR" = "/" ] && break
-              sudo setfacl -m "u:atomaton-tools:x" "$DIR"
-              sudo setfacl -m "u:atomaton-untrusted:x" "$DIR"
-              [ "$DIR" = "$HOME" ] && break
-            done
-          done
+          # Traversal to the workspace, the temp directory and the programs the tool users run
+          # is granted in the Run agent step (grant-tool-traversal.ts), from the paths actually
+          # used rather than from a guess about where the runner lives.
 
           # Full access inside the tree, and as a default so later files inherit it. `X`
           # rather than `x`: execute on directories, not on every file.
@@ -1007,6 +993,16 @@ jobs:
           if ! bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/write-tools-file.ts" --config "${ATOMATON_MACHINERY_ROOT}/.github/atomaton/config.yaml" \
             --defaults "${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/defaults.yaml" --out "${RUNNER_TEMP}/atomaton-run/tools.yaml" --hook-base "${ATOMATON_MACHINERY_ROOT}/.github/atomaton-runtime/tools"; then
             echo "::error::could not write the tools file from the machinery config; atoma never started"
+            exit 1
+          fi
+
+          # Traversal to what the tool users run and touch, from the tools file just written
+          # and the PATH the agent receives -- neither exists in the earlier ACL step. Guarded
+          # like the tools file: a failure here is the machinery's, with the server and path
+          # named by the script, before the boundary flag can be written.
+          if ! bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/grant-tool-traversal.ts" --workspace "$GITHUB_WORKSPACE" --runner-temp "$RUNNER_TEMP" \
+            --tools-file "${RUNNER_TEMP}/atomaton-run/tools.yaml" --path "$PATH" --tool-user "atomaton-tools" --untrusted-user "atomaton-untrusted"; then
+            echo "::error::could not give the tool users a way to the programs they run; atoma never started"
             exit 1
           fi
 

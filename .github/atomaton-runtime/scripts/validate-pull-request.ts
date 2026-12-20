@@ -279,7 +279,7 @@ var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
 // src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
   return CONTROL_COMMAND_NAMES.includes(name);
 }
@@ -289,7 +289,7 @@ function controlLabel(name) {
 
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var CONTROL_RE = /^!([a-z][a-z0-9_-]*)(?:\s+(.*))?$/;
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
 var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
 function parseCommentCommand(body) {
@@ -750,6 +750,9 @@ var PASSING = new Set(["success", "skipped", "neutral"]);
 function conclusionPassed(conclusion) {
   return PASSING.has((conclusion ?? "").trim().toLowerCase());
 }
+function claimHandledAtHead(claims, ask, head) {
+  return claims.find((claim) => claim.ask === ask && claim.head === head);
+}
 function contextsPassed(verdict) {
   return verdict === "passed";
 }
@@ -781,6 +784,10 @@ function decideValidationOutcome(input) {
   const callWaiting = hold.kind === "free" || hold.kind === "parked";
   const next = callWaiting ? handTo(reviewerRequest) : {};
   const handedOn = next.next !== undefined;
+  const repeated = callWaiting && input.handledAtHead !== undefined && handedOn;
+  const redNext = repeated ? {} : next;
+  const redHandedOn = redNext.next !== undefined;
+  const repeatClause = repeated ? `This request already started ${addresseeName(input.reviewerRequest.agent)} on this commit (run ${input.handledAtHead.run}) and the commit did not move, so nobody was started again.` : "";
   const repair = callWaiting && !handedOn && input.updatePull === true && !input.repairCalled ? input.repairAgent : undefined;
   const repairNote = repair === undefined ? "" : `${addresseeName(repair)} was started to repair this update pull request.`;
   const cannotCheck = (input.cannotCheck ?? "").trim();
@@ -804,8 +811,8 @@ function decideValidationOutcome(input) {
     const headline = `the machinery this pull request would deploy is not the release it overwrote from's ` + `(${count}), so CI was not run.`;
     return {
       verdict: "machinery-mismatch",
-      ...next,
-      summary: handedOn ? headline : `${headline}${askFor(engineerAgent)}`
+      ...redNext,
+      summary: redHandedOn ? headline : `${headline}${repeatClause && ` ${repeatClause}`}${askFor(engineerAgent)}`
     };
   }
   const deliverableProblems = input.deliverableProblems ?? [];
@@ -817,8 +824,8 @@ function decideValidationOutcome(input) {
     }
     return {
       verdict: "deliverable-invalid",
-      ...next,
-      summary: handedOn ? headline : `${headline}${askFor(engineerAgent)}`
+      ...redNext,
+      summary: redHandedOn ? headline : `${headline}${repeatClause && ` ${repeatClause}`}${askFor(engineerAgent)}`
     };
   }
   const normalised = conclusion.trim().toLowerCase();
@@ -843,14 +850,15 @@ function decideValidationOutcome(input) {
       summary: `${lead} ${clause}`
     };
   }
-  if (handedOn) {
-    return { verdict: "failed", ...next, summary: `CI concluded ${normalised}.` };
+  if (redHandedOn) {
+    return { verdict: "failed", ...redNext, summary: `CI concluded ${normalised}.` };
   }
   const lead = `CI concluded ${normalised}.`;
   if (repair !== undefined) {
     return { verdict: "failed", repair, summary: `${lead} ${repairNote}` };
   }
-  const clause = `Nobody was dispatched to fix it. Why: ${notDispatchedBecause[hold.kind]}.${askFor(engineerAgent)}`;
+  const why = repeated ? repeatClause : `Nobody was dispatched to fix it. Why: ${notDispatchedBecause[hold.kind]}.`;
+  const clause = `${why}${askFor(engineerAgent)}`;
   return {
     verdict: "failed",
     handOver: { lead, clause },
@@ -932,13 +940,14 @@ var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|
     return;
   return { verb, answers: Number(answers), run: Number(run) };
 }, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
   if (ask === undefined || run === undefined)
     return;
-  return { ask: Number(ask), run: Number(run) };
-}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+  const head = match[3];
+  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
+}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];
@@ -2310,6 +2319,7 @@ var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
 var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
@@ -3921,7 +3931,7 @@ function threadStandingOn(source) {
     stopRequested: (body) => STOP_TAG.hasProse(body),
     ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
     ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {},
-    ...source.runLiveness === true ? { runLiveness: (facts) => runLivenessOn(source.repo, Number(number), facts.openClaim) } : {},
+    ...source.runLiveness === true ? { runLiveness: (facts) => runLivenessOn(source.repo, Number(number), facts.openClaim, source.runListing) } : {},
     ...sessions !== undefined ? { sessions: () => sessionsOn(sessions, number) } : {},
     ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {},
     ...source.siblings === true ? { siblings: () => siblingsOn(source.repo, Number(number)) } : {}
@@ -4612,6 +4622,22 @@ var REPAIR_INSTRUCTIONS = [
   "- If the cause is the machinery itself (a defect in the release), do not work around it: say so and hand the pull request back to a person."
 ].join(`
 `);
+function askAlreadyRanAtHead(repo, number, ask, head) {
+  try {
+    const claims = listComments(repo, number).flatMap((comment) => {
+      const claim = TOOK_TAG.readProse(comment.body ?? "");
+      return claim === undefined ? [] : [claim];
+    });
+    const claim = claimHandledAtHead(claims, ask, head);
+    if (claim === undefined)
+      return;
+    const status = claimLivenessOn(repo, claim.run).claim;
+    return status !== undefined && status.read && status.finished ? { run: claim.run } : undefined;
+  } catch (error) {
+    log9(`WARN could not tell whether the request already ran on this commit: ${error.message}`);
+    return;
+  }
+}
 function repairAlreadyCalled(repo, number) {
   try {
     return listComments(repo, number).some((comment) => actorOfUserType(comment.user?.type) !== "person" && UPDATE_REPAIR_TAG.hasProse(comment.body ?? ""));
@@ -5000,6 +5026,7 @@ function main() {
   const bodyRead = readPullRequest(repo, Number(values.number), "body");
   const prBody = bodyRead.known ? bodyRead.value.body ?? "" : "";
   const engineerAgent = addresseeOf(resolver(ORIGIN_AGENT_TAG.readProse(prBody) ?? ""));
+  const handled = reviewerRequest?.claim.kind === "comment" ? askAlreadyRanAtHead(repo, values.number ?? "", reviewerRequest.claim.id, headSha) : undefined;
   const decisionInput = {
     conclusion,
     reviewerRequest,
@@ -5013,7 +5040,8 @@ function main() {
     ciRunStatus: runStatus,
     updatePull: updateExempt !== "",
     repairAgent: addresseeOf(resolver("engineer")),
-    repairCalled: updateExempt !== "" && repairAlreadyCalled(repo, values.number ?? "")
+    repairCalled: updateExempt !== "" && repairAlreadyCalled(repo, values.number ?? ""),
+    ...handled === undefined ? {} : { handledAtHead: handled }
   };
   let outcome = decideValidationOutcome(decisionInput);
   if (outcome.repair !== undefined) {
@@ -5026,7 +5054,7 @@ function main() {
   if (outcome.next === undefined) {
     takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log9 });
   }
-  const parkRecord = handsToPerson(outcome, hold) && hold.kind === "parked" ? liftChecksPark({ repo, number: values.number ?? "", askId }) ?? "" : "";
+  const parkRecord = owedToPerson(outcome, hold) && hold.kind === "parked" ? liftChecksPark({ repo, number: values.number ?? "", askId }) ?? "" : "";
   const brief = outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
   if (conflictMarkers.length > 0) {
     if (scannedHeadIsStillTheHead(repo, values.number ?? "", headSha)) {

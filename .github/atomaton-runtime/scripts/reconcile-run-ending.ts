@@ -416,13 +416,14 @@ var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|
     return;
   return { verb, answers: Number(answers), run: Number(run) };
 }, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
   if (ask === undefined || run === undefined)
     return;
-  return { ask: Number(ask), run: Number(run) };
-}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+  const head = match[3];
+  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
+}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];
@@ -506,7 +507,7 @@ function proseOnly(text) {
 }
 
 // src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
   return CONTROL_COMMAND_NAMES.includes(name);
 }
@@ -516,7 +517,7 @@ function controlLabel(name) {
 
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var CONTROL_RE = /^!([a-z][a-z0-9_-]*)(?:\s+(.*))?$/;
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
 function recoveryLines(agent) {
   return [
@@ -659,16 +660,6 @@ function parseRunTitle(displayTitle) {
     return;
   return { agent: match[1], number };
 }
-function lastEndingComment(comments, readers) {
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const comment = comments[index];
-    if (readers.quoted(comment.body))
-      continue;
-    if (readers.ending(comment.body) !== "")
-      return comment;
-  }
-  return;
-}
 function turnClaimedBy(comments, runId, readers) {
   for (let index = comments.length - 1;index >= 0; index -= 1) {
     const comment = comments[index];
@@ -708,14 +699,6 @@ function askAwaitingRun(entries, readers, startedAt) {
 }
 function askUnanswered(comments, askId, readers) {
   return !comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.answers === askId);
-}
-function releasesLabel(lastEnding, readers) {
-  if (lastEnding === undefined)
-    return false;
-  const event = readers.ending(lastEnding.body);
-  if (event === "")
-    return false;
-  return event !== "handed-off";
 }
 
 // src/adapters/github/run-status.ts
@@ -1907,6 +1890,7 @@ var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
 var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
@@ -3743,7 +3727,7 @@ function threadStandingOn(source) {
     stopRequested: (body) => STOP_TAG.hasProse(body),
     ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
     ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {},
-    ...source.runLiveness === true ? { runLiveness: (facts) => runLivenessOn(source.repo, Number(number), facts.openClaim) } : {},
+    ...source.runLiveness === true ? { runLiveness: (facts) => runLivenessOn(source.repo, Number(number), facts.openClaim, source.runListing) } : {},
     ...sessions !== undefined ? { sessions: () => sessionsOn(sessions, number) } : {},
     ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {},
     ...source.siblings === true ? { siblings: () => siblingsOn(source.repo, Number(number)) } : {}
@@ -3822,34 +3806,29 @@ function settleHandoverNeverTaken(args) {
   const { repo, number, watchRunId, runUrl, standing } = args;
   if (endingLeftBy(standing.comments, watchRunId, endingWalkReaders)) {
     console.error(`reconcile-run-ending: run ${watchRunId} already settled on #${number}; nothing to do`);
-    return;
+    return false;
   }
   if (!runDied(args.conclusion) && (args.conclusion ?? "").trim() !== "skipped") {
     console.error(`reconcile-run-ending: run ${watchRunId} claimed no ask on #${number} and did not die ` + `("${args.conclusion ?? ""}"); a run with nothing to do is not a failed handover`);
-    return;
+    return false;
   }
   const ask = askAwaitingRun(standing.comments, readers, args.startedAt);
   if (ask === undefined) {
     console.error(`reconcile-run-ending: no request was placed on #${number} before run ${watchRunId} started; nothing to settle`);
-    return;
+    return false;
   }
   const standingOfAsk = askStanding(standing.comments, standing.readers, ask.id);
   if (standingOfAsk !== "newest") {
     console.error(`reconcile-run-ending: ask ${ask.id} on #${number} reads ${standingOfAsk} on the thread; ` + `a settlement beside it would speak for a turn a later word owns, so nothing is settled`);
-    return;
+    return false;
   }
   if (standing.nodeClosed) {
     console.error(`reconcile-run-ending: #${number} is closed, so the handover run ${watchRunId} never took is not handed to a person; the labels come off`);
-    const closed = projectTurnLabels(standing, "reconciling");
-    if (closed.write)
-      applyTurnLabels(closed.phase, repo, String(number));
-    else
-      console.error(`reconcile-run-ending: the labels on #${number} stay: ${closed.why}`);
-    return;
+    return false;
   }
   if (ask.marker && args.agent === undefined) {
     console.error(`reconcile-run-ending: the request run ${watchRunId} failed beside on #${number} is the machinery's ` + `own marker (${ask.id}), and this is an entry run over it; the run dispatched for it owns the claim, ` + `so nothing is settled`);
-    return;
+    return false;
   }
   const decision = wrapUpHandover({
     bodies: standing.comments.map((comment) => comment.body),
@@ -3860,7 +3839,7 @@ function settleHandoverNeverTaken(args) {
   });
   if (!decision.write) {
     console.error(`reconcile-run-ending: no handover to settle on #${number} (${decision.why}); nothing to do`);
-    return;
+    return false;
   }
   const agent = args.agent ?? (mostRecentAgentOn(repo, number) || "atomaton");
   const notify = notifyOn(repo, number);
@@ -3870,10 +3849,53 @@ function settleHandoverNeverTaken(args) {
   if (!posted.ok) {
     console.error(`::error::reconcile-run-ending: could not settle the failed handover on #${number}: ${posted.stderr || posted.stdout}`);
     process.exitCode = 1;
-    return;
+    return false;
   }
   console.error(`reconcile-run-ending: settled the handover run ${watchRunId} never took on #${number} (ask ${ask.id})`);
-  applyTurnLabels(projectTurnLabels(undefined, "giving-back").phase, repo, String(number));
+  return true;
+}
+function watchEnding(args) {
+  const { repo, number, watchRunId, titledAgent, values, standing } = args;
+  const claimedAsk = turnClaimedBy(standing.comments, watchRunId, endingWalkReaders);
+  if (claimedAsk === undefined) {
+    return settleHandoverNeverTaken({
+      repo,
+      number,
+      watchRunId,
+      agent: titledAgent,
+      runUrl: values["run-url"] ?? "",
+      conclusion: values.conclusion,
+      startedAt: values["started-at"],
+      standing
+    });
+  }
+  if (endingLeftBy(standing.comments, watchRunId, endingWalkReaders)) {
+    console.error(`reconcile-run-ending: run ${watchRunId} left its ending on #${number}; nothing to do`);
+    return false;
+  }
+  if (!askUnanswered(standing.comments, claimedAsk, endingWalkReaders)) {
+    console.error(`reconcile-run-ending: the ask run ${watchRunId} claimed on #${number} is already answered; nothing to do`);
+    return false;
+  }
+  const verdict = handbackStands({
+    standing,
+    checksScope: "none",
+    anchor: { newest: claimedAsk, ask: claimedAsk, run: watchRunId }
+  });
+  if (!verdict.stands) {
+    console.error(`reconcile-run-ending: the missing-ending notice on #${number} stands down: ${verdict.why}`);
+    return false;
+  }
+  const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");
+  const body = missingEndingNotice(agent, values["run-url"] ?? "", { ask: claimedAsk, watchRunId }, notifyOn(repo, number), parkedParentOf(repo, number));
+  const posted = commentOnDetailed(repo, number, body);
+  if (!posted.ok) {
+    console.error(`::error::reconcile-run-ending: could not post the notice on #${number}: ${posted.stderr || posted.stdout}`);
+    process.exitCode = 1;
+    return false;
+  }
+  console.error(`reconcile-run-ending: posted the missing-ending notice on #${number}`);
+  return true;
 }
 function main() {
   const { values } = parseArgs({
@@ -3904,56 +3926,17 @@ function main() {
     process.exitCode = 1;
     return;
   }
-  const claimedAsk = turnClaimedBy(standing.comments, watchRunId, endingWalkReaders);
-  if (claimedAsk === undefined) {
-    settleHandoverNeverTaken({
-      repo,
-      number,
-      watchRunId,
-      agent: titledAgent,
-      runUrl: values["run-url"] ?? "",
-      conclusion: values.conclusion,
-      startedAt: values["started-at"],
-      standing
-    });
+  const posted = watchEnding({ repo, number, watchRunId, titledAgent, values, standing });
+  if (posted) {
+    applyTurnLabels(projectTurnLabels(undefined, "giving-back").phase, repo, String(number));
     return;
   }
-  if (endingLeftBy(standing.comments, watchRunId, endingWalkReaders)) {
-    console.error(`reconcile-run-ending: run ${watchRunId} left its ending on #${number}; nothing to do`);
-    return;
-  }
-  if (!askUnanswered(standing.comments, claimedAsk, endingWalkReaders)) {
-    console.error(`reconcile-run-ending: the ask run ${watchRunId} claimed on #${number} is already answered; nothing to do`);
-    return;
-  }
-  const verdict = handbackStands({
-    standing,
-    checksScope: "none",
-    anchor: { newest: claimedAsk, ask: claimedAsk, run: watchRunId }
-  });
-  if (!verdict.stands) {
-    console.error(`reconcile-run-ending: the missing-ending notice on #${number} stands down: ${verdict.why}`);
-    if (standing.nodeClosed) {
-      const closed = projectTurnLabels(standing, "reconciling");
-      if (closed.write)
-        applyTurnLabels(closed.phase, repo, String(number));
-    }
-    return;
-  }
-  const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");
-  const body = missingEndingNotice(agent, values["run-url"] ?? "", { ask: claimedAsk, watchRunId }, notifyOn(repo, number), parkedParentOf(repo, number));
-  const posted = commentOnDetailed(repo, number, body);
-  if (!posted.ok) {
-    console.error(`::error::reconcile-run-ending: could not post the notice on #${number}: ${posted.stderr || posted.stdout}`);
-    process.exitCode = 1;
-    return;
-  }
-  console.error(`reconcile-run-ending: posted the missing-ending notice on #${number}`);
-  if (!releasesLabel(lastEndingComment(standing.comments, endingWalkReaders), endingWalkReaders)) {
-    console.error(`reconcile-run-ending: the labels stay on #${number}; the thread's last ending keeps the turn with an agent`);
-    return;
-  }
-  applyTurnLabels(projectTurnLabels(standing, "giving-back").phase, repo, String(number));
+  const after = threadStandingOn({ repo, number, nodeClosed: true, runLiveness: true });
+  const move = projectTurnLabels(after, "reconciling");
+  if (move.write)
+    applyTurnLabels(move.phase, repo, String(number));
+  else
+    console.error(`reconcile-run-ending: the labels on #${number} stay: ${move.why}`);
 }
 if (import.meta.main)
   main();

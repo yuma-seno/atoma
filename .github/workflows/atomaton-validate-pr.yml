@@ -441,4 +441,4 @@ jobs:
           CI_RUN: ${{ steps.validate.outputs.ci_run }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion" --ask "${ASK}" --ci-run "${CI_RUN}"
-        if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && steps.validate.outputs.cannot_check != 'true' && ${{ inputs.asked_by_person }} != 'true'
+        if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && steps.validate.outputs.cannot_check != 'true' && inputs.asked_by_person != 'true'
