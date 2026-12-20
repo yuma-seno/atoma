@@ -472,6 +472,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_MANIFEST = ".github/atomaton-release.json";
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
@@ -2123,7 +2124,19 @@ function autoUpdateWarningLines(failure) {
   return [
     "> [!WARNING]",
     `> \`update.on_new_release\` is \`${failure.mode}\` here, but nothing was started: ${failure.why}.`,
-    `> Take the release by hand with the steps below \u2014 they overwrite the delivery tree with the release's own files, without a pull request \u2014 or see [move to a newer release](${UPGRADE_DOC}).`,
+    `> Set the token (A) or run the update from this repository's folder (B), as described under "Taking it" below \u2014 or see [move to a newer release](${UPGRADE_DOC}).`,
+    ""
+  ];
+}
+function startUpdateLines(updateTokenSet) {
+  if (updateTokenSet) {
+    return ["Comment **`!upgrade`** on this issue to start the update.", ""];
+  }
+  return [
+    "`ATOMATON_UPDATE_TOKEN` is not set here, so `!upgrade` cannot start the update yet. Pick one:",
+    "",
+    "- **A. Give the workflow a token.** Create a personal access token (classic with `repo` and `workflow`, or fine-grained with Contents, Pull requests and Workflows write), set it as the `ATOMATON_UPDATE_TOKEN` secret, then comment **`!upgrade`** on this issue.",
+    "- **B. Run it yourself.** In this repository's folder, run `bun .github/atomaton-runtime/local-scripts/update.ts`. It needs `gh` logged in with the `workflow` scope; if that is missing, run `gh auth refresh -h github.com -s workflow` first.",
     ""
   ];
 }
@@ -2141,16 +2154,16 @@ function noticeBody(input) {
   }
   lines.push("## Taking it", "");
   if (input.plan === null) {
-    lines.push(`What this update would touch here: not computed \u2014 ${input.planWhy}.`, "", "Nothing has been changed for you: this is a notice, and the upgrade is a decision.", "", "Comment **`!upgrade`** on this issue, or run the **Atomaton Update** workflow from the Actions tab.", "");
+    lines.push(`What this update would touch here: not computed \u2014 ${input.planWhy}.`, "", "Nothing has been changed for you: this is a notice, and the upgrade is a decision.", "", ...startUpdateLines(input.updateTokenSet));
   } else {
-    lines.push(verdictSentence(input.localVersion, input.latestVersion, input.plan.localDifferences.length), "", "Nothing has been changed for you: this is a notice, and the upgrade is a decision.", "", "Comment **`!upgrade`** on this issue, or run the **Atomaton Update** workflow from the Actions tab.", "The update overwrites the machinery \u2014 the runtime and the workflows \u2014 with the release's own files on a", "branch and opens a pull request for it. Your definitions (the config, the agent definitions, the skills,", "the prompt template) are not touched: the pull request body shows what the release changed in them, and", "taking any of it is your own change. A machinery path your tree had edited is not lost: the release's", "copy stands there, and one follow-up issue names it with where your copy still is.", "");
+    lines.push(verdictSentence(input.localVersion, input.latestVersion, input.plan.localDifferences.length), "", "Nothing has been changed for you: this is a notice, and the upgrade is a decision.", "", ...startUpdateLines(input.updateTokenSet), "The update overwrites the machinery \u2014 the runtime and the workflows \u2014 with the release's own files on a", "branch and opens a pull request for it. Your definitions (the config, the agent definitions, the skills,", "the prompt template) are not touched: the pull request body shows what the release changed in them, and", "taking any of it is your own change. A machinery path your tree had edited is not lost: the release's", "copy stands there, and one follow-up issue names it with where your copy still is.", "");
     const plan = input.plan;
     lines.push("What it would do on this tree:", "", "| | |", "| --- | --- |", `| Files updated (this tree never changed them) | ${plan.take.length} |`, `| Files added | ${plan.add.length} |`, `| Files removed (unmodified here) | ${plan.deleted.length} |`, `| Paths where this tree differs from ${input.localVersion} | ${plan.localDifferences.length} |`, "");
     if (plan.localDifferences.length > 0) {
       lines.push("These are the paths an overwrite would replace. Your copy of each is still in the branch's", "history, and the follow-up issue says which commit holds it:", "", ...plan.localDifferences.slice(0, 10).map((entry) => `- \`${entry.path}\` (upstream ${entry.upstream})`), ...plan.localDifferences.length > 10 ? [`- \u2026and ${plan.localDifferences.length - 10} more`] : [], "");
     }
   }
-  lines.push("**Or by hand.** This is the update's machinery route, run yourself, with your definitions", "merged three ways against the release your tree came from. The machinery paths this tree had written itself are the ones the overwrite", "replaced, and your copy of each is still in the commit, so nothing is lost \u2014 what is missing", "is the decision, per path, and the resolution of any definition the merge could not do.", "What by hand does not give you is the pull request, the checks run on it, the record", "of what was decided, and the follow-up issue that names the replaced paths for you \u2014 the", "section below is the paths upstream stopped shipping, which this route does not delete either:", "", "```bash", ...handProcedureCommands(input.latestVersion), "```", "", `What a restore is, and which files an upgrade replaces: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
+  lines.push(`What a restore is, which files an upgrade replaces, and the by-hand procedure for a machine without bun: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
   if (input.removed === null) {
     lines.push(`Not computed: ${input.removedWhy}`, "", `Compare by hand \u2014 [the page](${UPGRADE_DOC}) has the command.`);
   } else if (input.removed.length === 0) {
@@ -2327,7 +2340,8 @@ ${LLM_CONTEXT_TAG.write("exclude")}
     removedWhy,
     plan,
     planWhy,
-    autoUpdateFailure
+    autoUpdateFailure,
+    updateTokenSet: updateToken !== null
   };
   const title = noticeTitle(input);
   const body = noticeBody(input);

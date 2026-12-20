@@ -7046,6 +7046,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
@@ -10372,7 +10373,7 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
     dispatchedBy
   });
   if (outcome === "refused-closed") {
-    throw new Error(`#${issue} is not open, so ${name} was not started on it; the issue says so.`);
+    throw new Error(`${name} was not started on #${issue}: the issue or an issue above it is closed or has a stop requested ` + "(or its state could not be read). Check the parent's thread for a stop receipt; the reason is in the run log.");
   }
   if (outcome === "refused-outstanding") {
     throw new Error(`#${issue} already has an agent asked for on it, so ${name} was not started. ` + "Wait for that run, or comment on the issue yourself.");

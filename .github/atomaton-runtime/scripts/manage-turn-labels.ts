@@ -329,6 +329,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
@@ -2964,6 +2965,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     console.error(`#${number} is closed; the turn labels come off and neither goes on (#352)`);
     effective = "closed";
   }
+  const handoff = effective !== "untouched" && options.handoffCheck !== false;
   const onto = effective === "running" ? { label: inProgress, color: "0366d6", description: "Issue is being worked on by an Atomaton agent" } : effective === "with-person" ? { label: waitingForPerson, color: "fbca04", description: "The turn is with a person on this issue or pull request" } : undefined;
   const target = onto === undefined ? [] : [onto.label];
   if (onto !== undefined)
@@ -2988,7 +2990,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     if (readBack.known) {
       worn = new Set(readBack.labels ?? []);
       if (settled(worn)) {
-        if (state.known && options.handoffCheck !== false)
+        if (state.known && handoff)
           ensureMergeableAtHandoff(state.kind, repo, number);
         return;
       }
@@ -3377,6 +3379,9 @@ function reconciled(standing) {
   }
   if (!standing.readable) {
     return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
+  }
+  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
+    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
   }
   switch (standing.holder) {
     case "person":

@@ -120,6 +120,10 @@ function stripQuotes(line, limit) {
 // src/domain/work/mention.ts
 var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+function mentionPrefix(login) {
+  const name = (login ?? "").trim();
+  return name ? `@${name} ` : "";
+}
 
 // src/adapters/github/tags.ts
 var TAG_PREFIX = `atomaton:`;
@@ -239,6 +243,14 @@ var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
+}
+function isResultComment(body) {
+  if (isQuotation(body))
+    return false;
+  if (!AGENT_TAG.hasProse(body))
+    return false;
+  const verb = ENDED_TAG.readProse(body)?.verb;
+  return verb !== "waiting" || CHANGED_TAG.hasProse(body);
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -919,6 +931,13 @@ function readControl(name, modifier) {
 }
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
+// src/domain/work/parked-parent.ts
+function parkedParentLine(wait) {
+  if (wait === undefined || wait.parent <= 0 || !wait.open || !wait.parked)
+    return;
+  return `Parent #${wait.parent}'s turn is parked on the work under it, and this issue is one of ` + "the children that park waits on. Resume the work here, or close the issue if it is no " + "longer needed \u2014 the parent's turn is collected when its last child closes.";
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -926,6 +945,19 @@ function holderOf(state) {
   if (state === "wrapped-up")
     return "person";
   return "machine";
+}
+function handoverOfRun(bodies, readers, run) {
+  if (run <= 0)
+    return;
+  let settled;
+  for (const body of bodies) {
+    if (readers.quoted(body))
+      continue;
+    const record = readers.handover(body);
+    if (record !== undefined && record.run === run)
+      settled = record;
+  }
+  return settled;
 }
 
 // src/domain/work/run-report.ts
@@ -937,6 +969,10 @@ function parseRunTitle(displayTitle) {
   if (!Number.isInteger(number) || number <= 0)
     return;
   return { agent: match[1], number };
+}
+function endingLeftBy(comments, runId, readers) {
+  const ended = comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.run === runId);
+  return ended || handoverOfRun(comments.map((comment) => comment.body), readers, runId) !== undefined;
 }
 var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
 
@@ -1130,6 +1166,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
@@ -2289,6 +2326,36 @@ function listEntries(repo, number, excludeCommentId) {
   const excluded = String(excludeCommentId ?? "").trim();
   return listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
 }
+function parkReading(shaped) {
+  const neither = { parked: false, claimed: false, awaitingChecks: false };
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return neither;
+  const comments = shaped.comments;
+  let ending = comments.length - 1;
+  for (;ending >= 0; ending -= 1) {
+    const entry = comments[ending];
+    if (entry.quoted)
+      continue;
+    if (ENDED_TAG.readProse(entry.body)?.verb === "waiting")
+      break;
+  }
+  const park = comments[ending];
+  if (park === undefined)
+    return neither;
+  const awaitingChecks = isResultComment(park.body);
+  for (let index = ending + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.claim(entry.body) !== undefined)
+      return { parked: false, claimed: true, awaitingChecks };
+  }
+  return { parked: true, claimed: false, awaitingChecks };
+}
+function parkedOn(repo, number) {
+  const reading = parkReading(readComments(repo, number));
+  return reading.parked && !reading.awaitingChecks;
+}
 function wasLaunchedByAgentOn(repo, number) {
   return readComments(repo, number).comments.some((comment) => readers.isDispatchMarker(comment.body) && DISPATCHED_BY_TAG.readProse(comment.body) !== undefined);
 }
@@ -2981,18 +3048,66 @@ function listSessionRefs(dir) {
 
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+
+// src/adapters/github/notify.ts
+function log3(message) {
+  console.error(`[atomaton-notify] ${message}`);
+}
+function repositoryOwner(repo) {
+  const owner = repo.split("/")[0]?.trim() ?? "";
+  if (!owner)
+    log3(`WARN could not read an owner out of ${JSON.stringify(repo)}; nobody will be mentioned`);
+  return owner;
+}
+function fetchIssueLookup(repo, number) {
+  const { code, stderr, stdout } = gh("api", `repos/${repo}/issues/${number}`, "--jq", "{body: .body, login: .user.login, type: .user.type, is_pr: (.pull_request != null)}");
+  if (code !== 0 || !stdout.trim()) {
+    log3(`WARN could not read issue #${number} to resolve a mention: ${stderr.trim() || `gh exited ${code}`}`);
+    return {};
+  }
+  try {
+    return JSON.parse(stdout);
+  } catch {
+    log3(`WARN issue #${number} lookup was not valid JSON; no mention will be resolved from it`);
+    return {};
+  }
+}
+function nativeParentOf(repo, issue) {
+  const found = parentIssueOf(repo, issue);
+  return found.known && found.parent ? found.parent : undefined;
+}
+function resolveNotify(repo, number) {
+  const read = (current) => {
+    const d = fetchIssueLookup(repo, current);
+    const body = d.body ?? "";
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
+  };
+  for (const hop of parentChain(number, read)) {
+    const body = hop.data.body ?? "";
+    const tagged = NOTIFY_TAG.readProse(body);
+    if (tagged)
+      return tagged;
+    if (actorOfUserType(hop.data.type) === "person" && hop.data.login)
+      return hop.data.login;
+  }
+  const owner = repositoryOwner(repo);
+  if (owner)
+    log3(`no requester found for #${number}; falling back to the repository owner @${owner}`);
+  return owner;
+}
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
-function log3(message) {
+function log4(message) {
   console.error(`[atomaton-handoff] ${message}`);
 }
 function readChecks(repo, sha) {
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`);
   if (code) {
-    log3(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
+    log4(`WARN could not read the check runs on ${sha.slice(0, 7)}: ${stderr || stdout}`);
     return [];
   }
   try {
@@ -3004,7 +3119,7 @@ function readChecks(repo, sha) {
       external_id: run.external_id ?? null
     }));
   } catch {
-    log3(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
+    log4(`WARN the check runs on ${sha.slice(0, 7)} were not JSON`);
     return [];
   }
 }
@@ -3079,12 +3194,79 @@ function siblingsOn(repo, parent) {
   };
 }
 
+// src/adapters/github/parked-parent.ts
+function log5(message) {
+  console.error(`[atomaton-parked-parent] ${message}`);
+}
+function parkedParentOf(repo, node) {
+  const found = parentIssueOf(repo, node);
+  if (!found.known)
+    return;
+  if (found.parent <= 0)
+    return;
+  return parkedParentAt(repo, found.parent);
+}
+function parkedParentAt(repo, parent) {
+  const state = readTargetState(parent, repo);
+  if (!state.known) {
+    log5(`WARN could not read #${parent}'s state (${state.why}); no parent context is added`);
+    return;
+  }
+  if (state.state !== "open")
+    return { parent, open: false, parked: false };
+  try {
+    return { parent, open: true, parked: parkedOn(repo, parent) };
+  } catch (error) {
+    log5(`WARN could not read #${parent}'s thread (${error.message}); no parent context is added`);
+    return;
+  }
+}
+
+// src/adapters/github/author-can-write.ts
+var answered = new Map;
+
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
 import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
+
+// src/entrypoints/machinery/lib/run-url.ts
+function runUrlOf(runId, env = process.env) {
+  const server = (env.GITHUB_SERVER_URL ?? "").trim() || "https://github.com";
+  return `${server}/${env.GITHUB_REPOSITORY ?? ""}/actions/runs/${runId}`;
+}
+
+// src/entrypoints/machinery/reconcile-run-ending.ts
+var ref = defineScript(import.meta.url);
+function notifyOn(repo, number) {
+  try {
+    return resolveNotify(repo, number);
+  } catch (error) {
+    console.error(`::warning::could not resolve who to notify: ${error.message}`);
+    return "";
+  }
+}
+function missingEndingNotice(agent, identity, notify = "", parentWait) {
+  const parent = parkedParentLine(parentWait);
+  const who = mentionPrefix(notify).trim();
+  const lines = [
+    ...turnHeader({ ended: "done", audience: "person", answers: identity.ask, run: identity.watchRunId }),
+    `${who === "" ? "" : `${who} \u2014 `}Atomaton: this request was taken up, but no answer was posted for it. The run that claimed it was cancelled, lost its runner, timed out, or finished without writing one.`,
+    "",
+    "Nothing was decided by that run: whatever it reached \u2014 commits, pull requests,",
+    "saved history \u2014 is whatever reached GitHub before it stopped. Its log:",
+    runUrlOf(identity.watchRunId),
+    ...parent === undefined ? [] : ["", parent],
+    "",
+    ...recoveryLines(agent)
+  ];
+  return lines.join(`
+`);
+}
+if (false)
+  ;
 
 // src/entrypoints/machinery/lib/step-output.ts
 import { appendFileSync } from "fs";
@@ -3114,7 +3296,7 @@ ${body}${delimiter}
 }
 
 // src/entrypoints/machinery/report-cancelled-run.ts
-var ref = defineScript(import.meta.url);
+var ref2 = defineScript(import.meta.url);
 function cancelledNotice(agent) {
   return [
     "Atomaton: this run was stopped \u2014 cancelled from outside \u2014 and it posted no report.",
@@ -3131,7 +3313,8 @@ async function main() {
       number: { type: "string" },
       agent: { type: "string" },
       ask: { type: "string" },
-      "run-id": { type: "string" }
+      "run-id": { type: "string" },
+      cancelled: { type: "string" }
     }
   });
   if (!values.number || !values.agent) {
@@ -3139,9 +3322,16 @@ async function main() {
     process.exit(2);
   }
   const askId = Number(values.ask ?? 0) || 0;
+  const runId = Number(values["run-id"] ?? 0) || 0;
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
   if (askId > 0) {
+    const standing = threadStandingOn({ repo, number: values.number });
+    if (standing.readable && runId > 0 && endingLeftBy(standing.comments, runId, endingWalkReaders)) {
+      console.log(`info: run ${runId} already left its ending on #${values.number}. Nothing to do.`);
+      return;
+    }
     const verdict = handbackStands({
-      standing: threadStandingOn({ repo: process.env.GITHUB_REPOSITORY ?? "", number: values.number }),
+      standing,
       checksScope: "none",
       anchor: { newest: askId, ask: askId, ...Number(values["run-id"] ?? 0) > 0 ? { run: Number(values["run-id"]) } : {} }
     });
@@ -3150,17 +3340,17 @@ async function main() {
       return;
     }
   }
-  const body = turnCommentBody({
+  const body = values.cancelled === "true" ? turnCommentBody({
     ended: "stopped",
     audience: "person",
     agent: values.agent,
-    answers: Number(values.ask ?? 0) || 0,
-    run: Number(values["run-id"] ?? 0) || 0,
+    answers: askId,
+    run: runId,
     body: cancelledNotice(values.agent).join(`
 `)
-  });
+  }) : missingEndingNotice(values.agent, { ask: askId, watchRunId: runId }, notifyOn(repo, Number(values.number)), parkedParentOf(repo, Number(values.number)));
   const posted = await postCommentVerified({
-    repo: process.env.GITHUB_REPOSITORY ?? "",
+    repo,
     number: values.number,
     body,
     what: `the cancelled run's ending on #${values.number}`
@@ -3178,5 +3368,5 @@ if (import.meta.main)
   main();
 export {
   cancelledNotice,
-  ref
+  ref2 as ref
 };

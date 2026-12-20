@@ -698,6 +698,16 @@ function liveRunsFor(workflows, repo, number, ownRunId, listing) {
     return listed;
   return { read: true, runs: listed.runs.filter((run) => run.number === number && (run.id === undefined || run.id !== ownRunId)) };
 }
+function liveRunIdsFor(listing, number, ownRunId) {
+  if (!listing.read)
+    return [];
+  const ids = [];
+  for (const run of listing.runs) {
+    if (run.number === number && run.id !== undefined && run.id !== ownRunId && !ids.includes(run.id))
+      ids.push(run.id);
+  }
+  return ids;
+}
 function runLivenessOn(repo, number, claim, listing) {
   const anchor = { source: "run-infrastructure" };
   return {
@@ -1123,6 +1133,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
@@ -2124,29 +2135,9 @@ function getWorkflowName(kind, fallback) {
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
 // src/domain/work/stale-lock.ts
-var AWAITING_CHECKS_GRACE_MINUTES = 60;
-var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
-}
-function ageMinutes(at, nowMs) {
-  const parsed = Date.parse(at);
-  if (!Number.isFinite(parsed))
-    return;
-  return (nowMs - parsed) / 60000;
-}
-function askFreshness(ask, nowMs) {
-  if (ask.claimed || ask.answered || ask.settled)
-    return "fresh";
-  if (!ask.run.read)
-    return "unknown";
-  if (ask.run.live)
-    return "fresh";
-  const age = ageMinutes(ask.at, nowMs);
-  if (age === undefined)
-    return "unknown";
-  return age >= ASK_RUN_GRACE_MINUTES ? "stale" : "fresh";
 }
 
 // src/domain/work/thread.ts
@@ -3680,6 +3671,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     console.error(`#${number} is closed; the turn labels come off and neither goes on (#352)`);
     effective = "closed";
   }
+  const handoff = effective !== "untouched" && options.handoffCheck !== false;
   const onto = effective === "running" ? { label: inProgress, color: "0366d6", description: "Issue is being worked on by an Atomaton agent" } : effective === "with-person" ? { label: waitingForPerson, color: "fbca04", description: "The turn is with a person on this issue or pull request" } : undefined;
   const target = onto === undefined ? [] : [onto.label];
   if (onto !== undefined)
@@ -3704,7 +3696,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     if (readBack.known) {
       worn = new Set(readBack.labels ?? []);
       if (settled(worn)) {
-        if (state.known && options.handoffCheck !== false)
+        if (state.known && handoff)
           ensureMergeableAtHandoff(state.kind, repo, number);
         return;
       }
@@ -3754,6 +3746,9 @@ function reconciled(standing) {
   }
   if (!standing.readable) {
     return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
+  }
+  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
+    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
   }
   switch (standing.holder) {
     case "person":
@@ -4169,10 +4164,8 @@ function parkEndedNotice(park, agent) {
   ].join(`
 `);
 }
-function strandedAskExit(standing, nowMs) {
-  if (standing === undefined)
-    return;
-  if (askFreshness(standing, nowMs) !== "stale")
+function strandedAskExit(standing) {
+  if (standing === undefined || standing.claimed || standing.answered || standing.settled)
     return;
   return { state: "wrapped-up", ask: standing.ask, run: 0 };
 }
@@ -4252,9 +4245,11 @@ function main() {
   }
   const parkedAgent = park === undefined ? "" : mostRecentAgentOn(repo, Number(number));
   let stranded;
+  let listing = { read: false, why: "not read: the stop answered a park" };
   if (park === undefined) {
+    listing = listLiveRuns(repo);
     try {
-      stranded = strandedAskExit(standingAskOn(repo, number, runLivenessOn(repo, Number(number)).node), Date.now());
+      stranded = strandedAskExit(standingAskOn(repo, number, liveRunForNode(repo, root, askingRunId(), listing)));
     } catch (e) {
       console.error(`::warning::could not read the standing request on #${number}, so this stop could not end a wait no run was coming for: ${e}`);
       stranded = undefined;
@@ -4312,6 +4307,11 @@ function main() {
       } else {
         applyTurnLabels(projectTurnLabels(undefined, "giving-back").phase, repo, String(number));
         console.error(`#${number}'s last request never reached a run; the stop ended the wait and returned the turn.`);
+        for (const id of liveRunIdsFor(listing, root, askingRunId())) {
+          const cancel = gh("run", "cancel", String(id), "--repo", repo);
+          if (cancel.code !== 0)
+            console.error(`::warning::could not cancel run ${id} for #${number}: ${cancel.stderr || cancel.stdout}`);
+        }
       }
     } else {
       console.error(`#${number}'s stranded-ask handback stands down: ${verdict.why}`);
