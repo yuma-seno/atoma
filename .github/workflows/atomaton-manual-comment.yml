@@ -84,7 +84,7 @@ jobs:
           STATE: ${{ github.event.issue.state }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/guard-comment-during-run.ts" --number "${NUMBER}" --comment-id "${COMMENT_ID}" --commenter "${COMMENTER}" --parsed "${PARSED}" --state "${STATE}"
-        if: (github.event.comment.user.type != 'Bot') && steps.command.outputs.control != 'stop'
+        if: (github.event.comment.user.type != 'Bot') && steps.command.outputs.control == ''
       - name: 'Guard: refuse a command on a closed issue or pull request'
         id: closed-guard
         shell: bash

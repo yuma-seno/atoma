@@ -440,6 +440,12 @@ function stalledQueuedRuns(runs, now, thresholdMinutes = QUEUED_ALERT_MINUTES) {
   }
   return stalled.sort((a, b) => b.minutesQueued - a.minutesQueued);
 }
+function splitStalledRuns(stalled, joblessIds) {
+  return {
+    waiting: stalled.filter((run) => !joblessIds.has(run.id)),
+    jobless: stalled.filter((run) => joblessIds.has(run.id))
+  };
+}
 var RUNS_ON_VARIABLES = ["ATOMATON_RUNS_ON", "ATOMATON_RUNS_ON_AGENT", "ATOMATON_RUNS_ON_WATCH"];
 function runnerVariableWarnings(env, isPrivate) {
   const warnings = [];
@@ -478,6 +484,73 @@ function stalledRunsBody(stalled, thresholdMinutes = QUEUED_ALERT_MINUTES) {
     "The patrol updates this issue while runs stay queued and closes it once none are."
   ].join(`
 `);
+}
+var JOBLESS_RUN_MARKER = "<!-- atomaton:jobless-runs -->";
+var JOBLESS_RUN_TITLE = "Atomaton: workflow runs with no jobs are stuck and cannot be cleared";
+var KNOWN_IDS_PATTERN = /<!-- atomaton:jobless-run-ids ([\d,]*) -->/;
+function knownJoblessRunIds(body) {
+  const raw = KNOWN_IDS_PATTERN.exec(body)?.[1] ?? "";
+  return new Set(raw.split(",").filter(Boolean).map(Number));
+}
+var joblessLine = (run) => `- ${run.url ? `[${run.name}](${run.url})` : run.name} (run ID ${run.id})`;
+function joblessRunsBody(runs, existingBody) {
+  const known = existingBody === null ? new Set : knownJoblessRunIds(existingBody);
+  const fresh = runs.filter((run) => !known.has(run.id));
+  if (fresh.length === 0)
+    return null;
+  const idsLine = `<!-- atomaton:jobless-run-ids ${[...known, ...fresh.map((run) => run.id)].join(",")} -->`;
+  const lines = fresh.map(joblessLine);
+  if (existingBody !== null) {
+    const withIds = KNOWN_IDS_PATTERN.test(existingBody) ? existingBody.replace(KNOWN_IDS_PATTERN, idsLine) : `${existingBody}
+${idsLine}`;
+    return [withIds, ...lines].join(`
+`);
+  }
+  return [
+    JOBLESS_RUN_MARKER,
+    idsLine,
+    "",
+    "These workflow runs have been queued for more than " + `${QUEUED_ALERT_MINUTES} minutes and have no jobs. ` + "This is not a missing runner: GitHub accepted the run and never created a job for it, so no runner can pick it up.",
+    "",
+    "They cannot be cleaned up from here. GitHub refuses to cancel them, to force-cancel them, and to delete them.",
+    "",
+    "What to do: contact GitHub Support (https://support.github.com/contact) and give the run IDs and URLs below, " + "asking them to remove the runs. Nothing else is needed on the repository side.",
+    "",
+    "This issue is written once per run: it is not updated or re-posted for runs it already lists, " + "gains a line when a new such run appears, and is closed when none remain.",
+    "",
+    "Runs:",
+    ...lines
+  ].join(`
+`);
+}
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/run-report.ts
+var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
+
+// src/adapters/github/run-status.ts
+function runHasJobs(repo, runId) {
+  const read = ghRead("api", `repos/${repo}/actions/runs/${runId}/jobs?per_page=1`);
+  if (read.code !== 0) {
+    const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "";
+    return { read: false, why };
+  }
+  let body;
+  try {
+    body = JSON.parse(read.stdout || "{}");
+  } catch {
+    return { read: false, why: "the jobs read did not answer JSON" };
+  }
+  const count = body.total_count;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+    return { read: false, why: "the jobs read returned no total_count" };
+  }
+  return { read: true, hasJobs: count > 0 };
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -568,6 +641,15 @@ function checkQueue(repo) {
     return;
   }
   const stalled = stalledQueuedRuns(runs, new Date);
+  const joblessIds = new Set(stalled.filter((run) => {
+    const jobs = runHasJobs(repo, run.id);
+    return jobs.read && !jobs.hasJobs;
+  }).map((run) => run.id));
+  const { waiting, jobless } = splitStalledRuns(stalled, joblessIds);
+  syncWaitingNotice(repo, waiting);
+  syncJoblessNotice(repo, jobless);
+}
+function syncWaitingNotice(repo, stalled) {
   const notice = findOpenNotice(repo, { marker: RUNNER_STALL_MARKER, titleWords: RUNNER_STALL_TITLE });
   if (notice === null) {
     log2("the open notice could not be looked up, so nothing was written");
@@ -586,6 +668,42 @@ No run has been queued past the threshold in the latest pass.`);
   console.log(`::warning title=Atomaton queued runs::${stalled.length} run(s) queued for over ${QUEUED_ALERT_MINUTES} minutes`);
   if (result.code !== 0) {
     console.error(`[patrol-runner-health] could not write the notice: ${(result.stderr || result.stdout).trim().split(`
+`)[0]}`);
+  }
+}
+function syncJoblessNotice(repo, jobless) {
+  const notice = findOpenNotice(repo, { marker: JOBLESS_RUN_MARKER, titleWords: JOBLESS_RUN_TITLE });
+  if (notice === null) {
+    log2("the open jobless-run notice could not be looked up, so nothing was written");
+    return;
+  }
+  if (jobless.length === 0) {
+    if (notice > 0) {
+      const closed = gh("issue", "close", String(notice), "--repo", repo, "--comment", `${LLM_CONTEXT_TAG.write("exclude")}
+No queued run without jobs is left in the latest pass.`);
+      log2(`#${notice}: no jobless run left; ${closed.code === 0 ? "closed" : "could not close it"}`);
+    }
+    return;
+  }
+  let existing = null;
+  if (notice > 0) {
+    try {
+      existing = ghJson("api", `repos/${repo}/issues/${notice}`)?.body ?? null;
+    } catch {
+      existing = null;
+    }
+    if (existing === null) {
+      log2(`#${notice}: its body could not be read, so nothing was written`);
+      return;
+    }
+  }
+  const body = joblessRunsBody(jobless, existing);
+  if (body === null)
+    return;
+  const result = notice === 0 ? gh("issue", "create", "--repo", repo, "--title", JOBLESS_RUN_TITLE, "--body", body) : gh("issue", "edit", String(notice), "--repo", repo, "--body", body);
+  console.log(`::warning title=Atomaton jobless runs::${jobless.length} queued run(s) have no jobs and cannot be cleared by the repository`);
+  if (result.code !== 0) {
+    console.error(`[patrol-runner-health] could not write the jobless-run notice: ${(result.stderr || result.stdout).trim().split(`
 `)[0]}`);
   }
 }

@@ -630,10 +630,9 @@ var DASHBOARD_SCRIPT = String.raw`
     show: "atomaton-dash.show",
     sort: "atomaton-dash.sort",
     search: "atomaton-dash.search",
-    people: "atomaton-dash.people",
-    folded: "atomaton-dash.folded",
+    folds: "atomaton-dash.folds",
   };
-  const SHOW_WORD = { active: "Active", needs: "Needs you", running: "Running", open: "Open", done: "Done", all: "All" };
+  const SHOWS = ["needs", "running", "open", "done", "all"];
   const SORT_WORD = { needs: "Needs you first", newest: "Newest first", oldest: "Oldest first", title: "Title A-Z" };
   const RANK = { needs: 3, running: 2, open: 1, done: 0 };
 
@@ -652,13 +651,13 @@ var DASHBOARD_SCRIPT = String.raw`
     } catch (error) { return fallback; }
   };
 
-  const rememberedFolds = read(KEY.folded);
   const state = {
-    show: read(KEY.show) || "active",
+    // an unknown value -- one an older page wrote -- is the default
+    show: SHOWS.includes(read(KEY.show)) ? read(KEY.show) : "needs",
     sort: read(KEY.sort) || "needs",
     search: read(KEY.search) || "",
-    people: json(read(KEY.people), { mode: "author", login: "" }),
-    folded: new Set(json(rememberedFolds, [])),
+    // fold key -> open, only for what the person set by hand
+    folds: json(read(KEY.folds), {}),
   };
   let totals = { issues: 0, prs: 0 };
   let visible = { issues: 0, prs: 0 };
@@ -692,80 +691,55 @@ var DASHBOARD_SCRIPT = String.raw`
     const query = state.search.trim().toLowerCase().replace(/^#/, "");
     if (query) {
       const ttl = row.querySelector(".ttl");
-      const title = ttl ? ttl.textContent.toLowerCase() : "";
-      if (!title.includes(query) && row.dataset.num !== query) return false;
+      const found = [ttl ? ttl.textContent : "", row.dataset.author, row.dataset.agent]
+        .some((text) => (text || "").toLowerCase().includes(query));
+      if (!found && row.dataset.num !== query) return false;
     }
-    if (!ignoreShow && state.show !== "all") {
-      const shown = row.dataset.state;
-      if (state.show === "active" ? shown === "done" : shown !== state.show) return false;
-    }
-    if (state.people.login) {
-      if (state.people.mode === "author") {
-        if ((row.dataset.author || "") !== state.people.login) return false;
-      } else if (!(row.dataset.commenters || "").split(/\s+/).includes(state.people.login)) {
-        return false;
-      }
-    }
+    if (!ignoreShow && state.show !== "all" && row.dataset.state !== state.show) return false;
     return true;
   }
 
   /**
-   * Walk the tree bottom-up: a row shows when it matches, or when something under it
-   * does. A row that is only there to hold a match is drawn as context, so the eye
-   * can tell the answer from the path to it.
+   * Walk the tree bottom-up and say whether it holds a match, itself included. Nothing
+   * is hidden inside a tree that has one: rows that did not match are drawn as context,
+   * and what is open follows the matches ("want", applied by applyFolds).
    */
   function visitNode(el) {
-    if (!el) return false;
     const row = el.matches("details.node") ? el.querySelector(":scope > summary.row") : el;
     const self = matches(row, false);
-    let shown = self;
+    let below = false;
     const box = el.querySelector(":scope > .children");
     if (box) {
       for (const child of [...box.children]) {
-        if (child.matches("details.prfold") ? visitPrGroup(child) : visitNode(child)) shown = true;
+        if (child.matches("details.prfold") ? visitPrGroup(child) : visitNode(child)) below = true;
       }
     }
-    el.hidden = !shown;
-    row.classList.toggle("context", shown && !self);
+    if (el.matches("details.node")) el.dataset.want = below ? "1" : "0";
+    row.classList.toggle("context", !self);
     if (self) visible.issues += 1;
-    return shown;
+    return self || below;
   }
 
+  /** A group with a match shows only its matches; one without folds with all of them in its count. */
   function visitPrGroup(el) {
-    let shown = 0;
-    for (const row of el.querySelectorAll(":scope > .row.prrow")) {
-      const ok = matches(row, false);
-      row.hidden = !ok;
-      if (ok) shown += 1;
+    const rows = [...el.querySelectorAll(":scope > .row.prrow")];
+    const hits = rows.filter((row) => matches(row, false));
+    for (const row of rows) {
+      const ok = hits.includes(row);
+      row.hidden = hits.length > 0 && !ok;
+      row.classList.toggle("context", !ok);
     }
-    el.hidden = shown === 0;
+    el.dataset.want = hits.length > 0 ? "1" : "0";
     const label = el.querySelector(".prsum b");
-    if (label) label.textContent = String(shown);
-    visible.prs += shown;
-    return shown > 0;
-  }
-
-  /**
-   * A tree with a match in it is shown whole \u2014 parents, children and pull requests \u2014
-   * so the match is read in its context. Rows that did not match are drawn as context.
-   */
-  function revealTree(tree) {
-    for (const el of tree.querySelectorAll("[hidden]")) el.hidden = false;
-    for (const row of tree.querySelectorAll(".row")) {
-      row.classList.toggle("context", !matches(row, false));
-    }
-    for (const group of tree.querySelectorAll("details.prfold")) {
-      const label = group.querySelector(".prsum b");
-      if (label) label.textContent = String(group.querySelectorAll(":scope > .row.prrow").length);
-    }
+    if (label) label.textContent = String(hits.length > 0 ? hits.length : rows.length);
+    visible.prs += hits.length;
+    return hits.length > 0;
   }
 
   function applyFilter() {
     visible = { issues: 0, prs: 0 };
     for (const tree of document.querySelectorAll("section.tree")) {
-      const shown = visitNode(tree.firstElementChild);
-      tree.hidden = !shown;
-      if (shown) revealTree(tree);
+      tree.hidden = !visitNode(tree.firstElementChild);
     }
     drawCounts();
   }
@@ -780,7 +754,7 @@ var DASHBOARD_SCRIPT = String.raw`
       line.innerHTML = "<b>" + visible.issues + "</b> of " + totals.issues + " issues \u00B7 <b>" +
         visible.prs + "</b> of " + totals.prs + " pull requests";
     }
-    // The menu's own numbers follow the search and the person, so they say what the
+    // The chips' own numbers follow the search, so they say what the
     // Show filter is about to show rather than what the page was generated with.
     for (const item of document.querySelectorAll("#show .mitem")) {
       const want = item.dataset.show;
@@ -788,7 +762,7 @@ var DASHBOARD_SCRIPT = String.raw`
       for (const row of issueRows()) {
         const shown = row.dataset.state;
         if (!matches(row, true)) continue;
-        if (want === "all" || (want === "active" ? shown !== "done" : shown === want)) count += 1;
+        if (want === "all" || shown === want) count += 1;
       }
       const badge = item.querySelector(".n");
       if (badge) badge.textContent = String(count);
@@ -827,11 +801,16 @@ var DASHBOARD_SCRIPT = String.raw`
     const head = details.querySelector(":scope > summary .num") || details.querySelector(".num");
     return (details.classList.contains("prfold") ? "p:" : "n:") + (head ? head.textContent.replace("#", "") : "");
   };
-  const rememberFolds = () => write(KEY.folded, JSON.stringify([...state.folded]));
+  const rememberFolds = () => write(KEY.folds, JSON.stringify(state.folds));
 
+  // The filter's default for a node, unless the person has set it by hand. "auto" is
+  // the state the page last put the node in, which is how the toggle event below tells
+  // the page's own change from a click: it fires after the fact, for both.
   function applyFolds() {
     for (const details of document.querySelectorAll("details.node, details.prfold")) {
-      const open = !state.folded.has(foldKey(details));
+      const key = foldKey(details);
+      const open = Object.prototype.hasOwnProperty.call(state.folds, key) ? state.folds[key] === true : details.dataset.want === "1";
+      details.dataset.auto = open ? "1" : "0";
       if (details.open !== open) details.open = open;
     }
   }
@@ -839,8 +818,10 @@ var DASHBOARD_SCRIPT = String.raw`
   document.addEventListener("toggle", (event) => {
     const details = event.target;
     if (!details || !details.matches || !details.matches("details.node, details.prfold")) return;
-    if (details.open) state.folded.delete(foldKey(details));
-    else state.folded.add(foldKey(details));
+    const now = details.open ? "1" : "0";
+    if (details.dataset.auto === now) return;
+    details.dataset.auto = now;
+    state.folds[foldKey(details)] = details.open;
     rememberFolds();
   }, true);
 
@@ -848,8 +829,8 @@ var DASHBOARD_SCRIPT = String.raw`
     const button = document.getElementById(id);
     if (!button) continue;
     button.addEventListener("click", () => {
-      state.folded.clear();
-      if (!open) for (const details of document.querySelectorAll("details.node, details.prfold")) state.folded.add(foldKey(details));
+      state.folds = {};
+      for (const details of document.querySelectorAll("details.node, details.prfold")) state.folds[foldKey(details)] = open;
       rememberFolds();
       applyFolds();
     });
@@ -858,23 +839,14 @@ var DASHBOARD_SCRIPT = String.raw`
   /* ---------- the controls ---------- */
   function drawControls() {
     for (const item of document.querySelectorAll("#show .mitem")) item.classList.toggle("on", item.dataset.show === state.show);
-    const showValue = document.querySelector("#show .val");
-    if (showValue) showValue.textContent = SHOW_WORD[state.show] || "Active";
     for (const item of document.querySelectorAll("#sort .mitem")) item.classList.toggle("on", item.dataset.sort === state.sort);
     const sortValue = document.querySelector("#sort .val");
     if (sortValue) sortValue.textContent = SORT_WORD[state.sort] || SORT_WORD.needs;
-    for (const tab of document.querySelectorAll("#people .pm")) tab.classList.toggle("on", tab.dataset.mode === state.people.mode);
-    for (const list of document.querySelectorAll("#people .mlist")) list.hidden = list.dataset.mode !== state.people.mode;
-    for (const item of document.querySelectorAll("#people .mitem")) {
-      item.classList.toggle("on", (item.dataset.login || "") === (state.people.login || ""));
-    }
   }
 
   function closeMenus() {
     for (const details of document.querySelectorAll(".filters details[open]")) details.open = false;
   }
-
-  const savePeople = () => write(KEY.people, JSON.stringify(state.people));
 
   const search = document.querySelector(".search input");
   if (search) {
@@ -883,12 +855,13 @@ var DASHBOARD_SCRIPT = String.raw`
       state.search = search.value;
       write(KEY.search, state.search);
       applyFilter();
+      applyFolds();
     });
   }
 
   document.addEventListener("click", (event) => {
     const target = event.target;
-    const control = target.closest ? target.closest("[data-show], [data-sort], [data-mode], [data-login], #clearall") : null;
+    const control = target.closest ? target.closest("[data-show], [data-sort], #clearall") : null;
     if (!control) {
       // A click anywhere but a control closes an open menu -- unless it is the menu's
       // own summary being clicked, which the browser has just opened.
@@ -898,12 +871,10 @@ var DASHBOARD_SCRIPT = String.raw`
     event.preventDefault();
     if (control.id === "clearall") {
       state.search = "";
-      state.show = "active";
-      state.people = { mode: "author", login: "" };
+      state.show = "all";
       if (search) search.value = "";
       write(KEY.search, "");
       write(KEY.show, state.show);
-      savePeople();
     } else {
       if (control.dataset.show) {
         state.show = control.dataset.show;
@@ -912,15 +883,6 @@ var DASHBOARD_SCRIPT = String.raw`
       if (control.dataset.sort) {
         state.sort = control.dataset.sort;
         write(KEY.sort, state.sort);
-      }
-      if (control.dataset.mode) {
-        state.people.mode = control.dataset.mode;
-        savePeople();
-      }
-      if (control.hasAttribute("data-login")) {
-        const login = control.dataset.login || "";
-        state.people.login = state.people.login === login ? "" : login;
-        savePeople();
       }
     }
     closeMenus();
@@ -971,17 +933,11 @@ var DASHBOARD_SCRIPT = String.raw`
   function applyAll() {
     countTotals();
     applySort();
-    applyFolds();
     drawControls();
     applyFilter();
+    applyFolds();
   }
 
-  // A phone's first visit folds the pull-request groups; from then on the remembered
-  // set is the answer to what is open, and no default is applied over it.
-  if (rememberedFolds === null && matchMedia("(max-width: 900px)").matches) {
-    for (const details of document.querySelectorAll("details.prfold")) state.folded.add(foldKey(details));
-    rememberFolds();
-  }
   applyAll();
 
   /* ---------- keeping the page current without a reload ----------
@@ -1139,7 +1095,7 @@ function rowAttributes(kind, row) {
     `data-state="${row.state}"`,
     `data-updated="${Date.parse(row.updatedAt)}"`,
     `data-author="${escapeHtml(row.author?.login ?? "")}"`,
-    `data-commenters="${escapeHtml(row.commenters.map((c) => c.login).join(" "))}"`
+    `data-agent="${escapeHtml(row.agent ?? "")}"`
   ].join(" ");
 }
 function stateChip(state) {
@@ -1197,6 +1153,13 @@ function meter(children) {
   const done = perState.get("done") ?? 0;
   return `<span class="meter">${segments}</span><span class="t">${done}/${children.length}</span>`;
 }
+function foldSummary(node) {
+  const parts = [
+    node.children.length > 0 ? `${node.children.length} ${node.children.length === 1 ? "child" : "children"}` : "",
+    node.issue.prs.length > 0 ? `${node.issue.prs.length} PR` : ""
+  ].filter((p) => p !== "");
+  return parts.length > 0 ? `<span class="foldsum">${parts.join(" \xB7 ")}</span>` : "";
+}
 function hasBody(node) {
   return node.children.length > 0 || node.issue.prs.length > 0;
 }
@@ -1207,14 +1170,14 @@ function issueNode(node, page, isRoot) {
     number: issue.number,
     state: dominant,
     author: issue.author,
-    commenters: issue.commenters,
+    agent: issue.agent,
     updatedAt: issue.updatedAt
   });
   const cells = [
     `<span class="caret"></span>`,
     `<span class="id"><a class="num" href="${issueUrl(page.repo, issue.number)}">#${issue.number}</a></span>`,
     stateChip(dominant),
-    `<span class="issue"><a class="ttl" href="${issueUrl(page.repo, issue.number)}">${escapeHtml(issue.title)}</a></span>`,
+    `<span class="issue"><a class="ttl" href="${issueUrl(page.repo, issue.number)}">${escapeHtml(issue.title)}</a>${foldSummary(node)}</span>`,
     `<span class="on">${agentCell(issue.agent, issue.labels)}</span>`,
     `<span class="prog">${meter(node.children)}</span>`,
     whoCell(issue.author, issue.commenters),
@@ -1260,7 +1223,7 @@ function prRow(pr, page) {
     number: pr.number,
     state,
     author: pr.author,
-    commenters: pr.commenters,
+    agent: pr.agent,
     updatedAt: pr.updatedAt
   });
   const cells = [
@@ -1278,51 +1241,10 @@ function prRow(pr, page) {
 ${cells}
 </div>`;
 }
-function peopleOf(issues) {
-  const authors = new Map;
-  const commenters = new Map;
-  const add = (into, person) => {
-    if (!person.login)
-      return;
-    const seen = into.get(person.login);
-    if (seen) {
-      seen.count += 1;
-      seen.person = { login: person.login, avatarUrl: person.avatarUrl ?? seen.person.avatarUrl };
-    } else {
-      into.set(person.login, { person, count: 1 });
-    }
-  };
-  for (const issue of issues) {
-    if (issue.author)
-      add(authors, issue.author);
-    for (const c of issue.commenters)
-      add(commenters, c);
-    for (const pr of issue.prs) {
-      if (pr.author)
-        add(authors, pr.author);
-      for (const c of pr.commenters)
-        add(commenters, c);
-    }
-  }
-  const rank = (list) => [...list.values()].sort((a, b) => b.count - a.count || a.person.login.localeCompare(b.person.login)).slice(0, 15);
-  return { authors: rank(authors), commenters: rank(commenters) };
-}
-function peopleItems(tallies, selected) {
-  return tallies.map(({ person, count }) => [
-    `<a class="mitem${person.login === selected ? " on" : ""}" href="#" data-login="${escapeHtml(person.login)}">`,
-    avatar(person, " sm", "select"),
-    `<span class="mname">${escapeHtml(person.login)}</span><span class="n">${count}</span>`,
-    `</a>`
-  ].join("")).join(`
-`);
-}
 var SHOW_ITEMS = [
-  { id: "active", word: "Active" },
   { id: "needs", word: "Needs you", pip: "var(--need)" },
   { id: "running", word: "Running", pip: "var(--run)" },
-  { id: "open", word: "Open", pip: "var(--open)" }
-];
-var SHOW_MORE = [
+  { id: "open", word: "Open", pip: "var(--open)" },
   { id: "done", word: "Done", pip: "#A2AAB6" },
   { id: "all", word: "All" }
 ];
@@ -1348,8 +1270,7 @@ function renderDashboard(issues, meta, now) {
     node.children.forEach(tally);
   };
   forest.forEach(tally);
-  const showCount = (id) => id === "all" ? issues.length : id === "active" ? byState.needs + byState.running + byState.open : byState[id];
-  const people = peopleOf(issues);
+  const showCount = (id) => id === "all" ? issues.length : byState[id];
   const repoUrl = `https://github.com/${meta.repo}`;
   const [owner, name] = meta.repo.split("/");
   const runNumber = meta.runNumber === undefined ? "" : escapeHtml(meta.runNumber);
@@ -1397,45 +1318,19 @@ ${faviconLink(meta.logoSvg)}
 <div class="filters">
   <div class="wrap" style="position:relative">
     <div class="fbar">
-      <details class="scope" id="show">
-        <summary class="ctl">Show: <span class="val">Active</span> <span class="n">${showCount("active")}</span> <span class="caret-d"></span></summary>
-        <div class="menu">
-${SHOW_ITEMS.map((item) => `          ${menuItem(item, showCount(item.id), item.id === "active", "data-show")}`).join(`
+      <div class="chips" id="show">
+${SHOW_ITEMS.map((item) => `        ${menuItem(item, showCount(item.id), item.id === "needs", "data-show")}`).join(`
 `)}
-          <div class="mrule"></div>
-${SHOW_MORE.map((item) => `          ${menuItem(item, showCount(item.id), false, "data-show")}`).join(`
-`)}
-        </div>
-      </details>
+      </div>
       <span class="result" data-live="counts"><b>${issues.length}</b> of ${issues.length} issues \xB7 <b>${prTotal}</b> of ${prTotal} pull requests</span>
     </div>
     <div class="fbar">
       <label class="search">
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><circle cx="6" cy="6" r="4.4" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.4 9.4L13 13" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-        <input type="search" placeholder="Search titles and #numbers" aria-label="Search issues by title or number">
+        <input type="search" placeholder="Search title, #number, author or agent" aria-label="Search issues by title, number, author or agent">
         <kbd>/</kbd>
       </label>
-      <details class="scope" id="people" style="margin-left:auto">
-        <summary class="ctl">
-          <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><circle cx="6.5" cy="4.2" r="2.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M1.6 12c.5-2.4 2.5-3.8 4.9-3.8s4.4 1.4 4.9 3.8" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-          People <span class="caret-d"></span>
-        </summary>
-        <div class="menu">
-          <div class="pmodes">
-            <a class="pm on" href="#" data-mode="author">Author</a>
-            <a class="pm" href="#" data-mode="commenter">Commenter</a>
-          </div>
-          <div class="mrule"></div>
-          <a class="mitem on" href="#" data-login=""><span class="mname">Anyone</span></a>
-          <div class="mlist" data-mode="author">
-${peopleItems(people.authors, "")}
-          </div>
-          <div class="mlist" data-mode="commenter" hidden>
-${peopleItems(people.commenters, "")}
-          </div>
-        </div>
-      </details>
-      <details class="scope" id="sort">
+      <details class="scope" id="sort" style="margin-left:auto">
         <summary class="ctl"><span class="pre">Sort: </span><span class="val">Needs you first</span> <span class="caret-d"></span></summary>
         <div class="menu">
 ${SORT_ITEMS.map((item) => `          ${menuItem(item, undefined, item.id === "needs", "data-sort")}`).join(`
@@ -1558,7 +1453,15 @@ var CSS = String.raw`
   .result{margin-left:auto;font-size:12px;color:var(--ink3);white-space:nowrap}
   .result b{color:var(--ink);font-weight:600;font-family:var(--mono)}
 
-  /* the scope dropdown \u2014 one control, six views */
+  /* the state chips: one is on, and each says how many issues it would show */
+  .chips{display:flex;gap:6px;flex-wrap:wrap}
+  .chips .mitem{padding:5px 11px;border:1px solid var(--line);border-radius:999px;font-size:12.5px;text-decoration:none}
+  .chips .mitem.on{background:var(--ink);border-color:var(--ink);color:var(--paper)}
+  .chips .mitem.on .n{color:var(--paper);opacity:.75}
+  .foldsum{display:none;flex:none;font:11px/1 var(--mono);color:var(--ink3);white-space:nowrap}
+  details.node:not([open]) > summary .foldsum{display:inline}
+
+  /* the sort dropdown */
   .scope{position:relative;flex:none}
   .scope > summary{list-style:none;cursor:pointer}
   .scope > summary::-webkit-details-marker{display:none}
@@ -1597,23 +1500,6 @@ var CSS = String.raw`
   .caret-d{width:0;height:0;border-left:3.5px solid transparent;border-right:3.5px solid transparent;
            border-top:4px solid var(--ink3);margin-left:1px}
 
-  /* the people popover */
-  .pop{position:absolute;z-index:30;width:260px;padding:10px;border:1px solid var(--line);border-radius:10px;
-       background:var(--paper);box-shadow:var(--shadow)}
-  .pop h4{margin:0 0 6px;padding:0 6px;font:10.5px/1 var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--ink3)}
-  .pmodes{display:flex;gap:2px;padding:0 4px}
-  .pm{display:inline-block;padding:3px 7px;border-radius:6px;font-size:11.5px;color:var(--ink2);text-decoration:none}
-  .pm.on{background:var(--ink);color:var(--paper)}
-  .pm:hover{background:var(--hover)}
-  .pm.on:hover{filter:brightness(.92)}
-  .prow{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;text-decoration:none;color:var(--ink)}
-  .prow:hover{background:var(--hover)}
-  .prow .login{flex:1;font-size:12.5px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-  .prow .c{font:11px/1 var(--mono);color:var(--ink3)}
-  .prow .tick{width:14px;height:14px;border-radius:4px;border:1.5px solid var(--edge);flex:none}
-  .prow.on .tick{background:var(--run);border-color:var(--run);box-shadow:inset 0 0 0 2px var(--paper)}
-  .pop .rule{height:1px;background:var(--line-soft);margin:8px 0}
-  .pop .foot{padding:4px 6px 0;font-size:11.5px;color:var(--ink3)}
 
   /* ---------- a tree ---------- */
   main.wrap{padding-top:14px}
@@ -1712,7 +1598,14 @@ var CSS = String.raw`
   .prrow:hover{background:var(--tint-pr-hover)}
   .prrow .id .num{color:var(--pr)}
   .prrow .id .num:hover{color:var(--pr-ink-hover)}
-  .prsum{display:none}
+  /* A group folds under one line at every width: a closed group has nothing else to open by. */
+  .prsum{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 10px;font-size:11.5px;color:var(--ink3);
+         cursor:pointer;list-style:none;border-top:1px solid var(--line-soft)}
+  .prsum::-webkit-details-marker{display:none}
+  .prsum .tri{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;
+              border-top:5px solid var(--ink3);transition:transform .12s}
+  details.prfold:not([open]) > .prsum .tri{transform:rotate(-90deg)}
+  .prsum b{font-weight:600;color:var(--pr);font-family:var(--mono);font-size:11px}
 
   /* who opened it (full size) and who joined the thread (smaller) */
   .who{display:flex;align-items:center;justify-content:flex-end;gap:3px}
@@ -1750,7 +1643,6 @@ var CSS = String.raw`
     .fbar{gap:6px;flex-wrap:wrap}
     .result{order:9;width:100%;margin-left:0;text-align:right}
     .search{width:100%;order:-1;height:36px}
-    .pop{left:14px;right:14px;width:auto}
     .scope .menu{width:min(260px,calc(100vw - 28px))}
     main.wrap{padding-top:10px}
     .row{grid-template-columns:14px auto minmax(0,1fr);align-items:start;gap:4px 8px;padding:9px 12px 9px 8px}
@@ -1767,14 +1659,6 @@ var CSS = String.raw`
     .children .row{padding-left:8px}
     .children .children{margin-left:8px}
     .av{width:18px;height:18px}.av.sm{width:16px;height:16px}
-    /* the pull requests of an issue fold under one line */
-    .prsum{display:flex;align-items:center;gap:8px;padding:8px 12px 8px 10px;font-size:11.5px;color:var(--ink3);
-           cursor:pointer;list-style:none;border-top:1px solid var(--line-soft)}
-    .prsum::-webkit-details-marker{display:none}
-    .prsum .tri{width:0;height:0;border-left:4px solid transparent;border-right:4px solid transparent;
-                border-top:5px solid var(--ink3);transition:transform .12s}
-    details.prfold:not([open]) > .prsum .tri{transform:rotate(-90deg)}
-    .prsum b{font-weight:600;color:var(--pr);font-family:var(--mono);font-size:11px}
   }
 
   /* ---------- phone: one row becomes a card, four things wide and no more ---------- */
@@ -1823,8 +1707,6 @@ var CSS = String.raw`
   .av img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
   /* The PR label went from a word to a link: the underline is the title's job. */
   a.plabel{text-decoration:none}
-  /* The People menu lists up to fifteen logins; it scrolls rather than covering the tree. */
-  #people .menu{max-height:60vh;overflow:auto}
 `;
 
 // src/domain/record/issue-tree-dashboard-data.ts
@@ -1955,10 +1837,10 @@ function checksOf(pr) {
   return "PENDING";
 }
 function issuesForPr(pr) {
-  const found = new Set;
   const branch = /(?:^|\/)issue-(\d+)(?:$|-)/.exec(pr.headRefName);
   if (branch)
-    found.add(Number(branch[1]));
+    return [Number(branch[1])];
+  const found = new Set;
   for (const m of pr.body.matchAll(/(?:close[sd]?|fix(?:e[sd]?)?|resolve[sd]?|part\s+of)\s+#(\d+)/gi)) {
     found.add(Number(m[1]));
   }
