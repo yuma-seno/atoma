@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.11",
+  "version": "v0.45.12",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -15,6 +15,7 @@
     ".github/atomaton-runtime/scripts/checkout-pr-branch.ts",
     ".github/atomaton-runtime/scripts/claim-turn.ts",
     ".github/atomaton-runtime/scripts/clone-declared-repositories.ts",
+    ".github/atomaton-runtime/scripts/close-with-remove-branch.ts",
     ".github/atomaton-runtime/scripts/compose-agent-def.ts",
     ".github/atomaton-runtime/scripts/decide-reask.ts",
     ".github/atomaton-runtime/scripts/decide-turn-ending.ts",
@@ -29,6 +30,7 @@
     ".github/atomaton-runtime/scripts/dispatch-update.ts",
     ".github/atomaton-runtime/scripts/expire-checks-wait.ts",
     ".github/atomaton-runtime/scripts/fetch-events.ts",
+    ".github/atomaton-runtime/scripts/grant-tool-traversal.ts",
     ".github/atomaton-runtime/scripts/guard-command-on-closed.ts",
     ".github/atomaton-runtime/scripts/guard-comment-during-run.ts",
     ".github/atomaton-runtime/scripts/inject-callees-notice.ts",
@@ -63,6 +65,7 @@
     ".github/atomaton-runtime/scripts/record-run-metadata.ts",
     ".github/atomaton-runtime/scripts/redact-stream.ts",
     ".github/atomaton-runtime/scripts/release-verify-entry.ts",
+    ".github/atomaton-runtime/scripts/reopen-if-branch-remains.ts",
     ".github/atomaton-runtime/scripts/report-cancelled-run.ts",
     ".github/atomaton-runtime/scripts/report-config-findings.ts",
     ".github/atomaton-runtime/scripts/report-pre-claim-failure.ts",

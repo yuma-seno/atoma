@@ -380,13 +380,14 @@ var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|
     return;
   return { verb, answers: Number(answers), run: Number(run) };
 }, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
   if (ask === undefined || run === undefined)
     return;
-  return { ask: Number(ask), run: Number(run) };
-}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+  const head = match[3];
+  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
+}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];
@@ -462,7 +463,7 @@ function proseOnly(text) {
 }
 
 // src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
   return CONTROL_COMMAND_NAMES.includes(name);
 }
@@ -472,7 +473,7 @@ function controlLabel(name) {
 
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var CONTROL_RE = /^!([a-z][a-z0-9_-]*)(?:\s+(.*))?$/;
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
 var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
 function parseCommentCommand(body) {
@@ -1045,6 +1046,7 @@ var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
 var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
@@ -1340,6 +1342,30 @@ function readAskState(repo, number, probeId) {
     comments: shapedThread(entries, readers).comments
   };
 }
+
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 // src/domain/work/thread-standing.ts
 function readThreadStanding(reads) {
   const thread = reads.thread();
@@ -1803,6 +1829,13 @@ function claimOnMarkerBody(original, args) {
   return `${original.replace(/\s+$/, "")}
 ${TOOK_TAG.write(args)}`;
 }
+function headOf(repo, number, type) {
+  if (type !== "pr")
+    return;
+  const read = readPullRequest(repo, number, ["headRefOid"]);
+  const sha = read.known ? read.value.headRefOid ?? "" : "";
+  return /^[0-9a-f]{7,64}$/.test(sha) ? sha : undefined;
+}
 function patchCommentBody(repo, commentId, body) {
   return gh("api", `repos/${repo}/issues/comments/${commentId}`, "--method", "PATCH", "-f", `body=${body}`);
 }
@@ -1892,6 +1925,7 @@ async function main() {
       await Bun.sleep(delay);
     }
   }
+  const head = headOf(repo, number, values.type ?? "");
   const comments = readComments(repo, number);
   const askComment = comments.find((comment) => comment.id === ask);
   const isMarker = askComment !== undefined && !askComment.human && DISPATCH_TAG.hasProse(askComment.body);
@@ -1906,7 +1940,7 @@ async function main() {
       const stripped = original.split(`
 `).filter((line) => !TOOK_TAG.hasProse(line)).join(`
 `);
-      const takenOver = patchCommentBody(repo, ask, claimOnMarkerBody(stripped, { ask, run: runId }));
+      const takenOver = patchCommentBody(repo, ask, claimOnMarkerBody(stripped, { ask, run: runId, head }));
       mustSucceed(takenOver, `claim the dispatch marker on #${number}`);
       const readBack = readComments(repo, number).find((comment) => comment.id === ask);
       const nowOurs = readBack === undefined ? undefined : TOOK_TAG.readProse(readBack.body);
@@ -1924,7 +1958,7 @@ async function main() {
       record(false, ask);
       return;
     }
-    const edited = patchCommentBody(repo, ask, claimOnMarkerBody(original, { ask, run: runId }));
+    const edited = patchCommentBody(repo, ask, claimOnMarkerBody(original, { ask, run: runId, head }));
     mustSucceed(edited, `claim the dispatch marker on #${number}`);
     let held;
     for (let attempt = 0;attempt <= READ_DELAYS_MS.length; attempt += 1) {
@@ -1956,7 +1990,7 @@ async function main() {
     record(false, ask);
     return;
   }
-  const posted = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${claimCommentBody({ ask, run: runId })}`, "--jq", ".id");
+  const posted = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${claimCommentBody({ ask, run: runId, head })}`, "--jq", ".id");
   mustSucceed(posted, `post the claim on #${number}`);
   const claimId = Number(posted.stdout.trim());
   if (!Number.isInteger(claimId) || claimId <= 0)

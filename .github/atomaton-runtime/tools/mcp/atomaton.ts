@@ -7688,6 +7688,7 @@ var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
 var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
@@ -7981,15 +7982,6 @@ var DEFAULT_LABELS = {
 function getLabel(key) {
   return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
 }
-function getBaseBranch(fallback = "") {
-  try {
-    return loadConfig().base_branch?.trim() || fallback;
-  } catch (error) {
-    if (error instanceof ConfigMissing)
-      return fallback;
-    throw error;
-  }
-}
 function getChecks(defaultRunner) {
   return resolveChecks(loadConfig().checks, undefined, defaultRunner);
 }
@@ -8041,7 +8033,7 @@ function refusePrRun(tool, instead) {
 }
 
 // src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade"];
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
   return CONTROL_COMMAND_NAMES.includes(name);
 }
@@ -8051,7 +8043,7 @@ function controlLabel(name) {
 
 // src/domain/work/comment-command.ts
 var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9-]*)(?:\s+(.*))?$/;
+var CONTROL_RE = /^!([a-z][a-z0-9_-]*)(?:\s+(.*))?$/;
 var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
 var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
 function parseCommentCommand(body) {
@@ -8747,13 +8739,14 @@ var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|
     return;
   return { verb, answers: Number(answers), run: Number(run) };
 }, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)`, (match) => {
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
   if (ask === undefined || run === undefined)
     return;
-  return { ask: Number(ask), run: Number(run) };
-}, ({ ask, run }) => `${ask} run=${run}`, ({ ask }) => `atomaton:took=${ask}`);
+  const head = match[3];
+  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
+}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];
@@ -9041,6 +9034,14 @@ function parentIssueOf(repo, issue) {
     log(`WARN ${why}`);
     return { known: false, why };
   }
+}
+function childCheck(repo, issue, parent) {
+  const found = parentIssueOf(repo, issue);
+  if (!found.known)
+    return { child: false, unreadable: true, what: found.why };
+  if (found.parent === parent)
+    return { child: true };
+  return { child: false, unreadable: false, what: found.parent === 0 ? "a root issue" : `a child of #${found.parent}` };
 }
 var MAX_PARENT_HOPS = 6;
 function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
@@ -11092,9 +11093,6 @@ ${body}` : head, ask };
 }
 
 // src/domain/work/close-readiness.ts
-function destinationClause(destination) {
-  return `the branch its work merges into (\`${destination}\`)`;
-}
 function unlaunchedChildrenMessage(issue, held) {
   const name = (children) => children.map((child) => `#${child}`).join(", ");
   const lines = [`Issue #${issue} is not closed: it still has open sub-issues.`];
@@ -11109,27 +11107,33 @@ function unlaunchedChildrenMessage(issue, held) {
   return lines.join(`
 `);
 }
-function blockedCloseMessage(issue, branches, destination) {
+function heldClause(branches, unreadable) {
+  if (branches.length === 0) {
+    return `its branches could not be listed (${unreadable ?? "no reason given"}), so whether any is left is unknown`;
+  }
   const held = branches.map((name) => `\`${name}\``).join(", ");
-  const plural = branches.length > 1;
+  return `its branch${branches.length > 1 ? "es" : ""} ${held} ${branches.length > 1 ? "are" : "is"} still on the remote, so the work has not been merged`;
+}
+var CLOSE_WITH_REMOVE_BRANCH = "To close it anyway, comment `!close_with_remove_branch` on the issue: that deletes the branch and closes it.";
+function blockedCloseMessage(issue, branches, unreadable) {
   return [
-    `Issue #${issue} is not closed: its branch${plural ? "es" : ""} ${held} ` + `hold${plural ? "" : "s"} work that has not been delivered \u2014 no merged pull request has landed ` + `the current tip into ${destinationClause(destination)}.`,
+    `Issue #${issue} is not closed: ${heldClause(branches, unreadable)}.`,
     "",
-    "Deliver the branch first: open its pull request with create_pr, and request this close again once it has merged.",
-    "If the work is unwanted, or has landed another way, call this again with force: true \u2014 that still does not " + "close the issue; it warns a person on the issue and asks them to decide."
+    "Deliver the branch first: open its pull request with create_pr, and request this close again once it has merged " + "and the branch is gone.",
+    "If the work is unwanted, or has landed another way, call this again with force: true \u2014 that still does not " + "close the issue; it warns a person on the issue and asks them to decide.",
+    CLOSE_WITH_REMOVE_BRANCH
   ].join(`
 `);
 }
 function forceCloseComment(request) {
   const mention = mentionPrefix(request.notify);
-  const held = request.branches.map((name) => `\`${name}\``).join(", ");
-  const plural = request.branches.length > 1;
   return [
-    `${mention}**This issue was not closed: ${held} still hold${plural ? "" : "s"} work ` + `that has not been delivered into ${destinationClause(request.destination)}.**`,
+    `${mention}**This issue was not closed: ${heldClause(request.branches, request.unreadable)}.**`,
     "",
-    "The agent asked for the close to be forced, and that is still not a close: this asks you instead, " + "because the branch's current tip has landed in no merged pull request and the work may still be missing.",
+    "The agent asked for the close to be forced, and that is still not a close: this asks you instead, " + "because the branch may still hold work that is missing.",
     "",
     "Close the issue yourself only if that work is unwanted, or has landed another way; " + "otherwise the branch still needs its pull request upward.",
+    CLOSE_WITH_REMOVE_BRANCH,
     "",
     request.body
   ].join(`
@@ -11139,16 +11143,6 @@ function forceCloseComment(request) {
 // src/adapters/github/branch-names.ts
 var BRANCH_PREFIX = "atomaton/issue-";
 var OWNED_SUFFIX = /^-(\d+)$/;
-function branchNameFor(issue, ordinal) {
-  const base = `${BRANCH_PREFIX}${issue}`;
-  return ordinal <= 1 ? base : `${base}-${ordinal}`;
-}
-function branchOfIssue(issue) {
-  return branchNameFor(issue, 1);
-}
-function isIssueBranch(name) {
-  return name.startsWith(BRANCH_PREFIX);
-}
 function ordinalOfBranch(name, issue) {
   const base = `${BRANCH_PREFIX}${issue}`;
   if (!name.startsWith(base))
@@ -11161,11 +11155,6 @@ function ordinalOfBranch(name, issue) {
 }
 function matchingRefsPath(repo, issue) {
   return `repos/${repo}/git/matching-refs/heads/${BRANCH_PREFIX}${issue}`;
-}
-
-// src/domain/work/issue-branch.ts
-function newestFirst(owned) {
-  return [...owned].sort((a, b) => b.ordinal - a.ordinal);
 }
 
 // src/adapters/github/issue-branches.ts
@@ -11196,179 +11185,14 @@ function listedIssueBranches(repo, issueNumber) {
     branches: listed.map((entry) => ({ ...entry, ordinal: ordinalOfBranch(entry.name, issueNumber) })).filter((entry) => entry.ordinal > 0)
   };
 }
-function tipDelivered(repo, branch, tip, into) {
-  if (!tip)
-    return { known: true, delivered: false };
-  const prs = pullRequestsFrom(repo, branch);
-  if (!prs.known)
-    return prs;
-  const wanted = into === undefined ? undefined : typeof into === "string" ? [into] : into;
-  return {
-    known: true,
-    delivered: prs.merged.some((pr) => landingAt(pr, tip) && (wanted === undefined || wanted.includes(pr.base)))
-  };
-}
-function landingAt(pr, tip) {
-  return pr.head === tip || pr.mergeCommit === tip;
-}
-function pullRequestsFrom(repo, branch) {
-  const owner = repo.split("/", 1)[0] ?? "";
-  const prs = gh("api", `repos/${repo}/pulls?state=all&per_page=100&head=${owner}:${branch}`);
-  if (prs.code) {
-    const why = `could not read pull requests for ${branch}: ${(prs.stderr || prs.stdout).trim()}`;
-    log3(`WARN ${why}`);
-    return { known: false, why };
-  }
-  try {
-    const parsed = JSON.parse(prs.stdout || "[]");
-    return {
-      known: true,
-      merged: parsed.filter((pr) => Boolean(pr.merged_at)).map((pr) => ({
-        base: pr.base?.ref ?? "",
-        head: pr.head?.sha ?? "",
-        mergeCommit: pr.merge_commit_sha ?? "",
-        mergedAt: pr.merged_at ?? ""
-      })).sort((a, b) => a.mergedAt === b.mergedAt ? 0 : a.mergedAt < b.mergedAt ? 1 : -1)
-    };
-  } catch {
-    const why = `pull request list for ${branch} was not valid JSON`;
-    log3(`WARN ${why}`);
-    return { known: false, why };
-  }
-}
 
-// src/adapters/github/branch-reads.ts
-function log4(message) {
-  console.error(`[atomaton-branch-reads] ${message}`);
-}
-function readOriginBranch(branch) {
-  const { code, stdout, stderr } = gitRun("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
-  if (code !== 0) {
-    const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
-    log4(`WARN ${why}`);
-    return { known: false, why };
-  }
-  const wanted = `refs/heads/${branch}`;
-  for (const line of stdout.split(`
-`)) {
-    const [sha, ref] = line.trim().split(/\s+/);
-    if (ref === wanted && sha)
-      return { known: true, present: true, sha };
-  }
-  return { known: true, present: false };
-}
-// src/adapters/github/branch-placement.ts
-function log5(message) {
-  console.error(`[atomaton-github] ${message}`);
-}
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-function deliveryPathOf(repo, from) {
-  const path = [from];
-  while (path.length <= MAX_PARENT_HOPS) {
-    const branch = path[path.length - 1];
-    const read = readOriginBranch(branch);
-    if (!read.known)
-      return { known: false, why: read.why };
-    const prs = pullRequestsFrom(repo, branch);
-    if (!prs.known)
-      return { known: false, why: prs.why };
-    const landed = read.present ? prs.merged.find((pr) => landingAt(pr, read.sha)) : prs.merged[0];
-    if (!landed)
-      return { known: true, path, present: read.present };
-    if (!isIssueBranch(landed.base))
-      return { known: true, path: [...path, ""], present: true };
-    if (path.includes(landed.base))
-      break;
-    path.push(landed.base);
-  }
-  const why = `the branches above ${from} form a chain longer than ${MAX_PARENT_HOPS} (or a cycle), so where its work lives is unknown`;
-  log5(`WARN ${why}`);
-  return { known: false, why };
-}
-function workBranchOf(repo, issue) {
+// src/adapters/github/remaining-branches.ts
+function remainingIssueBranches(repo, issue) {
   const listed = listedIssueBranches(repo, issue);
   if (!listed.known)
-    return { known: false, why: listed.why };
-  const newest = newestFirst(listed.branches)[0]?.ordinal;
-  const owned = newest === undefined ? [branchOfIssue(issue)] : Array.from({ length: newest }, (_, at) => branchNameFor(issue, newest - at));
-  const answer = deliveryPathOf(repo, owned[0]);
-  if (!answer.known)
-    return { known: false, why: answer.why };
-  let earlier = [];
-  if (newest !== undefined && newest > 1) {
-    const first = deliveryPathOf(repo, branchOfIssue(issue));
-    if (!first.known)
-      return { known: false, why: first.why };
-    earlier = first.path.filter((branch) => branch !== "");
-  }
-  const branch = answer.path[answer.path.length - 1];
-  const stops = new Set([...earlier, ...owned.slice(1), ...answer.path.slice(0, -1)]);
-  stops.delete(branch);
-  return {
-    known: true,
-    branch,
-    present: answer.present,
-    chain: [...stops, branch]
-  };
-}
-
-// src/adapters/github/branch-delivery.ts
-function readDestinationBranch(repo, issue) {
-  const parent = parentIssueOf(repo, issue);
-  if (!parent.known)
-    return { known: false, why: parent.why };
-  if (parent.parent !== 0) {
-    const work = workBranchOf(repo, parent.parent);
-    if (!work.known)
-      return { known: false, why: work.why };
-    if (work.branch)
-      return { known: true, branch: work.branch, chain: work.chain };
-    const base = baseBranchName(repo);
-    if (!base.known)
-      return base;
-    return { known: true, branch: base.name, chain: [...work.chain.slice(0, -1), base.name] };
-  }
-  const base = baseBranchName(repo);
-  if (!base.known)
-    return base;
-  return { known: true, branch: base.name, chain: [base.name] };
-}
-function baseBranchName(repo) {
-  const configured = getBaseBranch().trim();
-  if (configured)
-    return { known: true, name: configured };
-  const read = gh("api", `repos/${repo}`, "--jq", ".default_branch");
-  if (read.code !== 0) {
-    const why = `could not read the repository's default branch: ${(read.stderr || read.stdout).trim()}`;
-    console.error(`[atomaton-branch-delivery] WARN ${why}`);
-    return { known: false, why };
-  }
-  const name = read.stdout.trim();
-  if (!name) {
-    const why = "GitHub named no default branch for the repository";
-    console.error(`[atomaton-branch-delivery] WARN ${why}`);
-    return { known: false, why };
-  }
-  return { known: true, name };
-}
-function readBranchDelivery(repo, issue) {
-  const listed = listedIssueBranches(repo, issue);
-  if (!listed.known)
-    return { known: false, why: listed.why };
-  if (listed.branches.length === 0)
-    return { known: true, undelivered: [] };
-  const destination = readDestinationBranch(repo, issue);
-  if (!destination.known)
-    return { known: false, why: destination.why };
-  const undelivered = [];
-  for (const branch of listed.branches) {
-    const read = tipDelivered(repo, branch.name, branch.tip, destination.chain);
-    if (!read.known)
-      return { known: false, why: read.why };
-    if (!read.delivered)
-      undelivered.push(branch.name);
-  }
-  return { known: true, destination: destination.branch, undelivered };
+    return { branches: [], unreadable: listed.why, remains: true };
+  const branches = listed.branches.map((branch) => branch.name);
+  return { branches, remains: branches.length > 0 };
 }
 
 // src/entrypoints/tools/lib/conclude-issue.ts
@@ -11383,6 +11207,27 @@ async function concludeIssue(issue, summary, force = false) {
   const body = `Atomaton: the agent on this issue considers its work complete.
 
 ${summary}`;
+  const left = remainingIssueBranches(repo, issue);
+  if (left.remains) {
+    if (force) {
+      const request = forceCloseComment({
+        notify: resolveNotify(repo, issue),
+        issue,
+        branches: left.branches,
+        unreadable: left.unreadable,
+        body
+      });
+      const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
+      mustSucceed(posted, `comment on issue #${issue}`);
+      console.error(`close held for a person: issue=#${issue} (branch remains, force asked)`);
+      return { outcome: "close-requested", commentId: commentIdFromUrl(posted.stdout) };
+    }
+    console.error(`close blocked: issue=#${issue} (${left.unreadable ?? left.branches.join(", ")} remains)`);
+    return {
+      outcome: "blocked",
+      message: blockedCloseMessage(issue, left.branches, left.unreadable)
+    };
+  }
   let commentId;
   if (!isBot) {
     const { comment, ask } = conclusionComment({
@@ -11409,32 +11254,6 @@ ${summary}`;
       return {
         outcome: "blocked",
         message: unlaunchedChildrenMessage(issue, held)
-      };
-    }
-    const delivery = readBranchDelivery(repo, issue);
-    if (!delivery.known) {
-      throw new Error(`Could not read the branch delivery of issue #${issue} \u2014 its branches, and where their work ` + `has to land \u2014 so this cannot tell whether closing it would leave undelivered work behind: ` + `${delivery.why}`);
-    }
-    const undelivered = delivery.undelivered;
-    if (undelivered.length > 0) {
-      const to = delivery.destination;
-      if (force) {
-        const request = forceCloseComment({
-          notify: resolveNotify(repo, issue),
-          issue,
-          branches: undelivered,
-          destination: to,
-          body
-        });
-        const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "person", body: request, ...endingIdentity() }));
-        mustSucceed(posted, `comment on issue #${issue}`);
-        console.error(`close held for a person: issue=#${issue} (branch undelivered, force asked)`);
-        return { outcome: "close-requested", commentId: commentIdFromUrl(posted.stdout) };
-      }
-      console.error(`close blocked: issue=#${issue} (${undelivered.join(", ")} undelivered)`);
-      return {
-        outcome: "blocked",
-        message: blockedCloseMessage(issue, undelivered, to)
       };
     }
     const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "model", body, ...endingIdentity() }));
@@ -22621,10 +22440,10 @@ function reloadAccepted(next, limit) {
 }
 
 // src/entrypoints/tools/mcp/atomaton.ts
-function log6(msg) {
+function log4(msg) {
   console.error(`[atomaton-mcp] ${msg}`);
 }
-hardenCredentialHolder(log6);
+hardenCredentialHolder(log4);
 var LAUNCH_SUB_AGENT_SCHEMA = objectType({
   tasks: arrayType(objectType({
     issue: positiveInt("The sub-issue number."),
@@ -22640,7 +22459,7 @@ function mcpFail(message) {
 }
 function handleLaunchSubAgent(args) {
   const validTasks = args.tasks;
-  log6(`Dispatching ${validTasks.length} sub-issue(s): ${JSON.stringify(validTasks)}`);
+  log4(`Dispatching ${validTasks.length} sub-issue(s): ${JSON.stringify(validTasks)}`);
   if (isPrRun()) {
     refusePrRun("launch_sub_agent", "Use create_pr to hand this pull request to a reviewer, or merge_pr to merge it once its review passes.");
   }
@@ -22657,14 +22476,14 @@ function handleLaunchSubAgent(args) {
   const parentNum = parentIssue ?? 0;
   const unrelated = [];
   const tasks = parentNum === 0 ? validTasks : validTasks.filter(({ issue }) => {
-    const found = parentIssueOf(repo, issue);
-    if (!found.known) {
-      errors.push(`#${issue}: could not read its parent (${found.why}), so nothing was dispatched onto it`);
+    const checked = childCheck(repo, issue, parentNum);
+    if (checked.child)
+      return true;
+    if (checked.unreadable) {
+      errors.push(`#${issue}: could not read its parent (${checked.what}), so nothing was dispatched onto it`);
       return false;
     }
-    if (found.parent === parentNum)
-      return true;
-    unrelated.push(found.parent === 0 ? `#${issue} (a root issue)` : `#${issue} (a child of #${found.parent})`);
+    unrelated.push(`#${issue} (${checked.what})`);
     return false;
   });
   if (unrelated.length) {
@@ -22684,7 +22503,7 @@ function handleLaunchSubAgent(args) {
       dispatched.push(`#${issue}\u2192${agent}`);
     } catch (e) {
       const message = e.message ?? String(e);
-      log6(`dispatchSubAgent failed for #${issue}: ${message}`);
+      log4(`dispatchSubAgent failed for #${issue}: ${message}`);
       errors.push(`#${issue}/${agent}: ${message}`);
     }
   }
@@ -22721,13 +22540,13 @@ async function handleRequestCloseIssue(args) {
   if (issueNumber === undefined) {
     mcpFail("request_close_issue could not read this run's own issue number (the environment's NUMBER is unset or not a positive integer)");
   }
-  log6(`Concluding issue #${issueNumber}`);
+  log4(`Concluding issue #${issueNumber}`);
   let result;
   try {
     result = await concludeIssue(issueNumber, summary, args.force === true);
   } catch (e) {
     const message = e.message ?? String(e);
-    log6(`concludeIssue failed for #${issueNumber}: ${message}`);
+    log4(`concludeIssue failed for #${issueNumber}: ${message}`);
     mcpFail(`Failed to conclude issue #${issueNumber}: ${message}`);
   }
   if (result.outcome === "blocked") {
@@ -22760,7 +22579,7 @@ function takeBackReloadHandOff(commentId, number) {
     return;
   const removed = gh("api", "--method", "DELETE", `repos/{owner}/{repo}/issues/comments/${commentId}`);
   if (removed.code !== 0) {
-    log6(`could not take the reload hand-off #${commentId} back from #${number}, so a comment there claims a restart ` + `that is not coming: ${removed.stderr.trim() || `gh exited ${removed.code}`}`);
+    log4(`could not take the reload hand-off #${commentId} back from #${number}, so a comment there claims a restart ` + `that is not coming: ${removed.stderr.trim() || `gh exited ${removed.code}`}`);
   }
 }
 function handleReloadEnvironment(args) {
@@ -22773,7 +22592,7 @@ function handleReloadEnvironment(args) {
   const soFar = reloadsSoFar(process.env.ATOMATON_RELOAD_COUNT);
   const refusal = reloadRefusal(soFar, limit);
   if (refusal) {
-    log6(`reload refused: ${soFar}/${limit}`);
+    log4(`reload refused: ${soFar}/${limit}`);
     mcpFail(refusal);
   }
   const next = soFar + 1;
@@ -22799,7 +22618,7 @@ function handleReloadEnvironment(args) {
     reloadCount: next,
     claim: { kind: "comment", id: handOffId },
     freshnessProbeId: handOffId,
-    log: log6
+    log: log4
   });
   if (outcome === "refused-closed") {
     takeBackReloadHandOff(endingCommentId, number);
@@ -22835,8 +22654,8 @@ var { tools: TOOLS, dispatch } = buildMcpTools([
   })
 ]);
 async function main() {
-  log6("Starting atomaton-mcp-server (stdio transport)");
-  await serveMcpServer({ name: "atomaton-mcp-server", version: "1.0.0", tools: TOOLS, dispatch, log: log6 });
+  log4("Starting atomaton-mcp-server (stdio transport)");
+  await serveMcpServer({ name: "atomaton-mcp-server", version: "1.0.0", tools: TOOLS, dispatch, log: log4 });
 }
 if (import.meta.main)
   main();

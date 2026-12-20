@@ -134,6 +134,17 @@ jobs:
         run: |
           bun run "./.github/atomaton-runtime/scripts/dispatch-update.ts" --repo "${REPO}" --source "${NUMBER}"
         if: steps.command.outputs.control == 'upgrade' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
+      - name: Delete the branches and close the issue
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          NUMBER: ${{ github.event.issue.number }}
+          COMMENTER: ${{ github.event.comment.user.login }}
+          TYPE: ${{ steps.target.outputs.type }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/close-with-remove-branch.ts" --number "${NUMBER}" --commenter "${COMMENTER}" --type "${TYPE}"
+        if: steps.command.outputs.control == 'close_with_remove_branch' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
       - name: Resolve the agent to resume
         id: resume
         shell: bash
