@@ -499,7 +499,8 @@ jobs:
       - name: Tell the run who started it
         shell: bash
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/inject-dispatcher-notice.ts" --session "${RUNNER_TEMP}/atomaton-run/session.json" --dispatched-by "${{ inputs.dispatched_by }}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/inject-dispatcher-notice.ts" --session "${RUNNER_TEMP}/atomaton-run/session.json" --agent "${{ inputs.agent }}" \
+            --dispatched-by "${{ inputs.dispatched_by }}"
       - name: Add atomaton/in-progress label (the turn is with a run)
         shell: bash
         env:
@@ -1282,7 +1283,7 @@ jobs:
             --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ending-problem-file "${RUNNER_TEMP}/atomaton-run/ending-problem.txt" --ending-route-file "${RUNNER_TEMP}/atomaton-run/ending-route.txt" \
             --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
         if: always() && (steps.finish.outcome == 'success' || steps.finish.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
-      - name: Report a cancelled run
+      - name: Close the claim of a run that left no ending
         id: report-cancelled
         shell: bash
         env:
@@ -1291,9 +1292,10 @@ jobs:
           AGENT: ${{ inputs.agent }}
           ASK: ${{ inputs.ask || steps.claim.outputs.ask }}
           RUN_ID: ${{ github.run_id }}
+          CANCELLED: ${{ steps.atoma.outcome == 'cancelled' || steps.reask.outcome == 'cancelled' || steps.finish.outcome == 'cancelled' }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report-cancelled-run.ts" --number "${NUMBER}" --agent "${AGENT}" --ask "${ASK}" --run-id "${RUN_ID}"
-        if: always() && (steps.atoma.outcome == 'cancelled' || steps.reask.outcome == 'cancelled' || steps.finish.outcome == 'cancelled') && steps.claim.outputs.claimed == 'true'
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report-cancelled-run.ts" --number "${NUMBER}" --agent "${AGENT}" --ask "${ASK}" --run-id "${RUN_ID}" --cancelled "${CANCELLED}"
+        if: always() && steps.claim.outputs.claimed == 'true'
       - name: Record run metadata
         shell: bash
         run: |

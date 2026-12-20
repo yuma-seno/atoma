@@ -12,6 +12,7 @@ function resolveLimit(configured, fallback) {
 
 // src/domain/work/progress.ts
 var DEFAULT_NO_PROGRESS_LIMIT = 2;
+var SELF_HANDOFF_LIMIT = 2;
 function runsWithoutChange(comments, isNoChangeResult) {
   let runs = 0;
   for (let i = comments.length - 1;i >= 0; i--) {
@@ -31,6 +32,12 @@ function counted(n, noun) {
   return `${n} ${noun}${n === 1 ? "" : "s"}`;
 }
 function stopReason(counts) {
+  if ((counts.selfHandoffs ?? 0) >= SELF_HANDOFF_LIMIT) {
+    return {
+      stop: true,
+      reason: `The last ${counted(counts.selfHandoffs, "agent run")} each handed this node back to the same agent ` + `and pushed nothing, with no person's comment between them, so the next automatic handoff has been withheld. ` + `Calling the same agent again is unlikely to change what it concludes.`
+    };
+  }
   if (noProgressLimitReached(counts.runsWithoutChange, counts.noProgressLimit)) {
     return {
       stop: true,
@@ -119,6 +126,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
@@ -1710,7 +1718,8 @@ function main() {
     console.error(`::warning::could not read comments on ${repo}#${number}: ${error}. ` + "The count of runs that changed nothing started again from zero, so the chain's limit was not checked against the earlier runs.");
   }
   const stalled = runsWithoutChange(comments, (body) => isResultComment(body) && CHANGED_TAG.readProse(body) === "no");
-  const decision = stopReason({ runsWithoutChange: stalled, noProgressLimit });
+  const selfHandoffs = runsWithoutChange(comments, (body) => isResultComment(body) && CHANGED_TAG.readProse(body) !== "yes" && NEXT_TAG.readProse(body) !== undefined && NEXT_TAG.readProse(body) === AGENT_TAG.readProse(body));
+  const decision = stopReason({ runsWithoutChange: stalled, noProgressLimit, selfHandoffs });
   writeStepOutput({
     loop_limit_reached: decision.stop,
     runs_without_change: stalled,

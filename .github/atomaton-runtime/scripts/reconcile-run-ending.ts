@@ -1207,6 +1207,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
@@ -3315,6 +3316,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     console.error(`#${number} is closed; the turn labels come off and neither goes on (#352)`);
     effective = "closed";
   }
+  const handoff = effective !== "untouched" && options.handoffCheck !== false;
   const onto = effective === "running" ? { label: inProgress, color: "0366d6", description: "Issue is being worked on by an Atomaton agent" } : effective === "with-person" ? { label: waitingForPerson, color: "fbca04", description: "The turn is with a person on this issue or pull request" } : undefined;
   const target = onto === undefined ? [] : [onto.label];
   if (onto !== undefined)
@@ -3339,7 +3341,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     if (readBack.known) {
       worn = new Set(readBack.labels ?? []);
       if (settled(worn)) {
-        if (state.known && options.handoffCheck !== false)
+        if (state.known && handoff)
           ensureMergeableAtHandoff(state.kind, repo, number);
         return;
       }
@@ -3379,6 +3381,9 @@ function reconciled(standing) {
   }
   if (!standing.readable) {
     return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
+  }
+  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
+    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
   }
   switch (standing.holder) {
     case "person":
@@ -3424,6 +3429,12 @@ import { basename } from "path";
 import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/lib/run-url.ts
+function runUrlOf(runId, env = process.env) {
+  const server = (env.GITHUB_SERVER_URL ?? "").trim() || "https://github.com";
+  return `${server}/${env.GITHUB_REPOSITORY ?? ""}/actions/runs/${runId}`;
 }
 
 // src/adapters/github/merge-signals.ts
@@ -3785,7 +3796,7 @@ function notifyOn(repo, number) {
     return "";
   }
 }
-function missingEndingNotice(agent, runUrl, identity, notify = "", parentWait) {
+function missingEndingNotice(agent, identity, notify = "", parentWait) {
   const parent = parkedParentLine(parentWait);
   const who = mentionPrefix(notify).trim();
   const lines = [
@@ -3794,7 +3805,7 @@ function missingEndingNotice(agent, runUrl, identity, notify = "", parentWait) {
     "",
     "Nothing was decided by that run: whatever it reached \u2014 commits, pull requests,",
     "saved history \u2014 is whatever reached GitHub before it stopped. Its log:",
-    runUrl,
+    runUrlOf(identity.watchRunId),
     ...parent === undefined ? [] : ["", parent],
     "",
     ...recoveryLines(agent)
@@ -3803,7 +3814,7 @@ function missingEndingNotice(agent, runUrl, identity, notify = "", parentWait) {
 `);
 }
 function settleHandoverNeverTaken(args) {
-  const { repo, number, watchRunId, runUrl, standing } = args;
+  const { repo, number, watchRunId, standing } = args;
   if (endingLeftBy(standing.comments, watchRunId, endingWalkReaders)) {
     console.error(`reconcile-run-ending: run ${watchRunId} already settled on #${number}; nothing to do`);
     return false;
@@ -3843,7 +3854,7 @@ function settleHandoverNeverTaken(args) {
   }
   const agent = args.agent ?? (mostRecentAgentOn(repo, number) || "atomaton");
   const notify = notifyOn(repo, number);
-  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, runUrl, notify, parkedParentOf(repo, number)).join(`
+  const body = handoverRecordBody(decision.record, handoverFailureNotice(agent, runUrlOf(watchRunId), notify, parkedParentOf(repo, number)).join(`
 `));
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
@@ -3863,7 +3874,6 @@ function watchEnding(args) {
       number,
       watchRunId,
       agent: titledAgent,
-      runUrl: values["run-url"] ?? "",
       conclusion: values.conclusion,
       startedAt: values["started-at"],
       standing
@@ -3887,7 +3897,7 @@ function watchEnding(args) {
     return false;
   }
   const agent = titledAgent ?? (mostRecentAgentOn(repo, number) || "atomaton");
-  const body = missingEndingNotice(agent, values["run-url"] ?? "", { ask: claimedAsk, watchRunId }, notifyOn(repo, number), parkedParentOf(repo, number));
+  const body = missingEndingNotice(agent, { ask: claimedAsk, watchRunId }, notifyOn(repo, number), parkedParentOf(repo, number));
   const posted = commentOnDetailed(repo, number, body);
   if (!posted.ok) {
     console.error(`::error::reconcile-run-ending: could not post the notice on #${number}: ${posted.stderr || posted.stdout}`);
@@ -3903,7 +3913,6 @@ function main() {
     options: {
       "display-title": { type: "string" },
       "run-id": { type: "string" },
-      "run-url": { type: "string" },
       conclusion: { type: "string" },
       "started-at": { type: "string" }
     }
@@ -3942,5 +3951,6 @@ if (import.meta.main)
   main();
 export {
   missingEndingNotice,
+  notifyOn,
   ref
 };

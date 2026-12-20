@@ -1376,6 +1376,7 @@ var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
 var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
 var RULESETS_DIR = `${USER_ROOT}/rulesets`;
 var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_MANIFEST = ".github/atomaton-release.json";
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
@@ -8085,32 +8086,25 @@ function defaultBranch(repo) {
   const branch = result.stdout.trim();
   return branch === "" ? null : branch;
 }
-function main() {
-  const { values } = parseArgs({
-    args: Bun.argv.slice(2),
-    options: {
-      repo: { type: "string" },
-      source: { type: "string" },
-      tag: { type: "string" }
-    }
-  });
-  const repo = (values.repo ?? process.env.GITHUB_REPOSITORY ?? "").trim();
-  if (!repo) {
-    console.error("usage: update-atomaton.ts --repo OWNER/REPO [--source N] [--tag vX.Y.Z]");
-    process.exit(2);
-  }
-  const source = values.source !== undefined && values.source !== "" ? Number(values.source) : 0;
-  const token = updateTokenFromEnv();
-  if (token === null) {
-    console.error("::error::ATOMATON_UPDATE_TOKEN is not set. The update pushes a branch and asks for a merge, " + "which this workflow's own token may not do: a push from it would run none of the checks the " + "merge is meant to gate. Set the repository secret ATOMATON_UPDATE_TOKEN to a classic PAT " + "with repo and workflow scope, or a fine-grained token with Contents and Pull requests read " + "and write and Workflows write \u2014 the release ships workflows, and a push that updates one is " + "refused without it. Then run this again. Nothing has been changed.");
+function requireCleanTree() {
+  const status = gitOrFail(["status", "--porcelain"], "read the working tree's status");
+  if ("fail" in status) {
+    console.error(`::error::${status.fail}. The update applies to a checkout, and this run is not standing in one it can trust.`);
     process.exit(1);
   }
+  if (status.stdout.trim() !== "") {
+    console.error("::error::the working tree is not clean. The update writes whole files and pushes a branch; " + "uncommitted work would be mixed into its commit. Run it from a clean checkout.");
+    process.exit(1);
+  }
+}
+function openUpdatePullRequest(run) {
+  const { repo, source, token } = run;
   const local = readLocalManifest();
   if (!("manifest" in local)) {
     console.error(`::error::${local.why}. An update cannot be applied to a tree that cannot say what it is on.`);
     process.exit(1);
   }
-  const targetTag = (values.tag ?? "").trim() || latestReleaseTag();
+  const targetTag = run.tag.trim() || latestReleaseTag();
   if (targetTag === null) {
     console.error(`::error::could not read ${UPSTREAM_REPOSITORY}'s latest release, so there is nothing to take. ` + "A failed read is not an answer of 'up to date'.");
     process.exit(1);
@@ -8122,17 +8116,9 @@ function main() {
       if (!said.ok)
         log9(`WARN could not answer in #${source}: ${said.stderr.trim()}`);
     }
-    return;
+    return { stopped: "up-to-date", why: `already on ${targetTag}` };
   }
-  const status = gitOrFail(["status", "--porcelain"], "read the working tree's status");
-  if ("fail" in status) {
-    console.error(`::error::${status.fail}. The update applies to a checkout, and this run is not standing in one it can trust.`);
-    process.exit(1);
-  }
-  if (status.stdout.trim() !== "") {
-    console.error("::error::the working tree is not clean. The update writes whole files and pushes a branch; " + "uncommitted work would be mixed into its commit. Run it from a clean checkout.");
-    process.exit(1);
-  }
+  requireCleanTree();
   const baseRelease = releaseFiles(local.manifest.version);
   if ("why" in baseRelease) {
     console.error(`::error::this tree's own release (${local.manifest.version}) could not be read: ${baseRelease.why}`);
@@ -8156,17 +8142,19 @@ function main() {
       if (!said.ok)
         log9(`WARN could not answer in #${source}: ${said.stderr.trim()}`);
     }
-    return;
+    return { stopped: "nothing-to-change", why: `${targetTag} changes nothing here` };
   }
   const branch = updateBranchFor(targetTag);
   const standDownDeclined = (closed) => {
     log9(`pull request #${closed} on ${branch} was closed without being merged, so ${targetTag} is declined: ` + "no pull request is opened for it and no update is started");
     reportDeclinedUpdate(repo, { tag: targetTag, branch, pr: closed, source });
+    return { stopped: "declined", pr: closed, why: `${targetTag} was declined on #${closed}` };
   };
   const onHead = prOnHead(repo, branch, token);
-  if (onHead.kind === "closed") {
-    standDownDeclined(onHead.number);
-    return;
+  if (onHead.kind === "closed")
+    return standDownDeclined(onHead.number);
+  if (onHead.kind === "open" && run.stopIfOpen) {
+    return { stopped: "pr-open", pr: onHead.number, why: `a pull request for ${targetTag} is already open` };
   }
   const leftovers = leftoversOf(targetRelease.files.manifest, treePaths());
   const { abandoned, modified } = classifyLeftovers(leftovers, leftovers.length === 0 ? [] : releaseHistory(targetTag), readTreeFiles(leftovers));
@@ -8246,7 +8234,7 @@ function main() {
       const openPr = standing.kind === "open" ? standing.number : 0;
       log9(`WARN ${branch} holds a tree this run did not produce, so nothing was pushed and no pull request was ` + `touched; nothing upstream changed. ${nextStepOnBranch(targetTag, branch, openPr)}`);
       reportBranchDisagreement(repo, targetTag, branch, openPr, source);
-      return;
+      return { stopped: "branch-differs", why: `${branch} holds a tree this run did not produce`, ...openPr > 0 ? { pr: openPr } : {} };
     }
   }
   const base = defaultBranch(repo);
@@ -8265,10 +8253,8 @@ function main() {
     configProblems: configProblemList
   };
   const atUse = prOnHead(repo, branch, token);
-  if (atUse.kind === "closed") {
-    standDownDeclined(atUse.number);
-    return;
-  }
+  if (atUse.kind === "closed")
+    return standDownDeclined(atUse.number);
   const existing = atUse.kind === "open" ? atUse.number : 0;
   let prNumber;
   if (existing > 0) {
@@ -8294,7 +8280,33 @@ function main() {
     log9(`opened pull request #${prNumber}`);
   }
   startValidationIfNoEntryWould(repo, prNumber, branch);
-  const decision = updateMergeVerdict({ localDifferences: localDifferences.length, checks });
+  return { prNumber, branch, plan, checks, localDifferences: localDifferences.length, notice };
+}
+function main() {
+  const { values } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: {
+      repo: { type: "string" },
+      source: { type: "string" },
+      tag: { type: "string" }
+    }
+  });
+  const repo = (values.repo ?? process.env.GITHUB_REPOSITORY ?? "").trim();
+  if (!repo) {
+    console.error("usage: update-atomaton.ts --repo OWNER/REPO [--source N] [--tag vX.Y.Z]");
+    process.exit(2);
+  }
+  const source = values.source !== undefined && values.source !== "" ? Number(values.source) : 0;
+  const token = updateTokenFromEnv();
+  if (token === null) {
+    console.error("::error::ATOMATON_UPDATE_TOKEN is not set. The update pushes a branch and asks for a merge, " + "which this workflow's own token may not do: a push from it would run none of the checks the " + "merge is meant to gate. Set the repository secret ATOMATON_UPDATE_TOKEN to a classic PAT " + "with repo and workflow scope, or a fine-grained token with Contents and Pull requests read " + "and write and Workflows write \u2014 the release ships workflows, and a push that updates one is " + "refused without it. Then run this again. Nothing has been changed.");
+    process.exit(1);
+  }
+  const opened = openUpdatePullRequest({ repo, source, tag: values.tag ?? "", token, stopIfOpen: false });
+  if ("stopped" in opened)
+    return;
+  const { prNumber, branch, plan, checks, localDifferences, notice } = opened;
+  const decision = updateMergeVerdict({ localDifferences, checks });
   let merging = false;
   if (!decision.merge) {
     log9(`#${prNumber} stands unmerged: ${decision.why}`);
@@ -8340,7 +8352,7 @@ ${said}`);
     if (!told.ok)
       log9(`WARN could not answer in #${source}: ${told.stderr.trim()}`);
   }
-  log9(`update to ${targetTag} is on #${prNumber}${merging ? ", merged after the repository's checks passed" : ""}`);
+  log9(`update to ${plan.target} is on #${prNumber}${merging ? ", merged after the repository's checks passed" : ""}`);
 }
 function configOf(files, release) {
   const text = files.get(CONFIG_FILE);
@@ -8366,8 +8378,10 @@ export {
   DEFINITIONS_HEADING,
   branchDisagreementComment,
   doneComment,
+  openUpdatePullRequest,
   pushArgs,
   ref2 as ref,
+  requireCleanTree,
   updateBody,
   updateBranchFor,
   updateTitle
