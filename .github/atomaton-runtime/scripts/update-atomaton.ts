@@ -776,6 +776,53 @@ function proseOnly(text) {
 ` : segment.text).join("");
 }
 
+// src/domain/delivery/runner-label.ts
+var DEFAULT_RUNNER = "ubuntu-latest";
+function resolveRunsOn(configured) {
+  if (configured === undefined || configured === null)
+    return { labels: [DEFAULT_RUNNER], problems: [] };
+  if (typeof configured === "string") {
+    const label = configured.trim();
+    if (label.startsWith("["))
+      return resolveJsonRunsOn(label);
+    if (!label)
+      return { labels: [DEFAULT_RUNNER], problems: ["runs_on is empty; using " + DEFAULT_RUNNER] };
+    return { labels: [label], problems: [] };
+  }
+  if (Array.isArray(configured)) {
+    const labels = configured.filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean);
+    const problems = [];
+    if (labels.length !== configured.length) {
+      problems.push("runs_on has entries that are not non-empty strings; those are ignored");
+    }
+    if (labels.length === 0) {
+      return { labels: [DEFAULT_RUNNER], problems: [...problems, `runs_on names no usable label; using ${DEFAULT_RUNNER}`] };
+    }
+    return { labels, problems };
+  }
+  return { labels: [DEFAULT_RUNNER], problems: [`runs_on must be a string or a list of strings; using ${DEFAULT_RUNNER}`] };
+}
+function resolveJsonRunsOn(text) {
+  const fallback = (problem) => ({ labels: [DEFAULT_RUNNER], problems: [`${problem}; using ${DEFAULT_RUNNER}`] });
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fallback("runs_on is not valid JSON");
+  }
+  if (!Array.isArray(parsed))
+    return fallback("runs_on must be a JSON array of strings");
+  if (parsed.length === 0)
+    return fallback("runs_on is an empty list");
+  if (!parsed.every((entry) => typeof entry === "string" && entry.trim())) {
+    return fallback("runs_on has entries that are not non-empty strings");
+  }
+  return { labels: parsed.map((entry) => entry.trim()), problems: [] };
+}
+
+// src/domain/delivery/runner-health.ts
+var QUEUED_ALERT_MINUTES = 15;
+
 // src/domain/work/run-report.ts
 function parseRunTitle(displayTitle) {
   const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
@@ -793,6 +840,25 @@ var FINISHED_STATUS = "completed";
 function runFinished(status) {
   return status === FINISHED_STATUS;
 }
+function runHasJobs(repo, runId) {
+  const read = ghRead("api", `repos/${repo}/actions/runs/${runId}/jobs?per_page=1`);
+  if (read.code !== 0) {
+    const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "";
+    return { read: false, why };
+  }
+  let body;
+  try {
+    body = JSON.parse(read.stdout || "{}");
+  } catch {
+    return { read: false, why: "the jobs read did not answer JSON" };
+  }
+  const count = body.total_count;
+  if (typeof count !== "number" || !Number.isInteger(count) || count < 0) {
+    return { read: false, why: "the jobs read returned no total_count" };
+  }
+  return { read: true, hasJobs: count > 0 };
+}
 var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
 var TURN_WORKFLOWS = ["atomaton-runner.yml", "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
 function askingRunId() {
@@ -805,6 +871,42 @@ function liveValidationRun(repo, number, ownRunId) {
     return { read: false, live: false, createdAt: "", why: listed.why };
   const createdAt = listed.runs.map((run) => run.createdAt).filter((time) => time !== "").sort()[0] ?? "";
   return { read: true, live: listed.runs.length > 0, createdAt };
+}
+function startedValidationRun(repo, number, sinceMs) {
+  const read = ghRead("run", "list", "--repo", repo, "--workflow", VALIDATION_WORKFLOW, "--limit", "50", "--json", "databaseId,displayTitle,status,conclusion,createdAt");
+  if (read.code !== 0) {
+    return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let runs;
+  try {
+    runs = JSON.parse(read.stdout || "[]");
+  } catch {
+    return { read: false, why: "the run listing was not JSON" };
+  }
+  if (!Array.isArray(runs))
+    return { read: false, why: "the run listing was not a list" };
+  let newest = null;
+  for (const raw of runs) {
+    if (typeof raw !== "object" || raw === null)
+      continue;
+    const run = raw;
+    if (typeof run.databaseId !== "number" || typeof run.status !== "string" || typeof run.displayTitle !== "string")
+      continue;
+    if (parseRunTitle(run.displayTitle)?.number !== number)
+      continue;
+    const at = Date.parse(typeof run.createdAt === "string" ? run.createdAt : "");
+    if (!Number.isFinite(at) || at < sinceMs)
+      continue;
+    if (newest === null || at > newest.at) {
+      newest = { id: run.databaseId, status: run.status, conclusion: typeof run.conclusion === "string" ? run.conclusion : "", at };
+    }
+  }
+  return { read: true, run: newest && { id: newest.id, status: newest.status, conclusion: newest.conclusion } };
+}
+function queuedPastAlert(createdAt) {
+  const created = Date.parse(createdAt);
+  return !Number.isNaN(created) && (Date.now() - created) / 60000 > QUEUED_ALERT_MINUTES;
 }
 function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
   const found = [];
@@ -830,11 +932,15 @@ function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
         continue;
       if (runFinished(run.status))
         continue;
-      found.push({
-        id: typeof run.databaseId === "number" ? run.databaseId : undefined,
-        number: parseRunTitle(run.displayTitle)?.number,
-        createdAt: typeof run.createdAt === "string" ? run.createdAt : ""
-      });
+      const id = typeof run.databaseId === "number" ? run.databaseId : undefined;
+      const number = parseRunTitle(run.displayTitle)?.number;
+      const createdAt = typeof run.createdAt === "string" ? run.createdAt : "";
+      if (id !== undefined && number !== undefined && run.status === "queued" && queuedPastAlert(createdAt)) {
+        const jobs = runHasJobs(repo, id);
+        if (jobs.read && !jobs.hasJobs)
+          continue;
+      }
+      found.push({ id, number, createdAt });
     }
   }
   return { read: true, runs: found };
@@ -1162,8 +1268,8 @@ function explainRequiredChecks(signals) {
   }
   return blockers;
 }
-function machineryCheckBlockers(signals) {
-  const why = `the machinery merges only a head "${CHECK_JOB_NAME}" has passed, and no rule of this pull request's base ` + "requires it: a ruleset names the contexts it wants and covers the default branch only, so on a base it " + "does not cover the check on the head is what stands in";
+function unenforcedCheckBlockers(signals) {
+  const why = `Atomaton merges only a head "${CHECK_JOB_NAME}" has passed, and no rule of this pull request's base ` + "requires it: a ruleset names the contexts it wants and covers the default branch only, so on a base it " + "does not cover \u2014 or a repository without rules \u2014 the check on the head is what stands in";
   const check = checkOn(signals.checks, CHECK_JOB_NAME);
   if (check.standing === "absent") {
     if (signals.activeRuns.length > 0) {
@@ -1297,8 +1403,9 @@ function decideMergeReadiness(standing, declared, actor) {
       detail: `required check "${context}" on the head commit is an older verdict than CI's own run of that name, ` + "which concluded passing later; the ruleset reads the mirror and not that run, so this merge is " + "refused until the mirror is written again with the newer conclusion"
     });
   }
-  if (actor === "machinery" && !signals.requiredChecks.includes(CHECK_JOB_NAME)) {
-    blockers.push(...machineryCheckBlockers(signals));
+  const rulesetRequiresChecks = signals.requiredChecksEnforceable && signals.requiredChecks.length > 0;
+  if (!rulesetRequiresChecks) {
+    blockers.push(...unenforcedCheckBlockers(signals));
   }
   if (actor === "agent" && !signals.authoredByAgent) {
     blockers.push({
@@ -1350,7 +1457,7 @@ function decideMergeReadiness(standing, declared, actor) {
       });
     }
   }
-  const needsCiDispatch = blockers.some((b) => b.kind === "checks-missing") && !blockers.some((b) => CI_WOULD_BE_WASTED.has(b.kind));
+  const needsCiDispatch = rulesetRequiresChecks && blockers.some((b) => b.kind === "checks-missing") && !blockers.some((b) => CI_WOULD_BE_WASTED.has(b.kind));
   const needsValidationDispatch = !needsCiDispatch && !signals.validationInFlight && (blockers.some((b) => b.kind === "checks-stale") || !signals.headStarted) && !blockers.some((b) => HEAD_WILL_CHANGE.has(b.kind));
   return { ready: blockers.length === 0, blockers, needsCiDispatch, needsValidationDispatch };
 }
@@ -1492,50 +1599,6 @@ function resolveDeclaredSecrets(raw, destination) {
     problems.push(`\`${field}\` declares ${names.length} secrets but a run carries at most ${SECRET_SLOTS}. Raising the cap needs a new release, since each slot is a line of generated workflow YAML.`);
   }
   return problems.length > 0 ? { names: [], problems } : { names, problems };
-}
-
-// src/domain/delivery/runner-label.ts
-var DEFAULT_RUNNER = "ubuntu-latest";
-function resolveRunsOn(configured) {
-  if (configured === undefined || configured === null)
-    return { labels: [DEFAULT_RUNNER], problems: [] };
-  if (typeof configured === "string") {
-    const label = configured.trim();
-    if (label.startsWith("["))
-      return resolveJsonRunsOn(label);
-    if (!label)
-      return { labels: [DEFAULT_RUNNER], problems: ["runs_on is empty; using " + DEFAULT_RUNNER] };
-    return { labels: [label], problems: [] };
-  }
-  if (Array.isArray(configured)) {
-    const labels = configured.filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean);
-    const problems = [];
-    if (labels.length !== configured.length) {
-      problems.push("runs_on has entries that are not non-empty strings; those are ignored");
-    }
-    if (labels.length === 0) {
-      return { labels: [DEFAULT_RUNNER], problems: [...problems, `runs_on names no usable label; using ${DEFAULT_RUNNER}`] };
-    }
-    return { labels, problems };
-  }
-  return { labels: [DEFAULT_RUNNER], problems: [`runs_on must be a string or a list of strings; using ${DEFAULT_RUNNER}`] };
-}
-function resolveJsonRunsOn(text) {
-  const fallback = (problem) => ({ labels: [DEFAULT_RUNNER], problems: [`${problem}; using ${DEFAULT_RUNNER}`] });
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return fallback("runs_on is not valid JSON");
-  }
-  if (!Array.isArray(parsed))
-    return fallback("runs_on must be a JSON array of strings");
-  if (parsed.length === 0)
-    return fallback("runs_on is an empty list");
-  if (!parsed.every((entry) => typeof entry === "string" && entry.trim())) {
-    return fallback("runs_on has entries that are not non-empty strings");
-  }
-  return { labels: parsed.map((entry) => entry.trim()), problems: [] };
 }
 
 // src/domain/delivery/wave-plan.ts
@@ -3052,7 +3115,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     return true;
   }
   const context = `dispatchPrValidation: validating PR #${prNumber}`;
-  const result = dispatchWorkflowRetrying(context, PR_VALIDATION_WORKFLOW, [
+  const dispatchArgs = [
     "--repo",
     repo,
     "-f",
@@ -3063,12 +3126,30 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     `asked_by_person=${options.askedByPerson === true ? "true" : "false"}`,
     "-f",
     `ask=${options.ask ?? ""}`
-  ], {
+  ];
+  const startRun = () => dispatchWorkflowRetrying(context, PR_VALIDATION_WORKFLOW, dispatchArgs, {
     log: log4,
     onRefused: ({ attempt, rejection, error }) => logOp("dispatch-validation-attempt", { number: prNumber, head: options.head, attempt, rejection, error })
   });
-  if (result.started)
-    return true;
+  let dispatchedAt = Date.now();
+  let result = startRun();
+  for (let relaunch = 0;result.started; relaunch++) {
+    const verdict = verifyValidationHasJobs(repo, prNumber, dispatchedAt);
+    if (verdict.kind !== "no-jobs") {
+      if (verdict.kind !== "ok")
+        logOp("dispatch-validation-unverified", { number: prNumber, head: options.head, ...verdict });
+      return true;
+    }
+    if (relaunch >= MAX_VALIDATION_RELAUNCHES) {
+      logOp("dispatch-validation-no-jobs", { number: prNumber, head: options.head, relaunches: relaunch, runId: verdict.runId });
+      log4(`${context}: WARN run ${verdict.runId} still has no jobs after ${relaunch} relaunch(es); giving up`);
+      return true;
+    }
+    log4(`${context}: run ${verdict.runId} has no jobs (${verdict.why}), starting it again (${relaunch + 1} of ${MAX_VALIDATION_RELAUNCHES})`);
+    logOp("dispatch-validation-relaunch", { number: prNumber, head: options.head, relaunch: relaunch + 1, runId: verdict.runId });
+    dispatchedAt = Date.now();
+    result = startRun();
+  }
   options.onRefused?.(result.cause);
   const body = withLLMContext("exclude", [
     ...options.head === undefined ? [] : [VALIDATION_REFUSED_TAG.write(options.head)],
@@ -3084,6 +3165,39 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     log4(`${context}: WARN the refusal could not be recorded on the pull request`);
   }
   return false;
+}
+var MAX_VALIDATION_RELAUNCHES = 2;
+var VERIFY_WAIT_VAR = "ATOMATON_DISPATCH_VERIFY_WAIT_MS";
+var VERIFY_LOOKS = 4;
+var VERIFY_DEFAULT_WAIT_MS = 1e4;
+var CLOCK_SKEW_MS = 5000;
+function verifyValidationHasJobs(repo, prNumber, dispatchedAt) {
+  const wait = Number(process.env[VERIFY_WAIT_VAR]);
+  const fallback = (process.env.ATOMATON_FAKE_GH ?? "").trim() !== "" ? 1 : VERIFY_DEFAULT_WAIT_MS;
+  const waitMs = Number.isInteger(wait) && wait > 0 ? wait : fallback;
+  let why = "no run for this dispatch was found";
+  for (let look = 0;look < VERIFY_LOOKS; look++) {
+    Bun.sleepSync(waitMs);
+    const found = startedValidationRun(repo, prNumber, dispatchedAt - CLOCK_SKEW_MS);
+    if (!found.read) {
+      why = `the run listing could not be read: ${found.why}`;
+      continue;
+    }
+    if (found.run === null)
+      continue;
+    if (found.run.conclusion === "startup_failure") {
+      return { kind: "no-jobs", runId: found.run.id, why: "startup_failure" };
+    }
+    const jobs = runHasJobs(repo, found.run.id);
+    if (!jobs.read)
+      return { kind: "unknown", why: `the jobs of run ${found.run.id} could not be read: ${jobs.why}` };
+    if (jobs.hasJobs)
+      return { kind: "ok" };
+    why = "no jobs yet";
+    if (look === VERIFY_LOOKS - 1)
+      return { kind: "no-jobs", runId: found.run.id, why };
+  }
+  return { kind: "unknown", why };
 }
 function validationAlreadyRunning(repo, prNumber, head) {
   const holdAt = holdAnnouncing(repo, prNumber, head);
@@ -7851,7 +7965,7 @@ function applyPlan(treeRoot, plan, target, abandoned = []) {
 // src/entrypoints/machinery/lib/wait-for-required-check.ts
 var CHECK_WAIT_ATTEMPTS_VAR = "ATOMATON_CHECK_WAIT_ATTEMPTS";
 var CHECK_WAIT_INTERVAL_MS_VAR = "ATOMATON_CHECK_WAIT_INTERVAL_MS";
-var DEFAULT_ATTEMPTS = 90;
+var DEFAULT_ATTEMPTS = 360;
 var DEFAULT_INTERVAL_MS = 1e4;
 function positiveInt(raw, fallback) {
   const value = Number((raw ?? "").trim());
@@ -8313,7 +8427,7 @@ function main() {
   } else {
     const wait = waitForRequiredCheck(repo, prNumber);
     if (!wait.found) {
-      log9(`WARN the required check never registered on #${prNumber} in fifteen minutes \u2014 the pull request stands, ` + "and merges when a person or a run asks again.");
+      log9(`WARN the required check never registered on #${prNumber} in an hour \u2014 the pull request stands, ` + "and merges when a person or a run asks again.");
     } else if (gh("pr", "checks", String(prNumber), "--repo", repo, "--watch", "--fail-fast", "--interval", "10").code !== 0) {
       log9(`WARN the checks on #${prNumber} did not pass \u2014 the pull request stands with them.`);
     } else {

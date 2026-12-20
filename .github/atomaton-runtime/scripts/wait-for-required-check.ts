@@ -161,7 +161,7 @@ var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be 
 // src/entrypoints/machinery/lib/wait-for-required-check.ts
 var CHECK_WAIT_ATTEMPTS_VAR = "ATOMATON_CHECK_WAIT_ATTEMPTS";
 var CHECK_WAIT_INTERVAL_MS_VAR = "ATOMATON_CHECK_WAIT_INTERVAL_MS";
-var DEFAULT_ATTEMPTS = 90;
+var DEFAULT_ATTEMPTS = 360;
 var DEFAULT_INTERVAL_MS = 1e4;
 function positiveInt(raw, fallback) {
   const value = Number((raw ?? "").trim());
@@ -233,7 +233,7 @@ function main() {
   }
   const wait = waitForRequiredCheck(repo, pr);
   if (!wait.found) {
-    console.error(`::error::the required check never registered on #${pr} in fifteen minutes. ` + "Read the check workflow's run; once it has run, merge by hand and re-run this job.");
+    console.error(`::error::the required check never registered on #${pr} in an hour. ` + "Read the check workflow's run; once it has run, merge by hand and re-run this job.");
     process.exit(1);
   }
   console.error(`[wait-for-required-check] ${CHECK_JOB_NAME} is registered on #${pr} (${wait.polls} poll(s))`);
