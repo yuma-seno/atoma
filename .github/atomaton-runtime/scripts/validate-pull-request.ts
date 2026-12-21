@@ -4469,6 +4469,11 @@ function leftoversOf(targetManifest, treePaths) {
   return noLongerShipped(targetManifest, treePaths);
 }
 
+// src/entrypoints/machinery/lib/overwrite-plan.ts
+function overwritePlan(base, target, baseFiles, targetFiles, ours) {
+  return restrictPlan(planUpdate(base, target, baseFiles, targetFiles, ours), isOverwrittenByUpdate);
+}
+
 // src/entrypoints/machinery/lib/release-files.ts
 import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync5, readdirSync as readdirSync4, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -4708,7 +4713,7 @@ function overwrittenPaths(input) {
   const ours = treeContents(input.root, trail.parent, paths);
   if ("why" in ours)
     return ours;
-  const plan = restrictPlan(planUpdate(trail.from, trail.tag, base.files, target.files, ours), isOverwrittenByUpdate);
+  const plan = overwritePlan(trail.from, trail.tag, base.files, target.files, ours);
   return {
     differences: plan.localDifferences.map((entry) => ({
       path: entry.path,
