@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-21T08:37:20.829Z",
-  "runNumber": "156",
+  "generatedAt": "2026-12-21T08:38:06.750Z",
+  "runNumber": "363",
   "issues": [
     {
       "number": 289,
@@ -15,21 +15,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-21T08:37:19Z",
-      "prs": []
-    },
-    {
-      "number": 291,
-      "title": "shell: タイムアウト後に、子プロセスが pipe を握るとコマンドが戻らない（atoma の shell ツール）",
-      "url": "https://github.com/yuma-seno/atoma/issues/291",
-      "state": "open",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-21T08:36:30Z",
+      "updatedAt": "2026-12-21T08:37:54Z",
       "prs": []
     },
     {
