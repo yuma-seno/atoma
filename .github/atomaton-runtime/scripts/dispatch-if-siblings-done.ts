@@ -1117,7 +1117,7 @@ var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) s
     return { issue: Number(issue), agent };
   })
 }), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
+var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
@@ -1484,19 +1484,20 @@ function readRunState(repo, runId) {
   if (read.code !== 0) {
     const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
 `)[0] ?? "";
-    return { read: false, status: "", conclusion: "", why };
+    return { read: false, status: "", conclusion: "", createdAt: "", why };
   }
   let body;
   try {
     body = JSON.parse(read.stdout || "{}");
   } catch {
-    return { read: false, status: "", conclusion: "", why: "the run read did not answer JSON" };
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read did not answer JSON" };
   }
   const status = typeof body.status === "string" ? body.status.trim() : "";
   if (status === "")
-    return { read: false, status: "", conclusion: "", why: "the run read returned no status" };
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read returned no status" };
   const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
-  return { read: true, status, conclusion, why: "" };
+  const createdAt = typeof body.created_at === "string" ? body.created_at.trim() : "";
+  return { read: true, status, conclusion, createdAt, why: "" };
 }
 function readRunStatus(repo, runId) {
   const state = readRunState(repo, runId);
@@ -1520,6 +1521,49 @@ function runHasJobs(repo, runId) {
     return { read: false, why: "the jobs read returned no total_count" };
   }
   return { read: true, hasJobs: count > 0 };
+}
+var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
+function judgeRun(run, jobs, nowMs = Date.now(), queuedMinutes = QUEUED_ALERT_MINUTES) {
+  if (runFinished(run.status)) {
+    return { kind: "dead", why: run.conclusion || "completed", stranded: NO_VERDICT_CONCLUSIONS.has(run.conclusion) };
+  }
+  if (run.status !== "queued")
+    return { kind: "alive" };
+  const created = Date.parse(run.createdAt);
+  if (Number.isNaN(created))
+    return { kind: "unknown", why: "the run carries no readable creation time" };
+  if (queuedMinutes > 0 && (nowMs - created) / 60000 < queuedMinutes)
+    return { kind: "alive" };
+  const read = jobs();
+  if (!read.read)
+    return { kind: "unknown", why: `the jobs could not be read: ${read.why}` };
+  return read.hasJobs ? { kind: "alive" } : { kind: "dead", why: `queued ${queuedMinutes}+ minutes with no jobs`, stranded: true };
+}
+function commitCiStranded(repo, sha, nowMs = Date.now()) {
+  const read = ghRead("api", `repos/${repo}/actions/runs?head_sha=${encodeURIComponent(sha)}&per_page=50`);
+  if (read.code !== 0)
+    return false;
+  let runs;
+  try {
+    runs = JSON.parse(read.stdout || "{}").workflow_runs;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(runs) || runs.length === 0)
+    return false;
+  return runs.every((raw) => {
+    const run = typeof raw === "object" && raw !== null ? raw : {};
+    if (typeof run.id !== "number" || typeof run.status !== "string")
+      return false;
+    const id = run.id;
+    const facts = {
+      status: run.status,
+      conclusion: typeof run.conclusion === "string" ? run.conclusion : "",
+      createdAt: typeof run.created_at === "string" ? run.created_at : ""
+    };
+    const verdict = judgeRun(facts, () => runHasJobs(repo, id), nowMs);
+    return verdict.kind === "dead" && verdict.stranded;
+  });
 }
 var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
 var RUNNER_WORKFLOW = "atomaton-runner.yml";
@@ -1547,10 +1591,6 @@ function newestEndedFor(ended, number) {
       newest = run;
   }
   return newest === undefined ? undefined : { failure: newest.conclusion === "failure", at: newest.createdAt };
-}
-function queuedPastAlert(createdAt) {
-  const created = Date.parse(createdAt);
-  return !Number.isNaN(created) && (Date.now() - created) / 60000 > QUEUED_ALERT_MINUTES;
 }
 function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
   const found = [];
@@ -1588,9 +1628,9 @@ function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
       const id = typeof run.databaseId === "number" ? run.databaseId : undefined;
       const number = parseRunTitle(run.displayTitle)?.number;
       const createdAt = typeof run.createdAt === "string" ? run.createdAt : "";
-      if (id !== undefined && number !== undefined && run.status === "queued" && queuedPastAlert(createdAt)) {
-        const jobs = runHasJobs(repo, id);
-        if (jobs.read && !jobs.hasJobs)
+      if (id !== undefined && number !== undefined && run.status === "queued") {
+        const verdict = judgeRun({ status: run.status, conclusion: "", createdAt }, () => runHasJobs(repo, id));
+        if (verdict.kind === "dead")
           continue;
       }
       found.push({ id, number, createdAt });
@@ -3068,7 +3108,9 @@ function gateStanding(entries) {
 // src/adapters/github/sibling-check.ts
 function heldLaunchTasks(repo, parent) {
   const standing = gateStanding(gateEntries(listComments(repo, parent)));
-  return standing !== undefined && standing.done === undefined ? standing.record.tasks.length : 0;
+  if (standing === undefined || standing.done !== undefined)
+    return 0;
+  return commitCiStranded(repo, standing.record.sha) ? 0 : standing.record.tasks.length;
 }
 function countOpenSiblings(opts) {
   const links = issueLinks(opts.repo, opts.parent);
