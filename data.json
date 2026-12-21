@@ -1,21 +1,35 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-21T08:34:20.465Z",
+  "generatedAt": "2026-12-21T08:37:20.829Z",
   "runNumber": "156",
   "issues": [
     {
       "number": 289,
       "title": "shell: コマンドが時間切れになったあと、shell が応答しなくなる",
       "url": "https://github.com/yuma-seno/atoma/issues/289",
-      "state": "running",
+      "state": "needs",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-21T08:34:19Z",
+      "updatedAt": "2026-12-21T08:37:19Z",
+      "prs": []
+    },
+    {
+      "number": 291,
+      "title": "shell: タイムアウト後に、子プロセスが pipe を握るとコマンドが戻らない（atoma の shell ツール）",
+      "url": "https://github.com/yuma-seno/atoma/issues/291",
+      "state": "open",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-21T08:36:30Z",
       "prs": []
     },
     {
