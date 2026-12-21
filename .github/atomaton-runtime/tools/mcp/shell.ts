@@ -17988,6 +17988,8 @@ var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
 var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
 
 // src/entrypoints/tools/mcp/shell.ts
+import { randomUUID } from "crypto";
+import { readdirSync, readFileSync } from "fs";
 import { resolve } from "path";
 function log(message) {
   console.error(`[atomaton-shell] ${message}`);
@@ -18008,6 +18010,44 @@ var SHELL_EXECUTE_SCHEMA = objectType({
 });
 var LOGGED_COMMAND_CHARS = 200;
 var KILL_GRACE_MS = 5000;
+var DRAIN_GRACE_MS = 3000;
+var CALL_MARKER = "ATOMATON_SHELL_CALL";
+function signalMarked(callId, signal) {
+  const needle = `${CALL_MARKER}=${callId}\x00`;
+  let pids;
+  try {
+    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+  } catch {
+    return;
+  }
+  for (const name of pids) {
+    const pid = Number(name);
+    if (pid === process.pid)
+      continue;
+    try {
+      if (!readFileSync(`/proc/${pid}/environ`, "latin1").includes(needle))
+        continue;
+      process.kill(pid, signal);
+    } catch {}
+  }
+}
+function collect(stream) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder;
+  let text = "";
+  const done = (async () => {
+    try {
+      for (;; ) {
+        const { value, done: eof } = await reader.read();
+        if (eof)
+          break;
+        text += decoder.decode(value, { stream: true });
+      }
+    } catch {}
+    text += decoder.decode();
+  })();
+  return { done, text: () => text, cancel: () => void reader.cancel().catch(() => {}) };
+}
 var KILLED_EXIT = { SIGTERM: 143, SIGKILL: 137 };
 var TIMED_OUT_EXIT = 124;
 function signalCommand(child, signal) {
@@ -18031,9 +18071,10 @@ async function executeShell(args) {
   const startedAt = Date.now();
   logCommand(args.command);
   const cwd = resolve(args.working_directory ?? process.cwd());
+  const callId = randomUUID();
   const child = Bun.spawn(["bash", "-lc", args.command], {
     cwd,
-    env: { ...process.env, ...args.environment_variables },
+    env: { ...process.env, ...args.environment_variables, [CALL_MARKER]: callId },
     stdin: args.input_data === undefined ? "ignore" : "pipe",
     stdout: "pipe",
     stderr: "pipe",
@@ -18052,20 +18093,43 @@ async function executeShell(args) {
     timedOut = true;
     stoppedBy = "SIGTERM";
     signalCommand(child, "SIGTERM");
+    signalMarked(callId, "SIGTERM");
     killTimer = setTimeout(() => {
       stoppedBy = "SIGKILL";
       signalCommand(child, "SIGKILL");
+      signalMarked(callId, "SIGKILL");
     }, KILL_GRACE_MS);
   }, args.timeout_seconds * 1000);
-  const [exitCode, stdout, stderr] = await Promise.all([
-    child.exited,
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text()
-  ]).finally(() => {
+  const outPipe = collect(child.stdout);
+  const errPipe = collect(child.stderr);
+  const pipesClosed = Promise.all([outPipe.done, errPipe.done]).then(() => true);
+  let note;
+  let exitCode;
+  try {
+    exitCode = await child.exited;
+    let drainTimer;
+    const closed = await Promise.race([
+      pipesClosed,
+      new Promise((done) => {
+        drainTimer = setTimeout(() => done(false), DRAIN_GRACE_MS);
+      })
+    ]).finally(() => clearTimeout(drainTimer));
+    if (!closed) {
+      signalMarked(callId, "SIGKILL");
+      if (timedOut)
+        stoppedBy = "SIGKILL";
+      outPipe.cancel();
+      errPipe.cancel();
+      await pipesClosed;
+      note = `the output pipes stayed open ${DRAIN_GRACE_MS / 1000}s after the shell exited, so a process that left its process group was killed and the output may be incomplete`;
+    }
+  } finally {
     clearTimeout(timer);
     if (killTimer)
       clearTimeout(killTimer);
-  });
+  }
+  const stdout = outPipe.text();
+  const stderr = errPipe.text();
   const truncate = (raw, budget) => {
     const capped = capText(redact(raw, SECRET_LITERALS), budget, "both");
     return { text: capped.text, truncated: capped.dropped > 0 };
@@ -18083,6 +18147,7 @@ async function executeShell(args) {
     stdout: out.text,
     stderr: err.text,
     output_truncated: out.truncated || err.truncated,
+    ...note === undefined ? {} : { note },
     duration_bucket: durationBucket(elapsedMs)
   });
 }
