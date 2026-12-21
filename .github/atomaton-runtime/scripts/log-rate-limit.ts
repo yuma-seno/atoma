@@ -2,6 +2,10 @@
 // src/entrypoints/machinery/log-rate-limit.ts
 import { parseArgs } from "util";
 
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+
 // src/domain/delivery/api-usage.ts
 var VALUE_FLAGS = new Set([
   "-X",

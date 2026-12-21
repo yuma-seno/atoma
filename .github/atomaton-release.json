@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.14",
+  "version": "v0.45.15",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -40,6 +40,8 @@
     ".github/atomaton-runtime/scripts/inject-loop-continuation.ts",
     ".github/atomaton-runtime/scripts/inject-uncommitted-notice.ts",
     ".github/atomaton-runtime/scripts/launch-atoma.ts",
+    ".github/atomaton-runtime/scripts/launch-gate-waiting.ts",
+    ".github/atomaton-runtime/scripts/launch-gate.ts",
     ".github/atomaton-runtime/scripts/log-rate-limit.ts",
     ".github/atomaton-runtime/scripts/manage-dispatch-loop.ts",
     ".github/atomaton-runtime/scripts/manage-turn-labels.ts",

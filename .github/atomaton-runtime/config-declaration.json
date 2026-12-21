@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.14",
+  "version": "v0.45.15",
   "schema": {
     "children": {
       "base_branch": null,
@@ -44,6 +44,7 @@
             "children": {
               "in_progress": null,
               "waiting_for_person": null,
+              "waiting_for_retry": null,
               "sub_issue": null,
               "launched": null
             },
