@@ -550,11 +550,60 @@ function planUpdate(base, target, baseFiles, targetFiles, ours) {
     localDifferences: entries.filter((e) => e.oursModified)
   };
 }
+function restrictPlan(plan, keeps) {
+  const entries = plan.entries.filter((entry) => keeps(entry.path));
+  const by = (outcome) => entries.filter((e) => e.outcome === outcome).map((e) => e.path);
+  return {
+    base: plan.base,
+    target: plan.target,
+    entries,
+    take: by("take"),
+    add: by("add"),
+    delete: by("delete"),
+    merge: by("merge"),
+    kept: entries.filter((e) => e.outcome === "keep"),
+    localDifferences: entries.filter((e) => e.oursModified)
+  };
+}
 function verdictSentence(base, target, differenceCount) {
   if (differenceCount === 0) {
     return `Nothing in this tree differs from ${base}: taking ${target} overwrites the delivery tree with the release's own files and loses nothing, so the update applies itself.`;
   }
   return `Taking ${target} onto ${base} replaces ${differenceCount} path(s) where this tree differs from the ` + "release it came from: the release's copy stands there afterwards, and the follow-up issue the update " + "opens names each of them with its old content, so what was written here can be put back.";
+}
+
+// src/domain/machinery/machinery-code.ts
+var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
+function isMachineryCodePath(path) {
+  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
+}
+var MACHINERY_OVERWRITE_EXCEPTIONS = [RELEASE_MANIFEST];
+function isOverwrittenByUpdate(path) {
+  return isMachineryCodePath(path) || MACHINERY_OVERWRITE_EXCEPTIONS.includes(path);
+}
+var DEFINITION_PATHS = [
+  CONFIG_FILE,
+  MODELS_FILE,
+  AGENT_DEFINITIONS_DIR,
+  DELEGATES_DIR,
+  SKILLS_DIR,
+  PROMPT_TEMPLATE,
+  RULESETS_DIR,
+  USER_README
+];
+function isDefinitionPath(path) {
+  return DEFINITION_PATHS.some((entry) => path === entry || path.startsWith(`${entry}/`));
+}
+
+// src/entrypoints/machinery/lib/definition-diff.ts
+function changedDefinitionPaths(from, to) {
+  const paths = new Set([...from.keys(), ...to.keys()]);
+  return [...paths].filter((path) => isDefinitionPath(path) && from.get(path) !== to.get(path)).sort();
+}
+
+// src/entrypoints/machinery/lib/overwrite-plan.ts
+function overwritePlan(base, target, baseFiles, targetFiles, ours) {
+  return restrictPlan(planUpdate(base, target, baseFiles, targetFiles, ours), isOverwrittenByUpdate);
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -2179,6 +2228,12 @@ function noticeBody(input) {
     if (plan.localDifferences.length > 0) {
       lines.push("These are the paths an overwrite would replace. Your copy of each is still in the branch's", "history, and the follow-up issue says which commit holds it:", "", ...plan.localDifferences.slice(0, 10).map((entry) => `- \`${entry.path}\` (upstream ${entry.upstream})`), ...plan.localDifferences.length > 10 ? [`- \u2026and ${plan.localDifferences.length - 10} more`] : [], "");
     }
+    lines.push("## Definitions the release changes (left alone)", "");
+    if (plan.definitionChanges.length === 0) {
+      lines.push("None: the release changes no definition.", "");
+    } else {
+      lines.push("The update writes none of these, so nothing you edited in them is replaced. The pull request", "shows the release's change to each as a diff; taking any of it is your own change:", "", ...plan.definitionChanges.slice(0, 10).map((path) => `- \`${path}\``), ...plan.definitionChanges.length > 10 ? [`- \u2026and ${plan.definitionChanges.length - 10} more`] : [], "");
+    }
   }
   lines.push(`What a restore is, which files an upgrade replaces, and the by-hand procedure for a machine without bun: [move to a newer release](${UPGRADE_DOC}).`, "", "## Files upstream no longer ships", "");
   if (input.removed === null) {
@@ -2339,12 +2394,13 @@ ${LLM_CONTEXT_TAG.write("exclude")}
   } else {
     const paths = new Set([...baseRelease.files.files.keys(), ...targetRelease.files.files.keys()]);
     const tree = readTreeFiles(paths);
-    const computed = planUpdate(local.manifest.version, latest.tag, baseRelease.files.files, targetRelease.files.files, tree);
+    const computed = overwritePlan(local.manifest.version, latest.tag, baseRelease.files.files, targetRelease.files.files, tree);
     plan = {
       take: computed.take,
       add: computed.add,
       deleted: computed.delete,
-      localDifferences: computed.localDifferences
+      localDifferences: computed.localDifferences,
+      definitionChanges: changedDefinitionPaths(baseRelease.files.files, targetRelease.files.files)
     };
   }
   const input = {

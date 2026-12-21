@@ -3575,6 +3575,34 @@ function leftoversOf(targetManifest, treePaths) {
   return noLongerShipped(targetManifest, treePaths);
 }
 
+// src/domain/machinery/machinery-code.ts
+var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
+function isMachineryCodePath(path) {
+  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
+}
+var MACHINERY_OVERWRITE_EXCEPTIONS = [RELEASE_MANIFEST];
+function isOverwrittenByUpdate(path) {
+  return isMachineryCodePath(path) || MACHINERY_OVERWRITE_EXCEPTIONS.includes(path);
+}
+var DEFINITION_PATHS = [
+  CONFIG_FILE,
+  MODELS_FILE,
+  AGENT_DEFINITIONS_DIR,
+  DELEGATES_DIR,
+  SKILLS_DIR,
+  PROMPT_TEMPLATE,
+  RULESETS_DIR,
+  USER_README
+];
+function isDefinitionPath(path) {
+  return DEFINITION_PATHS.some((entry) => path === entry || path.startsWith(`${entry}/`));
+}
+
+// src/entrypoints/machinery/lib/overwrite-plan.ts
+function overwritePlan(base, target, baseFiles, targetFiles, ours) {
+  return restrictPlan(planUpdate(base, target, baseFiles, targetFiles, ours), isOverwrittenByUpdate);
+}
+
 // src/domain/machinery/final-verdict.ts
 function declaredIn(release, name) {
   if (release.state === "absent")
@@ -7770,29 +7798,6 @@ function declarationFromRelease(tag, release) {
 if (false)
   ;
 
-// src/domain/machinery/machinery-code.ts
-var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
-function isMachineryCodePath(path) {
-  return MACHINERY_CODE_ROOTS.some((root) => path.startsWith(`${root}/`));
-}
-var MACHINERY_OVERWRITE_EXCEPTIONS = [RELEASE_MANIFEST];
-function isOverwrittenByUpdate(path) {
-  return isMachineryCodePath(path) || MACHINERY_OVERWRITE_EXCEPTIONS.includes(path);
-}
-var DEFINITION_PATHS = [
-  CONFIG_FILE,
-  MODELS_FILE,
-  AGENT_DEFINITIONS_DIR,
-  DELEGATES_DIR,
-  SKILLS_DIR,
-  PROMPT_TEMPLATE,
-  RULESETS_DIR,
-  USER_README
-];
-function isDefinitionPath(path) {
-  return DEFINITION_PATHS.some((entry) => path === entry || path.startsWith(`${entry}/`));
-}
-
 // src/entrypoints/machinery/lib/open-pull-request.ts
 var NONE = { kind: "none" };
 function prOnHead(repo, branch, token) {
@@ -8334,7 +8339,7 @@ function openUpdatePullRequest(run) {
   const checks = checksVerdict(configOf(baseRelease.files.files, local.manifest.version), configOf(targetRelease.files.files, targetTag));
   const paths = new Set([...baseRelease.files.files.keys(), ...targetRelease.files.files.keys()]);
   const tree = readTreeFiles(paths);
-  const plan = restrictPlan(planUpdate(local.manifest.version, targetTag, baseRelease.files.files, targetRelease.files.files, tree), isOverwrittenByUpdate);
+  const plan = overwritePlan(local.manifest.version, targetTag, baseRelease.files.files, targetRelease.files.files, tree);
   const definitionsDiff = definitionDiff(baseRelease.files.files, targetRelease.files.files);
   const configProblemList = configProblemsOf(targetTag, targetRelease.files);
   if (plan.take.length + plan.add.length + plan.delete.length + plan.merge.length === 0 && plan.localDifferences.length === 0) {
