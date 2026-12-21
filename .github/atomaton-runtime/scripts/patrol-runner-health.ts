@@ -468,14 +468,6 @@ ${idsLine}`;
 `);
 }
 
-// src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
-var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
-
-// src/domain/work/run-report.ts
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
 // src/domain/work/patrol-restart.ts
 var PATROL_STALL_MS = 6 * 3600000;
 

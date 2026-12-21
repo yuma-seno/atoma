@@ -469,6 +469,9 @@ function readControl(name, modifier) {
 }
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
+// src/domain/work/patrol-restart.ts
+var PATROL_STALL_MS = 6 * 3600000;
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -1331,20 +1334,22 @@ var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 // src/domain/delivery/runner-health.ts
 var QUEUED_ALERT_MINUTES = 15;
 
-// src/domain/work/run-report.ts
+// src/domain/work/run-title.ts
 function parseRunTitle(displayTitle) {
-  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  const match = /^(?:(\S+) on )?#(\d+)(?: \[([a-z-]+)\])?$/.exec((displayTitle ?? "").trim());
   if (!match)
     return;
   const number = Number(match[2]);
   if (!Number.isInteger(number) || number <= 0)
     return;
-  return { agent: match[1], number };
+  const suffix = match[3];
+  if (suffix === undefined)
+    return { agent: match[1], number, kind: "turn" };
+  if (suffix === "manual-comment" && match[1] === undefined) {
+    return { agent: undefined, number, kind: "manual-comment" };
+  }
+  return;
 }
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
-// src/domain/work/patrol-restart.ts
-var PATROL_STALL_MS = 6 * 3600000;
 
 // src/adapters/github/run-status.ts
 var FINISHED_STATUS = "completed";
@@ -2802,6 +2807,7 @@ var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
 var AWAITING_CHECKS_GRACE_MINUTES = 60;
 var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
+var ASK_UNSEEN_GRACE_SECONDS = 30;
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
@@ -2824,7 +2830,7 @@ function claimFreshness(claim, liveness, nowMs) {
     return "unknown";
   return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
 }
-function claimedRunVanished(ask) {
+function runVanishedAfter(ask) {
   if (!ask.run.read || ask.run.live)
     return false;
   const ended = ask.run.lastEnded;
@@ -2835,10 +2841,17 @@ function claimedRunVanished(ask) {
   return Number.isFinite(endedAt) && Number.isFinite(askedAt) && endedAt >= askedAt;
 }
 function askFreshness(ask, nowMs) {
-  if (ask.answered || ask.settled)
+  if (ask.answered)
     return "fresh";
-  if (ask.claimed)
-    return claimedRunVanished(ask) ? "stale" : "fresh";
+  if (ask.claimed || ask.settled) {
+    if (runVanishedAfter(ask))
+      return "stale";
+    if (!ask.claimed && ask.run.read && !ask.run.live && ask.run.lastEnded === undefined) {
+      const ageSeconds = (ageMinutes(ask.at, nowMs) ?? Number.NEGATIVE_INFINITY) * 60;
+      return ageSeconds >= ASK_UNSEEN_GRACE_SECONDS ? "stale" : "fresh";
+    }
+    return "fresh";
+  }
   if (!ask.run.read)
     return "unknown";
   if (ask.run.live)
@@ -4964,15 +4977,26 @@ function listCheckRuns(repo, headSha, name) {
 function sendCheckRun(repo, headSha, name, conclusion, verb, path, fields) {
   const send = () => gh("api", "--method", verb, path, ...Object.entries(fields).flatMap(([key, value]) => ["-f", `${key}=${value}`]));
   let written = send();
-  if (written.code) {
-    log9(`WARN could not write check "${name}" as ${conclusion}: ${written.stderr || written.stdout}; retrying once`);
+  for (const seconds of writeBackoffSeconds()) {
+    if (!written.code)
+      break;
+    log9(`WARN could not write check "${name}" as ${conclusion}: ${written.stderr || written.stdout}; retrying in ${seconds}s`);
+    if (seconds > 0)
+      Bun.sleepSync(seconds * 1000);
     written = send();
   }
   if (written.code) {
     console.error(`::error::could not write the required check "${name}" on ${headSha.slice(0, 7)}: ` + `${written.stderr || written.stdout}`);
-    return;
+    return false;
   }
   log9(verb === "PATCH" ? `updated check "${name}" as ${conclusion}` : `wrote check "${name}" as ${conclusion}`);
+  return true;
+}
+function writeBackoffSeconds() {
+  const configured = process.env.ATOMATON_CHECK_WRITE_BACKOFF_SECONDS;
+  if (configured === undefined)
+    return [5, 15, 45];
+  return configured.split(",").map((part) => Number(part.trim()) || 0);
 }
 function mirrorNames(requiredContexts) {
   return [...new Set([CHECK_JOB_NAME, ...requiredContexts])];
@@ -4983,19 +5007,17 @@ function writeCheckRun(repo, headSha, name, conclusion, ciConclusion) {
   const recorded = mirrorCheckRunOutput(ciConclusion);
   const stale = mirrors.filter((run) => run.status !== "completed" || run.conclusion !== conclusion || run.output?.title !== recorded["output[title]"]);
   if (stale.length > 0) {
-    for (const run of stale) {
-      sendCheckRun(repo, headSha, name, conclusion, "PATCH", `repos/${repo}/check-runs/${run.id}`, {
-        conclusion,
-        ...recorded
-      });
-    }
-    return;
+    const landed = stale.map((run) => sendCheckRun(repo, headSha, name, conclusion, "PATCH", `repos/${repo}/check-runs/${run.id}`, {
+      conclusion,
+      ...recorded
+    }));
+    return landed.every(Boolean);
   }
   if (mirrors.length > 0) {
     log9(`check "${name}" is already ${conclusion} on ${headSha.slice(0, 7)}`);
-    return;
+    return true;
   }
-  sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion, ciConclusion));
+  return sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion, ciConclusion));
 }
 function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   if (!askedByPerson)
@@ -5297,8 +5319,7 @@ function main() {
     outcome = id === null ? decideValidationOutcome({ ...decisionInput, repairCalled: true }) : { ...outcome, next: { agent: outcome.repair, claim: { kind: "comment", id } } };
   }
   const conclusionForContexts = contextsPassed(outcome.verdict) ? "success" : "failure";
-  for (const name of mirrorNames(requiredContexts))
-    writeCheckRun(repo, headSha, name, conclusionForContexts, conclusion);
+  const mirrorsLanded = mirrorNames(requiredContexts).map((name) => writeCheckRun(repo, headSha, name, conclusionForContexts, conclusion)).every(Boolean);
   if (outcome.next === undefined) {
     takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log9 });
   }
@@ -5342,6 +5363,8 @@ function main() {
     summary: outcome.summary,
     cannot_check: cannotCheck !== ""
   });
+  if (!mirrorsLanded)
+    process.exitCode = 1;
 }
 if (import.meta.main)
   main();

@@ -583,6 +583,30 @@ function readControl(name, modifier) {
 }
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
+// src/domain/work/patrol-restart.ts
+var PATROL_ATTEMPT_LIMIT = 3;
+var PATROL_STALL_MS = 6 * 3600000;
+function restartDecision(facts) {
+  if (facts.nodeClosed)
+    return { action: "leave", why: "closed" };
+  if (facts.stopRequested)
+    return { action: "leave", why: "stop-requested" };
+  if (facts.endedStopped)
+    return { action: "leave", why: "stopped" };
+  if (facts.humanSpokeSince)
+    return { action: "leave", why: "human-commented" };
+  if (facts.runOutcome?.kind === "cancelled")
+    return { action: "leave", why: "cancelled" };
+  if (facts.runOutcome?.kind === "startup-failure") {
+    return { action: "person", why: "startup-failure", runUrl: facts.runOutcome.url };
+  }
+  if (facts.attempts >= PATROL_ATTEMPT_LIMIT)
+    return { action: "person", why: "attempts" };
+  if (facts.askAgeMs >= PATROL_STALL_MS)
+    return { action: "person", why: "stalled" };
+  return { action: "restart" };
+}
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -1396,40 +1420,21 @@ function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
 // src/domain/delivery/runner-health.ts
 var QUEUED_ALERT_MINUTES = 15;
 
-// src/domain/work/run-report.ts
+// src/domain/work/run-title.ts
 function parseRunTitle(displayTitle) {
-  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  const match = /^(?:(\S+) on )?#(\d+)(?: \[([a-z-]+)\])?$/.exec((displayTitle ?? "").trim());
   if (!match)
     return;
   const number = Number(match[2]);
   if (!Number.isInteger(number) || number <= 0)
     return;
-  return { agent: match[1], number };
-}
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
-// src/domain/work/patrol-restart.ts
-var PATROL_ATTEMPT_LIMIT = 3;
-var PATROL_STALL_MS = 6 * 3600000;
-function restartDecision(facts) {
-  if (facts.nodeClosed)
-    return { action: "leave", why: "closed" };
-  if (facts.stopRequested)
-    return { action: "leave", why: "stop-requested" };
-  if (facts.endedStopped)
-    return { action: "leave", why: "stopped" };
-  if (facts.humanSpokeSince)
-    return { action: "leave", why: "human-commented" };
-  if (facts.runOutcome?.kind === "cancelled")
-    return { action: "leave", why: "cancelled" };
-  if (facts.runOutcome?.kind === "startup-failure") {
-    return { action: "person", why: "startup-failure", runUrl: facts.runOutcome.url };
+  const suffix = match[3];
+  if (suffix === undefined)
+    return { agent: match[1], number, kind: "turn" };
+  if (suffix === "manual-comment" && match[1] === undefined) {
+    return { agent: undefined, number, kind: "manual-comment" };
   }
-  if (facts.attempts >= PATROL_ATTEMPT_LIMIT)
-    return { action: "person", why: "attempts" };
-  if (facts.askAgeMs >= PATROL_STALL_MS)
-    return { action: "person", why: "stalled" };
-  return { action: "restart" };
+  return;
 }
 
 // src/adapters/github/run-status.ts
@@ -2892,6 +2897,7 @@ var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
 var AWAITING_CHECKS_GRACE_MINUTES = 60;
 var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
+var ASK_UNSEEN_GRACE_SECONDS = 30;
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
@@ -2914,7 +2920,7 @@ function claimFreshness(claim, liveness, nowMs) {
     return "unknown";
   return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
 }
-function claimedRunVanished(ask) {
+function runVanishedAfter(ask) {
   if (!ask.run.read || ask.run.live)
     return false;
   const ended = ask.run.lastEnded;
@@ -2925,10 +2931,17 @@ function claimedRunVanished(ask) {
   return Number.isFinite(endedAt) && Number.isFinite(askedAt) && endedAt >= askedAt;
 }
 function askFreshness(ask, nowMs) {
-  if (ask.answered || ask.settled)
+  if (ask.answered)
     return "fresh";
-  if (ask.claimed)
-    return claimedRunVanished(ask) ? "stale" : "fresh";
+  if (ask.claimed || ask.settled) {
+    if (runVanishedAfter(ask))
+      return "stale";
+    if (!ask.claimed && ask.run.read && !ask.run.live && ask.run.lastEnded === undefined) {
+      const ageSeconds = (ageMinutes(ask.at, nowMs) ?? Number.NEGATIVE_INFINITY) * 60;
+      return ageSeconds >= ASK_UNSEEN_GRACE_SECONDS ? "stale" : "fresh";
+    }
+    return "fresh";
+  }
   if (!ask.run.read)
     return "unknown";
   if (ask.run.live)
