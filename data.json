@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-19T23:02:51.941Z",
+  "generatedAt": "2026-12-21T08:34:20.465Z",
+  "runNumber": "156",
   "issues": [
+    {
+      "number": 289,
+      "title": "shell: コマンドが時間切れになったあと、shell が応答しなくなる",
+      "url": "https://github.com/yuma-seno/atoma/issues/289",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-21T08:34:19Z",
+      "prs": []
+    },
     {
       "number": 283,
       "title": "v0.45.11 入れ替え後の動作確認",
@@ -647,33 +662,6 @@
           "draft": false,
           "checks": "PENDING",
           "updatedAt": "2026-12-16T14:58:27Z"
-        },
-        {
-          "number": 233,
-          "title": "docs: rewrite getting-started.md and configuration.md by purpose",
-          "url": "https://github.com/yuma-seno/atoma/pull/233",
-          "state": "MERGED",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-16T14:48:12Z"
-        },
-        {
-          "number": 232,
-          "title": "docs: runtime.md rewrite and new troubleshooting.md (#225)",
-          "url": "https://github.com/yuma-seno/atoma/pull/232",
-          "state": "MERGED",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-16T02:46:47Z"
-        },
-        {
-          "number": 231,
-          "title": "docs: rewrite docs/agents.md",
-          "url": "https://github.com/yuma-seno/atoma/pull/231",
-          "state": "MERGED",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-16T02:45:37Z"
         }
       ]
     },
