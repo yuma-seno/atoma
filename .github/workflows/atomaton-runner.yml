@@ -1476,16 +1476,19 @@ jobs:
           AGENT: ${{ inputs.agent }}
           ASK: ${{ inputs.ask }}
           NOTIFY: ${{ steps.notify.outputs.notify }}
+          CANCELLED: ${{ cancelled() }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report-pre-claim-failure.ts" --number "${NUMBER}" --agent "${AGENT}" --run-id "${{ github.run_id }}" --ask "${ASK}" \
-            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --notify "${NOTIFY}"
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --notify "${NOTIFY}" --cancelled "${CANCELLED}"
         if: always() && (failure() || cancelled()) && steps.claim.outcome != 'success'
-      - name: 'Move the turn labels: a run that stopped before claiming hands back'
+      - name: 'Move the turn labels: a run that stopped before claiming'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
-        run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "giving-back" --number "${NUMBER}"
+          ASK: ${{ inputs.ask }}
+          CANCELLED: ${{ cancelled() }}
+        run: bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "reconciling" --number "${NUMBER}" --ask "${ASK}" --cancelled "${CANCELLED}"
         if: always() && (failure() || cancelled()) && steps.claim.outcome != 'success'
       - name: Log the API quota (end of job)
         shell: bash
