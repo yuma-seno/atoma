@@ -19374,6 +19374,51 @@ function deferReason(what) {
   return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
 }
 
+// src/domain/work/patrol-restart.ts
+var PATROL_STALL_MS = 6 * 3600000;
+
+// src/adapters/github/run-status.ts
+var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
+
+// src/adapters/github/link-history.ts
+var LINK_EVENT_TYPES = "PARENT_ISSUE_ADDED_EVENT, PARENT_ISSUE_REMOVED_EVENT, SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT";
+var PAGE_INFO = "pageInfo { hasNextPage endCursor }";
+var EVENT_NODES = `nodes {
+  __typename
+  ... on ParentIssueAddedEvent { id createdAt actor { __typename login } parent { number } }
+  ... on ParentIssueRemovedEvent { id createdAt actor { __typename login } parent { number } }
+  ... on SubIssueAddedEvent { createdAt actor { __typename login } subIssue { number } }
+  ... on SubIssueRemovedEvent { createdAt actor { __typename login } subIssue { number } }
+}`;
+var COMMENT_NODES = "nodes { createdAt body author { __typename login } }";
+var FIRST_PAGES = `
+fragment History on IssueOrPullRequest {
+  __typename
+  ... on Issue {
+    number title state stateReason
+    labels(first: $labelLimit) { nodes { name } }
+    linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
+    comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
+  }
+}`;
+var MORE_EVENTS = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) {
+      linkEvents: timelineItems(first: $limit, after: $after, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
+    }
+  }
+}`;
+var MORE_COMMENTS = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) { comments(first: $limit, after: $after) { ${PAGE_INFO} ${COMMENT_NODES} } }
+  }
+}`;
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
@@ -19432,54 +19477,6 @@ function readControl(name, modifier) {
   };
 }
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
-
-// src/domain/work/run-report.ts
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
-// src/domain/work/patrol-restart.ts
-var PATROL_STALL_MS = 6 * 3600000;
-
-// src/adapters/github/run-status.ts
-var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
-
-// src/adapters/github/link-history.ts
-var LINK_EVENT_TYPES = "PARENT_ISSUE_ADDED_EVENT, PARENT_ISSUE_REMOVED_EVENT, SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT";
-var PAGE_INFO = "pageInfo { hasNextPage endCursor }";
-var EVENT_NODES = `nodes {
-  __typename
-  ... on ParentIssueAddedEvent { id createdAt actor { __typename login } parent { number } }
-  ... on ParentIssueRemovedEvent { id createdAt actor { __typename login } parent { number } }
-  ... on SubIssueAddedEvent { createdAt actor { __typename login } subIssue { number } }
-  ... on SubIssueRemovedEvent { createdAt actor { __typename login } subIssue { number } }
-}`;
-var COMMENT_NODES = "nodes { createdAt body author { __typename login } }";
-var FIRST_PAGES = `
-fragment History on IssueOrPullRequest {
-  __typename
-  ... on Issue {
-    number title state stateReason
-    labels(first: $labelLimit) { nodes { name } }
-    linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
-    comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
-  }
-}`;
-var MORE_EVENTS = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
-  repository(owner:$owner, name:$name) {
-    issue(number:$number) {
-      linkEvents: timelineItems(first: $limit, after: $after, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
-    }
-  }
-}`;
-var MORE_COMMENTS = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
-  repository(owner:$owner, name:$name) {
-    issue(number:$number) { comments(first: $limit, after: $after) { ${PAGE_INFO} ${COMMENT_NODES} } }
-  }
-}`;
-
-// src/domain/work/addressee.ts
-var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
 // src/adapters/github/thread.ts
 function claimOf(body) {

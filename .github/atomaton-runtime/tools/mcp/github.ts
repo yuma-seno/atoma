@@ -20490,6 +20490,9 @@ function commandInBodyRefusal(found, what, instead) {
   return `This ${what} has ${quoted} on a line of its own, which Atomaton reads as a command to start an ` + `agent. A command is a request from someone entitled to make it, and a body an agent wrote is ` + `not one. ${instead} To mention a command in prose, put it inside a sentence rather than alone ` + "on its line.";
 }
 
+// src/domain/work/patrol-restart.ts
+var PATROL_STALL_MS = 6 * 3600000;
+
 // src/domain/work/handover.ts
 function holderOf(state) {
   if (state === "claimed")
@@ -21050,20 +21053,22 @@ function issueLinks(repo, number) {
 // src/domain/delivery/runner-health.ts
 var QUEUED_ALERT_MINUTES = 15;
 
-// src/domain/work/run-report.ts
+// src/domain/work/run-title.ts
 function parseRunTitle(displayTitle) {
-  const match = /^(?:(\S+) on )?#(\d+)$/.exec((displayTitle ?? "").trim());
+  const match = /^(?:(\S+) on )?#(\d+)(?: \[([a-z-]+)\])?$/.exec((displayTitle ?? "").trim());
   if (!match)
     return;
   const number = Number(match[2]);
   if (!Number.isInteger(number) || number <= 0)
     return;
-  return { agent: match[1], number };
+  const suffix = match[3];
+  if (suffix === undefined)
+    return { agent: match[1], number, kind: "turn" };
+  if (suffix === "manual-comment" && match[1] === undefined) {
+    return { agent: undefined, number, kind: "manual-comment" };
+  }
+  return;
 }
-var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
-// src/domain/work/patrol-restart.ts
-var PATROL_STALL_MS = 6 * 3600000;
 
 // src/adapters/github/run-status.ts
 var FINISHED_STATUS = "completed";
@@ -21364,6 +21369,7 @@ var CLAIM_WITHOUT_RUN_MINUTES = 360;
 var PARK_COLLECTION_MINUTES = 30;
 var AWAITING_CHECKS_GRACE_MINUTES = 60;
 var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
+var ASK_UNSEEN_GRACE_SECONDS = 30;
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
@@ -21386,7 +21392,7 @@ function claimFreshness(claim, liveness, nowMs) {
     return "unknown";
   return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
 }
-function claimedRunVanished(ask) {
+function runVanishedAfter(ask) {
   if (!ask.run.read || ask.run.live)
     return false;
   const ended = ask.run.lastEnded;
@@ -21397,10 +21403,17 @@ function claimedRunVanished(ask) {
   return Number.isFinite(endedAt) && Number.isFinite(askedAt) && endedAt >= askedAt;
 }
 function askFreshness(ask, nowMs) {
-  if (ask.answered || ask.settled)
+  if (ask.answered)
     return "fresh";
-  if (ask.claimed)
-    return claimedRunVanished(ask) ? "stale" : "fresh";
+  if (ask.claimed || ask.settled) {
+    if (runVanishedAfter(ask))
+      return "stale";
+    if (!ask.claimed && ask.run.read && !ask.run.live && ask.run.lastEnded === undefined) {
+      const ageSeconds = (ageMinutes(ask.at, nowMs) ?? Number.NEGATIVE_INFINITY) * 60;
+      return ageSeconds >= ASK_UNSEEN_GRACE_SECONDS ? "stale" : "fresh";
+    }
+    return "fresh";
+  }
   if (!ask.run.read)
     return "unknown";
   if (ask.run.live)
@@ -25242,14 +25255,17 @@ GitHub refused this push permanently. The commit it carried (${from.slice(0, 12)
 GitHub refused this push permanently, so the commit it carried (${from.slice(0, 12)}) was taken ` + `back off '${branch}', which is at ${undo.to.slice(0, 12)} again. ${where} Retrying the same content meets the ` + `same refusal: the message above names the path and the permission, and neither changes on its own.`;
 }
 function pushBranch(branch, undo) {
-  const { code, stdout, stderr } = gitRun("push", "-u", "origin", branch);
+  const { code, stdout, stderr } = timed("push", () => gitRun("push", "-u", "origin", branch));
   if (code) {
     const refusal = stderr || stdout;
     mcpFail(undo && permanentPushRejection(refusal) ? undoRefusedPush(refusal, branch, undo) : refusal);
   }
   const pushed = !/Everything up-to-date/i.test(`${stdout} ${stderr}`);
-  if (!pushed)
-    return false;
+  timed("dispatch", () => dispatchAfterPush(branch, { retried: !pushed }));
+  return pushed;
+}
+function dispatchAfterPush(branch, options = {}) {
+  const retried = options.retried === true;
   const open = gh("pr", "list", "--repo", REPO, "--head", branch, "--state", "open", "--json", "number,isCrossRepository");
   if (!open.code) {
     try {
@@ -25258,9 +25274,12 @@ function pushBranch(branch, undo) {
       let pushAsk;
       let pushBody;
       let pushHold;
+      let head = "";
       if (pr) {
         const sha = gitRun("rev-parse", "HEAD");
-        const head = sha.code === 0 ? sha.stdout.trim() : "";
+        head = sha.code === 0 ? sha.stdout.trim() : "";
+        if (retried && head !== "" && holdAnnouncing(REPO, pr.number, head) !== undefined)
+          return;
         const run = endingIdentity();
         pushHold = HOLD_TAG.write({ ...head === "" ? {} : { head }, ask: run.answers, run: run.run });
         pushBody = withLLMContext("exclude", `${pushHold}
@@ -25272,7 +25291,7 @@ Atomaton: pushed ${head.slice(0, 7)} to this pull request. Running CI; the resul
           report("warning", `could not post the push comment (${(posted.stderr || posted.stdout || "").trim().slice(0, 300)}); ` + "the validation this push starts still goes out, ask-less \u2014 it answers the request the pull " + "request's thread still carries, and where that is nobody (a body line a dispatch already " + "served, a newest run whose closing comment named no agent) it dispatches nobody and the pull " + "request waits for a person (#1402). What the failed comment costs is the record and the hold, " + "not the run: nothing on the thread names the head this validation is for, and while it runs a " + "comment a person posts on the pull request is kept rather than removed with a wait notice (#965).");
       }
       if (pr && pushBody !== undefined) {
-        if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk })) {
+        if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk, ...retried && head !== "" ? { head } : {} })) {
           const cleared = pushAsk === undefined || pushHold === undefined || gh("api", `repos/${REPO}/issues/comments/${pushAsk}`, "--method", "PATCH", "-f", `body=${pushBody.replace(`${pushHold}
 `, "")}`).code === 0;
           report("warning", `CI validation for PR #${pr.number} was NOT dispatched after this push: the push is out on ${branch}, ` + `but nothing validates it and no agent is scheduled. The required check this run can start itself: ` + `call check_merge_readiness(pull_number: ${pr.number}) \u2014 omit the argument when this run is already ` + `on that pull request \u2014 and call it again when it answers mergeability-unknown or checks-pending, ` + `which is GitHub still computing the newly pushed head. That dispatch names no ask, and it does ` + `not need one: the run it starts reads the request off this pull request's own thread, so the ` + `agent that thread names is handed the turn too \u2014 a pull request that names nobody there still ` + `needs the person this work belongs to.` + (cleared ? "" : ` The push comment still says this pull request is held for a validation and could not be ` + `edited, which cuts both ways now: until a validation runs, a comment a person posts there is ` + "removed with a notice to wait, and `check_merge_readiness` reads that marker as a validation " + "already on its way, so it dispatches nothing while the marker stands. Removing comment " + `#${pushAsk} clears it and lets that recovery dispatch \u2014 the read stops trusting the marker ` + "after twenty minutes either way."));
@@ -25284,7 +25303,18 @@ Atomaton: pushed ${head.slice(0, 7)} to this pull request. Running CI; the resul
   } else {
     report("warning", `gh pr list failed after the push (${(open.stderr || open.stdout || "").trim().slice(0, 300)}), ` + `so whether a pull request is open on ${branch} is unknown: the push comment was not posted and CI ` + `validation was NOT dispatched for this push. Retrying this call does not reach the dispatch again ` + `while the branch is already up to date. The required check this run can start itself: find the ` + `pull request for ${branch} (list_prs) and call check_merge_readiness(pull_number: its number) \u2014 ` + `call it again when it answers mergeability-unknown or checks-pending, GitHub still computing the ` + `newly pushed head. That dispatch names no ask, and it does not need one: the run it starts reads ` + `the request off the pull request's own thread, so the agent that thread names is handed the turn ` + `too \u2014 a pull request that names nobody there still needs the person this work belongs to. ` + `If the read keeps failing, ask the person this work belongs to to run ` + `gh workflow run atomaton-validate-pr.yml -f number=<the PR number on ${branch}> -f branch=${branch} ` + `(the person's route \u2014 it starts the same validation, ask-less, and restores the hand-off the ` + `same way).`);
   }
-  return true;
+}
+var stageSecs = {};
+function secondsSince(start) {
+  return Math.round((Date.now() - start) / 100) / 10;
+}
+function timed(stage, run) {
+  const start = Date.now();
+  try {
+    return run();
+  } finally {
+    stageSecs[stage] = (stageSecs[stage] ?? 0) + secondsSince(start);
+  }
 }
 function commitAndPush(a) {
   const message = a.message;
@@ -25404,8 +25434,9 @@ function mergeBaseWith(ref) {
   const base = gitRun("merge-base", ref, "HEAD");
   return base.code === 0 && base.stdout ? base.stdout.trim() : undefined;
 }
-function deepenToMergeBase(remoteRef) {
-  const fetch = gitRun("fetch", "--unshallow", "origin", "+refs/heads/*:refs/remotes/origin/*");
+function deepenToMergeBase(base, branch) {
+  const remoteRef = `refs/remotes/origin/${base}`;
+  const fetch = gitRun("fetch", "--unshallow", "origin", `+refs/heads/${base}:${remoteRef}`, `refs/heads/${branch}`);
   if (fetch.code) {
     log(`this checkout is shallow, and deepening it failed: ${fetch.stderr || fetch.stdout}`);
     return false;
@@ -25413,11 +25444,16 @@ function deepenToMergeBase(remoteRef) {
   return mergeBaseWith(remoteRef) !== undefined;
 }
 function mergeBaseIntoBranch() {
+  for (const stage of Object.keys(stageSecs))
+    delete stageSecs[stage];
   try {
     return mergeBaseIntoBranchOrThrow();
   } catch (error) {
     logOp("merge_base_into_branch", { status: "failed", reason: error.message });
     throw error;
+  } finally {
+    logOp("merge_base_into_branch_timing", { ...stageSecs });
+    log(`merge_base_into_branch stage seconds: ${JSON.stringify(stageSecs)}`);
   }
 }
 function mergeBaseIntoBranchOrThrow() {
@@ -25436,7 +25472,7 @@ function mergeBaseIntoBranchOrThrow() {
     mcpFail(`'${base}' is both the branch this run is on and its base, so there is nothing to bring in.`);
   }
   const remoteRef = `refs/remotes/origin/${base}`;
-  const fetch = gitRun("fetch", "origin", `refs/heads/${base}:${remoteRef}`);
+  const fetch = timed("fetch", () => gitRun("fetch", "origin", `refs/heads/${base}:${remoteRef}`));
   if (fetch.code)
     mcpFail(`Cannot fetch base branch '${base}': ${fetch.stderr || fetch.stdout}`);
   const remoteTip = () => {
@@ -25451,7 +25487,7 @@ function mergeBaseIntoBranchOrThrow() {
     if (!isShallowCheckout()) {
       mcpFail(`'${branch}' and '${base}' share no common ancestor in this checkout, so git would refuse the merge ` + `with "fatal: refusing to merge unrelated histories". Nothing was merged.`);
     }
-    deepened = deepenToMergeBase(remoteRef);
+    deepened = timed("deepen", () => deepenToMergeBase(base, branch));
     if (!deepened) {
       mcpFail(`Cannot find the merge base between '${branch}' and '${base}': this checkout is shallow (the workflow ` + `clones at fetch-depth 1) and deepening it did not reach one. That is what "fatal: refusing to merge ` + `unrelated histories" would have been describing \u2014 the truncated checkout, not the branches. Nothing ` + `was merged.`);
     }
@@ -25460,6 +25496,7 @@ function mergeBaseIntoBranchOrThrow() {
   const deepening = deepened ? { deepened: true } : {};
   const ancestor = gitRun("merge-base", "--is-ancestor", remoteRef, "HEAD");
   if (ancestor.code === 0) {
+    pushBranch(branch);
     logOp("merge_base_into_branch", { branch, base, status: "up_to_date", base_sha: baseSha, ...deepening });
     return JSON.stringify({ status: "up_to_date", branch, base, base_sha: baseSha });
   }
@@ -25467,7 +25504,7 @@ function mergeBaseIntoBranchOrThrow() {
     mcpFail(`Cannot compare '${branch}' with '${base}': ${ancestor.stderr || ancestor.stdout}`);
   }
   const beforeMerge = gitRun("rev-parse", "HEAD");
-  const merge = gitRun("merge", "--no-ff", "-m", `Merge base branch '${base}' (${baseSha.slice(0, 12)}) into '${branch}'`, remoteRef);
+  const merge = timed("merge", () => gitRun("merge", "--no-ff", "-m", `Merge base branch '${base}' (${baseSha.slice(0, 12)}) into '${branch}'`, remoteRef));
   const unmerged = gitRun("diff", "--name-only", "--diff-filter=U");
   const files = unmerged.stdout.split(`
 `).map((line) => line.trim()).filter(Boolean);
