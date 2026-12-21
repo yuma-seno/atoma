@@ -2,119 +2,6 @@
 // src/entrypoints/machinery/patrol-runner-health.ts
 import { parseArgs } from "util";
 
-// src/shared/fence.ts
-function fenceSegments(text) {
-  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const segments = [];
-  let open = null;
-  let current = { text: "", code: false };
-  let startsBlock = true;
-  let previousDepth = 0;
-  const flush = () => {
-    if (current.text)
-      segments.push(current);
-    current = { text: "", code: false };
-  };
-  for (let index = 0;index < lines.length; index += 1) {
-    const line = lines[index];
-    const bare = line.replace(/\r?\n$/, "");
-    const { depth, rest } = stripQuotes(bare, Number.POSITIVE_INFINITY);
-    if (depth > previousDepth)
-      startsBlock = true;
-    previousDepth = depth;
-    if (open !== null && depth < open.depth) {
-      flush();
-      open = null;
-      startsBlock = true;
-    }
-    if (open === null) {
-      const fence = FENCE.exec(rest);
-      if (fence !== null && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
-        flush();
-        open = { char: fence[1][0], length: fence[1].length, depth, indent: null };
-        current = { text: line, code: true };
-        startsBlock = false;
-        continue;
-      }
-      const indented = INDENTED_FENCE.exec(rest);
-      const opensIndented = indented !== null && startsBlock && (indented[2][0] !== "`" || !indented[3].includes("`")) && hasIndentedCloser(lines, index, depth, indented[1].length, indented[2]);
-      if (opensIndented) {
-        flush();
-        open = {
-          char: indented[2][0],
-          length: indented[2].length,
-          depth,
-          indent: indented[1].length
-        };
-        current = { text: line, code: true };
-        startsBlock = false;
-        continue;
-      }
-      current.text += line;
-      startsBlock = indented !== null && !startsBlock ? false : endsBlock(rest);
-      continue;
-    }
-    current.text += line;
-    if (closesFence(stripQuotes(bare, open.depth).rest, open)) {
-      flush();
-      open = null;
-      startsBlock = true;
-    }
-  }
-  flush();
-  return segments;
-}
-var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
-var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
-function endsBlock(rest) {
-  if (rest.trim() === "")
-    return true;
-  return ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || LIST_ITEM.test(rest) || FENCE.test(rest) || INDENTED_FENCE.test(rest);
-}
-function closesFence(rest, open) {
-  if (open.indent === null) {
-    const normal = FENCE.exec(rest);
-    return normal !== null && normal[1][0] === open.char && normal[1].length >= open.length && normal[2].trim() === "";
-  }
-  const indented = INDENTED_FENCE.exec(rest);
-  if (indented === null)
-    return false;
-  const indent = indented[1].length;
-  return indent >= 4 && indent <= open.indent + 3 && indented[2][0] === open.char && indented[2].length >= open.length && indented[3].trim() === "";
-}
-function hasIndentedCloser(lines, opener, depth, indent, marker) {
-  for (let index = opener + 1;index < lines.length; index += 1) {
-    const bare = lines[index].replace(/\r?\n$/, "");
-    const { depth: lineDepth, rest } = stripQuotes(bare, depth);
-    if (lineDepth < depth)
-      return false;
-    if (rest.trim() !== "" && rest.length - rest.trimStart().length < indent)
-      return false;
-    if (closesFence(rest, { char: marker[0], length: marker.length, depth, indent }))
-      return true;
-  }
-  return false;
-}
-function stripQuotes(line, limit) {
-  let rest = line;
-  let depth = 0;
-  while (depth < limit) {
-    const marker = /^ {0,3}> ?/.exec(rest);
-    if (marker === null)
-      break;
-    rest = rest.slice(marker[0].length);
-    depth += 1;
-  }
-  return { depth, rest };
-}
-
-// src/domain/work/mention.ts
-var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
-var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
-
 // src/domain/delivery/api-usage.ts
 var VALUE_FLAGS = new Set([
   "-X",
@@ -253,6 +140,119 @@ function ghJson(...args) {
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
+// src/shared/fence.ts
+function fenceSegments(text) {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const segments = [];
+  let open = null;
+  let current = { text: "", code: false };
+  let startsBlock = true;
+  let previousDepth = 0;
+  const flush = () => {
+    if (current.text)
+      segments.push(current);
+    current = { text: "", code: false };
+  };
+  for (let index = 0;index < lines.length; index += 1) {
+    const line = lines[index];
+    const bare = line.replace(/\r?\n$/, "");
+    const { depth, rest } = stripQuotes(bare, Number.POSITIVE_INFINITY);
+    if (depth > previousDepth)
+      startsBlock = true;
+    previousDepth = depth;
+    if (open !== null && depth < open.depth) {
+      flush();
+      open = null;
+      startsBlock = true;
+    }
+    if (open === null) {
+      const fence = FENCE.exec(rest);
+      if (fence !== null && (fence[1][0] !== "`" || !fence[2].includes("`"))) {
+        flush();
+        open = { char: fence[1][0], length: fence[1].length, depth, indent: null };
+        current = { text: line, code: true };
+        startsBlock = false;
+        continue;
+      }
+      const indented = INDENTED_FENCE.exec(rest);
+      const opensIndented = indented !== null && startsBlock && (indented[2][0] !== "`" || !indented[3].includes("`")) && hasIndentedCloser(lines, index, depth, indented[1].length, indented[2]);
+      if (opensIndented) {
+        flush();
+        open = {
+          char: indented[2][0],
+          length: indented[2].length,
+          depth,
+          indent: indented[1].length
+        };
+        current = { text: line, code: true };
+        startsBlock = false;
+        continue;
+      }
+      current.text += line;
+      startsBlock = indented !== null && !startsBlock ? false : endsBlock(rest);
+      continue;
+    }
+    current.text += line;
+    if (closesFence(stripQuotes(bare, open.depth).rest, open)) {
+      flush();
+      open = null;
+      startsBlock = true;
+    }
+  }
+  flush();
+  return segments;
+}
+var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
+var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+function endsBlock(rest) {
+  if (rest.trim() === "")
+    return true;
+  return ATX_HEADING.test(rest) || THEMATIC_BREAK.test(rest) || LIST_ITEM.test(rest) || FENCE.test(rest) || INDENTED_FENCE.test(rest);
+}
+function closesFence(rest, open) {
+  if (open.indent === null) {
+    const normal = FENCE.exec(rest);
+    return normal !== null && normal[1][0] === open.char && normal[1].length >= open.length && normal[2].trim() === "";
+  }
+  const indented = INDENTED_FENCE.exec(rest);
+  if (indented === null)
+    return false;
+  const indent = indented[1].length;
+  return indent >= 4 && indent <= open.indent + 3 && indented[2][0] === open.char && indented[2].length >= open.length && indented[3].trim() === "";
+}
+function hasIndentedCloser(lines, opener, depth, indent, marker) {
+  for (let index = opener + 1;index < lines.length; index += 1) {
+    const bare = lines[index].replace(/\r?\n$/, "");
+    const { depth: lineDepth, rest } = stripQuotes(bare, depth);
+    if (lineDepth < depth)
+      return false;
+    if (rest.trim() !== "" && rest.length - rest.trimStart().length < indent)
+      return false;
+    if (closesFence(rest, { char: marker[0], length: marker.length, depth, indent }))
+      return true;
+  }
+  return false;
+}
+function stripQuotes(line, limit) {
+  let rest = line;
+  let depth = 0;
+  while (depth < limit) {
+    const marker = /^ {0,3}> ?/.exec(rest);
+    if (marker === null)
+      break;
+    rest = rest.slice(marker[0].length);
+    depth += 1;
+  }
+  return { depth, rest };
+}
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+
 // src/adapters/github/tags.ts
 var TAG_PREFIX = `atomaton:`;
 var EVERY_TAG_PATTERN = [];
@@ -363,17 +363,6 @@ var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: 
   hold.head !== undefined ? `head=${hold.head}` : "",
   hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
 ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
-var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
-  id: m[1],
-  sha: m[2],
-  by: m[3],
-  reds: Number(m[4]),
-  tasks: m[5].split(",").map((pair) => {
-    const [issue, agent] = pair.split(":");
-    return { issue: Number(issue), agent };
-  })
-}), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
@@ -383,6 +372,50 @@ var QUOTES_TAG = numericTag("quotes");
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
+}
+
+// src/domain/delivery/runner-label.ts
+var DEFAULT_RUNNER = "ubuntu-latest";
+function resolveRunsOn(configured) {
+  if (configured === undefined || configured === null)
+    return { labels: [DEFAULT_RUNNER], problems: [] };
+  if (typeof configured === "string") {
+    const label = configured.trim();
+    if (label.startsWith("["))
+      return resolveJsonRunsOn(label);
+    if (!label)
+      return { labels: [DEFAULT_RUNNER], problems: ["runs_on is empty; using " + DEFAULT_RUNNER] };
+    return { labels: [label], problems: [] };
+  }
+  if (Array.isArray(configured)) {
+    const labels = configured.filter((entry) => typeof entry === "string").map((entry) => entry.trim()).filter(Boolean);
+    const problems = [];
+    if (labels.length !== configured.length) {
+      problems.push("runs_on has entries that are not non-empty strings; those are ignored");
+    }
+    if (labels.length === 0) {
+      return { labels: [DEFAULT_RUNNER], problems: [...problems, `runs_on names no usable label; using ${DEFAULT_RUNNER}`] };
+    }
+    return { labels, problems };
+  }
+  return { labels: [DEFAULT_RUNNER], problems: [`runs_on must be a string or a list of strings; using ${DEFAULT_RUNNER}`] };
+}
+function resolveJsonRunsOn(text) {
+  const fallback = (problem) => ({ labels: [DEFAULT_RUNNER], problems: [`${problem}; using ${DEFAULT_RUNNER}`] });
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return fallback("runs_on is not valid JSON");
+  }
+  if (!Array.isArray(parsed))
+    return fallback("runs_on must be a JSON array of strings");
+  if (parsed.length === 0)
+    return fallback("runs_on is an empty list");
+  if (!parsed.every((entry) => typeof entry === "string" && entry.trim())) {
+    return fallback("runs_on has entries that are not non-empty strings");
+  }
+  return { labels: parsed.map((entry) => entry.trim()), problems: [] };
 }
 
 // src/domain/delivery/runner-health.ts
@@ -413,9 +446,33 @@ function splitStalledRuns(stalled, joblessIds) {
     jobless: stalled.filter((run) => joblessIds.has(run.id))
   };
 }
+var RUNS_ON_VARIABLES = ["ATOMATON_RUNS_ON", "ATOMATON_RUNS_ON_AGENT", "ATOMATON_RUNS_ON_WATCH"];
+function runnerVariableWarnings(env, isPrivate) {
+  const warnings = [];
+  for (const name of RUNS_ON_VARIABLES) {
+    const raw = env[name]?.trim();
+    if (!raw)
+      continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      warnings.push(`${name} is not valid JSON (expected an array such as ["self-hosted","linux"]): ${raw}`);
+      continue;
+    }
+    for (const problem of resolveRunsOn(parsed).problems)
+      warnings.push(`${name}: ${problem}`);
+    if (typeof parsed === "string")
+      warnings.push(`${name} is a JSON string; write a JSON array of labels`);
+    if (!isPrivate) {
+      warnings.push(`${name} is set but this repository is public, so it is ignored and every job runs on ubuntu-latest`);
+    }
+  }
+  return warnings;
+}
 var RUNNER_STALL_MARKER = "<!-- atomaton:runner-stall -->";
 var RUNNER_STALL_TITLE = "Atomaton: workflow runs are stuck in the queue";
-function stalledRunsBody(stalled, thresholdMinutes = QUEUED_ALERT_MINUTES, mention) {
+function stalledRunsBody(stalled, thresholdMinutes = QUEUED_ALERT_MINUTES) {
   const lines = stalled.map((run) => `- ${run.url ? `[${run.name}](${run.url})` : run.name}: ${run.minutesQueued} min`);
   return [
     RUNNER_STALL_MARKER,
@@ -424,7 +481,6 @@ function stalledRunsBody(stalled, thresholdMinutes = QUEUED_ALERT_MINUTES, menti
     "",
     ...lines,
     "",
-    ...mention ? [`@${mention} \u2014 only a person can bring up a runner; re-dispatching these runs would only add to the queue.`, ""] : [],
     "The patrol updates this issue while runs stay queued and closes it once none are."
   ].join(`
 `);
@@ -475,9 +531,6 @@ var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
 // src/domain/work/run-report.ts
 var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "stale"]);
-
-// src/domain/work/patrol-restart.ts
-var PATROL_STALL_MS = 6 * 3600000;
 
 // src/adapters/github/run-status.ts
 function runHasJobs(repo, runId) {
@@ -565,6 +618,19 @@ var ref = defineScript(import.meta.url);
 function log2(message) {
   console.log(`[patrol-runner-health] ${message}`);
 }
+function repositoryIsPrivate(repo) {
+  try {
+    return ghJson("api", `repos/${repo}`)?.private;
+  } catch {
+    return;
+  }
+}
+function checkVariables(repo) {
+  const isPrivate = repositoryIsPrivate(repo);
+  for (const warning of runnerVariableWarnings(process.env, isPrivate !== false)) {
+    console.log(`::warning title=Atomaton runner variables::${warning}`);
+  }
+}
 function checkQueue(repo) {
   let runs;
   try {
@@ -597,7 +663,8 @@ No run has been queued past the threshold in the latest pass.`);
     }
     return;
   }
-  const result = notice === 0 ? gh("issue", "create", "--repo", repo, "--title", RUNNER_STALL_TITLE, "--body", stalledRunsBody(stalled, QUEUED_ALERT_MINUTES, repo.split("/")[0])) : gh("issue", "edit", String(notice), "--repo", repo, "--body", stalledRunsBody(stalled));
+  const body = stalledRunsBody(stalled, QUEUED_ALERT_MINUTES);
+  const result = notice === 0 ? gh("issue", "create", "--repo", repo, "--title", RUNNER_STALL_TITLE, "--body", body) : gh("issue", "edit", String(notice), "--repo", repo, "--body", body);
   console.log(`::warning title=Atomaton queued runs::${stalled.length} run(s) queued for over ${QUEUED_ALERT_MINUTES} minutes`);
   if (result.code !== 0) {
     console.error(`[patrol-runner-health] could not write the notice: ${(result.stderr || result.stdout).trim().split(`
@@ -647,6 +714,7 @@ function main() {
     console.error("usage: patrol-runner-health.ts --repo OWNER/REPO");
     process.exit(2);
   }
+  checkVariables(repo);
   checkQueue(repo);
 }
 if (import.meta.main)

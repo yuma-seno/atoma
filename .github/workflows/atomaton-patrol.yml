@@ -71,11 +71,14 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/patrol-turns.ts" --repo "${REPO}"
-      - name: Report runs stuck in the queue
+      - name: Warn about runner variables and runs stuck in the queue
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          ATOMATON_RUNS_ON: ${{ vars.ATOMATON_RUNS_ON }}
+          ATOMATON_RUNS_ON_AGENT: ${{ vars.ATOMATON_RUNS_ON_AGENT }}
+          ATOMATON_RUNS_ON_WATCH: ${{ vars.ATOMATON_RUNS_ON_WATCH }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/patrol-runner-health.ts" --repo "${REPO}"
       - name: Log the API quota (end of job)

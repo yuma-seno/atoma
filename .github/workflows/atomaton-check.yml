@@ -1337,8 +1337,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
-    outputs:
-      parent: ${{ steps.launch_parent.outputs.parent }}
     if: always()
     needs:
       - plan-checks
@@ -1383,22 +1381,6 @@ jobs:
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
         if: steps.bun-cache-restore.outputs.cache-hit != 'true'
-      - name: Find the parent branch whose head this commit is
-        id: launch_parent
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_HEAD: ${{ inputs.pr_head }}
-        run: |
-          parent=""
-          if [ -n "${PR_HEAD}" ]; then
-            parent=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${PR_HEAD}/branches-where-head" \
-              --jq '[.[].name | select(test("^atomaton/issue-[0-9]+$")) | ltrimstr("atomaton/issue-")] | .[0] // ""') || parent=""
-          fi
-          if [ -n "${parent}" ]; then
-            bun run "./.github/atomaton-runtime/scripts/launch-gate-waiting.ts" --repo "${GITHUB_REPOSITORY}" --parent "${parent}" || parent=""
-          fi
-          echo "parent=${parent}" >> "${GITHUB_OUTPUT}"
       - name: Report the verdict of every check job
         id: verdict
         shell: bash
@@ -1428,53 +1410,3 @@ jobs:
           W5_SECRET_PLANNED: ${{ needs.plan-checks.outputs.w5_credentialled != '[]' }}
           W5_SECRET_RESULT: ${{ needs.credentialled-checks-w5.result }}
         run: bun run "./.github/atomaton-runtime/scripts/check-verdict.ts"
-  launch-gate:
-    runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 15
-    permissions:
-      contents: read
-      actions: write
-      issues: write
-    concurrency:
-      group: atomaton-launch-gate-${{ needs.atomaton-check.outputs.parent }}
-      cancel-in-progress: false
-    if: (!cancelled()) && (needs.atomaton-check.outputs.parent != '')
-    needs:
-      - atomaton-check
-    steps:
-      - name: Checkout the default branch, which holds the machinery
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.repository.default_branch }}
-      - name: Key the Bun cache to this runner
-        id: bun-cache-key
-        shell: bash
-        run: |
-          if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
-          layout=$(printf '%s\n%s\n' "$HOME" "$GITHUB_WORKSPACE" | $sum | cut -c1-16)
-          if grep -qsw avx2 /proc/cpuinfo; then cpu=avx2; else cpu=baseline; fi
-          echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
-      - name: Restore Bun
-        id: bun-cache-restore
-        with:
-          path: ~/.bun/bin/bun
-          key: ${{ steps.bun-cache-key.outputs.key }}
-        uses: actions/cache/restore@v4
-      - name: Setup Bun
-        with:
-          bun-version: 1.4.2
-          no-cache: true
-        uses: oven-sh/setup-bun@v2
-      - name: Save Bun
-        with:
-          path: ~/.bun/bin/bun
-          key: ${{ steps.bun-cache-key.outputs.key }}
-        uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
-      - name: Launch the children this commit's CI was holding, or tell the parent why not
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          bun run "./.github/atomaton-runtime/scripts/launch-gate.ts" --repo "${REPO}" --parent "${{ needs.atomaton-check.outputs.parent }}" --sha "${{ inputs.pr_head }}" --result "${{ needs.atomaton-check.result }}" --run-id "${{ github.run_id }}"
