@@ -446,7 +446,7 @@ var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) s
     return { issue: Number(issue), agent };
   })
 }), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
+var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
@@ -572,24 +572,26 @@ function readRunState(repo, runId) {
   if (read.code !== 0) {
     const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
 `)[0] ?? "";
-    return { read: false, status: "", conclusion: "", why };
+    return { read: false, status: "", conclusion: "", createdAt: "", why };
   }
   let body;
   try {
     body = JSON.parse(read.stdout || "{}");
   } catch {
-    return { read: false, status: "", conclusion: "", why: "the run read did not answer JSON" };
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read did not answer JSON" };
   }
   const status = typeof body.status === "string" ? body.status.trim() : "";
   if (status === "")
-    return { read: false, status: "", conclusion: "", why: "the run read returned no status" };
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read returned no status" };
   const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
-  return { read: true, status, conclusion, why: "" };
+  const createdAt = typeof body.created_at === "string" ? body.created_at.trim() : "";
+  return { read: true, status, conclusion, createdAt, why: "" };
 }
 function readRunStatus(repo, runId) {
   const state = readRunState(repo, runId);
   return state.read ? { read: true, finished: runFinished(state.status) } : { read: false, why: state.why };
 }
+var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
 function claimLivenessOn(repo, run) {
   return {
     source: "run-infrastructure",

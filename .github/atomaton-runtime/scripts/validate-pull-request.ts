@@ -1007,7 +1007,7 @@ var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) s
     return { issue: Number(issue), agent };
   })
 }), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
+var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
@@ -1356,19 +1356,20 @@ function readRunState(repo, runId) {
   if (read.code !== 0) {
     const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
 `)[0] ?? "";
-    return { read: false, status: "", conclusion: "", why };
+    return { read: false, status: "", conclusion: "", createdAt: "", why };
   }
   let body;
   try {
     body = JSON.parse(read.stdout || "{}");
   } catch {
-    return { read: false, status: "", conclusion: "", why: "the run read did not answer JSON" };
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read did not answer JSON" };
   }
   const status = typeof body.status === "string" ? body.status.trim() : "";
   if (status === "")
-    return { read: false, status: "", conclusion: "", why: "the run read returned no status" };
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read returned no status" };
   const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
-  return { read: true, status, conclusion, why: "" };
+  const createdAt = typeof body.created_at === "string" ? body.created_at.trim() : "";
+  return { read: true, status, conclusion, createdAt, why: "" };
 }
 function readRunStatus(repo, runId) {
   const state = readRunState(repo, runId);
@@ -1392,6 +1393,31 @@ function runHasJobs(repo, runId) {
     return { read: false, why: "the jobs read returned no total_count" };
   }
   return { read: true, hasJobs: count > 0 };
+}
+var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
+function judgeRun(run, jobs, nowMs = Date.now(), queuedMinutes = QUEUED_ALERT_MINUTES) {
+  if (runFinished(run.status)) {
+    return { kind: "dead", why: run.conclusion || "completed", stranded: NO_VERDICT_CONCLUSIONS.has(run.conclusion) };
+  }
+  if (run.status !== "queued")
+    return { kind: "alive" };
+  const created = Date.parse(run.createdAt);
+  if (Number.isNaN(created))
+    return { kind: "unknown", why: "the run carries no readable creation time" };
+  if (queuedMinutes > 0 && (nowMs - created) / 60000 < queuedMinutes)
+    return { kind: "alive" };
+  const read = jobs();
+  if (!read.read)
+    return { kind: "unknown", why: `the jobs could not be read: ${read.why}` };
+  return read.hasJobs ? { kind: "alive" } : { kind: "dead", why: `queued ${queuedMinutes}+ minutes with no jobs`, stranded: true };
+}
+function validationStranded(repo, number, sinceMs, nowMs = Date.now()) {
+  const found = startedValidationRun(repo, number, sinceMs);
+  if (!found.read || found.run === null)
+    return false;
+  const { id, status, conclusion, createdAt } = found.run;
+  const verdict = judgeRun({ status, conclusion, createdAt }, () => runHasJobs(repo, id), nowMs);
+  return verdict.kind === "dead" && verdict.stranded;
 }
 var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
 var RUNNER_WORKFLOW = "atomaton-runner.yml";
@@ -1420,9 +1446,37 @@ function newestEndedFor(ended, number) {
   }
   return newest === undefined ? undefined : { failure: newest.conclusion === "failure", at: newest.createdAt };
 }
-function queuedPastAlert(createdAt) {
-  const created = Date.parse(createdAt);
-  return !Number.isNaN(created) && (Date.now() - created) / 60000 > QUEUED_ALERT_MINUTES;
+function startedValidationRun(repo, number, sinceMs) {
+  const read = ghRead("run", "list", "--repo", repo, "--workflow", VALIDATION_WORKFLOW, "--limit", "50", "--json", "databaseId,displayTitle,status,conclusion,createdAt");
+  if (read.code !== 0) {
+    return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let runs;
+  try {
+    runs = JSON.parse(read.stdout || "[]");
+  } catch {
+    return { read: false, why: "the run listing was not JSON" };
+  }
+  if (!Array.isArray(runs))
+    return { read: false, why: "the run listing was not a list" };
+  let newest = null;
+  for (const raw of runs) {
+    if (typeof raw !== "object" || raw === null)
+      continue;
+    const run = raw;
+    if (typeof run.databaseId !== "number" || typeof run.status !== "string" || typeof run.displayTitle !== "string")
+      continue;
+    if (parseRunTitle(run.displayTitle)?.number !== number)
+      continue;
+    const at = Date.parse(typeof run.createdAt === "string" ? run.createdAt : "");
+    if (!Number.isFinite(at) || at < sinceMs)
+      continue;
+    if (newest === null || at > newest.at) {
+      newest = { id: run.databaseId, status: run.status, conclusion: typeof run.conclusion === "string" ? run.conclusion : "", at };
+    }
+  }
+  return { read: true, run: newest && { id: newest.id, status: newest.status, conclusion: newest.conclusion, createdAt: new Date(newest.at).toISOString() } };
 }
 function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
   const found = [];
@@ -1460,9 +1514,9 @@ function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
       const id = typeof run.databaseId === "number" ? run.databaseId : undefined;
       const number = parseRunTitle(run.displayTitle)?.number;
       const createdAt = typeof run.createdAt === "string" ? run.createdAt : "";
-      if (id !== undefined && number !== undefined && run.status === "queued" && queuedPastAlert(createdAt)) {
-        const jobs = runHasJobs(repo, id);
-        if (jobs.read && !jobs.hasJobs)
+      if (id !== undefined && number !== undefined && run.status === "queued") {
+        const verdict = judgeRun({ status: run.status, conclusion: "", createdAt }, () => runHasJobs(repo, id));
+        if (verdict.kind === "dead")
           continue;
       }
       found.push({ id, number, createdAt });
@@ -3498,6 +3552,14 @@ function defaultBranchInputDeclaration(repo, workflow, input) {
 
 // src/domain/delivery/standing-verdict.ts
 var MIRROR_EXTERNAL_ID = "atomaton-mirror";
+var MIRROR_CI_PREFIX = "CI: ";
+function mirrorCiTitle(ciConclusion) {
+  return `${MIRROR_CI_PREFIX}${ciConclusion.trim() || "none"}`;
+}
+function recordedCiConclusion(mirror) {
+  const title = mirror.output?.title ?? "";
+  return title.startsWith(MIRROR_CI_PREFIX) ? title.slice(MIRROR_CI_PREFIX.length) : undefined;
+}
 function isMirrorCheckRun(run) {
   return run.external_id === MIRROR_EXTERNAL_ID;
 }
@@ -3514,25 +3576,33 @@ function standingOf(run) {
     return "pending";
   return conclusionPassed(run.conclusion) ? "passing" : "failing";
 }
-function verdictFor(runs, name) {
+function ciRunJudged(ci) {
+  const conclusion = (ci.conclusion ?? "").trim().toLowerCase();
+  return ci.status === COMPLETED && (conclusionPassed(conclusion) || conclusion === "failure" || conclusion === "timed_out");
+}
+function verdictFor(runs, name, ci) {
   const ofName = runs.filter((run) => run.name === name);
   const mirrors = mirrorCheckRuns(ofName);
   const speaking = mirrors.length > 0 ? mirrors : ofName;
   const spoken = speaking.reduce((a, b) => RANK[standingOf(b)] > RANK[standingOf(a)] ? b : a);
   const standing = standingOf(spoken);
+  const recorded = mirrors.length > 0 ? recordedCiConclusion(spoken) : undefined;
+  const mirroredCiPassed = recorded === undefined ? standing === "passing" : conclusionPassed(recorded);
+  const behindCiRun = ci !== undefined && ciRunJudged(ci) && standing !== "pending" && mirroredCiPassed !== (standingOf(ci) === "passing");
+  const behindJobRun = standing !== "passing" && ofName.some((run) => !isMirrorCheckRun(run) && standingOf(run) === "passing" && (run.completed_at ?? "") > (spoken.completed_at ?? ""));
   return {
     name,
     standing,
     evidence: { status: spoken.status, conclusion: spoken.conclusion },
     ...spoken.details_url ? { detailsUrl: spoken.details_url } : {},
-    stale: mirrors.length > 0 && standing !== "passing" && ofName.some((run) => !isMirrorCheckRun(run) && standingOf(run) === "passing" && (run.completed_at ?? "") > (spoken.completed_at ?? ""))
+    stale: mirrors.length > 0 && (behindCiRun || behindJobRun)
   };
 }
-function standingVerdicts(runs) {
-  return [...new Set(runs.map((run) => run.name))].map((name) => verdictFor(runs, name));
+function standingVerdicts(runs, ci) {
+  return [...new Set(runs.map((run) => run.name))].map((name) => verdictFor(runs, name, ci));
 }
-function standingVerdict(runs, name) {
-  return runs.some((run) => run.name === name) ? verdictFor(runs, name) : { name, standing: "absent", stale: false };
+function standingVerdict(runs, name, ci) {
+  return runs.some((run) => run.name === name) ? verdictFor(runs, name, ci) : { name, standing: "absent", stale: false };
 }
 
 // src/adapters/actions/ci-run.ts
@@ -3546,6 +3616,7 @@ function aboutHead(run, prHead) {
     return false;
   return run.head_sha === prHead || run.display_title.includes(prHead);
 }
+var startedAt = (run) => run.run_started_at ?? run.created_at;
 var VERDICT_EVENTS = new Set(["workflow_dispatch", "pull_request"]);
 function reusableVerdict(run) {
   return isPassingCheckRun(run);
@@ -3555,8 +3626,10 @@ function waitable(run) {
 }
 function findReusableCiRun(runs, workflow, headSha) {
   const onThisCommit = runs.filter((run) => VERDICT_EVENTS.has(run.event)).filter((run) => aboutHead(run, headSha)).filter((run) => run.path.endsWith(`/${workflow}`));
-  const newest = (candidates) => [...candidates].sort((a, b) => a.created_at < b.created_at ? 1 : -1)[0];
-  const run = newest(onThisCommit.filter(reusableVerdict)) ?? newest(onThisCommit.filter(waitable));
+  const newest = (candidates) => [...candidates].sort((a, b) => startedAt(a) < startedAt(b) ? 1 : -1)[0];
+  const latestJudged = newest(onThisCommit.filter((run) => run.display_title.includes(headSha) && ciRunJudged(run)));
+  const failedAt = latestJudged !== undefined && !reusableVerdict(latestJudged) ? startedAt(latestJudged) : "";
+  const run = newest(onThisCommit.filter((candidate) => reusableVerdict(candidate) && startedAt(candidate) > failedAt)) ?? newest(onThisCommit.filter(waitable));
   return run ? { id: run.id, status: run.status, conclusion: run.conclusion } : undefined;
 }
 function listCiRuns(repo, workflow) {
@@ -3860,19 +3933,20 @@ function readActiveRuns(repo, sha) {
     evidence: { status: run.status ?? "unknown" }
   }));
 }
+var NO_CI_RUNS = { active: [], namesHead: false };
 function readCiRunsNamingHead(repo, sha) {
   const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/workflows/${workflow}/runs?per_page=100`);
   if (code) {
     log4(`WARN could not list the runs of ${workflow} that name ${sha}: ${stderr || stdout}`);
-    return { active: [], namesHead: false };
+    return NO_CI_RUNS;
   }
   let answer;
   try {
     answer = stdout ? JSON.parse(stdout) : {};
   } catch {
     log4(`WARN could not parse the runs of ${workflow}`);
-    return { active: [], namesHead: false };
+    return NO_CI_RUNS;
   }
   const naming = (answer?.workflow_runs ?? []).filter((run) => (run.display_title ?? "").includes(sha));
   return {
@@ -3880,7 +3954,12 @@ function readCiRunsNamingHead(repo, sha) {
       name: run.name ?? "(unnamed workflow)",
       evidence: { status: run.status ?? "unknown" }
     })),
-    namesHead: naming.length > 0
+    namesHead: naming.length > 0,
+    latest: naming.map((run) => ({
+      startedAt: run.run_started_at ?? run.created_at ?? "",
+      status: run.status ?? "",
+      conclusion: run.conclusion ?? null
+    })).reduce((best, run) => best === undefined || run.startedAt > best.startedAt ? run : best, undefined)
   };
 }
 function stackedMergeOf(repo, body, baseRefName) {
@@ -3909,7 +3988,7 @@ function readValidationInFlight(repo, number) {
     return false;
   }
   const newest = newestValidationHoldAt(comments);
-  return newest !== undefined && !validationHoldStale(newest, Date.now());
+  return newest !== undefined && !validationHoldStale(newest, Date.now()) && !validationStranded(repo, number, newest);
 }
 function newestValidationHoldAt(comments) {
   let newest;
@@ -3953,8 +4032,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
   const sha = view.headRefOid ?? "";
   const runs = sha ? json("api", `repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100`) : null;
-  const checks = standingVerdicts(runs?.check_runs ?? []);
-  const ciRuns = sha ? readCiRunsNamingHead(repo, sha) : { active: [], namesHead: false };
+  const ciRuns = sha ? readCiRunsNamingHead(repo, sha) : NO_CI_RUNS;
+  const checks = standingVerdicts(runs?.check_runs ?? [], ciRuns.latest);
   const activeRuns = sha ? [...readActiveRuns(repo, sha), ...ciRuns.active] : [];
   const headStarted = checks.length > 0 || activeRuns.length > 0 || ciRuns.namesHead;
   const baseRefName = view.baseRefName ?? "";
@@ -4720,13 +4799,18 @@ function fileUpdateFollowUp(filing) {
 }
 
 // src/adapters/github/mirror-checks.ts
-function mirrorCheckRunBody(name, headSha, status, conclusion) {
+function mirrorCheckRunOutput(ciConclusion) {
+  const title = mirrorCiTitle(ciConclusion);
+  return { "output[title]": title, "output[summary]": title };
+}
+function mirrorCheckRunBody(name, headSha, status, conclusion, ciConclusion) {
   return {
     name,
     head_sha: headSha,
     status,
     conclusion,
-    external_id: MIRROR_EXTERNAL_ID
+    external_id: MIRROR_EXTERNAL_ID,
+    ...mirrorCheckRunOutput(ciConclusion)
   };
 }
 
@@ -4888,14 +4972,16 @@ function sendCheckRun(repo, headSha, name, conclusion, verb, path, fields) {
 function mirrorNames(requiredContexts) {
   return [...new Set([CHECK_JOB_NAME, ...requiredContexts])];
 }
-function writeCheckRun(repo, headSha, name, conclusion) {
+function writeCheckRun(repo, headSha, name, conclusion, ciConclusion) {
   const listed = listCheckRuns(repo, headSha, name);
   const mirrors = listed === null ? [] : mirrorCheckRuns(listed);
-  const stale = mirrors.filter((run) => run.status !== "completed" || run.conclusion !== conclusion);
+  const recorded = mirrorCheckRunOutput(ciConclusion);
+  const stale = mirrors.filter((run) => run.status !== "completed" || run.conclusion !== conclusion || run.output?.title !== recorded["output[title]"]);
   if (stale.length > 0) {
     for (const run of stale) {
       sendCheckRun(repo, headSha, name, conclusion, "PATCH", `repos/${repo}/check-runs/${run.id}`, {
-        conclusion
+        conclusion,
+        ...recorded
       });
     }
     return;
@@ -4904,7 +4990,7 @@ function writeCheckRun(repo, headSha, name, conclusion) {
     log9(`check "${name}" is already ${conclusion} on ${headSha.slice(0, 7)}`);
     return;
   }
-  sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion));
+  sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion, ciConclusion));
 }
 function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   if (!askedByPerson)
@@ -5207,7 +5293,7 @@ function main() {
   }
   const conclusionForContexts = contextsPassed(outcome.verdict) ? "success" : "failure";
   for (const name of mirrorNames(requiredContexts))
-    writeCheckRun(repo, headSha, name, conclusionForContexts);
+    writeCheckRun(repo, headSha, name, conclusionForContexts, conclusion);
   if (outcome.next === undefined) {
     takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log9 });
   }

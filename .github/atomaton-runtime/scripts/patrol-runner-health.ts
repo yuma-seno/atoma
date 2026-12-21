@@ -373,7 +373,7 @@ var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) s
     return { issue: Number(issue), agent };
   })
 }), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
+var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
 var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
 var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
 var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
@@ -480,6 +480,10 @@ var DIED = new Set(["failure", "cancelled", "timed_out", "startup_failure", "sta
 var PATROL_STALL_MS = 6 * 3600000;
 
 // src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
 function runHasJobs(repo, runId) {
   const read = ghRead("api", `repos/${repo}/actions/runs/${runId}/jobs?per_page=1`);
   if (read.code !== 0) {
@@ -498,6 +502,23 @@ function runHasJobs(repo, runId) {
     return { read: false, why: "the jobs read returned no total_count" };
   }
   return { read: true, hasJobs: count > 0 };
+}
+var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
+function judgeRun(run, jobs, nowMs = Date.now(), queuedMinutes = QUEUED_ALERT_MINUTES) {
+  if (runFinished(run.status)) {
+    return { kind: "dead", why: run.conclusion || "completed", stranded: NO_VERDICT_CONCLUSIONS.has(run.conclusion) };
+  }
+  if (run.status !== "queued")
+    return { kind: "alive" };
+  const created = Date.parse(run.createdAt);
+  if (Number.isNaN(created))
+    return { kind: "unknown", why: "the run carries no readable creation time" };
+  if (queuedMinutes > 0 && (nowMs - created) / 60000 < queuedMinutes)
+    return { kind: "alive" };
+  const read = jobs();
+  if (!read.read)
+    return { kind: "unknown", why: `the jobs could not be read: ${read.why}` };
+  return read.hasJobs ? { kind: "alive" } : { kind: "dead", why: `queued ${queuedMinutes}+ minutes with no jobs`, stranded: true };
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -575,10 +596,8 @@ function checkQueue(repo) {
     return;
   }
   const stalled = stalledQueuedRuns(runs, new Date);
-  const joblessIds = new Set(stalled.filter((run) => {
-    const jobs = runHasJobs(repo, run.id);
-    return jobs.read && !jobs.hasJobs;
-  }).map((run) => run.id));
+  const createdAt = new Map(runs.map((run) => [run.id, run.created_at ?? ""]));
+  const joblessIds = new Set(stalled.filter((run) => judgeRun({ status: "queued", conclusion: "", createdAt: createdAt.get(run.id) ?? "" }, () => runHasJobs(repo, run.id)).kind === "dead").map((run) => run.id));
   const { waiting, jobless } = splitStalledRuns(stalled, joblessIds);
   syncWaitingNotice(repo, waiting);
   syncJoblessNotice(repo, jobless);
