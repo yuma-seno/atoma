@@ -110,7 +110,9 @@ tools:
         - "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/tools/mcp/shell.ts"
       env:
         {}
-      request_timeout_secs: 3600
+      # Above the shell's longest `timeout_seconds` plus its kill and drain graces, so the
+      # shell's own timeout always answers first. `tools-yaml.test.ts` holds the sum.
+      request_timeout_secs: 3660
       hooks:
         before_tool: ./hooks/shell-guard.ts
     github:
