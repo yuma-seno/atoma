@@ -11,6 +11,7 @@ use atoma::domain::ports::{ToolCallResult, ToolPort};
 pub struct MockMcpRegistry {
     tools: Vec<Value>,
     responses: HashMap<String, String>,
+    images: HashMap<String, Vec<Value>>,
     session_ends_tools: std::collections::HashSet<String>,
     /// When set, a call waits here until this many calls are inside at the same time.
     ///
@@ -25,6 +26,7 @@ impl MockMcpRegistry {
         Self {
             tools: Vec::new(),
             responses: HashMap::new(),
+            images: HashMap::new(),
             session_ends_tools: std::collections::HashSet::new(),
             barrier: None,
         }
@@ -51,6 +53,17 @@ impl MockMcpRegistry {
     pub fn with_response(mut self, tool_name: &str, result: &str) -> Self {
         self.responses
             .insert(tool_name.to_string(), result.to_string());
+        self
+    }
+
+    /// Have a tool answer with a picture of `base64_len` characters beside its text.
+    pub fn with_image(mut self, tool_name: &str, base64_len: usize) -> Self {
+        let image = serde_json::json!({
+            "type": "image",
+            "data": "A".repeat(base64_len),
+            "mimeType": "image/png",
+        });
+        self.images.insert(tool_name.to_string(), vec![image]);
         self
     }
 
@@ -102,6 +115,7 @@ impl ToolPort for MockMcpRegistry {
         let session_ends = self.session_ends_tools.contains(prefixed_name);
         Ok(ToolCallResult {
             content,
+            images: self.images.get(prefixed_name).cloned().unwrap_or_default(),
             session_ends,
             ..Default::default()
         })

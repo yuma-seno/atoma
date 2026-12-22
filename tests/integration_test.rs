@@ -1,6 +1,6 @@
 mod common;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use atoma::infra::persistence::session as file_session;
 use std::collections::HashMap;
@@ -2563,6 +2563,8 @@ struct MockAcpLlm {
     seen_resumes: Mutex<Vec<Option<atoma::domain::session::ProviderSession>>>,
     seen_servers: Mutex<Vec<Vec<atoma::domain::ports::AcpExposedServer>>>,
     exported_state: serde_json::Value,
+    /// What the summarizing inference answers; `None` refuses it.
+    summary: Option<String>,
 }
 
 impl MockAcpLlm {
@@ -2572,7 +2574,13 @@ impl MockAcpLlm {
             seen_resumes: Mutex::new(Vec::new()),
             seen_servers: Mutex::new(Vec::new()),
             exported_state,
+            summary: None,
         }
+    }
+
+    fn answering_summaries(mut self, summary: &str) -> Self {
+        self.summary = Some(summary.to_string());
+        self
     }
 
     fn enqueue_turn<F, Fut>(self, mut f: F) -> Self
@@ -2702,7 +2710,16 @@ impl atoma::domain::ports::LlmPort for MockAcpLlm {
         _tools: Option<&[serde_json::Value]>,
         _extra_body: &HashMap<String, serde_json::Value>,
     ) -> Result<LlmResponse> {
-        anyhow::bail!("unused in ACP mode")
+        let summary = self.summary.as_deref().context("unused in ACP mode")?;
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some(summary), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
     }
 
     fn as_acp_agent(&self) -> Option<&dyn atoma::domain::ports::AcpAgentPort> {
@@ -3175,8 +3192,8 @@ async fn acp_refused_compaction_below_the_window_does_not_end_the_run() {
 
 // ── #299: a refused compaction in the middle of an ACP turn ──────────────────
 
-/// Runs one ACP session that is over its budget, with the summary refused (the mock's
-/// LLM side refuses every summary request), and returns the run's outcome and facts.
+/// Runs one ACP session that is over its budget (the summary is refused unless the mock
+/// was told to answer it), and returns the run's outcome and facts.
 async fn run_refused_budget_acp(
     llm: &MockAcpLlm,
     tool: impl ToolPort + 'static,
@@ -3198,7 +3215,10 @@ async fn run_refused_budget_acp(
     }
     file_session::save(&seeded, session_path).unwrap();
 
+    let tools_path = dir.join("tools.yaml");
+    std::fs::write(&tools_path, "").unwrap();
     let mut agent = minimal_agent("AcpCutAgent");
+    agent.mcp_servers = vec!["srv".to_string()];
     agent.context_limit = Some(50_000);
     let agent_port = StubAgentDefPort { agent_def: agent };
     let mcp_factory = CustomMcpFactory::new(tool);
@@ -3209,7 +3229,7 @@ async fn run_refused_budget_acp(
             prompt_file: Some(prompt_path),
             out_session: Some(session_path.to_path_buf()),
             template_path: None,
-            tools_file: None,
+            tools_file: Some(tools_path),
             skills_dir: None,
             max_iterations: Some(10),
             max_runtime: None,
@@ -3220,7 +3240,7 @@ async fn run_refused_budget_acp(
             llm,
             agent_def: &agent_port,
             session: &atoma::infra::persistence::session::FileSessionAdapter,
-            tool_def: &StubToolDefPort,
+            tool_def: &SingleEntryToolDefPort::new("srv"),
             skill: &atoma::infra::persistence::skill::FileSkillAdapter,
             template: &atoma::infra::template::FileTemplateAdapter,
             mcp_factory: &mcp_factory,
@@ -3390,4 +3410,46 @@ async fn acp_finished_turn_whose_compaction_is_refused_stores_its_text_once() {
         .filter(|m| m.content.as_ref().and_then(|c| c.as_str()) == Some("final answer"))
         .count();
     assert_eq!(stored, 1, "the finished turn's text is stored once");
+}
+
+/// #299, ACP: the turn is cut after a tool returned a picture, with the prompt measured
+/// past the window (60k of 50k). A picture is not as large as its encoding, so the
+/// session is compacted and the work goes on in a fresh turn.
+#[tokio::test]
+async fn acp_picture_result_does_not_stop_a_measured_overflow() {
+    let dir = tempdir().unwrap();
+    let session_path = dir.path().join("session.json");
+    let llm = MockAcpLlm::new(serde_json::json!({}))
+        .answering_summaries("the work so far")
+        .enqueue_turn(|_prompt, host, observer, _cancel| {
+            observer.on_context_usage(60_000);
+            async move {
+                let _ = host.call_tool("srv__a", &serde_json::json!({})).await;
+                host.on_response_flushed(0);
+                Ok(atoma::domain::ports::AcpTurnOutcome::Interrupted {
+                    text: String::new(),
+                    usage: None,
+                })
+            }
+        })
+        .enqueue_turn(|_prompt, _host, _observer, _cancel| async move {
+            Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                text: "All done".into(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            })
+        });
+    let tools = MockMcpRegistry::new()
+        .with_tool("srv__a", "a")
+        .with_response("srv__a", "a screenshot")
+        .with_image("srv__a", 200_000);
+
+    let mut facts = RunFacts::default();
+    let result = run_refused_budget_acp(&llm, tools, &session_path, &mut facts).await;
+    assert!(
+        result.is_ok(),
+        "a picture must not stop the run: {:?}",
+        result
+    );
+    assert_eq!(facts.compactions, 1);
 }
