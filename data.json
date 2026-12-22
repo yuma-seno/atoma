@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T15:31:17.759Z",
+  "generatedAt": "2026-12-22T15:39:14.664Z",
   "runNumber": "46",
   "issues": [
     {
@@ -53,8 +53,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T15:31:16Z",
-      "prs": []
+      "updatedAt": "2026-12-22T15:39:12Z",
+      "prs": [
+        {
+          "number": 305,
+          "title": "ACP: ツール呼び出しを挟んだ文と回答の間に空行を入れる",
+          "url": "https://github.com/yuma-seno/atoma/pull/305",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T15:37:19Z"
+        }
+      ]
     },
     {
       "number": 300,
