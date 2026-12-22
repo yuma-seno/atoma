@@ -52,6 +52,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -65,6 +68,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -74,8 +93,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -113,6 +134,19 @@ function runGh(args, env) {
   refuseDispatch(args);
   countCall(args);
   return run([...ghCommand(), ...args], env);
+}
+function ghBytes(...args) {
+  refuseDispatch(args);
+  countCall(args);
+  const proc = Bun.spawnSync({ cmd: [...ghCommand(), ...args], stdout: "pipe", stderr: "pipe" });
+  return { code: proc.exitCode ?? 1, bytes: proc.stdout ?? new Uint8Array };
+}
+function ghJson(...args) {
+  const { code, stdout, stderr } = gh(...args);
+  if (code !== 0) {
+    throw new Error(`gh ${args.join(" ")}: ${stderr || stdout}`);
+  }
+  return stdout ? JSON.parse(stdout) : null;
 }
 function gitRun(...args) {
   return run(["git", ...args]);
@@ -202,7 +236,7 @@ function defineScript(importMetaUrl) {
 import {
   chmodSync,
   copyFileSync,
-  existsSync,
+  existsSync as existsSync2,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -294,21 +328,7 @@ function classifyShellAct(command) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync } from "fs";
-
-// src/domain/delivery/merge-readiness.ts
-var HEAD_WILL_CHANGE = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown"
-]);
-var CI_WOULD_BE_WASTED = new Set([
-  ...HEAD_WILL_CHANGE,
-  "checks-pending",
-  "checks-failing"
-]);
+import { readFileSync as readFileSync2 } from "fs";
 
 // src/domain/delivery/declared-secrets.ts
 var RUN_CREDENTIALS = [
@@ -638,7 +658,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync(path, "utf8");
+    text = readFileSync2(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -1010,6 +1030,271 @@ function renderReport(all, forWindow, now) {
 `);
 }
 
+// src/entrypoints/machinery/lib/gh-call-records.ts
+import { mkdtempSync as mkdtempSync2, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join2 } from "path";
+
+// src/domain/record/gh-calls.ts
+var HOUR_MS = 3600000;
+var GH_CALLS_HOURS_SHOWN = 6;
+var total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
+function add(into, from) {
+  for (const [key, n] of Object.entries(from))
+    into[key] = (into[key] ?? 0) + n;
+}
+function stageOf(r) {
+  return [r.workflow, r.job].filter((s) => s !== "").join(" / ");
+}
+function usageByRun(records) {
+  const runs = new Map;
+  for (const r of records) {
+    const key = `${r.runId}#${r.attempt}`;
+    let run = runs.get(key);
+    if (!run) {
+      run = { runId: r.runId, attempt: r.attempt, total: 0, byStage: {} };
+      runs.set(key, run);
+    }
+    run.total += total(r.counts);
+    add(run.byStage[stageOf(r)] ??= {}, r.counts);
+    const { start, end } = r.coreUsed ?? {};
+    if (start !== undefined && end !== undefined)
+      run.coreUsedDelta = (run.coreUsedDelta ?? 0) + (end - start);
+  }
+  return [...runs.values()];
+}
+function usageByHour(records) {
+  const hours = new Map;
+  for (const r of records) {
+    const at = Date.parse(r.at);
+    if (Number.isNaN(at))
+      continue;
+    const start = Math.floor(at / HOUR_MS) * HOUR_MS;
+    let h = hours.get(start);
+    if (!h) {
+      h = { usage: { hour: start, total: 0, byWorkflow: {}, runs: 0 }, runs: new Set };
+      hours.set(start, h);
+    }
+    h.usage.total += total(r.counts);
+    h.runs.add(`${r.runId}#${r.attempt}`);
+    add(h.usage.byWorkflow[r.workflow] ??= {}, r.counts);
+  }
+  return [...hours.entries()].sort((a, b) => a[0] - b[0]).map(([, h]) => ({ ...h.usage, runs: h.runs.size }));
+}
+function lastHour(records, now) {
+  return records.filter((r) => {
+    const at = Date.parse(r.at);
+    return !Number.isNaN(at) && at <= now.getTime() && now.getTime() - at <= HOUR_MS;
+  });
+}
+function hourLabel(ms) {
+  const days = Math.floor(ms / 86400000);
+  const hh = Math.floor(ms % 86400000 / HOUR_MS);
+  const z = days + 719468;
+  const era = Math.floor(z / 146097);
+  const doe = z - era * 146097;
+  const yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
+  const doy = doe - (365 * yoe + Math.floor(yoe / 4) - Math.floor(yoe / 100));
+  const mp = Math.floor((5 * doy + 2) / 153);
+  const day = doy - Math.floor((153 * mp + 2) / 5) + 1;
+  const month = mp < 10 ? mp + 3 : mp - 9;
+  const year = yoe + era * 400 + (month <= 2 ? 1 : 0);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${year}-${p(month)}-${p(day)} ${p(hh)}:00`;
+}
+function sortedRows(counts) {
+  return Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+}
+function table(header, rows) {
+  return [
+    `| ${header.join(" | ")} |`,
+    `| ${header.map(() => "---").join(" | ")} |`,
+    ...rows.map((r) => `| ${r.join(" | ")} |`)
+  ];
+}
+var RUNS_SHOWN = 20;
+function renderGhCalls(records, now) {
+  const out = ["## GitHub API calls", ""];
+  if (records.length === 0) {
+    out.push("No `gh` call records yet; jobs write them from the release that added `GhCallRecord`.", "");
+    return out;
+  }
+  out.push("### Last hour, all runs", "");
+  const recent = lastHour(records, now);
+  const byWorkflow = {};
+  for (const r of recent)
+    add(byWorkflow[r.workflow] ??= {}, r.counts);
+  if (recent.length === 0)
+    out.push("No call was recorded in the last hour.", "");
+  else {
+    const rows = [];
+    for (const [wf, counts] of Object.entries(byWorkflow).sort((a, b) => total(b[1]) - total(a[1]) || a[0].localeCompare(b[0]))) {
+      rows.push([`**${wf}**`, "(all)", total(counts)]);
+      for (const [key, n] of sortedRows(counts))
+        rows.push([wf, `\`${key}\``, n]);
+    }
+    out.push(...table(["workflow", "endpoint", "calls"], rows));
+    out.push("", `Total: ${recent.reduce((s, r) => s + total(r.counts), 0)} calls.`, "");
+  }
+  out.push("### By hour", "");
+  const hours = usageByHour(records).filter((h) => h.hour >= now.getTime() - GH_CALLS_HOURS_SHOWN * HOUR_MS);
+  out.push(...table(["hour (UTC)", "runs", "calls", "by workflow"], hours.map((h) => [
+    hourLabel(h.hour),
+    h.runs,
+    h.total,
+    Object.entries(h.byWorkflow).map(([wf, c]) => `${wf}: ${total(c)}`).join(", ")
+  ])));
+  out.push("");
+  out.push(`### By run (latest ${RUNS_SHOWN})`, "");
+  const runs = usageByRun(records).slice(-RUNS_SHOWN);
+  const rows = [];
+  for (const run of runs) {
+    rows.push([`**${run.runId}#${run.attempt}**`, "", "", run.total, run.coreUsedDelta ?? ""]);
+    for (const [stage, counts] of Object.entries(run.byStage)) {
+      for (const [key, n] of sortedRows(counts))
+        rows.push([run.runId, stage, `\`${key}\``, n, ""]);
+    }
+  }
+  out.push(...table(["run", "workflow / job", "endpoint", "calls", "core.used \u0394"], rows));
+  out.push("");
+  return out;
+}
+
+// src/entrypoints/machinery/lib/zip-read.ts
+import { readFileSync as readFileSync3 } from "fs";
+import { inflateRawSync } from "zlib";
+var EOCD_SIG = 101010256;
+var CENTRAL_SIG = 33639248;
+var LOCAL_SIG = 67324752;
+var EOCD_MAX_SEARCH = 22 + 65535;
+function readFileEntries(path) {
+  let buf;
+  try {
+    buf = readFileSync3(path);
+  } catch (error) {
+    return { why: `could not read the archive at ${path}: ${error.message}` };
+  }
+  const floor = Math.max(0, buf.length - EOCD_MAX_SEARCH);
+  let eocd = -1;
+  for (let at = buf.length - 22;at >= floor; at--) {
+    if (buf.readUInt32LE(at) === EOCD_SIG) {
+      eocd = at;
+      break;
+    }
+  }
+  if (eocd === -1) {
+    return { why: `${path} does not end like a zip archive (no end-of-central-directory record)` };
+  }
+  const entryCount = buf.readUInt16LE(eocd + 10);
+  const centralOffset = buf.readUInt32LE(eocd + 16);
+  const entries = [];
+  let at = centralOffset;
+  for (let index = 0;index < entryCount; index++) {
+    if (at + 46 > buf.length || buf.readUInt32LE(at) !== CENTRAL_SIG) {
+      return { why: `${path}'s central directory ends after ${index} of ${entryCount} entries` };
+    }
+    const method = buf.readUInt16LE(at + 10);
+    const compressedSize = buf.readUInt32LE(at + 20);
+    const nameLength = buf.readUInt16LE(at + 28);
+    const extraLength = buf.readUInt16LE(at + 30);
+    const commentLength = buf.readUInt16LE(at + 32);
+    const localOffset = buf.readUInt32LE(at + 42);
+    const name = buf.subarray(at + 46, at + 46 + nameLength).toString("utf8");
+    if (commentLength !== 0) {
+      return { why: `${path}'s entry ${name} carries a central-directory comment, which this reader does not handle` };
+    }
+    if (localOffset + 30 > buf.length || buf.readUInt32LE(localOffset) !== LOCAL_SIG) {
+      return { why: `${path}'s entry ${name} points at a local header that is not one` };
+    }
+    const localNameLength = buf.readUInt16LE(localOffset + 26);
+    const localExtraLength = buf.readUInt16LE(localOffset + 28);
+    const dataAt = localOffset + 30 + localNameLength + localExtraLength;
+    if (dataAt + compressedSize > buf.length) {
+      return { why: `${path}'s entry ${name} claims more bytes than the archive holds` };
+    }
+    entries.push({ name, method, compressed: buf.subarray(dataAt, dataAt + compressedSize) });
+    at += 46 + nameLength + extraLength + commentLength;
+  }
+  return { entries: entries.filter((entry) => !entry.name.endsWith("/")) };
+}
+function expand(entry) {
+  return entry.method === 0 ? Buffer.from(entry.compressed) : inflateRawSync(entry.compressed);
+}
+function expanded(path, entries, convert) {
+  const out = new Map;
+  for (const entry of entries) {
+    let value;
+    try {
+      value = convert(expand(entry));
+    } catch (error) {
+      return { why: `${path}'s entry ${entry.name} could not be expanded: ${error.message}` };
+    }
+    if (!out.has(entry.name))
+      out.set(entry.name, value);
+  }
+  return { entries: out };
+}
+function zipRawEntries(path) {
+  const read = readFileEntries(path);
+  if ("why" in read)
+    return read;
+  return expanded(path, read.entries, (bytes) => bytes);
+}
+
+// src/entrypoints/machinery/lib/gh-call-records.ts
+var GH_CALLS_ARTIFACT_PREFIX = "gh-calls-";
+var PER_PAGE = 100;
+var ghArtifacts = {
+  async list(page) {
+    return ghJson("api", `repos/{owner}/{repo}/actions/artifacts?per_page=${PER_PAGE}&page=${page}`, "--jq", "[.artifacts[] | select(.expired | not) | {id, name, created_at}]") ?? [];
+  },
+  async download(id) {
+    const { code, bytes } = ghBytes("api", `repos/{owner}/{repo}/actions/artifacts/${id}/zip`);
+    return code === 0 ? bytes : null;
+  }
+};
+async function listGhCallRecords(source = ghArtifacts, now = new Date) {
+  const since = now.getTime() - GH_CALLS_HOURS_SHOWN * 3600000;
+  const records = [];
+  const dir = mkdtempSync2(join2(tmpdir2(), "gh-calls-"));
+  try {
+    for (const artifact of await recentArtifacts(source, since)) {
+      const bytes = await source.download(artifact.id);
+      if (bytes === null)
+        continue;
+      const zip = join2(dir, `${artifact.id}.zip`);
+      writeFileSync2(zip, bytes);
+      const read = zipRawEntries(zip);
+      if ("why" in read)
+        continue;
+      for (const [name, content] of read.entries) {
+        if (!name.endsWith(".json"))
+          continue;
+        try {
+          records.push(JSON.parse(new TextDecoder().decode(content)));
+        } catch {}
+      }
+    }
+  } finally {
+    rmSync2(dir, { recursive: true, force: true });
+  }
+  return records;
+}
+async function recentArtifacts(source, since) {
+  const found = [];
+  for (let page = 1;; page++) {
+    const artifacts = await source.list(page);
+    for (const a of artifacts) {
+      if (Date.parse(a.created_at) < since)
+        return found;
+      if (a.name.startsWith(GH_CALLS_ARTIFACT_PREFIX))
+        found.push(a);
+    }
+    if (artifacts.length < PER_PAGE)
+      return found;
+  }
+}
+
 // src/domain/record/token-line.ts
 var PATTERN = /_Tokens:\s*([\d,]+)\s*total\s*\(([\d,]+)\s*prompt\s*\+\s*([\d,]+)\s*completion(?:,\s*([\d,]+)\s*of the prompt cached)?\)_/;
 function parseTokenLine(body) {
@@ -1195,7 +1480,15 @@ function sessionDates(paths) {
   }
   return out;
 }
-function main() {
+async function ghCallRecords() {
+  try {
+    return await listGhCallRecords();
+  } catch (error) {
+    log(`could not read the gh call records: ${error.message}`);
+    return [];
+  }
+}
+async function main() {
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: { repo: { type: "string" }, stdout: { type: "boolean" } }
@@ -1229,14 +1522,17 @@ function main() {
   }
   const now = new Date;
   const forWindow = (window) => metricsOf(sessions.filter((s) => within(sessionEndedAt(s.runs), window, now)), tools, skills, tokens.filter((t) => within(t.at, window, now)));
-  const report = renderReport(metricsOf(sessions, tools, skills, tokens), forWindow, now);
+  const ghCalls = await ghCallRecords();
+  const report = renderReport(metricsOf(sessions, tools, skills, tokens), forWindow, now) + `
+${renderGhCalls(ghCalls, now).join(`
+`)}`;
   const runs = sessions.flatMap((s) => s.runs);
   log(`${sessions.length} sessions, ${runs.length} recorded runs, ${tokens.length} reporting tokens`);
   if (values.stdout) {
     console.log(report);
     return;
   }
-  const rowsWhy = saveSession(ROWS_PATH, `${JSON.stringify(rowsOf(sessions), null, 2)}
+  const rowsWhy = saveSession(ROWS_PATH, `${JSON.stringify({ sessions: rowsOf(sessions), ghCalls }, null, 2)}
 `, `atomaton: metric rows from ${sessions.length} sessions`);
   if (rowsWhy !== undefined) {
     log(`could not write the rows; the report is unaffected: ${rowsWhy}`);
@@ -1247,7 +1543,7 @@ function main() {
   }
 }
 if (import.meta.main)
-  main();
+  await main();
 export {
   REPORT_PATH,
   ROWS_PATH,

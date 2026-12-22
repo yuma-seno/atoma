@@ -18157,6 +18157,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -18170,6 +18173,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -18179,8 +18198,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -18670,7 +18691,7 @@ function pick2(source, keys) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 function pathMatches(file, pattern) {
@@ -18732,18 +18753,6 @@ function pathPatternProblem(pattern) {
 var CHECK_JOB_NAME = "atomaton-check";
 
 // src/domain/delivery/merge-readiness.ts
-var HEAD_WILL_CHANGE = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown"
-]);
-var CI_WOULD_BE_WASTED = new Set([
-  ...HEAD_WILL_CHANGE,
-  "checks-pending",
-  "checks-failing"
-]);
 var DEFAULT_GOVERNED_PATHS = [".github/**"];
 function isGeneratedWorkflow(path) {
   return path.startsWith(".github/workflows/");
@@ -18836,7 +18845,7 @@ function unenforcedCheckBlockers(signals) {
   }
 }
 function stoodDown(blocker) {
-  return { ready: false, blockers: [blocker], needsCiDispatch: false, needsValidationDispatch: false };
+  return { ready: false, blockers: [blocker] };
 }
 function behindBlocker(lead) {
   return {
@@ -18934,7 +18943,7 @@ function decideMergeReadiness(standing, declared, actor) {
       continue;
     blockers.push({
       kind: "checks-stale",
-      detail: `required check "${context}" on the head commit is an older verdict than CI's own run of that name, ` + "which concluded passing later; the ruleset reads the mirror and not that run, so this merge is " + "refused until the mirror is written again with the newer conclusion"
+      detail: `required check "${context}" on the head commit is an older verdict than CI's own run of that name, ` + "which concluded passing later; the ruleset reads the mirror and not that run, so this merge is " + 'refused until the mirror is written again with the newer conclusion; a person must start "Atomaton Validate PR" for this pull request'
     });
   }
   const rulesetRequiresChecks = signals.requiredChecksEnforceable && signals.requiredChecks.length > 0;
@@ -18991,9 +19000,15 @@ function decideMergeReadiness(standing, declared, actor) {
       });
     }
   }
-  const needsCiDispatch = rulesetRequiresChecks && blockers.some((b) => b.kind === "checks-missing") && !blockers.some((b) => CI_WOULD_BE_WASTED.has(b.kind));
-  const needsValidationDispatch = !needsCiDispatch && !signals.validationInFlight && (blockers.some((b) => b.kind === "checks-stale") || !signals.headStarted) && !blockers.some((b) => HEAD_WILL_CHANGE.has(b.kind));
-  return { ready: blockers.length === 0, blockers, needsCiDispatch, needsValidationDispatch };
+  if (!signals.validationInFlight && !signals.headStarted) {
+    const rest = blockers.filter((b) => b.kind !== "checks-missing");
+    rest.push({
+      kind: "validation-not-started",
+      detail: "no validation was ever started for this head commit, so nothing has checked it; " + 'a person must start "Atomaton Validate PR" for this pull request'
+    });
+    return { ready: false, blockers: rest };
+  }
+  return { ready: blockers.length === 0, blockers };
 }
 function formatBlockers(blockers) {
   return blockers.map((b, i) => `${i + 1}. [${b.kind}] ${b.detail}`).join(`
@@ -19950,9 +19965,9 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync, readdirSync, statSync as statSync2 } from "fs";
+import { existsSync as existsSync2, readdirSync, statSync as statSync2 } from "fs";
 function entriesIn(dir, cannot) {
-  if (!existsSync(dir))
+  if (!existsSync2(dir))
     return [];
   if (!statSync2(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
@@ -19986,7 +20001,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync(path, "utf8");
+    text = readFileSync2(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -21866,12 +21881,12 @@ function mergedPullRequestOf(repo, child) {
 }
 
 // src/adapters/runner/ops-log.ts
-import { appendFileSync } from "fs";
+import { appendFileSync as appendFileSync2 } from "fs";
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 function logOp(op, payload = {}) {
   const entry = { ts: new Date().toISOString(), op, ...payload };
   try {
-    appendFileSync(OPS_LOG_PATH, JSON.stringify(entry) + `
+    appendFileSync2(OPS_LOG_PATH, JSON.stringify(entry) + `
 `);
   } catch (e) {
     console.error(`[ops-log] WARN: failed to write op log: ${e}`);
@@ -24587,7 +24602,7 @@ async function closeParentAndReport(parentIssue, extra = {}) {
 }
 
 // src/adapters/github/ending-comment.ts
-import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync } from "fs";
+import { existsSync as existsSync3, readFileSync as readFileSync3, writeFileSync } from "fs";
 function endingCommentPath() {
   const dir = (process.env.ATOMATON_RUN_DIR ?? "").trim();
   return dir ? `${dir}/ending-comment.json` : undefined;
@@ -24644,7 +24659,7 @@ function unattendedNotice(notify, agent, ciStarted = true) {
 }
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync2, readFileSync as readFileSync3 } from "fs";
+import { readdirSync as readdirSync2, readFileSync as readFileSync4 } from "fs";
 
 // src/domain/machinery/delegates.ts
 var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
@@ -25071,7 +25086,7 @@ Atomaton: CI is running on this pull request; the result routes what happens nex
       base,
       validation_dispatched: validationDispatched,
       ...validationDispatched ? {} : {
-        note: (waitingCommentError === undefined ? "The pull request exists, but GitHub refused to start CI (the reason is in a comment on the " + "pull request), so no required check will be written and no agent is scheduled to continue. " : `The pull request exists, but the comment saying this run is waiting on #${node} could not be ` + `posted (${waitingCommentError}), so this run's ending has nowhere to land and the dispatch is ` + "held \u2014 validation was NOT attempted: no required check will be written and no agent is " + "scheduled to continue. ") + `Call check_merge_readiness(pull_number: ${num}): a head commit nothing has started for is dispatched ` + "a validation, which writes the check and, reading the request off the pull request's own " + "thread, hands the turn to the agent that thread names \u2014 so a body naming a reviewer is started. " + "Pushing again does not help, because this branch already holds its final commit."
+        note: (waitingCommentError === undefined ? "The pull request exists, but GitHub refused to start CI (the reason is in a comment on the " + "pull request), so no required check will be written and no agent is scheduled to continue. " : `The pull request exists, but the comment saying this run is waiting on #${node} could not be ` + `posted (${waitingCommentError}), so this run's ending has nowhere to land and the dispatch is ` + "held \u2014 validation was NOT attempted: no required check will be written and no agent is " + "scheduled to continue. ") + "Nothing this run can call starts one: check_merge_readiness only reads, and reports " + 'validation-not-started for this head until a person starts "Atomaton Validate PR" for the pull ' + "request, so tell the person this work belongs to. " + "Pushing again does not help, because this branch already holds its final commit."
       }
     }),
     meta: validationDispatched ? { session_ends: true } : {}
@@ -25191,14 +25206,14 @@ ${footnote(openedBy())}` : body;
 }
 
 // src/entrypoints/tools/mcp/lib/github/git.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 import { join as join2 } from "path";
 function mergeMessage() {
   const dir = gitRun("rev-parse", "--git-dir");
   if (dir.code)
     return "";
   try {
-    const text = readFileSync4(join2(dir.stdout.trim(), "MERGE_MSG"), "utf8");
+    const text = readFileSync5(join2(dir.stdout.trim(), "MERGE_MSG"), "utf8");
     return text.split(`
 `).map((line) => line.trim()).find((line) => line && !line.startsWith("#")) ?? "";
   } catch {
@@ -25214,7 +25229,7 @@ function unresolvedConflictPaths() {
 }
 function holdsConflictMarkers(path) {
   try {
-    const bytes = readFileSync4(path);
+    const bytes = readFileSync5(path);
     if (bytes.includes(0))
       return false;
     return /^(?:<{7} |>{7} )/m.test(bytes.toString("utf8"));
@@ -25294,14 +25309,14 @@ Atomaton: pushed ${head.slice(0, 7)} to this pull request. Running CI; the resul
         if (!dispatchPrValidation(REPO, pr.number, branch, { ask: pushAsk, ...retried && head !== "" ? { head } : {} })) {
           const cleared = pushAsk === undefined || pushHold === undefined || gh("api", `repos/${REPO}/issues/comments/${pushAsk}`, "--method", "PATCH", "-f", `body=${pushBody.replace(`${pushHold}
 `, "")}`).code === 0;
-          report("warning", `CI validation for PR #${pr.number} was NOT dispatched after this push: the push is out on ${branch}, ` + `but nothing validates it and no agent is scheduled. The required check this run can start itself: ` + `call check_merge_readiness(pull_number: ${pr.number}) \u2014 omit the argument when this run is already ` + `on that pull request \u2014 and call it again when it answers mergeability-unknown or checks-pending, ` + `which is GitHub still computing the newly pushed head. That dispatch names no ask, and it does ` + `not need one: the run it starts reads the request off this pull request's own thread, so the ` + `agent that thread names is handed the turn too \u2014 a pull request that names nobody there still ` + `needs the person this work belongs to.` + (cleared ? "" : ` The push comment still says this pull request is held for a validation and could not be ` + `edited, which cuts both ways now: until a validation runs, a comment a person posts there is ` + "removed with a notice to wait, and `check_merge_readiness` reads that marker as a validation " + "already on its way, so it dispatches nothing while the marker stands. Removing comment " + `#${pushAsk} clears it and lets that recovery dispatch \u2014 the read stops trusting the marker ` + "after twenty minutes either way."));
+          report("warning", `CI validation for PR #${pr.number} was NOT dispatched after this push: the push is out on ${branch}, ` + `but nothing validates it and no agent is scheduled. Nothing this run can call starts one: ` + `check_merge_readiness only reads, and reports validation-not-started for this head until ` + `a person starts "Atomaton Validate PR" for the pull request, so tell the person this work belongs to.` + (cleared ? "" : ` The push comment still says this pull request is held for a validation and could not be ` + `edited, which cuts both ways: until a validation runs, a comment a person posts there is ` + "removed with a notice to wait, and `check_merge_readiness` reads that marker as a validation " + `already on its way, so it reports checks-missing rather than validation-not-started. ` + `Removing comment #${pushAsk} clears it \u2014 the read stops trusting the marker after twenty ` + "minutes either way."));
         }
       }
     } catch {
       report("warning", "could not read the open pull request list, so CI validation was NOT dispatched for this push");
     }
   } else {
-    report("warning", `gh pr list failed after the push (${(open.stderr || open.stdout || "").trim().slice(0, 300)}), ` + `so whether a pull request is open on ${branch} is unknown: the push comment was not posted and CI ` + `validation was NOT dispatched for this push. Retrying this call does not reach the dispatch again ` + `while the branch is already up to date. The required check this run can start itself: find the ` + `pull request for ${branch} (list_prs) and call check_merge_readiness(pull_number: its number) \u2014 ` + `call it again when it answers mergeability-unknown or checks-pending, GitHub still computing the ` + `newly pushed head. That dispatch names no ask, and it does not need one: the run it starts reads ` + `the request off the pull request's own thread, so the agent that thread names is handed the turn ` + `too \u2014 a pull request that names nobody there still needs the person this work belongs to. ` + `If the read keeps failing, ask the person this work belongs to to run ` + `gh workflow run atomaton-validate-pr.yml -f number=<the PR number on ${branch}> -f branch=${branch} ` + `(the person's route \u2014 it starts the same validation, ask-less, and restores the hand-off the ` + `same way).`);
+    report("warning", `gh pr list failed after the push (${(open.stderr || open.stdout || "").trim().slice(0, 300)}), ` + `so whether a pull request is open on ${branch} is unknown: the push comment was not posted and CI ` + `validation was NOT dispatched for this push. Retrying this call does not reach the dispatch again ` + `while the branch is already up to date. Nothing this run can call starts a validation: ` + `check_merge_readiness only reads, and reports validation-not-started for this head until a person ` + `starts one, so tell the person this work belongs to. ` + `The person's route is gh workflow run atomaton-validate-pr.yml -f number=<the PR number on ${branch}> ` + `-f branch=${branch} (it starts the validation, ask-less, and restores the hand-off).`);
   }
 }
 var stageSecs = {};
@@ -26102,32 +26117,16 @@ function checkMergeReadiness(a) {
       number: num,
       read: "failed",
       blockers: [],
-      dispatched: false,
       error: reason.slice(0, 200)
     });
     throw error;
   }
-  const { standing, declared, refs } = gathered;
-  const headRefName = refs.headRefName;
+  const { standing, declared } = gathered;
   const readiness = decideMergeReadiness(standing, declared, "agent");
-  const dispatched = (readiness.needsCiDispatch || readiness.needsValidationDispatch) && headRefName ? dispatchPrValidation(REPO, num, headRefName, { askedByPerson: false, head: refs.headRefOid }) : false;
-  let holdProblem;
-  if (dispatched) {
-    const run = endingIdentity();
-    const holdBody = withLLMContext("exclude", `${HOLD_TAG.write({ ...refs.headRefOid ? { head: refs.headRefOid } : {}, ask: run.answers, run: run.run })}
-Atomaton: CI is running on this pull request; the result routes what happens next.`);
-    const hold = commentOnVerified(REPO, num, holdBody);
-    holdProblem = hold.ok ? undefined : hold.stderr;
-  }
   logOp("merge-readiness", {
     number: num,
-    blockers: readiness.blockers.map((b) => b.kind),
-    dispatched,
-    ...holdProblem === undefined ? {} : { hold: holdProblem.slice(0, 200) }
+    blockers: readiness.blockers.map((b) => b.kind)
   });
-  if (holdProblem !== undefined) {
-    mcpFail(`CI was dispatched for PR #${num}, but the validation hold could not be confirmed on it (${holdProblem}), so a ` + "comment a person writes there while CI runs is removed with a notice to wait. The readiness answer above is " + "recorded and the turn is left waiting for that check; run this tool again to post the hold, or report this " + "so a person can.");
-  }
   const read = standing.readable ? standing.mergeSignals : undefined;
   const pulled = read?.read === true ? read.signals : undefined;
   return JSON.stringify({
@@ -26143,16 +26142,9 @@ Atomaton: CI is running on this pull request; the result routes what happens nex
         conclusion: c.evidence?.conclusion ?? null
       }))
     },
-    ci_dispatched: dispatched && readiness.needsCiDispatch,
-    validation_dispatched: dispatched && readiness.needsValidationDispatch,
-    summary: readiness.ready ? `Ready to merge.${dispatchedNote(dispatched)}` : `Not mergeable:
-${formatBlockers(readiness.blockers)}${dispatchedNote(dispatched)}`
+    summary: readiness.ready ? "Ready to merge." : `Not mergeable:
+${formatBlockers(readiness.blockers)}`
   });
-}
-function dispatchedNote(dispatched) {
-  return dispatched ? `
-
-Validation has been started for the head commit; re-check shortly.` : "";
 }
 function stackedMergeFields(declared) {
   const stacked = declared.stackedMerge;
@@ -26320,8 +26312,7 @@ async function mergePr() {
     mcpFail("merge_pr could not read this run's own pull request number (the environment's NUMBER is unset or not a positive integer).");
   }
   const execution = executeMerge({ repo: REPO, number: num, actor: "agent", throwOnFailure: mcpFail });
-  const { declared, refs } = execution;
-  const { headRefName } = refs;
+  const { declared } = execution;
   const readiness = execution.readiness;
   const stackedMerge = {
     ...stackedMergeFields(declared),
@@ -26332,13 +26323,10 @@ async function mergePr() {
   };
   if (execution.stage === "not-ready") {
     log(`mergePr: refusing PR #${num} \u2014 ${readiness.blockers.map((b) => b.kind).join(", ")}`);
-    const dispatched = (readiness.needsCiDispatch || readiness.needsValidationDispatch) && headRefName ? dispatchPrValidation(REPO, num, headRefName, { askedByPerson: false, head: refs.headRefOid }) : false;
     return JSON.stringify({
       merged: false,
       blockers: readiness.blockers,
       ...stackedMerge,
-      ci_dispatched: dispatched && readiness.needsCiDispatch,
-      validation_dispatched: dispatched && readiness.needsValidationDispatch,
       reason: `Not mergeable:
 ${formatBlockers(readiness.blockers)}`
     });
@@ -26474,7 +26462,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "check_merge_readiness",
-    description: "Report whether a pull request can be merged right now, and every reason it cannot. Read the `blockers` array rather than assuming a fixed set: kinds include failing, pending and absent required checks, merge conflicts, a branch behind its base, branch protection, draft state, a human author, a change under a governed path, a condition this project declared in `merge.gates`, and merge policy. Call this before merge_pr, and to explain a refused merge. When the only thing missing is a CI run on the head commit, this dispatches CI and says so \u2014 re-check afterwards rather than merging blind. A required check whose mirror on the head commit holds an older verdict than CI's own run of the same name is `checks-stale`: that dispatches a validation, which moves the check run the ruleset actually reads, so re-check the same way. A required check that has not registered yet while a workflow run for the head commit is still going is `checks-pending`, not `checks-missing`: the run in flight will create it, and nothing is dispatched. Read-only apart from that dispatch.",
+    description: 'Report whether a pull request can be merged right now, and every reason it cannot. Read the `blockers` array rather than assuming a fixed set: kinds include failing, pending and absent required checks, merge conflicts, a branch behind its base, branch protection, draft state, a human author, a change under a governed path, a condition this project declared in `merge.gates`, and merge policy. Call this before merge_pr, and to explain a refused merge. A head commit no validation was ever started for is `validation-not-started`: a person must start "Atomaton Validate PR", and this call starts nothing. A required check whose mirror on the head commit holds an older verdict than CI\'s own run of the same name is `checks-stale`. A required check that has not registered yet while a workflow run for the head commit is still going is `checks-pending`, not `checks-missing`: the run in flight will create it. Read-only.',
     schema: PR_CONTEXT_NUMBER_ARG_SCHEMA,
     handler: checkMergeReadiness
   }),

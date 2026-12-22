@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/validate-deliverable.ts
-import { chmodSync, existsSync as existsSync4, mkdtempSync as mkdtempSync2, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "fs";
+import { chmodSync, existsSync as existsSync5, mkdtempSync as mkdtempSync2, readFileSync as readFileSync7, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
 import { join as join6 } from "path";
 import { parseArgs } from "util";
@@ -54,20 +54,6 @@ function pathPatternProblem(pattern) {
   }
   return "";
 }
-
-// src/domain/delivery/merge-readiness.ts
-var HEAD_WILL_CHANGE = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown"
-]);
-var CI_WOULD_BE_WASTED = new Set([
-  ...HEAD_WILL_CHANGE,
-  "checks-pending",
-  "checks-failing"
-]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -1090,7 +1076,7 @@ function readConfigText(text, path) {
 var ATOMA_DEFAULT_VERSION = "v0.12.2";
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync3, readdirSync as readdirSync2, rmSync } from "fs";
+import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync4, readdirSync as readdirSync2, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -1141,6 +1127,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -1154,6 +1143,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync as existsSync2, readFileSync as readFileSync2 } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -1163,8 +1168,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -1226,7 +1233,7 @@ function looksTransient(result) {
 }
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync as readFileSync3 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -1235,7 +1242,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync2(path);
+    buf = readFileSync3(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -1317,7 +1324,7 @@ function releaseFiles(tag) {
       return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
     }
     const asset = join(dir, ASSET_NAME);
-    if (!existsSync2(asset)) {
+    if (!existsSync3(asset)) {
       return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
     }
     const read = zipEntries(asset);
@@ -5339,35 +5346,35 @@ ${Bun.YAML.stringify(composed, null, 2)}
 }
 
 // src/adapters/runner/models.ts
-import { existsSync as existsSync3, mkdirSync, readdirSync as readdirSync3, readFileSync as readFileSync4, writeFileSync } from "fs";
+import { existsSync as existsSync4, mkdirSync, readdirSync as readdirSync3, readFileSync as readFileSync5, writeFileSync } from "fs";
 import { join as join2 } from "path";
 function readModelsConfig(path) {
-  return parseModelsConfig(readFileSync4(path, "utf8"), path);
+  return parseModelsConfig(readFileSync5(path, "utf8"), path);
 }
 var MODELS_MISSING_MESSAGE = ".github/atomaton/models.yaml is missing. Atomaton reads it to choose the provider and model of every agent and delegate, and runs nothing without it. Copy .github/atomaton/models.yaml from the release archive (atomaton-delivery.zip) of the version you are installing, or write one; see .github/atomaton/README.md.";
 function readProjectModels(atomatonDir) {
   const file = join2(atomatonDir, "models.yaml");
-  if (!existsSync3(file))
+  if (!existsSync4(file))
     throw new ModelsConfigError(file, [MODELS_MISSING_MESSAGE]);
   return { config: readModelsConfig(file), file };
 }
 function readDefinitions(atomatonDir) {
   const found = [];
   const agentsDir = join2(atomatonDir, "agent-definitions");
-  if (existsSync3(agentsDir)) {
+  if (existsSync4(agentsDir)) {
     for (const file of readdirSync3(agentsDir).sort()) {
       if (!file.endsWith(".md"))
         continue;
       const path = join2(agentsDir, file);
-      found.push({ name: file.slice(0, -".md".length), path, kind: "agent", text: readFileSync4(path, "utf8") });
+      found.push({ name: file.slice(0, -".md".length), path, kind: "agent", text: readFileSync5(path, "utf8") });
     }
   }
   const delegatesDir = join2(atomatonDir, "delegates");
-  if (existsSync3(delegatesDir)) {
+  if (existsSync4(delegatesDir)) {
     for (const entry of readdirSync3(delegatesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const path = join2(delegatesDir, entry.name, "agent.md");
-      if (entry.isDirectory() && existsSync3(path))
-        found.push({ name: entry.name, path, kind: "delegate", text: readFileSync4(path, "utf8") });
+      if (entry.isDirectory() && existsSync4(path))
+        found.push({ name: entry.name, path, kind: "delegate", text: readFileSync5(path, "utf8") });
     }
   }
   return found;
@@ -5394,7 +5401,7 @@ var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
 var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
 
 // src/domain/machinery/shipped-servers.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
 import { dirname, join as join3 } from "path";
 import { fileURLToPath } from "url";
 function defaultPath() {
@@ -5404,7 +5411,7 @@ var cached;
 function toolDefaults(path = defaultPath()) {
   if (cached)
     return cached;
-  const parsed = Bun.YAML.parse(readFileSync5(path, "utf8"));
+  const parsed = Bun.YAML.parse(readFileSync6(path, "utf8"));
   cached = { watch: parsed.tools?.watch ?? {}, servers: parsed.tools?.servers ?? {} };
   return cached;
 }
@@ -5554,11 +5561,11 @@ var MANIFEST = [".github", "atomaton-release.json"];
 var DEPLOYED_MANIFEST = MANIFEST.join("/");
 var DECLARATION_IN_RELEASE = ".github/atomaton-runtime/config-declaration.json";
 function versionOf(path, what) {
-  if (!existsSync4(path))
+  if (!existsSync5(path))
     return { why: `${path} is missing, so ${what} which release it is` };
   let parsed;
   try {
-    parsed = JSON.parse(readFileSync6(path, "utf8"));
+    parsed = JSON.parse(readFileSync7(path, "utf8"));
   } catch (error) {
     return { why: `${path} could not be parsed: ${error.message}` };
   }
@@ -5678,7 +5685,7 @@ function pinnedAtoma(atoma, pinned = ATOMA_DEFAULT_VERSION, download = downloadA
   return { bin: dest };
 }
 function collect(root, requestedAtoma, download) {
-  if (!existsSync4(root))
+  if (!existsSync5(root))
     throw new CannotCheck(`--root ${root} does not exist`);
   const pinned = pinnedAtoma(requestedAtoma, ATOMA_DEFAULT_VERSION, download);
   if ("why" in pinned)
@@ -5702,7 +5709,7 @@ function collect(root, requestedAtoma, download) {
     throw new CannotCheck(error.message);
   }
   const problems = [];
-  if (!existsSync4(configFile)) {
+  if (!existsSync5(configFile)) {
     problems.push(`${configFile} is missing. Every workflow reads it.`);
   } else {
     const config = readConfigFile(configFile);
@@ -5728,7 +5735,7 @@ function collect(root, requestedAtoma, download) {
       return problems;
     }
     const skillsDir = join6(atomaDir, "skills");
-    if (existsSync4(skillsDir)) {
+    if (existsSync5(skillsDir)) {
       problems.push(...validateAgentDefinition(atoma, join6(definitionDir, `${definitionNames[0] ?? names[0]}.md`), toolsFile, "skills", [
         "--skills-dir",
         skillsDir

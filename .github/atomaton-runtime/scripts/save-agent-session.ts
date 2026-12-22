@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/save-agent-session.ts
-import { existsSync as existsSync2, readFileSync } from "fs";
+import { existsSync as existsSync3, readFileSync as readFileSync2 } from "fs";
 import { parseArgs } from "util";
 
 // src/shared/fence.ts
@@ -161,6 +161,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -174,6 +177,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -183,8 +202,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -398,7 +419,7 @@ function proseOnly(text) {
 import {
   chmodSync,
   copyFileSync,
-  existsSync,
+  existsSync as existsSync2,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -534,7 +555,7 @@ function unsavedSessionNotice(summary) {
 }
 function saveOrWhy(sessionPath, target, commitMessage) {
   try {
-    return saveSession(target, readFileSync(sessionPath, "utf8"), commitMessage);
+    return saveSession(target, readFileSync2(sessionPath, "utf8"), commitMessage);
   } catch (error) {
     return error instanceof Error && error.message ? error.message : String(error);
   }
@@ -569,7 +590,7 @@ function main() {
     console.error("usage: save-agent-session.ts --session FILE --type issue|pr --number N --agent NAME");
     process.exit(2);
   }
-  if (!existsSync2(values.session)) {
+  if (!existsSync3(values.session)) {
     console.error("No session.json found, skipping save.");
     return;
   }

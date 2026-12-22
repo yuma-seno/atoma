@@ -3,7 +3,7 @@
 
 // src/entrypoints/machinery/decide-reask.ts
 import { spawnSync } from "child_process";
-import { copyFileSync, existsSync as existsSync3, readFileSync as readFileSync4, writeFileSync } from "fs";
+import { copyFileSync, existsSync as existsSync4, readFileSync as readFileSync5, writeFileSync } from "fs";
 import { join } from "path";
 import { parseArgs } from "util";
 
@@ -661,6 +661,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -674,6 +677,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync as appendFileSync2, existsSync as existsSync2, readFileSync as readFileSync3 } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync2(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -683,8 +702,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -1481,7 +1502,7 @@ function claimLivenessOn(repo, run) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 function pathMatches(file, pattern) {
@@ -1543,18 +1564,6 @@ function pathPatternProblem(pattern) {
 var CHECK_JOB_NAME = "atomaton-check";
 
 // src/domain/delivery/merge-readiness.ts
-var HEAD_WILL_CHANGE = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown"
-]);
-var CI_WOULD_BE_WASTED = new Set([
-  ...HEAD_WILL_CHANGE,
-  "checks-pending",
-  "checks-failing"
-]);
 var DEFAULT_GOVERNED_PATHS = [".github/**"];
 function governedPathsIn(files, patterns) {
   return files.filter((file) => pathClaimedBy(file, patterns));
@@ -2445,9 +2454,9 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync as existsSync2, readdirSync as readdirSync2, statSync } from "fs";
+import { existsSync as existsSync3, readdirSync as readdirSync2, statSync } from "fs";
 function entriesIn(dir, cannot) {
-  if (!existsSync2(dir))
+  if (!existsSync3(dir))
     return [];
   if (!statSync(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
@@ -2472,7 +2481,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync3(path, "utf8");
+    text = readFileSync4(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -3468,8 +3477,8 @@ function main() {
   const root = machineryRoot() ?? ".";
   const exitCode = values["exit-code"];
   const record = readRunRecord({
-    session: existsSync3(session) ? readFileSync4(session, "utf8") : undefined,
-    closingMessage: existsSync3(output) ? readFileSync4(output, "utf8") : "",
+    session: existsSync4(session) ? readFileSync5(session, "utf8") : undefined,
+    closingMessage: existsSync4(output) ? readFileSync5(output, "utf8") : "",
     resolveAgent: agentResolver(join(root, AGENT_DEFINITIONS_DIR)),
     humans: readCalleesFile(peopleFile).humans,
     exitCode,

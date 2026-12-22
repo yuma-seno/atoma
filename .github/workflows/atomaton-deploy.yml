@@ -60,6 +60,8 @@ jobs:
       tags_before: ${{ steps.plan.outputs.tags_before }}
       wait_minutes: ${{ steps.plan.outputs.wait_minutes }}
       wait_attempts: ${{ steps.plan.outputs.wait_attempts }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
       - name: Checkout the default branch, which decides what may be deployed
         uses: actions/checkout@v4
@@ -143,6 +145,21 @@ jobs:
               echo "wait_attempts=450" >> "$PLAN_OUTPUT"
             fi
           fi
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   deploy-w1:
     name: deploy-w1 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -154,6 +171,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w1) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.plan-deploy.outputs.w1 != '[]'
     needs:
       - plan-deploy
@@ -253,6 +272,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   deploy-w2:
     name: deploy-w2 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -264,6 +298,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w2) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w2 != '[]')
     needs:
       - plan-deploy
@@ -364,6 +400,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   deploy-w3:
     name: deploy-w3 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -375,6 +426,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w3) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w3 != '[]')
     needs:
       - plan-deploy
@@ -475,6 +528,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   deploy-w4:
     name: deploy-w4 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -486,6 +554,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w4) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w4 != '[]')
     needs:
       - plan-deploy
@@ -586,6 +656,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   deploy-w5:
     name: deploy-w5 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -597,6 +682,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w5) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w5 != '[]')
     needs:
       - plan-deploy
@@ -697,12 +784,29 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   dispatch-new-tags:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: ${{ fromJSON(needs.plan-deploy.outputs.wait_minutes) }}
     permissions:
       contents: read
       actions: write
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.tags_before != '')
     needs:
       - plan-deploy
@@ -750,3 +854,18 @@ jobs:
           ATOMATON_TAGS_BEFORE: ${{ needs.plan-deploy.outputs.tags_before }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/dispatch-new-tags.ts" --repo "${ATOMATON_REPO}"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()

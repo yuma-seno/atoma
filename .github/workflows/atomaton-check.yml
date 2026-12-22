@@ -38,6 +38,8 @@ jobs:
       w5_uncredentialled: ${{ steps.plan.outputs.w5_uncredentialled }}
       w5_credentialled: ${{ steps.plan.outputs.w5_credentialled }}
       degraded: ${{ steps.plan.outputs.degraded }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
       - name: Checkout the default branch, which decides what runs
         uses: actions/checkout@v4
@@ -138,6 +140,21 @@ jobs:
               echo "degraded=the default branch's planner predates the wave outputs and published no list to repack" >> "$PLAN_OUTPUT"
             fi
           fi
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   checks-w1:
     name: checks-w1 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -148,6 +165,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w1_uncredentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.plan-checks.outputs.w1_uncredentialled != '[]'
     needs:
       - plan-checks
@@ -228,6 +247,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   credentialled-checks-w1:
     name: credentialled-checks-w1 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -238,6 +272,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w1_credentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.plan-checks.outputs.w1_credentialled != '[]'
     needs:
       - plan-checks
@@ -342,6 +378,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   checks-w2:
     name: checks-w2 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -352,6 +403,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w2_uncredentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w2_uncredentialled != '[]')
     needs:
       - plan-checks
@@ -434,6 +487,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   credentialled-checks-w2:
     name: credentialled-checks-w2 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -444,6 +512,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w2_credentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w2_credentialled != '[]')
     needs:
       - plan-checks
@@ -550,6 +620,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   checks-w3:
     name: checks-w3 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -560,6 +645,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w3_uncredentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w3_uncredentialled != '[]')
     needs:
       - plan-checks
@@ -642,6 +729,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   credentialled-checks-w3:
     name: credentialled-checks-w3 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -652,6 +754,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w3_credentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w3_credentialled != '[]')
     needs:
       - plan-checks
@@ -758,6 +862,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   checks-w4:
     name: checks-w4 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -768,6 +887,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w4_uncredentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w4_uncredentialled != '[]')
     needs:
       - plan-checks
@@ -850,6 +971,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   credentialled-checks-w4:
     name: credentialled-checks-w4 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -860,6 +996,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w4_credentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w4_credentialled != '[]')
     needs:
       - plan-checks
@@ -966,6 +1104,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   checks-w5:
     name: checks-w5 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -976,6 +1129,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w5_uncredentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w5_uncredentialled != '[]')
     needs:
       - plan-checks
@@ -1058,6 +1213,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   credentialled-checks-w5:
     name: credentialled-checks-w5 (${{ matrix.name }})
     runs-on: ${{ fromJSON(matrix.runs_on) }}
@@ -1068,6 +1238,8 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-checks.outputs.w5_credentialled) }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-checks.outputs.w5_credentialled != '[]')
     needs:
       - plan-checks
@@ -1174,6 +1346,21 @@ jobs:
             fi
             echo "::endgroup::"
           done
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   atomaton-tools:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
@@ -1181,6 +1368,8 @@ jobs:
       contents: read
     outputs:
       degraded: ${{ steps.check-tools.outputs.degraded }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
       - name: Checkout the pull request, as the tree under test
         uses: actions/checkout@v4
@@ -1332,6 +1521,21 @@ jobs:
           else
             echo "this repository does not carry the template's e2e suite (no test:e2e script in package.json); Atomaton's own suite is verified upstream, not here"
           fi
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   atomaton-check:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
@@ -1339,6 +1543,8 @@ jobs:
       contents: read
     outputs:
       parent: ${{ steps.launch_parent.outputs.parent }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: always()
     needs:
       - plan-checks
@@ -1428,6 +1634,21 @@ jobs:
           W5_SECRET_PLANNED: ${{ needs.plan-checks.outputs.w5_credentialled != '[]' }}
           W5_SECRET_RESULT: ${{ needs.credentialled-checks-w5.result }}
         run: bun run "./.github/atomaton-runtime/scripts/check-verdict.ts"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   launch-gate:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 15
@@ -1438,6 +1659,8 @@ jobs:
     concurrency:
       group: atomaton-launch-gate-${{ needs.atomaton-check.outputs.parent }}
       cancel-in-progress: false
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (!cancelled()) && (needs.atomaton-check.outputs.parent != '')
     needs:
       - atomaton-check
@@ -1478,3 +1701,18 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/launch-gate.ts" --repo "${REPO}" --parent "${{ needs.atomaton-check.outputs.parent }}" --sha "${{ inputs.pr_head }}" --result "${{ needs.atomaton-check.result }}" --run-id "${{ github.run_id }}"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
