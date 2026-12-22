@@ -20,6 +20,164 @@ index 8e505d97..772ecb5a 100644
  compacted; the session on disk is intact and resumable` (`ended_because:
  "context_limit"`, exit 2).
  
+diff --git a/src/application/runner/acp.rs b/src/application/runner/acp.rs
+index d2e85092..9d5c7113 100644
+--- a/src/application/runner/acp.rs
++++ b/src/application/runner/acp.rs
+@@ -805,7 +805,7 @@ async fn drive_acp_turns(
+             }
+             compacted_without_progress = true;
+             let iter = host.current_iteration();
+-            compact_session(
++            match compact_session(
+                 session,
+                 session_path,
+                 llm_for_summary,
+@@ -817,32 +817,42 @@ async fn drive_acp_turns(
+                 iter,
+                 facts,
+             )
+-            .await?;
+-
+-            host.reset_after_compaction();
+-            let covered_before = session
+-                .messages
+-                .iter()
+-                .filter(|m| m.role != "system")
+-                .count();
+-            if let Some(old) = handle_slot.take() {
+-                let _ = old.shutdown(covered_before).await;
++            .await
++            {
++                Ok(()) => {
++                    host.reset_after_compaction();
++                    let covered_before = session
++                        .messages
++                        .iter()
++                        .filter(|m| m.role != "system")
++                        .count();
++                    if let Some(old) = handle_slot.take() {
++                        let _ = old.shutdown(covered_before).await;
++                    }
++                    session.provider_session = None;
++                    let fresh = acp_agent
++                        .start_session(
++                            AcpSessionSpec {
++                                model: agent.model.clone(),
++                                system_prompt: system_prompt.to_string(),
++                                resume_state: None,
++                            },
++                            host.clone(),
++                        )
++                        .await?;
++                    *handle_slot = Some(fresh);
++                    next_prompt = vec![AcpPromptBlock::Text(
++                        "Continue from the compacted summary above.".to_string(),
++                    )];
++                }
++                // Below the window a refused compaction does not end the run, as in
++                // `execution::inference_loop`: the turn goes ahead, and the next
++                // measurement is allowed its own attempt rather than the stop above.
++                Err(_) if exceeded.prompt_tokens < exceeded.context_limit => {
++                    compacted_without_progress = false;
++                }
++                Err(stop) => return Err(stop.into()),
+             }
+-            session.provider_session = None;
+-            let fresh = acp_agent
+-                .start_session(
+-                    AcpSessionSpec {
+-                        model: agent.model.clone(),
+-                        system_prompt: system_prompt.to_string(),
+-                        resume_state: None,
+-                    },
+-                    host.clone(),
+-                )
+-                .await?;
+-            *handle_slot = Some(fresh);
+-            next_prompt = vec![AcpPromptBlock::Text(
+-                "Continue from the compacted summary above.".to_string(),
+-            )];
+         }
+ 
+         if let Err(PendingStop::MaxIterations(limit)) = host.begin_prompt_turn() {
+@@ -951,7 +961,7 @@ async fn drive_acp_turns(
+                 }
+                 compacted_without_progress = true;
+                 let iter = host.current_iteration();
+-                compact_session(
++                match compact_session(
+                     session,
+                     session_path,
+                     llm_for_summary,
+@@ -963,32 +973,42 @@ async fn drive_acp_turns(
+                     iter,
+                     facts,
+                 )
+-                .await?;
+-                host.reset_after_compaction();
+-                let covered_before = session
+-                    .messages
+-                    .iter()
+-                    .filter(|m| m.role != "system")
+-                    .count();
+-                if let Some(old) = handle_slot.take() {
+-                    let _ = old.shutdown(covered_before).await;
++                .await
++                {
++                    Ok(()) => {
++                        host.reset_after_compaction();
++                        let covered_before = session
++                            .messages
++                            .iter()
++                            .filter(|m| m.role != "system")
++                            .count();
++                        if let Some(old) = handle_slot.take() {
++                            let _ = old.shutdown(covered_before).await;
++                        }
++                        session.provider_session = None;
++                        let fresh = acp_agent
++                            .start_session(
++                                AcpSessionSpec {
++                                    model: agent.model.clone(),
++                                    system_prompt: system_prompt.to_string(),
++                                    resume_state: None,
++                                },
++                                host.clone(),
++                            )
++                            .await?;
++                        *handle_slot = Some(fresh);
++                        next_prompt = vec![AcpPromptBlock::Text(
++                            "Continue from the compacted summary above.".to_string(),
++                        )];
++                        continue;
++                    }
++                    // The turn that just ended stands: its text is already in the session.
++                    // The next measurement is allowed its own attempt.
++                    Err(_) if exceeded.prompt_tokens < exceeded.context_limit => {
++                        compacted_without_progress = false;
++                    }
++                    Err(stop) => return Err(stop.into()),
+                 }
+-                session.provider_session = None;
+-                let fresh = acp_agent
+-                    .start_session(
+-                        AcpSessionSpec {
+-                            model: agent.model.clone(),
+-                            system_prompt: system_prompt.to_string(),
+-                            resume_state: None,
+-                        },
+-                        host.clone(),
+-                    )
+-                    .await?;
+-                *handle_slot = Some(fresh);
+-                next_prompt = vec![AcpPromptBlock::Text(
+-                    "Continue from the compacted summary above.".to_string(),
+-                )];
+-                continue;
+             }
+             None => {}
+         }
 diff --git a/src/application/runner/execution.rs b/src/application/runner/execution.rs
 index ab6653d3..f42720af 100644
 --- a/src/application/runner/execution.rs
@@ -301,10 +459,10 @@ index aa07eb01..f6f1ff79 100644
  
      /// The observed failure (#441): the summary succeeded, only the newest batch
 diff --git a/tests/context_budget_test.rs b/tests/context_budget_test.rs
-index 6e055dc4..9e3757be 100644
+index 6e055dc4..cbc6f747 100644
 --- a/tests/context_budget_test.rs
 +++ b/tests/context_budget_test.rs
-@@ -556,3 +556,162 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
+@@ -556,3 +556,272 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
          "the summary request must not overwrite the budget's measurement"
      );
  }
@@ -465,5 +623,202 @@ index 6e055dc4..9e3757be 100644
 +        llm.requests.lock().unwrap().len(),
 +        1,
 +        "the run's own reply, with no summary request before it"
++    );
++}
++
++/// Answers the run's own turns with a tool call and then a reply, each reporting a
++/// measured prompt, and refuses every summary request. The measured prompt is past the
++/// trigger and under the window, so the run asks for a compaction that cannot happen.
++struct RefusingSummaryLlm {
++    prompt_tokens: u64,
++    turns: Mutex<u32>,
++    summary_requests: Mutex<u32>,
++}
++
++#[async_trait]
++impl LlmPort for RefusingSummaryLlm {
++    async fn chat_completion(
++        &self,
++        _model: &str,
++        _messages: &[Message],
++        _tools: Option<&[serde_json::Value]>,
++        _extra_body: &HashMap<String, serde_json::Value>,
++    ) -> Result<LlmResponse> {
++        unreachable!("the streaming path is the only one the runner takes")
++    }
++
++    async fn chat_completion_streaming(
++        &self,
++        _model: &str,
++        messages: &[Message],
++        _tools: Option<&[serde_json::Value]>,
++        _extra_body: &HashMap<String, serde_json::Value>,
++        _on_delta: &mut DeltaHandler<'_>,
++    ) -> Result<LlmResponse> {
++        let asks_summary = messages
++            .last()
++            .and_then(|m| m.content.as_ref())
++            .and_then(|c| c.as_str())
++            .is_some_and(|text| text.contains("about to be compacted"));
++        if asks_summary {
++            *self.summary_requests.lock().unwrap() += 1;
++            anyhow::bail!("the provider refused the summary request");
++        }
++        let first = {
++            let mut turns = self.turns.lock().unwrap();
++            *turns += 1;
++            *turns == 1
++        };
++        let (message, finish_reason) = if first {
++            (
++                Message::assistant(
++                    None,
++                    Some(vec![common::mock_llm::make_tool_call("c1", "probe", "{}")]),
++                ),
++                FinishReason::ToolCalls,
++            )
++        } else {
++            (
++                Message::assistant(Some("work continues"), None),
++                FinishReason::Stop,
++            )
++        };
++        Ok(LlmResponse {
++            session_ended: false,
++            choices: vec![LlmChoice {
++                message,
++                finish_reason: Some(finish_reason),
++            }],
++            usage: Some(LlmUsage {
++                prompt_tokens: self.prompt_tokens,
++                completion_tokens: 1,
++                total_tokens: self.prompt_tokens + 1,
++                cached_prompt_tokens: None,
++                written_prompt_tokens: None,
++            }),
++            request_id: None,
++        })
++    }
++}
++
++/// #299: a measured prompt past 80% of the limit but under the limit itself (35k of
++/// 40k) asks for a compaction; the summary is refused, and the run goes on to its next
++/// inference instead of ending as the context-limit stop. The fold's `prompt < limit`
++/// guard is what this test holds: without it the refusal returns an error.
++#[tokio::test]
++async fn a_refused_compaction_below_the_window_does_not_end_the_run() {
++    let dir = ::tempfile::tempdir().unwrap();
++    let llm = RefusingSummaryLlm {
++        prompt_tokens: 35_000,
++        turns: Mutex::new(0),
++        summary_requests: Mutex::new(0),
++    };
++    let mut facts = RunFacts::default();
++    let outcome = run_over(
++        &llm,
++        &SeededSessionPort::default(),
++        40_000,
++        &dir,
++        &mut facts,
++    )
++    .await
++    .expect("a refused compaction below the window must not end the run");
++    assert!(
++        matches!(outcome, RunOutcome::Completed { .. }),
++        "expected a completed run, got {:?}",
++        outcome
++    );
++    assert_eq!(
++        *llm.summary_requests.lock().unwrap(),
++        1,
++        "the summary was asked and refused"
++    );
++    assert_eq!(facts.compactions, 0);
++}
+diff --git a/tests/integration_test.rs b/tests/integration_test.rs
+index a2ef2d9e..ddeda465 100644
+--- a/tests/integration_test.rs
++++ b/tests/integration_test.rs
+@@ -3093,3 +3093,82 @@ async fn acp_summary_failure_ends_as_context_limit() {
+     assert!(result.is_err());
+     assert_eq!(facts.ended_because, "context_limit");
+ }
++
++/// #299, ACP: a turn that reports a prompt past the 80% trigger but under the window
++/// (45k of 50k) asks for a compaction, the summary is refused, and the run still
++/// completes. Before the fix the refusal ended the run as the context-limit stop.
++#[tokio::test]
++async fn acp_refused_compaction_below_the_window_does_not_end_the_run() {
++    let dir = tempdir().unwrap();
++    let agent_path = dir.path().join("agent.md");
++    let prompt_path = dir.path().join("prompt.txt");
++    let session_path = dir.path().join("session.json");
++    std::fs::write(&agent_path, "").unwrap();
++    std::fs::write(&prompt_path, "next step").unwrap();
++
++    // 20 messages of 4,000 characters: more than the recent window (a third of
++    // 50k tokens), so a compaction has something to summarize, and the summary is
++    // the request the mock refuses.
++    let mut seeded = Session::default();
++    for i in 0..20 {
++        seeded
++            .messages
++            .push(Message::user(&format!("turn {i}: {}", "x".repeat(4_000))));
++    }
++    file_session::save(&seeded, &session_path).unwrap();
++
++    let llm = MockAcpLlm::new(serde_json::json!({ "session_id": "s1" })).enqueue_turn(
++        |_prompt, _host, observer, _cancel| {
++            // Reported before the future is built: the observer is only borrowed here.
++            observer.on_context_usage(45_000);
++            async move {
++                Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
++                    text: "Done!".into(),
++                    finish_reason: FinishReason::Stop,
++                    usage: None,
++                })
++            }
++        },
++    );
++
++    let mut agent = minimal_agent("AcpBudgetAgent");
++    agent.context_limit = Some(50_000);
++    let agent_port = StubAgentDefPort { agent_def: agent };
++    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
++    let mut facts = RunFacts::default();
++    let result = run(
++        RunSettings {
++            agent_def_path: agent_path,
++            in_session: Some(session_path.clone()),
++            prompt_file: Some(prompt_path),
++            out_session: Some(session_path.clone()),
++            template_path: None,
++            tools_file: None,
++            skills_dir: None,
++            max_iterations: Some(10),
++            max_runtime: None,
++            stop_file: None,
++            loop_retries: false,
++        },
++        RunDeps {
++            llm: &llm,
++            agent_def: &agent_port,
++            session: &atoma::infra::persistence::session::FileSessionAdapter,
++            tool_def: &StubToolDefPort,
++            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
++            template: &atoma::infra::template::FileTemplateAdapter,
++            mcp_factory: &mcp_factory,
++        },
++        &mut facts,
++    )
++    .await;
++    assert!(
++        result.is_ok(),
++        "a refused compaction below the window must not end the run: {:?}",
++        result
++    );
++    assert_eq!(
++        facts.compactions, 0,
++        "the summary was refused, so nothing was compacted"
 +    );
 +}
