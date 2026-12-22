@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T16:41:58.218Z",
-  "runNumber": "383",
+  "generatedAt": "2026-12-22T16:59:57.740Z",
+  "runNumber": "47",
   "issues": [
     {
       "number": 299,
@@ -49,6 +49,20 @@
         "total": 0
       },
       "updatedAt": "2026-12-22T05:21:19Z",
+      "prs": []
+    },
+    {
+      "number": 309,
+      "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
+      "url": "https://github.com/yuma-seno/atoma/issues/309",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T16:59:56Z",
       "prs": []
     },
     {
