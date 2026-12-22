@@ -17,9 +17,9 @@ use super::report::RunFacts;
 use crate::domain::agent::AgentDef;
 use crate::domain::context_budget;
 use crate::domain::ports::{
-    AcpAgentPort, AcpExposedServer, AcpExposedTool, AcpPromptBlock, AcpSessionHandle,
-    AcpSessionSpec, AcpToolHost, AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason,
-    LlmPort, ToolPort,
+    separate_model_round, AcpAgentPort, AcpExposedServer, AcpExposedTool, AcpPromptBlock,
+    AcpSessionHandle, AcpSessionSpec, AcpToolHost, AcpTurnObserver, AcpTurnOutcome,
+    BridgedToolResult, FinishReason, LlmPort, ToolPort,
 };
 use crate::domain::repetition::RepetitionDetector;
 use crate::domain::session::{Message, Session, ToolCall, ToolCallFunction};
@@ -129,6 +129,10 @@ impl PendingStop {
 
 struct PolicyHostState {
     pending_text: String,
+    /// A model round started since the last text delta. Applied to `pending_text` when the
+    /// next delta arrives, not when the round starts: no text may follow, and an atoma tool
+    /// call may take `pending_text` in between, leaving nothing to separate.
+    round_break: bool,
     recorded_messages: Vec<Message>,
     server_calls: Vec<(Option<String>, String)>,
     call_seq: u64,
@@ -177,6 +181,7 @@ impl AcpPolicyHost {
             max_iterations,
             state: Mutex::new(PolicyHostState {
                 pending_text: String::new(),
+                round_break: false,
                 recorded_messages: Vec::new(),
                 server_calls: Vec::new(),
                 call_seq: 0,
@@ -433,6 +438,9 @@ impl AcpTurnObserver for TurnObserver<'_> {
         }
         {
             let mut state = self.host.state.lock().unwrap();
+            if std::mem::take(&mut state.round_break) {
+                separate_model_round(&mut state.pending_text);
+            }
             state.pending_text.push_str(delta);
         }
         if self.repetition.observe(delta).is_some() {
@@ -456,6 +464,7 @@ impl AcpTurnObserver for TurnObserver<'_> {
 
     fn on_model_round_started(&mut self) {
         let mut state = self.host.state.lock().unwrap();
+        state.round_break = true;
         let next = state.iterations + 1;
         if let Some(max) = self.max_iterations {
             if next > max {
