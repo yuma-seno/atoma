@@ -898,7 +898,8 @@ pub async fn inference_loop(
             (iteration == 1).then(|| context_budget::estimated_prompt_tokens(&session.messages))
         });
         if let Some(exceeded) = context_budget::budget_exceeded(context_limit, measured) {
-            compact_session(
+            let from_estimate = facts.last_prompt_tokens.is_none();
+            match compact_session(
                 session,
                 out_session_path,
                 llm_client,
@@ -910,19 +911,36 @@ pub async fn inference_loop(
                 iteration,
                 facts,
             )
-            .await?;
-            // The session no longer holds what the model had read, so reading
-            // the same file again is recovery rather than a loop.
-            loop_tracker.reset_after_compaction();
-            // The count rides the run's record and the envelope; this log
-            // line is the person-facing note that the session changed
-            // shape underneath the work (the per-compaction detail is in
-            // the ATOMA_COMPACTION line the helper wrote).
-            tracing::info!(
-                "Context budget compacted the session (prompt was {} of {} tokens)",
-                exceeded.prompt_tokens,
-                exceeded.context_limit
-            );
+            .await
+            {
+                Ok(()) => {
+                    // The session no longer holds what the model had read, so reading
+                    // the same file again is recovery rather than a loop.
+                    loop_tracker.reset_after_compaction();
+                    // The count rides the run's record and the envelope; this log
+                    // line is the person-facing note that the session changed
+                    // shape underneath the work (the per-compaction detail is in
+                    // the ATOMA_COMPACTION line the helper wrote).
+                    tracing::info!(
+                        "Context budget compacted the session (prompt was {} of {} tokens)",
+                        exceeded.prompt_tokens,
+                        exceeded.context_limit
+                    );
+                }
+                // The trigger sits below the window, so a compaction that cannot run
+                // there does not end the run: the prompt still fits, and the inference
+                // goes ahead. An estimate that cannot be compacted is no measurement of
+                // an overflow, so it never ends the run either. Past the window itself
+                // the soft stop stands: the next prompt is the one the provider refuses.
+                Err(_) if from_estimate || exceeded.prompt_tokens < exceeded.context_limit => {
+                    tracing::info!(
+                        "Context budget not compacted (prompt {} of {} tokens); continuing",
+                        exceeded.prompt_tokens,
+                        exceeded.context_limit
+                    );
+                }
+                Err(stop) => return Err(stop.into()),
+            }
         }
 
         match max_iterations {

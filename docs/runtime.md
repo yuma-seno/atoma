@@ -146,8 +146,8 @@ session's estimated size does), Atoma compacts the session: older messages are r
 (one extra summarizing inference; `before_compaction` hooks from the tools file run
 first), logged as `ATOMA_COMPACTION: N of M messages replaced by a summary`, and
 counted in `compactions`. When compaction is not possible — only one exchange in the session,
-the result would still not fit, or the summarizing inference failed —
-the run stops with `Session exceeded its context limit (N of M tokens) and could not be
+the result would still not fit, or the summarizing inference failed — and the prompt is at or past
+the limit itself, the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:
 "context_limit"`, exit 2).
 
