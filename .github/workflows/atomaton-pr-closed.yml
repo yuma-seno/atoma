@@ -27,9 +27,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       parent_issue: ${{ steps.parse-metadata.outputs.parent_number }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -87,12 +89,14 @@ jobs:
     timeout-minutes: 5
     outputs:
       parent_issue: ${{ steps.resolve.outputs.parent_issue }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.parse.outputs.parent_issue != ''
     needs:
       - parse
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -150,13 +154,15 @@ jobs:
   notify-parent:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (github.event.pull_request.merged == true) && (needs.resolve-parent.outputs.parent_issue != '')
     needs:
       - resolve-parent
       - parse
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -221,9 +227,12 @@ jobs:
       reinvoked: ${{ steps.reinvoke.outputs.reinvoked }}
     env:
       GH_TOKEN: ${{ github.token }}
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: github.event.pull_request.merged == true
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -283,13 +292,16 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: ((github.event.pull_request.merged == true) && (needs.resolve-parent.outputs.parent_issue != '')) && (needs.reinvoke-origin-agent.outputs.reinvoked != 'true')
     needs:
       - resolve-parent
       - parse
       - reinvoke-origin-agent
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -348,11 +360,14 @@ jobs:
     timeout-minutes: 5
     env:
       GH_TOKEN: ${{ github.token }}
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (github.event.pull_request.merged == false) && (github.event.pull_request.head.repo.full_name == github.repository)
     needs:
       - parse
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -413,9 +428,11 @@ jobs:
   stop-run:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -472,9 +489,11 @@ jobs:
   strip-turn-labels:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:

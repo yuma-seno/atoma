@@ -5299,6 +5299,10 @@ function main() {
     hold = { kind: "unreadable" };
   }
   const askId = Number((values.ask ?? "").trim());
+  const newestClaim = threadRequest?.newestRequest?.claim;
+  if (hold.kind === "chain" && askId > 0 && newestClaim?.kind === "comment" && newestClaim.id === askId) {
+    hold = { kind: "free" };
+  }
   const requestClaim = Number.isInteger(askId) && askId > 0 ? { kind: "comment", id: askId } : threadRequest?.newestRequest?.claim;
   const reviewerRequest = threadRequest?.newestRequest === undefined || requestClaim === undefined ? undefined : { agent: threadRequest.newestRequest.agent, claim: requestClaim };
   const bodyRead = readPullRequest(repo, Number(values.number), "body");

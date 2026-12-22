@@ -60,9 +60,11 @@ jobs:
       tags_before: ${{ steps.plan.outputs.tags_before }}
       wait_minutes: ${{ steps.plan.outputs.wait_minutes }}
       wait_attempts: ${{ steps.plan.outputs.wait_attempts }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, which decides what may be deployed
         uses: actions/checkout@v4
         with:
@@ -171,12 +173,14 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w1) }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.plan-deploy.outputs.w1 != '[]'
     needs:
       - plan-deploy
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the tree this deployment ships
         uses: actions/checkout@v4
         with:
@@ -298,13 +302,15 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w2) }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w2 != '[]')
     needs:
       - plan-deploy
       - deploy-w1
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the tree this deployment ships
         uses: actions/checkout@v4
         with:
@@ -426,13 +432,15 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w3) }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w3 != '[]')
     needs:
       - plan-deploy
       - deploy-w2
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the tree this deployment ships
         uses: actions/checkout@v4
         with:
@@ -554,13 +562,15 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w4) }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w4 != '[]')
     needs:
       - plan-deploy
       - deploy-w3
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the tree this deployment ships
         uses: actions/checkout@v4
         with:
@@ -682,13 +692,15 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.plan-deploy.outputs.w5) }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.w5 != '[]')
     needs:
       - plan-deploy
       - deploy-w4
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the tree this deployment ships
         uses: actions/checkout@v4
         with:
@@ -805,8 +817,6 @@ jobs:
     permissions:
       contents: read
       actions: write
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (always() && !cancelled() && !failure()) && (needs.plan-deploy.outputs.tags_before != '')
     needs:
       - plan-deploy
@@ -816,6 +826,10 @@ jobs:
       - deploy-w4
       - deploy-w5
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, for the script
         uses: actions/checkout@v4
         with:
