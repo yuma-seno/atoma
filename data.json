@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T14:43:33.768Z",
-  "runNumber": "366",
+  "generatedAt": "2026-12-22T14:44:36.720Z",
+  "runNumber": "367",
   "issues": [
     {
       "number": 299,
@@ -24,7 +24,7 @@
           "state": "OPEN",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-22T14:43:31Z"
+          "updatedAt": "2026-12-22T14:44:34Z"
         }
       ]
     },
@@ -53,8 +53,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T14:32:51Z",
-      "prs": []
+      "updatedAt": "2026-12-22T14:44:22Z",
+      "prs": [
+        {
+          "number": 302,
+          "title": "fix(acp): send system prompt and _meta on session resume and load",
+          "url": "https://github.com/yuma-seno/atoma/pull/302",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T14:44:19Z"
+        }
+      ]
     },
     {
       "number": 289,
