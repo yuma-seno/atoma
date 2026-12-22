@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-21T19:02:19.432Z",
+  "generatedAt": "2026-12-22T05:18:06.438Z",
+  "runNumber": "43",
   "issues": [
+    {
+      "number": 297,
+      "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
+      "url": "https://github.com/yuma-seno/atoma/issues/297",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T05:18:05Z",
+      "prs": []
+    },
     {
       "number": 289,
       "title": "shell: コマンドが時間切れになったあと、shell が応答しなくなる",
@@ -1103,7 +1118,7 @@
                 "done": 0,
                 "total": 0
               },
-              "updatedAt": "2026-12-13T17:40:44Z",
+              "updatedAt": "2026-12-21T22:34:57Z",
               "prs": [
                 {
                   "number": 176,
@@ -1825,7 +1840,7 @@
           "state": "CLOSED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-08T17:04:10Z"
+          "updatedAt": "2026-12-21T22:35:05Z"
         }
       ]
     },
@@ -1922,7 +1937,7 @@
           "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-04T03:30:14Z"
+          "updatedAt": "2026-12-21T22:35:25Z"
         }
       ]
     },
@@ -1946,7 +1961,7 @@
           "state": "MERGED",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-03T01:49:08Z"
+          "updatedAt": "2026-12-21T22:35:27Z"
         }
       ]
     },
@@ -2074,7 +2089,7 @@
           "state": "MERGED",
           "draft": false,
           "checks": "FAILURE",
-          "updatedAt": "2026-11-29T08:24:32Z"
+          "updatedAt": "2026-12-21T22:35:39Z"
         }
       ]
     },
@@ -2140,7 +2155,7 @@
           "state": "MERGED",
           "draft": false,
           "checks": "FAILURE",
-          "updatedAt": "2026-11-27T01:10:17Z"
+          "updatedAt": "2026-12-21T22:35:41Z"
         }
       ]
     },
@@ -2230,7 +2245,7 @@
           "state": "MERGED",
           "draft": false,
           "checks": "FAILURE",
-          "updatedAt": "2026-11-24T00:32:55Z"
+          "updatedAt": "2026-12-21T22:35:43Z"
         }
       ]
     },
@@ -2268,7 +2283,7 @@
           "state": "MERGED",
           "draft": false,
           "checks": "FAILURE",
-          "updatedAt": "2026-11-23T06:42:42Z"
+          "updatedAt": "2026-12-21T22:35:45Z"
         }
       ]
     },
