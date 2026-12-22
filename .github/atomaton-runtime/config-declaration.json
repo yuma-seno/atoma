@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.22",
+  "version": "v0.45.23",
   "schema": {
     "children": {
       "base_branch": null,
@@ -60,6 +60,16 @@
       "api_quota": {
         "children": {
           "defer_below": null
+        }
+      },
+      "release": {
+        "children": {
+          "bump": {
+            "children": {
+              "command": null,
+              "paths": null
+            }
+          }
         }
       },
       "agents": {

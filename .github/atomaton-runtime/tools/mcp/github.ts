@@ -18262,9 +18262,6 @@ function retryRead(argv, attempt) {
   }
   return result;
 }
-function ghReadAs(token, ...args) {
-  return retryRead(args, () => ghAs(token, ...args));
-}
 function looksTransient(result) {
   const text = `${result.stderr} ${result.stdout}`;
   if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
@@ -19795,6 +19792,7 @@ var CONFIG_SCHEMA = {
     },
     patrol: { children: { mode: null } },
     api_quota: { children: { defer_below: null } },
+    release: { children: { bump: { children: { command: null, paths: null } } } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -19950,6 +19948,21 @@ function configProblems(facts) {
       const effective = configured || fallback;
       if (!present.has(effective)) {
         problems.push(`\`${section}.your_workflow\` resolves to '${effective}', which is not a file in .github/workflows/. ` + (configured ? "Check the name." : "The shipped default is missing from this repository."));
+      }
+    }
+  }
+  const release = isRecord5(config.release) ? config.release : {};
+  if (release.bump !== undefined) {
+    const bump = isRecord5(release.bump) ? release.bump : undefined;
+    if (bump === undefined) {
+      problems.push("`release.bump` must be a mapping with `command` and `paths`.");
+    } else {
+      if (typeof bump.command !== "string" || bump.command.trim() === "") {
+        problems.push("`release.bump.command` must be a non-empty command.");
+      }
+      const paths = bump.paths;
+      if (!Array.isArray(paths) || paths.length === 0 || paths.some((p) => typeof p !== "string" || p.trim() === "")) {
+        problems.push("`release.bump.paths` must be a non-empty list of file paths.");
       }
     }
   }
@@ -25910,7 +25923,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefName: view.headRefName ?? "",
       baseRefName,
       headRefOid: sha,
-      authorLogin: view.author?.login ?? ""
+      body: view.body ?? "",
+      changedPaths: changed.problem ? undefined : changed.files.map((file) => file.path)
     }
   };
 }
@@ -26207,6 +26221,64 @@ function decidePostMergeHandoff(signals) {
   return { kind: "close-directly", parentIssue: signals.parentIssue };
 }
 
+// src/domain/delivery/auto-merge.ts
+var PROVENANCE_CONTEXT = "atomaton/auto-merge";
+var PROVENANCE_CREATOR = "github-actions[bot]";
+var MARKER = /<!--\s*atomaton:auto-merge=([A-Za-z0-9_-]+)\s*-->/;
+function autoMergeMarkerKind(body) {
+  return MARKER.exec(body)?.[1];
+}
+var AUTO_MERGE_KINDS = {
+  release: {
+    token: "workflow",
+    filesProblem: ({ changedPaths }, { releasePaths }) => {
+      if (changedPaths === undefined)
+        return "the changed files could not be read";
+      if (releasePaths.length === 0)
+        return "`release.bump.paths` is not set";
+      if (changedPaths.length === 0)
+        return "it changes no file";
+      const outside = changedPaths.filter((path) => !pathClaimedBy(path, releasePaths));
+      return outside.length === 0 ? "" : `it changes files outside \`release.bump.paths\`: ${outside.join(", ")}`;
+    }
+  },
+  update: {
+    token: "update",
+    filesProblem: (_facts, { update }) => {
+      if (update === undefined)
+        return "no final verdict was given for the update";
+      return update.merge ? "" : update.why;
+    }
+  }
+};
+function autoMergeEligibility(facts, params) {
+  const refuse = (why) => ({
+    ok: false,
+    detail: `the machinery merges only a pull request marked for auto-merge and proven by its own job: ${why}`
+  });
+  const kindName = autoMergeMarkerKind(facts.body);
+  if (kindName === undefined)
+    return refuse("the body carries no `atomaton:auto-merge=<kind>` marker");
+  const kind = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
+  if (kind === undefined)
+    return refuse(`the marker kind \`${kindName}\` is not one the machinery merges`);
+  if (!facts.authoredByBot)
+    return refuse("it was not opened by a bot");
+  if (facts.statuses === undefined)
+    return refuse("the head's commit statuses could not be read");
+  const status = facts.statuses.sha === facts.headSha ? facts.statuses.list.find((s) => s.context === PROVENANCE_CONTEXT) : undefined;
+  if (status === undefined || status.state !== "success") {
+    return refuse(`the head ${facts.headSha} has no successful \`${PROVENANCE_CONTEXT}\` status`);
+  }
+  if (status.creator !== PROVENANCE_CREATOR) {
+    return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
+  }
+  const problem = kind.filesProblem(facts, params);
+  if (problem !== "")
+    return refuse(problem);
+  return { ok: true, kind: kindName, token: kind.token };
+}
+
 // src/adapters/github/merge-execution.ts
 function log10(message) {
   console.error(`[atomaton-merge] ${message}`);
@@ -26227,7 +26299,7 @@ function executeMerge(request) {
     return { standing, declared, refs, readiness, stage: "not-ready", detail: formatBlockers(readiness.blockers) };
   }
   if (actor === "machinery") {
-    const permission = machineryMayMerge(verdict, refs, () => mergeIdentity(token));
+    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), request.autoMerge ?? { releasePaths: [] }, token === undefined ? "workflow" : "update");
     if (!permission.ok) {
       log10(`refusing #${number} for the machinery: ${permission.detail}`);
       return { standing, declared, refs, readiness, stage: "refused", detail: permission.detail };
@@ -26250,44 +26322,54 @@ function executeMerge(request) {
   if (actor === "agent") {
     if (!deleteMergedBranch(repo, refs.headRefName))
       branchRemains = refs.headRefName;
-    dispatchCd(refs.baseRefName);
   }
+  if (token === undefined)
+    dispatchCd(refs.baseRefName);
   return { standing, declared, refs, readiness, stage: "merged", detail: "", ...branchRemains ? { branchRemains } : {} };
 }
-function machineryMayMerge(signals, refs, identity) {
+function machineryMayMerge(signals, refs, provenance, params, mergingAs) {
   if (signals === undefined) {
     return {
       ok: false,
       detail: "the machinery merges only the pull requests it opened itself, and what this one says of itself " + "could not be read \u2014 so whether it is one of them is unknown"
     };
   }
-  if (signals.authoredByAgent)
-    return { ok: true };
-  const mine = identity();
-  if (!mine) {
+  const eligibility = autoMergeEligibility({
+    body: refs.body,
+    authoredByBot: signals.authoredByAgent,
+    changedPaths: refs.changedPaths,
+    headSha: refs.headRefOid,
+    statuses: provenance
+  }, params);
+  if (!eligibility.ok)
+    return eligibility;
+  if (eligibility.token !== mergingAs) {
     return {
       ok: false,
-      detail: "the machinery merges only the pull requests it opened itself, and the identity this merge is made as " + "could not be read \u2014 so whether this pull request is one of them is unknown"
+      detail: `a \`${eligibility.kind}\` pull request merges with the ${eligibility.token} token, and this merge is made with the ${mergingAs} one`
     };
   }
-  if (refs.authorLogin !== "" && refs.authorLogin === mine)
-    return { ok: true };
-  return {
-    ok: false,
-    detail: `the machinery merges only the pull requests it opened itself: this one was opened by ` + `"${refs.authorLogin || "(an author that could not be read)"}" and the merge is made as "${mine}"`
-  };
+  return { ok: true };
 }
-function mergeIdentity(token) {
-  const read = token === undefined ? ghRead("api", "user") : ghReadAs(token, "api", "user");
+function readProvenance(repo, sha) {
+  const read = ghRead("api", `repos/${repo}/commits/${sha}/status`);
   if (read.code) {
-    log10(`WARN could not read the identity this merge is made as: ${read.stderr || read.stdout}`);
-    return "";
+    log10(`WARN could not read the statuses on ${sha}: ${read.stderr || read.stdout}`);
+    return;
   }
   try {
-    return JSON.parse(read.stdout).login ?? "";
+    const body = JSON.parse(read.stdout);
+    return {
+      sha: body.sha ?? "",
+      list: (body.statuses ?? []).map((s) => ({
+        context: s.context ?? "",
+        state: s.state ?? "",
+        creator: s.creator?.login ?? ""
+      }))
+    };
   } catch {
-    log10("WARN the identity this merge is made as was not JSON");
-    return "";
+    log10("WARN the statuses were not JSON");
+    return;
   }
 }
 function deleteMergedBranch(repo, branch) {
