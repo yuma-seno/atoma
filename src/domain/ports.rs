@@ -448,6 +448,15 @@ pub enum AcpPromptBlock {
     Image { data: String, mime_type: String },
 }
 
+/// Joins the body text before a model round that starts after a tool call with the text of that
+/// round. A body that ends mid-line gets a blank line, so the round's first line starts a line.
+/// An empty body, or one that already ends in a newline, is left as it is.
+pub fn separate_model_round(body: &mut String) {
+    if !body.is_empty() && !body.ends_with('\n') {
+        body.push_str("\n\n");
+    }
+}
+
 /// Streaming callbacks received by the application runner during one ACP `session/prompt`.
 pub trait AcpTurnObserver: Send {
     fn on_text_delta(&mut self, delta: &str) -> std::ops::ControlFlow<()>;
