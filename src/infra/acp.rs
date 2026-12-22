@@ -9,9 +9,9 @@
 //! via `session/cancel`.
 
 use crate::domain::ports::{
-    AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec, AcpToolHost,
-    AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice, LlmResponse,
-    LlmUsage,
+    separate_model_round, AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec,
+    AcpToolHost, AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice,
+    LlmResponse, LlmUsage,
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::cli_env::{self, IsolatedHome};
@@ -901,6 +901,9 @@ async fn execute_prompt_turn(
 
     let mut text = String::new();
     let mut saw_tool_activity_since_round = false;
+    // Set when a round has started since the last text chunk, so that chunk is
+    // set off from the text before it (see `separate_model_round`).
+    let mut round_break = false;
     let mut cancel_sent = *cancel_rx.borrow();
     if cancel_sent {
         let _ = cx.send_notification(CancelNotification::new(session.session_id().clone()));
@@ -932,7 +935,11 @@ async fn execute_prompt_turn(
                             }) => {
                                 if saw_tool_activity_since_round {
                                     saw_tool_activity_since_round = false;
+                                    round_break = true;
                                     let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
+                                }
+                                if std::mem::take(&mut round_break) {
+                                    separate_model_round(&mut text);
                                 }
                                 text.push_str(&t.text);
                                 let _ = event_tx.send(TurnStreamEvent::TextDelta(t.text));
@@ -941,6 +948,7 @@ async fn execute_prompt_turn(
                                 if saw_tool_activity_since_round =>
                             {
                                 saw_tool_activity_since_round = false;
+                                round_break = true;
                                 let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
                             }
                             SessionUpdate::ToolCall(tc) => {
@@ -986,6 +994,7 @@ async fn execute_prompt_turn(
                             SessionUpdate::UsageUpdate(usage_update) => {
                                 if saw_tool_activity_since_round {
                                     saw_tool_activity_since_round = false;
+                                    round_break = true;
                                     let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
                                 }
                                 let _ =
@@ -1202,8 +1211,8 @@ mod tests {
     use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
     use agent_client_protocol::v1::schema::{
         AgentCapabilities, InitializeResponse as AgentInitResp, McpCapabilities, PermissionOption,
-        PromptCapabilities, PromptRequest, RequestPermissionRequest, ToolCallId, ToolCallUpdate,
-        ToolCallUpdateFields,
+        PromptCapabilities, PromptRequest, RequestPermissionRequest, ToolCall, ToolCallId,
+        ToolCallUpdate, ToolCallUpdateFields,
     };
     use agent_client_protocol::Agent;
 
@@ -1505,8 +1514,9 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn connects_over_duplex_runs_prompt_and_observes_usage_and_rounds() {
+    /// Runs one prompt against a mock agent that streams `updates` in order, then ends the turn
+    /// with `EndTurn` and usage. Returns the turn outcome and what the observer saw.
+    async fn run_prompt_on_mock(updates: Vec<SessionUpdate>) -> (AcpTurnOutcome, StubObserver) {
         let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
         let (c_read, c_write) = tokio::io::split(client_io);
         let (a_read, a_write) = tokio::io::split(agent_io);
@@ -1537,24 +1547,12 @@ mod tests {
                 )
                 .on_receive_request(
                     async move |req: PromptRequest, responder, cx| {
-                        let _ = cx.send_notification(SessionNotification::new(
-                            req.session_id.clone(),
-                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                                ContentBlock::from("Hello "),
-                            )),
-                        ));
-                        let _ = cx.send_notification(SessionNotification::new(
-                            req.session_id.clone(),
-                            SessionUpdate::UsageUpdate(
-                                agent_client_protocol::v1::schema::UsageUpdate::new(42, 1000),
-                            ),
-                        ));
-                        let _ = cx.send_notification(SessionNotification::new(
-                            req.session_id.clone(),
-                            SessionUpdate::AgentMessageChunk(ContentChunk::new(
-                                ContentBlock::from("world"),
-                            )),
-                        ));
+                        for update in updates.clone() {
+                            let _ = cx.send_notification(SessionNotification::new(
+                                req.session_id.clone(),
+                                update,
+                            ));
+                        }
                         let usage = AcpUsage::new(42, 40, 2);
                         let mut resp = PromptResponse::new(StopReason::EndTurn);
                         resp.usage = Some(usage);
@@ -1612,6 +1610,34 @@ mod tests {
             .await
             .unwrap();
 
+        let _ = handle.shutdown(1).await;
+        let _ = agent_task.await;
+        (outcome, observer)
+    }
+
+    fn text_chunk(text: &str) -> SessionUpdate {
+        SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
+    }
+
+    /// A tool call that finished without going through atoma, so no atoma tool call marks the
+    /// round boundary.
+    fn finished_tool_call() -> SessionUpdate {
+        SessionUpdate::ToolCall(
+            ToolCall::new("tc-1", "Read file").status(ToolCallStatus::Completed),
+        )
+    }
+
+    #[tokio::test]
+    async fn connects_over_duplex_runs_prompt_and_observes_usage_and_rounds() {
+        let (outcome, observer) = run_prompt_on_mock(vec![
+            text_chunk("Hello "),
+            SessionUpdate::UsageUpdate(agent_client_protocol::v1::schema::UsageUpdate::new(
+                42, 1000,
+            )),
+            text_chunk("world"),
+        ])
+        .await;
+
         match outcome {
             AcpTurnOutcome::Completed {
                 text,
@@ -1626,9 +1652,37 @@ mod tests {
         }
         assert_eq!(observer.deltas, vec!["Hello ", "world"]);
         assert_eq!(observer.last_context, Some(42));
+    }
 
-        let _ = handle.shutdown(1).await;
-        let _ = agent_task.await;
+    #[tokio::test]
+    async fn text_after_a_tool_call_starts_on_its_own_line() {
+        let (outcome, observer) = run_prompt_on_mock(vec![
+            text_chunk("前の文。"),
+            finished_tool_call(),
+            text_chunk("回答"),
+        ])
+        .await;
+
+        match outcome {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, "前の文。\n\n回答"),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(observer.rounds, 1);
+    }
+
+    #[tokio::test]
+    async fn text_after_a_tool_call_is_not_separated_when_the_line_already_ended() {
+        let (outcome, _observer) = run_prompt_on_mock(vec![
+            text_chunk("前の行\n"),
+            finished_tool_call(),
+            text_chunk("回答"),
+        ])
+        .await;
+
+        match outcome {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, "前の行\n回答"),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
     }
 
     /// Runs one prompt against a mock agent resumed from "sess-old". The
