@@ -1,8 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T17:28:45.933Z",
-  "runNumber": "171",
+  "generatedAt": "2026-12-22T17:32:12.015Z",
   "issues": [
     {
       "number": 299,
@@ -24,7 +23,7 @@
           "state": "OPEN",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-22T17:28:01Z"
+          "updatedAt": "2026-12-22T17:32:01Z"
         },
         {
           "number": 301,
@@ -62,21 +61,31 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T17:28:44Z",
-      "prs": []
+      "updatedAt": "2026-12-22T17:31:55Z",
+      "prs": [
+        {
+          "number": 311,
+          "title": "Rename the built-in MCP server from atoma_builtin to builtin",
+          "url": "https://github.com/yuma-seno/atoma/pull/311",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T17:32:10Z"
+        }
+      ]
     },
     {
       "number": 310,
       "title": "claude-code: 再開・読み込みしたセッションに `_meta` とシステムプロンプトが渡らない",
       "url": "https://github.com/yuma-seno/atoma/issues/310",
-      "state": "running",
+      "state": "done",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T17:26:02Z",
+      "updatedAt": "2026-12-22T17:31:20Z",
       "prs": []
     },
     {
