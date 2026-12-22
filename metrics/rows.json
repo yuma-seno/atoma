@@ -12374,6 +12374,43 @@
       ]
     },
     {
+      "path": "sessions/issue-303/reviewer.json",
+      "agent": "reviewer",
+      "messages": 26,
+      "calls": 10,
+      "failed": 0,
+      "refused": 0,
+      "skills": [
+        "testing",
+        "japanese"
+      ],
+      "reported": true,
+      "tools": {
+        "load_skill": 2,
+        "grep": 3,
+        "read": 5
+      },
+      "acts": {},
+      "runs": [
+        {
+          "started": "2026-12-22T15:48:48Z",
+          "ended": "2026-12-22T15:49:10Z",
+          "seconds": 22,
+          "ended_because": "completed",
+          "messages": 26,
+          "compactions": 0,
+          "iterations": 8,
+          "server_calls": {
+            "files_readonly": {
+              "grep": 3,
+              "read": 5
+            }
+          },
+          "loop_recoveries": 0
+        }
+      ]
+    },
+    {
       "path": "sessions/issue-35/engineer.json",
       "agent": "engineer",
       "messages": 195,
@@ -18053,6 +18090,14 @@
       "workflow": "Atomaton Check",
       "job": "checks-w1",
       "at": "2026-12-22T15:46:24.127Z",
+      "counts": {}
+    },
+    {
+      "runId": "51100471855",
+      "attempt": "1",
+      "workflow": "Atomaton Deploy",
+      "job": "deploy-w1",
+      "at": "2026-12-22T15:48:35.160Z",
       "counts": {}
     },
     {
