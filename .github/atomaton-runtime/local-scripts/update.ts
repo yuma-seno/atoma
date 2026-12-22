@@ -166,6 +166,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -179,6 +182,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -188,8 +207,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -332,7 +353,7 @@ function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 var NEGATION = "!";
@@ -378,20 +399,6 @@ function pathPatternProblem(pattern) {
   }
   return "";
 }
-
-// src/domain/delivery/merge-readiness.ts
-var HEAD_WILL_CHANGE = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown"
-]);
-var CI_WOULD_BE_WASTED = new Set([
-  ...HEAD_WILL_CHANGE,
-  "checks-pending",
-  "checks-failing"
-]);
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -1359,9 +1366,9 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync, readdirSync, statSync } from "fs";
+import { existsSync as existsSync2, readdirSync, statSync } from "fs";
 function entriesIn(dir, cannot) {
-  if (!existsSync(dir))
+  if (!existsSync2(dir))
     return [];
   if (!statSync(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
@@ -1395,7 +1402,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync(path, "utf8");
+    text = readFileSync2(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -1985,12 +1992,12 @@ var PASSING = new Set(["success", "skipped", "neutral"]);
 var NOT_A_CHANGE = new Set(["unchanged"]);
 
 // src/adapters/runner/ops-log.ts
-import { appendFileSync } from "fs";
+import { appendFileSync as appendFileSync2 } from "fs";
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 function logOp(op, payload = {}) {
   const entry = { ts: new Date().toISOString(), op, ...payload };
   try {
-    appendFileSync(OPS_LOG_PATH, JSON.stringify(entry) + `
+    appendFileSync2(OPS_LOG_PATH, JSON.stringify(entry) + `
 `);
   } catch (e) {
     console.error(`[ops-log] WARN: failed to write op log: ${e}`);
@@ -2401,12 +2408,12 @@ function quote(names) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync3, readdirSync as readdirSync2, rmSync } from "fs";
+import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync4, readdirSync as readdirSync2, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync as readFileSync3 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -2415,7 +2422,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync2(path);
+    buf = readFileSync3(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -2500,7 +2507,7 @@ function releaseFiles(tag) {
       return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
     }
     const asset = join(dir, ASSET_NAME);
-    if (!existsSync2(asset)) {
+    if (!existsSync3(asset)) {
       return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
     }
     const read = zipEntries(asset);
@@ -2540,17 +2547,17 @@ function readTreeFiles(paths) {
   const files = new Map;
   for (const path of paths) {
     const onDisk = machineryPath(path);
-    if (!existsSync2(onDisk))
+    if (!existsSync3(onDisk))
       continue;
     try {
-      files.set(path, readFileSync3(onDisk, "utf8"));
+      files.set(path, readFileSync4(onDisk, "utf8"));
     } catch {}
   }
   return files;
 }
 function treePaths() {
   const root = machineryPath(".github");
-  if (!existsSync2(root))
+  if (!existsSync3(root))
     return [];
   const found = [];
   const walk = (dir, prefix) => {
@@ -2567,11 +2574,11 @@ function treePaths() {
 }
 function readLocalManifest() {
   const path = machineryPath(RELEASE_MANIFEST);
-  if (!existsSync2(path)) {
+  if (!existsSync3(path)) {
     return { why: `${path} is missing, so this tree cannot say which release it came from` };
   }
   try {
-    const parsed = JSON.parse(readFileSync3(path, "utf8"));
+    const parsed = JSON.parse(readFileSync4(path, "utf8"));
     if (typeof parsed.version !== "string" || !parsed.version || !Array.isArray(parsed.files)) {
       return { why: `${path} does not hold a version and a file list` };
     }

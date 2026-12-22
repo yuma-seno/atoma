@@ -49,6 +49,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -74,6 +77,22 @@ function parseCoreRateLimit(response) {
 function rateLimitLine(phase, core, resetAt) {
   return `[rate-limit] ${phase} core.limit=${core.limit} core.used=${core.used} core.remaining=${core.remaining} core.reset=${resetAt}`;
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -83,8 +102,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -168,6 +189,8 @@ function main() {
   const phase = values.phase ?? "start";
   try {
     const core = parseCoreRateLimit(ghJson("api", "rate_limit"));
+    if (core !== null)
+      appendGhCallLine(ghCallLine({ coreUsed: { [phase === "end" ? "end" : "start"]: core.used } }));
     console.log(core === null ? `[rate-limit] ${phase} core is missing from the response` : rateLimitLine(phase, core, new Date(core.reset * 1000).toISOString()));
   } catch (error) {
     console.log(`[rate-limit] ${phase} could not be read: ${error.message.split(`

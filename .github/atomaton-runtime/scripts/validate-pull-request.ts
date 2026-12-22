@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/validate-pull-request.ts
-import { existsSync as existsSync3, readFileSync as readFileSync6 } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync7 } from "fs";
 import { parseArgs } from "util";
 
 // src/shared/fence.ts
@@ -171,6 +171,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -184,6 +187,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -193,8 +212,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -1696,7 +1717,7 @@ function lastReopenedAt(repo, number) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 function pathMatches(file, pattern) {
@@ -1758,18 +1779,6 @@ function pathPatternProblem(pattern) {
 var CHECK_JOB_NAME = "atomaton-check";
 
 // src/domain/delivery/merge-readiness.ts
-var HEAD_WILL_CHANGE = new Set([
-  "not-open",
-  "draft",
-  "conflicting",
-  "behind",
-  "mergeability-unknown"
-]);
-var CI_WOULD_BE_WASTED = new Set([
-  ...HEAD_WILL_CHANGE,
-  "checks-pending",
-  "checks-failing"
-]);
 var DEFAULT_GOVERNED_PATHS = [".github/**"];
 function governedPathsIn(files, patterns) {
   return files.filter((file) => pathClaimedBy(file, patterns));
@@ -2690,9 +2699,9 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync, readdirSync, statSync } from "fs";
+import { existsSync as existsSync2, readdirSync, statSync } from "fs";
 function entriesIn(dir, cannot) {
-  if (!existsSync(dir))
+  if (!existsSync2(dir))
     return [];
   if (!statSync(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
@@ -2726,7 +2735,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync(path, "utf8");
+    text = readFileSync2(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -3735,7 +3744,7 @@ function endingAnchor(standing, ending) {
 }
 
 // src/entrypoints/machinery/lib/conflict-markers.ts
-import { readFileSync as readFileSync2, readdirSync as readdirSync2, statSync as statSync2 } from "fs";
+import { readFileSync as readFileSync3, readdirSync as readdirSync2, statSync as statSync2 } from "fs";
 import { join, relative, sep } from "path";
 var START = /^<{7}(?: |$)/m;
 var END = /^>{7}(?: |$)/m;
@@ -3748,7 +3757,7 @@ function fileCarriesMarkers(path) {
   try {
     if (statSync2(path).size > MAX_BYTES)
       return false;
-    const bytes = readFileSync2(path);
+    const bytes = readFileSync3(path);
     if (bytes.includes(0))
       return false;
     return carriesConflictMarkers(bytes.toString("utf8"));
@@ -3782,7 +3791,7 @@ function findConflictMarkers(root) {
 }
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync3, readFileSync as readFileSync3 } from "fs";
+import { readdirSync as readdirSync3, readFileSync as readFileSync4 } from "fs";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
@@ -4255,7 +4264,7 @@ function siblingsOn(repo, parent) {
 }
 
 // src/entrypoints/machinery/lib/step-output.ts
-import { appendFileSync } from "fs";
+import { appendFileSync as appendFileSync2 } from "fs";
 function stepOutputPath() {
   return process.env.GITHUB_OUTPUT;
 }
@@ -4267,7 +4276,7 @@ function writeStepOutput(outputs, options = {}) {
   }
   const path = stepOutputPath();
   if (path)
-    appendFileSync(path, text);
+    appendFileSync2(path, text);
   else if (options.stdout)
     process.stdout.write(text);
 }
@@ -4488,12 +4497,12 @@ function overwritePlan(base, target, baseFiles, targetFiles, ours) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync5, readdirSync as readdirSync4, rmSync } from "fs";
+import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync6, readdirSync as readdirSync4, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join as join2 } from "path";
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -4502,7 +4511,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync4(path);
+    buf = readFileSync5(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -4587,7 +4596,7 @@ function releaseFiles(tag) {
       return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
     }
     const asset = join2(dir, ASSET_NAME);
-    if (!existsSync2(asset)) {
+    if (!existsSync3(asset)) {
       return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
     }
     const read = zipEntries(asset);
@@ -5182,11 +5191,11 @@ function main() {
     console.error("usage: validate-pull-request.ts ... --update-report FILE");
     process.exit(1);
   }
-  if (!existsSync3(updateReportPath)) {
+  if (!existsSync4(updateReportPath)) {
     log9(`cannot validate: no update overwrite report at ${updateReportPath}`);
     process.exit(1);
   }
-  const machineryProblems = readFileSync6(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const machineryProblems = readFileSync7(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (machineryProblems.length > 0) {
     log9(`the machinery this pull request would deploy is not the release's ` + `(${machineryProblems.length} difference(s)); CI will not be dispatched`);
   }
@@ -5195,11 +5204,11 @@ function main() {
     console.error("usage: validate-pull-request.ts ... --update-exempt FILE");
     process.exit(1);
   }
-  if (!existsSync3(updateExemptPath)) {
+  if (!existsSync4(updateExemptPath)) {
     log9(`cannot validate: no update exemption at ${updateExemptPath}`);
     process.exit(1);
   }
-  const updateExempt = readFileSync6(updateExemptPath, "utf8").trim();
+  const updateExempt = readFileSync7(updateExemptPath, "utf8").trim();
   if (updateExempt !== "")
     log9(`the deliverable check does not apply: ${updateExempt}`);
   const deliverableRan = machineryProblems.length === 0 && updateExempt === "";
@@ -5211,11 +5220,11 @@ function main() {
       console.error("usage: validate-pull-request.ts ... --deliverable-report FILE");
       process.exit(1);
     }
-    if (!existsSync3(reportPath)) {
+    if (!existsSync4(reportPath)) {
       log9(`cannot validate: no deliverable report at ${reportPath}`);
       process.exit(1);
     }
-    deliverableProblems = readFileSync6(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    deliverableProblems = readFileSync7(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (deliverableProblems.length > 0) {
       log9(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
     }
@@ -5224,17 +5233,17 @@ function main() {
       console.error("usage: validate-pull-request.ts ... --cannot-check FILE");
       process.exit(1);
     }
-    if (!existsSync3(cannotCheckPath)) {
+    if (!existsSync4(cannotCheckPath)) {
       log9(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
       process.exit(1);
     }
-    cannotCheck = readFileSync6(cannotCheckPath, "utf8").trim();
+    cannotCheck = readFileSync7(cannotCheckPath, "utf8").trim();
     if (cannotCheck !== "") {
       log9(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
     }
   }
   const headTree = values["head-tree"] ?? "";
-  if (!headTree || !existsSync3(headTree)) {
+  if (!headTree || !existsSync4(headTree)) {
     log9(`cannot check for conflict markers: no pull request tree at ${headTree || "(nothing given)"}`);
     process.exit(1);
   }
@@ -5247,11 +5256,11 @@ function main() {
     console.error("usage: validate-pull-request.ts ... --definitions-report FILE");
     process.exit(1);
   }
-  if (!existsSync3(definitionsPath)) {
+  if (!existsSync4(definitionsPath)) {
     log9(`cannot validate: no second-stage definitions report at ${definitionsPath}`);
     process.exit(1);
   }
-  const definitionsProblems = readFileSync6(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const definitionsProblems = readFileSync7(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (definitionsProblems.length > 0) {
     log9(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
     deliverableProblems.push(...definitionsProblems);

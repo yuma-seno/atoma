@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/verify-update-overwrite.ts
-import { existsSync as existsSync2, readFileSync as readFileSync3, writeFileSync } from "fs";
+import { existsSync as existsSync3, readFileSync as readFileSync4, writeFileSync } from "fs";
 import { join as join2 } from "path";
 import { parseArgs } from "util";
 
@@ -53,6 +53,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -66,6 +69,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -75,8 +94,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -209,7 +230,7 @@ function gitOrFail(root, args, what) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync, mkdtempSync, readFileSync as readFileSync2, readdirSync, rmSync } from "fs";
+import { existsSync as existsSync2, mkdtempSync, readFileSync as readFileSync3, readdirSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 
@@ -223,7 +244,7 @@ function machineryPath(relative) {
 }
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync } from "fs";
+import { readFileSync as readFileSync2 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -232,7 +253,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync(path);
+    buf = readFileSync2(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -314,7 +335,7 @@ function releaseFiles(tag) {
       return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
     }
     const asset = join(dir, ASSET_NAME);
-    if (!existsSync(asset)) {
+    if (!existsSync2(asset)) {
       return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
     }
     const read = zipEntries(asset);
@@ -352,11 +373,11 @@ function releaseFiles(tag) {
 }
 function readLocalManifest() {
   const path = machineryPath(RELEASE_MANIFEST);
-  if (!existsSync(path)) {
+  if (!existsSync2(path)) {
     return { why: `${path} is missing, so this tree cannot say which release it came from` };
   }
   try {
-    const parsed = JSON.parse(readFileSync2(path, "utf8"));
+    const parsed = JSON.parse(readFileSync3(path, "utf8"));
     if (typeof parsed.version !== "string" || !parsed.version || !Array.isArray(parsed.files)) {
       return { why: `${path} does not hold a version and a file list` };
     }
@@ -400,10 +421,10 @@ function versionIn(text, from) {
 }
 function versionOf(root) {
   const path = join2(root, RELEASE_MANIFEST);
-  if (!existsSync2(path)) {
+  if (!existsSync3(path)) {
     return { why: `${path} is missing, so whether this pull request is an update cannot be decided` };
   }
-  return versionIn(readFileSync3(path, "utf8"), path);
+  return versionIn(readFileSync4(path, "utf8"), path);
 }
 function mergeBaseOf(repo, base, head) {
   const what = `gh api repos/${repo}/compare/${base}...${head} (their merge base)`;

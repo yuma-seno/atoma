@@ -3,7 +3,7 @@
 
 // src/entrypoints/machinery/reconcile-github-session.ts
 import { createHash } from "crypto";
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync as existsSync2, readFileSync as readFileSync2, writeFileSync } from "fs";
 import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -120,6 +120,9 @@ class CallCounter {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
   }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
   get total() {
     let sum = 0;
     for (const n of this.counts.values())
@@ -133,6 +136,22 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+
+// src/adapters/github/gh-call-file.ts
+import { appendFileSync as appendFileSync2, existsSync, readFileSync } from "fs";
+function appendGhCallLine(line, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  if (!file)
+    return;
+  try {
+    appendFileSync2(file, `${line}
+`);
+  } catch {}
+}
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -142,8 +161,10 @@ function countCall(args) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line !== "")
-        console.error(line);
+      if (line === "")
+        return;
+      console.error(line);
+      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
     });
   }
   calls.record(args);
@@ -381,14 +402,14 @@ function filterEventsForAgent(events, agentName, ownCommentIds) {
   return filtered;
 }
 function agentReadsImages(agentDefPath) {
-  if (!agentDefPath || !existsSync(agentDefPath))
+  if (!agentDefPath || !existsSync2(agentDefPath))
     return false;
-  return /^vision:\s*true\s*$/m.test(readFileSync(agentDefPath, "utf8"));
+  return /^vision:\s*true\s*$/m.test(readFileSync2(agentDefPath, "utf8"));
 }
 function contextLimitOf(agentDefPath) {
-  if (!agentDefPath || !existsSync(agentDefPath))
+  if (!agentDefPath || !existsSync2(agentDefPath))
     return;
-  const n = /^context_limit:\s*(\d+)\s*$/m.exec(readFileSync(agentDefPath, "utf8"))?.[1];
+  const n = /^context_limit:\s*(\d+)\s*$/m.exec(readFileSync2(agentDefPath, "utf8"))?.[1];
   return n === undefined ? undefined : Number(n);
 }
 function eventToUserMessage(event, content) {
@@ -506,8 +527,8 @@ function main() {
     console.error("usage: reconcile-github-session.ts --events events.json --agent-name AGENT --session session.json --out session.json");
     process.exit(2);
   }
-  const session = existsSync(values.session) ? JSON.parse(readFileSync(values.session, "utf8")) : { messages: [] };
-  const events = JSON.parse(readFileSync(values.events, "utf8"));
+  const session = existsSync2(values.session) ? JSON.parse(readFileSync2(values.session, "utf8")) : { messages: [] };
+  const events = JSON.parse(readFileSync2(values.events, "utf8"));
   const { mergedSession, changedCount, snapshotHash, eventCount } = reconcileGithubSession(session, events, values["agent-name"], {
     vision: agentReadsImages(values["agent-def"]),
     contextLimit: contextLimitOf(values["agent-def"]),

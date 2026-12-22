@@ -49,6 +49,8 @@ jobs:
     outputs:
       exempt: ${{ steps.entry.outputs.exempt }}
       entry: ${{ steps.entry.outputs.entry }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
@@ -126,6 +128,21 @@ jobs:
           overwrite: true
         uses: actions/upload-artifact@v4
         if: steps.entry.outputs.exempt != ''
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   definitions:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 30
@@ -133,6 +150,8 @@ jobs:
       contents: read
     outputs:
       problems: ${{ steps.definitions.outputs.problems }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.machinery.outputs.exempt != ''
     needs:
       - machinery
@@ -240,6 +259,21 @@ jobs:
           fi
           echo "problems=$(base64 -w0 < "${RUNNER_TEMP}/atomaton-definitions-problems.txt")" >> "$GITHUB_OUTPUT"
           exit $STATUS
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   validate:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 345
@@ -252,6 +286,8 @@ jobs:
       pull-requests: write
       contents: write
       checks: write
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: always()
     needs:
       - machinery
@@ -442,3 +478,18 @@ jobs:
         run: |
           bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion" --ask "${ASK}" --ci-run "${CI_RUN}"
         if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && steps.validate.outputs.cannot_check != 'true' && inputs.asked_by_person != 'true'
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()

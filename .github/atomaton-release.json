@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.20",
+  "version": "v0.45.21",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -65,6 +65,7 @@
     ".github/atomaton-runtime/scripts/read-secret-names.ts",
     ".github/atomaton-runtime/scripts/reconcile-github-session.ts",
     ".github/atomaton-runtime/scripts/reconcile-run-ending.ts",
+    ".github/atomaton-runtime/scripts/record-gh-calls.ts",
     ".github/atomaton-runtime/scripts/record-run-metadata.ts",
     ".github/atomaton-runtime/scripts/redact-stream.ts",
     ".github/atomaton-runtime/scripts/release-verify-entry.ts",

@@ -38,6 +38,8 @@ jobs:
     outputs:
       is_sub_issue: ${{ steps.check.outputs.is_sub_issue }}
       parent_number: ${{ steps.check.outputs.parent_number }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.branch-guard.outputs.reopened != 'true'
     needs:
       - branch-guard
@@ -81,9 +83,26 @@ jobs:
           REPO: ${{ github.event.repository.name }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/check-sub-issue-closure.ts"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   aggregate:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.check.outputs.is_sub_issue == 'true'
     needs:
       - check
@@ -127,11 +146,28 @@ jobs:
           CLOSED_NUM: ${{ github.event.issue.number || github.event.inputs.number }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   branch-guard:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
     outputs:
       reopened: ${{ steps.guard.outputs.reopened }}
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
@@ -172,9 +208,26 @@ jobs:
         run: |
           bun run "./.github/atomaton-runtime/scripts/reopen-if-branch-remains.ts"
         if: '!(github.event_name == ''workflow_dispatch'')'
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   stop-run:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: ((github.event.sender.type != 'Bot') || (github.event_name == 'workflow_dispatch')) && (needs.branch-guard.outputs.reopened != 'true')
     needs:
       - branch-guard
@@ -218,9 +271,26 @@ jobs:
           CLOSER_TYPE: ${{ github.event_name == 'workflow_dispatch' && 'User' || github.event.sender.type }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/stop-on-close.ts" --number "${NUMBER}" --closer "${CLOSER}" --closer-type "${CLOSER_TYPE}"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   strip-turn-labels:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.branch-guard.outputs.reopened != 'true'
     needs:
       - branch-guard
@@ -261,9 +331,26 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.inputs.number }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "closing" --number "${NUMBER}"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   resume-waiting:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.branch-guard.outputs.reopened != 'true'
     needs:
       - branch-guard
@@ -305,9 +392,26 @@ jobs:
           NUMBER: ${{ github.event.issue.number || github.event.inputs.number }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/resume-waiting-issue.ts" --number "${NUMBER}"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   prune:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.branch-guard.outputs.reopened != 'true'
     needs:
       - branch-guard
@@ -348,9 +452,26 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/prune-atomaton-data.ts"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
   dashboard:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    env:
+      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: needs.branch-guard.outputs.reopened != 'true'
     needs:
       - branch-guard
@@ -391,3 +512,18 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts"
+      - name: Total this job's gh calls
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+        if: always()
+      - name: Keep this job's gh call record
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: gh-calls-${{ github.job }}
+          path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
+          if-no-files-found: ignore
+          overwrite: true
+        if: always()
