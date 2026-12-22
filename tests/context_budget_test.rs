@@ -556,3 +556,272 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
         "the summary request must not overwrite the budget's measurement"
     );
 }
+
+// ── #299: compaction before the first inference ──────────────────────────────
+
+/// Records every request it is sent, and answers each with a plain reply that
+/// reports a small prompt, so the only question left is what was sent, in what order.
+#[derive(Default)]
+struct RecordingLlm {
+    requests: Mutex<Vec<Vec<Message>>>,
+}
+
+#[async_trait]
+impl LlmPort for RecordingLlm {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        unreachable!("the streaming path is the only one the runner takes")
+    }
+
+    async fn chat_completion_streaming(
+        &self,
+        _model: &str,
+        messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+        _on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        self.requests.lock().unwrap().push(messages.to_vec());
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("done"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: Some(LlmUsage {
+                prompt_tokens: 1,
+                completion_tokens: 1,
+                total_tokens: 2,
+                cached_prompt_tokens: None,
+                written_prompt_tokens: None,
+            }),
+            request_id: None,
+        })
+    }
+}
+
+/// A session port that hands back the given messages as the session on disk.
+struct FixedSessionPort(Vec<Message>);
+
+impl SessionPort for FixedSessionPort {
+    fn load(&self, _path: &Path) -> Result<atoma::domain::session::Session> {
+        Ok(atoma::domain::session::Session {
+            messages: self.0.clone(),
+            ..Default::default()
+        })
+    }
+    fn save(&self, _session: &atoma::domain::session::Session, _path: &Path) -> Result<()> {
+        Ok(())
+    }
+}
+
+async fn run_over(
+    llm: &dyn LlmPort,
+    session: &dyn SessionPort,
+    limit: u64,
+    dir: &::tempfile::TempDir,
+    facts: &mut RunFacts,
+) -> Result<RunOutcome> {
+    run(
+        settings(dir, Some(dir.path().join("resumed.json"))),
+        RunDeps {
+            llm,
+            agent_def: &StubAgentDefPort {
+                agent_def: agent_with_limit(Some(limit)),
+            },
+            session,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &StubMcpFactory,
+        },
+        facts,
+    )
+    .await
+}
+
+/// The #299 resume case: a session loaded from disk with no measured prompt yet,
+/// whose estimate (~15k tokens) is past 80% of a 16k window. It must be summarized
+/// BEFORE its first inference. Without the estimate on iteration one, the first
+/// request is the session itself, and this test fails.
+#[tokio::test]
+async fn a_resumed_session_past_the_trigger_is_compacted_before_its_first_inference() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = RecordingLlm::default();
+    let mut facts = RunFacts::default();
+    let outcome = run_over(
+        &llm,
+        &SeededSessionPort::default(),
+        16_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("a resumed session past the trigger should run");
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "expected a completed run, got {:?}",
+        outcome
+    );
+    assert_eq!(facts.compactions, 1, "the resumed session was compacted");
+
+    let requests = llm.requests.lock().unwrap();
+    assert_eq!(
+        requests.len(),
+        2,
+        "the summary request, then the run's own reply"
+    );
+    let first_asked = requests[0]
+        .last()
+        .and_then(|m| m.content.as_ref())
+        .and_then(|c| c.as_str())
+        .unwrap_or_default();
+    assert!(
+        first_asked.contains("about to be compacted"),
+        "the first request was not the summary: {first_asked}"
+    );
+}
+
+/// The #299 case that cannot be summarized: one exchange and a system prompt, with an
+/// estimate past the trigger. Nothing older exists, so the compaction is refused, and
+/// the run must still go on to its inference rather than end before it. This test
+/// fails if the compaction's refusal is allowed to end the run.
+#[tokio::test]
+async fn an_estimate_past_the_trigger_with_nothing_to_summarize_still_runs() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = RecordingLlm::default();
+    let session = FixedSessionPort(vec![
+        Message::system("the agent's instructions"),
+        Message::user(&"x".repeat(20_000)),
+    ]);
+    let mut facts = RunFacts::default();
+    let outcome = run_over(&llm, &session, 4_000, &dir, &mut facts)
+        .await
+        .expect("a session with nothing to summarize must still run");
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "expected a completed run, got {:?}",
+        outcome
+    );
+    assert_eq!(facts.compactions, 0);
+    assert_eq!(
+        llm.requests.lock().unwrap().len(),
+        1,
+        "the run's own reply, with no summary request before it"
+    );
+}
+
+/// Answers the run's own turns with a tool call and then a reply, each reporting a
+/// measured prompt, and refuses every summary request. The measured prompt is past the
+/// trigger and under the window, so the run asks for a compaction that cannot happen.
+struct RefusingSummaryLlm {
+    prompt_tokens: u64,
+    turns: Mutex<u32>,
+    summary_requests: Mutex<u32>,
+}
+
+#[async_trait]
+impl LlmPort for RefusingSummaryLlm {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        unreachable!("the streaming path is the only one the runner takes")
+    }
+
+    async fn chat_completion_streaming(
+        &self,
+        _model: &str,
+        messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+        _on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        let asks_summary = messages
+            .last()
+            .and_then(|m| m.content.as_ref())
+            .and_then(|c| c.as_str())
+            .is_some_and(|text| text.contains("about to be compacted"));
+        if asks_summary {
+            *self.summary_requests.lock().unwrap() += 1;
+            anyhow::bail!("the provider refused the summary request");
+        }
+        let first = {
+            let mut turns = self.turns.lock().unwrap();
+            *turns += 1;
+            *turns == 1
+        };
+        let (message, finish_reason) = if first {
+            (
+                Message::assistant(
+                    None,
+                    Some(vec![common::mock_llm::make_tool_call("c1", "probe", "{}")]),
+                ),
+                FinishReason::ToolCalls,
+            )
+        } else {
+            (
+                Message::assistant(Some("work continues"), None),
+                FinishReason::Stop,
+            )
+        };
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message,
+                finish_reason: Some(finish_reason),
+            }],
+            usage: Some(LlmUsage {
+                prompt_tokens: self.prompt_tokens,
+                completion_tokens: 1,
+                total_tokens: self.prompt_tokens + 1,
+                cached_prompt_tokens: None,
+                written_prompt_tokens: None,
+            }),
+            request_id: None,
+        })
+    }
+}
+
+/// #299: a measured prompt past 80% of the limit but under the limit itself (35k of
+/// 40k) asks for a compaction; the summary is refused, and the run goes on to its next
+/// inference instead of ending as the context-limit stop. The fold's `prompt < limit`
+/// guard is what this test holds: without it the refusal returns an error.
+#[tokio::test]
+async fn a_refused_compaction_below_the_window_does_not_end_the_run() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = RefusingSummaryLlm {
+        prompt_tokens: 35_000,
+        turns: Mutex::new(0),
+        summary_requests: Mutex::new(0),
+    };
+    let mut facts = RunFacts::default();
+    let outcome = run_over(
+        &llm,
+        &SeededSessionPort::default(),
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("a refused compaction below the window must not end the run");
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "expected a completed run, got {:?}",
+        outcome
+    );
+    assert_eq!(
+        *llm.summary_requests.lock().unwrap(),
+        1,
+        "the summary was asked and refused"
+    );
+    assert_eq!(facts.compactions, 0);
+}
