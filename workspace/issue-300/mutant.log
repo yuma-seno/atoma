@@ -1,0 +1,34 @@
+   Compiling atoma v0.12.2 (/home/runner/work/atoma/atoma)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.69s
+     Running unittests src/lib.rs (target/debug/deps/atoma-1a016793ec9966c9)
+
+running 2 tests
+test infra::acp::tests::resume_prefers_session_resume_when_agent_supports_both ... FAILED
+test infra::acp::tests::resume_via_load_does_not_leak_replayed_history_into_the_new_turn ... FAILED
+
+failures:
+
+---- infra::acp::tests::resume_prefers_session_resume_when_agent_supports_both stdout ----
+
+thread 'infra::acp::tests::resume_prefers_session_resume_when_agent_supports_both' (11868) panicked at src/infra/acp.rs:1796:9:
+assertion `left == right` failed
+  left: [(false, false)]
+ right: [(true, true)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- infra::acp::tests::resume_via_load_does_not_leak_replayed_history_into_the_new_turn stdout ----
+
+thread 'infra::acp::tests::resume_via_load_does_not_leak_replayed_history_into_the_new_turn' (11869) panicked at src/infra/acp.rs:1787:9:
+assertion `left == right` failed
+  left: [(false, false)]
+ right: [(true, true)]
+
+
+failures:
+    infra::acp::tests::resume_prefers_session_resume_when_agent_supports_both
+    infra::acp::tests::resume_via_load_does_not_leak_replayed_history_into_the_new_turn
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 437 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--lib`
+DONE
