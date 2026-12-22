@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T14:32:53.041Z",
-  "runNumber": "45",
+  "generatedAt": "2026-12-22T14:36:39.661Z",
+  "runNumber": "44",
   "issues": [
     {
       "number": 297,
@@ -19,6 +19,30 @@
       "prs": []
     },
     {
+      "number": 299,
+      "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
+      "url": "https://github.com/yuma-seno/atoma/issues/299",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T14:36:38Z",
+      "prs": [
+        {
+          "number": 301,
+          "title": "Compact before the context window is full, and count what the provider is sent (#299)",
+          "url": "https://github.com/yuma-seno/atoma/pull/301",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T14:35:42Z"
+        }
+      ]
+    },
+    {
       "number": 300,
       "title": "claude-code: 再開・読み込みしたセッションに _meta とシステムプロンプトが渡らない",
       "url": "https://github.com/yuma-seno/atoma/issues/300",
@@ -30,20 +54,6 @@
         "total": 0
       },
       "updatedAt": "2026-12-22T14:32:51Z",
-      "prs": []
-    },
-    {
-      "number": 299,
-      "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
-      "url": "https://github.com/yuma-seno/atoma/issues/299",
-      "state": "running",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-22T14:29:48Z",
       "prs": []
     },
     {
