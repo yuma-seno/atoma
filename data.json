@@ -1,33 +1,9 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T14:50:21.744Z",
-  "runNumber": "367",
+  "generatedAt": "2026-12-22T14:51:21.294Z",
+  "runNumber": "369",
   "issues": [
-    {
-      "number": 300,
-      "title": "claude-code: 再開・読み込みしたセッションに _meta とシステムプロンプトが渡らない",
-      "url": "https://github.com/yuma-seno/atoma/issues/300",
-      "state": "needs",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-22T14:46:25Z",
-      "prs": [
-        {
-          "number": 302,
-          "title": "fix(acp): send system prompt and _meta on session resume and load",
-          "url": "https://github.com/yuma-seno/atoma/pull/302",
-          "state": "OPEN",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-22T14:48:46Z"
-        }
-      ]
-    },
     {
       "number": 299,
       "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
@@ -65,6 +41,30 @@
       },
       "updatedAt": "2026-12-22T05:21:19Z",
       "prs": []
+    },
+    {
+      "number": 300,
+      "title": "claude-code: 再開・読み込みしたセッションに _meta とシステムプロンプトが渡らない",
+      "url": "https://github.com/yuma-seno/atoma/issues/300",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T14:51:20Z",
+      "prs": [
+        {
+          "number": 302,
+          "title": "fix(acp): send system prompt and _meta on session resume and load",
+          "url": "https://github.com/yuma-seno/atoma/pull/302",
+          "state": "MERGED",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T14:51:01Z"
+        }
+      ]
     },
     {
       "number": 289,
