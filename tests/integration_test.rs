@@ -3172,3 +3172,222 @@ async fn acp_refused_compaction_below_the_window_does_not_end_the_run() {
         "the summary was refused, so nothing was compacted"
     );
 }
+
+// ── #299: a refused compaction in the middle of an ACP turn ──────────────────
+
+/// Runs one ACP session that is over its budget, with the summary refused (the mock's
+/// LLM side refuses every summary request), and returns the run's outcome and facts.
+async fn run_refused_budget_acp(
+    llm: &MockAcpLlm,
+    tool: impl ToolPort + 'static,
+    session_path: &Path,
+    facts: &mut RunFacts,
+) -> Result<atoma::application::runner::RunOutcome> {
+    let dir = session_path.parent().unwrap();
+    let agent_path = dir.join("agent.md");
+    let prompt_path = dir.join("prompt.txt");
+    std::fs::write(&agent_path, "").unwrap();
+    std::fs::write(&prompt_path, "next step").unwrap();
+    // 20 messages of 4,000 characters: more than the recent window (a third of 50k
+    // tokens), so a compaction has something to summarize, and the summary is refused.
+    let mut seeded = Session::default();
+    for i in 0..20 {
+        seeded
+            .messages
+            .push(Message::user(&format!("turn {i}: {}", "x".repeat(4_000))));
+    }
+    file_session::save(&seeded, session_path).unwrap();
+
+    let mut agent = minimal_agent("AcpCutAgent");
+    agent.context_limit = Some(50_000);
+    let agent_port = StubAgentDefPort { agent_def: agent };
+    let mcp_factory = CustomMcpFactory::new(tool);
+    run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: Some(session_path.to_path_buf()),
+            prompt_file: Some(prompt_path),
+            out_session: Some(session_path.to_path_buf()),
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm,
+            agent_def: &agent_port,
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &mcp_factory,
+        },
+        facts,
+    )
+    .await
+}
+
+/// A turn that calls a tool, then is cut for the budget before it answers. The summary
+/// is refused, so the run must resume the cut turn: no "empty response" re-ask may enter
+/// the conversation, the second turn is not cut again, and the run completes.
+#[tokio::test]
+async fn acp_turn_cut_after_a_tool_call_resumes_when_its_compaction_is_refused() {
+    struct OneToolPort;
+    #[async_trait]
+    impl ToolPort for OneToolPort {
+        fn tool_definitions(&self) -> Vec<serde_json::Value> {
+            vec![
+                serde_json::json!({"type":"function","function":{"name":"srv__a","description":"a","parameters":{"type":"object"}}}),
+            ]
+        }
+        fn server_for(&self, name: &str) -> Option<String> {
+            name.starts_with("srv__").then(|| "srv".to_string())
+        }
+        async fn call_tool(
+            &self,
+            _agent: &str,
+            name: &str,
+            _args: &serde_json::Value,
+        ) -> Result<atoma::domain::ports::ToolCallResult> {
+            Ok(atoma::domain::ports::ToolCallResult {
+                content: format!("ran {name}"),
+                images: Vec::new(),
+                session_ends: false,
+                answer_len: None,
+                server: Some("srv".to_string()),
+            })
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let session_path = dir.path().join("session.json");
+    let llm = MockAcpLlm::new(serde_json::json!({}))
+        .enqueue_turn(|_prompt, host, observer, _cancel| {
+            // The measurement that asks for a compaction, then the cut once the tool
+            // has run and the response is flushed.
+            observer.on_context_usage(45_000);
+            async move {
+                let _ = host.call_tool("srv__a", &serde_json::json!({})).await;
+                host.on_response_flushed(0);
+                Ok(atoma::domain::ports::AcpTurnOutcome::Interrupted {
+                    text: String::new(),
+                    usage: None,
+                })
+            }
+        })
+        .enqueue_turn(|prompt, host, observer, cancel_rx| {
+            // Under the window again: the measurement must not cut this turn. The cut
+            // is observed through the cancel channel, as the real host would send it.
+            observer.on_context_usage(45_000);
+            host.on_response_flushed(0);
+            async move {
+                match &prompt[0] {
+                    atoma::domain::ports::AcpPromptBlock::Text(t) => assert!(
+                        t.contains("cut off"),
+                        "the cut turn must be resumed with the continuation prompt, got: {t}"
+                    ),
+                    _ => panic!("expected a text prompt"),
+                }
+                let cut = *cancel_rx.borrow();
+                Ok(if cut {
+                    atoma::domain::ports::AcpTurnOutcome::Interrupted {
+                        text: String::new(),
+                        usage: None,
+                    }
+                } else {
+                    atoma::domain::ports::AcpTurnOutcome::Completed {
+                        text: "All done".into(),
+                        finish_reason: FinishReason::Stop,
+                        usage: None,
+                    }
+                })
+            }
+        });
+
+    let mut facts = RunFacts::default();
+    let result = run_refused_budget_acp(&llm, OneToolPort, &session_path, &mut facts).await;
+    assert!(
+        result.is_ok(),
+        "the run must continue past the refusal: {:?}",
+        result
+    );
+    assert_eq!(facts.compactions, 0, "the summary was refused");
+
+    let saved = file_session::load(&session_path).unwrap();
+    let text = |m: &Message| {
+        m.content
+            .as_ref()
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    assert!(
+        saved
+            .messages
+            .iter()
+            .all(|m| !text(m).contains("an empty response")),
+        "a re-ask for an empty response entered the conversation"
+    );
+    assert_eq!(
+        saved
+            .messages
+            .iter()
+            .filter(|m| text(m) == "All done")
+            .count(),
+        1,
+        "the finished answer is stored once"
+    );
+}
+
+/// A finished turn whose compaction is refused: its text is stored once, not twice (the
+/// budget path must not flush it and then let the answer path save it again).
+#[tokio::test]
+async fn acp_finished_turn_whose_compaction_is_refused_stores_its_text_once() {
+    struct NoTools;
+    #[async_trait]
+    impl ToolPort for NoTools {
+        fn tool_definitions(&self) -> Vec<serde_json::Value> {
+            Vec::new()
+        }
+        fn server_for(&self, _name: &str) -> Option<String> {
+            None
+        }
+        async fn call_tool(
+            &self,
+            _agent: &str,
+            _name: &str,
+            _args: &serde_json::Value,
+        ) -> Result<atoma::domain::ports::ToolCallResult> {
+            anyhow::bail!("no tools in this test")
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let session_path = dir.path().join("session.json");
+    let llm =
+        MockAcpLlm::new(serde_json::json!({})).enqueue_turn(|_prompt, _host, observer, _cancel| {
+            observer.on_context_usage(45_000);
+            async move {
+                Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                    text: "final answer".into(),
+                    finish_reason: FinishReason::Stop,
+                    usage: None,
+                })
+            }
+        });
+
+    let mut facts = RunFacts::default();
+    let result = run_refused_budget_acp(&llm, NoTools, &session_path, &mut facts).await;
+    assert!(result.is_ok(), "the run must complete: {:?}", result);
+
+    let saved = file_session::load(&session_path).unwrap();
+    let stored = saved
+        .messages
+        .iter()
+        .filter(|m| m.content.as_ref().and_then(|c| c.as_str()) == Some("final answer"))
+        .count();
+    assert_eq!(stored, 1, "the finished turn's text is stored once");
+}
