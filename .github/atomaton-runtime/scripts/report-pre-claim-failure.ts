@@ -2846,6 +2846,37 @@ function standingComments(standing) {
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 
+// src/adapters/github/sub-issue-report.ts
+var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
+var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
+${REPORT_FOLD_OPEN}
+
+**Sub-issue #`;
+function subIssueReportHeaderLines(child) {
+  return [`${REPORT_OPENING}${child}**`];
+}
+function findSubIssueReport(repo, parent, child) {
+  const header = subIssueReportHeaderLines(child).join(`
+`);
+  for (const comment of listComments(repo, parent)) {
+    const body = comment.body ?? "";
+    if (actorOfUserType(comment.user?.type) === "person")
+      continue;
+    if (!body.trimStart().startsWith(header))
+      continue;
+    return { id: String(comment.id), body };
+  }
+  return;
+}
+
+// src/adapters/github/sibling-check.ts
+function mergedPullRequestOf(repo, child) {
+  const links = issueLinks(repo, child);
+  if (links.unavailable !== undefined)
+    return false;
+  return links.pullRequests.some((pr) => pr.state === "done");
+}
+
 // src/domain/work/pr-validation.ts
 var PASSING = new Set(["success", "skipped", "neutral"]);
 function conclusionPassed(conclusion) {
@@ -3304,37 +3335,6 @@ ${stdout}`))
 
 // src/adapters/github/base-sync-hold.ts
 var HOLD = new RegExp(String.raw`<!--\s*atomaton:base-sync-hold on=#(\d+) agent=(${AGENT_NAME_PATTERN}) by=(${AGENT_NAME_PATTERN})?(?:\s+pr=(\d+))?\s*-->`, "g");
-
-// src/adapters/github/sub-issue-report.ts
-var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
-var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
-${REPORT_FOLD_OPEN}
-
-**Sub-issue #`;
-function subIssueReportHeaderLines(child) {
-  return [`${REPORT_OPENING}${child}**`];
-}
-function findSubIssueReport(repo, parent, child) {
-  const header = subIssueReportHeaderLines(child).join(`
-`);
-  for (const comment of listComments(repo, parent)) {
-    const body = comment.body ?? "";
-    if (actorOfUserType(comment.user?.type) === "person")
-      continue;
-    if (!body.trimStart().startsWith(header))
-      continue;
-    return { id: String(comment.id), body };
-  }
-  return;
-}
-
-// src/adapters/github/sibling-check.ts
-function mergedPullRequestOf(repo, child) {
-  const links = issueLinks(repo, child);
-  if (links.unavailable !== undefined)
-    return false;
-  return links.pullRequests.some((pr) => pr.state === "done");
-}
 
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
