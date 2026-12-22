@@ -1,8 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T14:52:06.535Z",
-  "runNumber": "368",
+  "generatedAt": "2026-12-22T14:53:33.380Z",
   "issues": [
     {
       "number": 299,
@@ -46,14 +45,14 @@
       "number": 300,
       "title": "claude-code: 再開・読み込みしたセッションに _meta とシステムプロンプトが渡らない",
       "url": "https://github.com/yuma-seno/atoma/issues/300",
-      "state": "running",
+      "state": "done",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T14:51:20Z",
+      "updatedAt": "2026-12-22T14:52:56Z",
       "prs": [
         {
           "number": 302,
