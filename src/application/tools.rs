@@ -6,7 +6,7 @@ use crate::domain::ports::{ToolCallResult, ToolPort};
 use crate::domain::skill::{skill_called_as_tool_message, SkillCatalog};
 
 pub use crate::domain::skill::{LOAD_SKILL_ARGUMENT, LOAD_SKILL_TOOL};
-const BUILTIN_PREFIX: &str = "atoma_builtin__";
+const BUILTIN_PREFIX: &str = "builtin__";
 
 /// What the model is told about skills, at the moment it is choosing a tool.
 ///
@@ -478,7 +478,7 @@ mod tests {
         let error = RuntimeTools::new(
             catalog(),
             Some(Box::new(ExternalTools {
-                names: vec!["atoma_builtin__skill_search"],
+                names: vec!["builtin__skill_search"],
             })),
         )
         .err()
