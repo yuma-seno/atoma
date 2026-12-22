@@ -1,0 +1,121 @@
+diff --git a/src/application/runner/execution.rs b/src/application/runner/execution.rs
+index f42720a..4048364 100644
+--- a/src/application/runner/execution.rs
++++ b/src/application/runner/execution.rs
+@@ -592,7 +592,11 @@ async fn summarize_and_replace(
+     // lets the request carry only the part being replaced: the kept tail would be
+     // paid for here and then carried again verbatim, and the summary prompt could
+     // not name how many messages follow it.
+-    let Some(selection) = context_budget::select(&session.messages, exceeded.context_limit) else {
++    let Some(selection) = context_budget::select(
++        &session.messages,
++        exceeded.context_limit,
++        exceeded.prompt_tokens,
++    ) else {
+         anyhow::bail!(
+             "the session cannot be compacted: there is nothing older to summarize, \
+              or even the notice and the summary would exceed the context budget"
+diff --git a/src/domain/context_budget.rs b/src/domain/context_budget.rs
+index f6f1ff7..f8604c2 100644
+--- a/src/domain/context_budget.rs
++++ b/src/domain/context_budget.rs
+@@ -224,7 +224,11 @@ impl<'a> Selection<'a> {
+ /// session's own opening (after the system prompt) has nothing before it to
+ /// summarize. Whether the replacement fits is [`assemble`]'s check, because only
+ /// the summary's size can answer it.
+-pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>> {
++pub fn select(
++    messages: &[Message],
++    context_limit: u64,
++    prompt_tokens: u64,
++) -> Option<Selection<'_>> {
+     if messages.is_empty() {
+         return None;
+     }
+@@ -237,7 +241,11 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>
+     // budget is a third of the result. `RECENT_SHARE` is a share and the
+     // arithmetic sits here rather than in a constant so it reads in one place.
+     let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
+-    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;
++    // The kept tail is chosen by estimate, so the share is shrunk by however far the
++    // estimate ran below the provider's count. Never grown: keeping less is safe.
++    let estimated = estimated_prompt_tokens(messages);
++    let scale = (estimated as f64 / prompt_tokens.max(1) as f64).min(1.0);
++    let budget_units = (limit_units as f64 * RECENT_SHARE * scale) as usize;
+ 
+     let mut keep_from = body.len();
+     let mut kept_units = 0usize;
+@@ -364,6 +372,17 @@ fn text_units(text: &str) -> usize {
+         .sum()
+ }
+ 
++/// What one picture costs, in tokens. A provider charges by its pixels, not by the
++/// length of its base64, which read as text is larger than whole windows.
++const IMAGE_TOKENS: usize = 1_600;
++
++fn block_units(block: &Value) -> usize {
++    match block.get("type").and_then(Value::as_str) {
++        Some("image" | "image_url") => IMAGE_TOKENS * CHARS_PER_TOKEN,
++        _ => text_units(&block.to_string()),
++    }
++}
++
+ /// The size of a message in the units of [`text_units`]: everything the provider is
+ /// sent with it -- its content, the arguments of any calls it makes, its reasoning,
+ /// and the provider items a dialect requires back. A thinking-mode provider's
+@@ -372,6 +391,7 @@ fn text_units(text: &str) -> usize {
+ fn message_units(message: &Message) -> usize {
+     let text = message.content.as_ref().map(|content| match content {
+         Value::String(text) => text_units(text),
++        Value::Array(blocks) => blocks.iter().map(block_units).sum(),
+         other => text_units(&other.to_string()),
+     });
+     let calls = message
+@@ -413,7 +433,7 @@ mod tests {
+     /// apart so the summary request can carry only the replaced part; the tests
+     /// below have a summary already, so they compose them here.
+     fn compact(messages: &[Message], summary: &str, context_limit: u64) -> Option<Compacted> {
+-        assemble(select(messages, context_limit)?, summary, context_limit)
++        assemble(select(messages, context_limit, 0)?, summary, context_limit)
+     }
+ 
+     fn assistant_with_calls(id: &str, args: &str) -> Message {
+@@ -501,7 +521,7 @@ mod tests {
+     #[test]
+     fn a_session_of_one_batch_has_nothing_to_summarize() {
+         let messages = vec![user(&"x".repeat(20_000))];
+-        assert!(select(&messages, 1_000).is_none());
++        assert!(select(&messages, 1_000, 0).is_none());
+     }
+ 
+     #[test]
+@@ -550,7 +570,7 @@ mod tests {
+         for i in 0..60 {
+             messages.extend(turn(i, 100));
+         }
+-        let selection = select(&messages, 4_000).unwrap();
++        let selection = select(&messages, 4_000, 0).unwrap();
+         assert_eq!(selection.system().unwrap().role, "system");
+         assert_eq!(
+             selection.dropped_messages(),
+@@ -713,7 +733,7 @@ mod tests {
+         for i in 0..60 {
+             messages.push(user(&format!("{i}:{}", "あ".repeat(1_000))));
+         }
+-        let selection = select(&messages, 20_000).unwrap();
++        let selection = select(&messages, 20_000, 0).unwrap();
+         // What was kept, in tokens rather than in the estimate's units: Japanese
+         // is about a token a character, so here the characters ARE the tokens.
+         // The third of the window is 6,667 of them, and measuring these in bytes
+@@ -754,9 +774,9 @@ mod tests {
+         }
+         // 20,000 tokens → 80k units of window, ~24k of it the six kept messages.
+         let japanese = "あ".repeat(20_000); // 80k units on its own
+-        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());
++        assert!(assemble(select(&messages, 20_000, 0).unwrap(), &japanese, 20_000).is_none());
+         let ascii = "a".repeat(20_000); // 20k units: a quarter of the window
+-        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());
++        assert!(assemble(select(&messages, 20_000, 0).unwrap(), &ascii, 20_000).is_some());
+     }
+ 
+     /// The summary is the model's output, so its size is not ours to assume. One
