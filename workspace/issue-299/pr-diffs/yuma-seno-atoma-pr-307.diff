@@ -1,0 +1,536 @@
+diff --git a/src/application/runner/execution.rs b/src/application/runner/execution.rs
+index f42720af..40483648 100644
+--- a/src/application/runner/execution.rs
++++ b/src/application/runner/execution.rs
+@@ -592,7 +592,11 @@ async fn summarize_and_replace(
+     // lets the request carry only the part being replaced: the kept tail would be
+     // paid for here and then carried again verbatim, and the summary prompt could
+     // not name how many messages follow it.
+-    let Some(selection) = context_budget::select(&session.messages, exceeded.context_limit) else {
++    let Some(selection) = context_budget::select(
++        &session.messages,
++        exceeded.context_limit,
++        exceeded.prompt_tokens,
++    ) else {
+         anyhow::bail!(
+             "the session cannot be compacted: there is nothing older to summarize, \
+              or even the notice and the summary would exceed the context budget"
+diff --git a/src/domain/context_budget.rs b/src/domain/context_budget.rs
+index f6f1ff79..f8604c24 100644
+--- a/src/domain/context_budget.rs
++++ b/src/domain/context_budget.rs
+@@ -224,7 +224,11 @@ impl<'a> Selection<'a> {
+ /// session's own opening (after the system prompt) has nothing before it to
+ /// summarize. Whether the replacement fits is [`assemble`]'s check, because only
+ /// the summary's size can answer it.
+-pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>> {
++pub fn select(
++    messages: &[Message],
++    context_limit: u64,
++    prompt_tokens: u64,
++) -> Option<Selection<'_>> {
+     if messages.is_empty() {
+         return None;
+     }
+@@ -237,7 +241,11 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>
+     // budget is a third of the result. `RECENT_SHARE` is a share and the
+     // arithmetic sits here rather than in a constant so it reads in one place.
+     let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
+-    let budget_units = (limit_units as f64 * RECENT_SHARE) as usize;
++    // The kept tail is chosen by estimate, so the share is shrunk by however far the
++    // estimate ran below the provider's count. Never grown: keeping less is safe.
++    let estimated = estimated_prompt_tokens(messages);
++    let scale = (estimated as f64 / prompt_tokens.max(1) as f64).min(1.0);
++    let budget_units = (limit_units as f64 * RECENT_SHARE * scale) as usize;
+ 
+     let mut keep_from = body.len();
+     let mut kept_units = 0usize;
+@@ -364,6 +372,17 @@ fn text_units(text: &str) -> usize {
+         .sum()
+ }
+ 
++/// What one picture costs, in tokens. A provider charges by its pixels, not by the
++/// length of its base64, which read as text is larger than whole windows.
++const IMAGE_TOKENS: usize = 1_600;
++
++fn block_units(block: &Value) -> usize {
++    match block.get("type").and_then(Value::as_str) {
++        Some("image" | "image_url") => IMAGE_TOKENS * CHARS_PER_TOKEN,
++        _ => text_units(&block.to_string()),
++    }
++}
++
+ /// The size of a message in the units of [`text_units`]: everything the provider is
+ /// sent with it -- its content, the arguments of any calls it makes, its reasoning,
+ /// and the provider items a dialect requires back. A thinking-mode provider's
+@@ -372,6 +391,7 @@ fn text_units(text: &str) -> usize {
+ fn message_units(message: &Message) -> usize {
+     let text = message.content.as_ref().map(|content| match content {
+         Value::String(text) => text_units(text),
++        Value::Array(blocks) => blocks.iter().map(block_units).sum(),
+         other => text_units(&other.to_string()),
+     });
+     let calls = message
+@@ -413,7 +433,7 @@ mod tests {
+     /// apart so the summary request can carry only the replaced part; the tests
+     /// below have a summary already, so they compose them here.
+     fn compact(messages: &[Message], summary: &str, context_limit: u64) -> Option<Compacted> {
+-        assemble(select(messages, context_limit)?, summary, context_limit)
++        assemble(select(messages, context_limit, 0)?, summary, context_limit)
+     }
+ 
+     fn assistant_with_calls(id: &str, args: &str) -> Message {
+@@ -501,7 +521,7 @@ mod tests {
+     #[test]
+     fn a_session_of_one_batch_has_nothing_to_summarize() {
+         let messages = vec![user(&"x".repeat(20_000))];
+-        assert!(select(&messages, 1_000).is_none());
++        assert!(select(&messages, 1_000, 0).is_none());
+     }
+ 
+     #[test]
+@@ -550,7 +570,7 @@ mod tests {
+         for i in 0..60 {
+             messages.extend(turn(i, 100));
+         }
+-        let selection = select(&messages, 4_000).unwrap();
++        let selection = select(&messages, 4_000, 0).unwrap();
+         assert_eq!(selection.system().unwrap().role, "system");
+         assert_eq!(
+             selection.dropped_messages(),
+@@ -713,7 +733,7 @@ mod tests {
+         for i in 0..60 {
+             messages.push(user(&format!("{i}:{}", "あ".repeat(1_000))));
+         }
+-        let selection = select(&messages, 20_000).unwrap();
++        let selection = select(&messages, 20_000, 0).unwrap();
+         // What was kept, in tokens rather than in the estimate's units: Japanese
+         // is about a token a character, so here the characters ARE the tokens.
+         // The third of the window is 6,667 of them, and measuring these in bytes
+@@ -754,9 +774,9 @@ mod tests {
+         }
+         // 20,000 tokens → 80k units of window, ~24k of it the six kept messages.
+         let japanese = "あ".repeat(20_000); // 80k units on its own
+-        assert!(assemble(select(&messages, 20_000).unwrap(), &japanese, 20_000).is_none());
++        assert!(assemble(select(&messages, 20_000, 0).unwrap(), &japanese, 20_000).is_none());
+         let ascii = "a".repeat(20_000); // 20k units: a quarter of the window
+-        assert!(assemble(select(&messages, 20_000).unwrap(), &ascii, 20_000).is_some());
++        assert!(assemble(select(&messages, 20_000, 0).unwrap(), &ascii, 20_000).is_some());
+     }
+ 
+     /// The summary is the model's output, so its size is not ours to assume. One
+diff --git a/tests/common/mock_mcp.rs b/tests/common/mock_mcp.rs
+index f586b5a7..5740ddd3 100644
+--- a/tests/common/mock_mcp.rs
++++ b/tests/common/mock_mcp.rs
+@@ -11,6 +11,7 @@ use atoma::domain::ports::{ToolCallResult, ToolPort};
+ pub struct MockMcpRegistry {
+     tools: Vec<Value>,
+     responses: HashMap<String, String>,
++    images: HashMap<String, Vec<Value>>,
+     session_ends_tools: std::collections::HashSet<String>,
+     /// When set, a call waits here until this many calls are inside at the same time.
+     ///
+@@ -25,6 +26,7 @@ impl MockMcpRegistry {
+         Self {
+             tools: Vec::new(),
+             responses: HashMap::new(),
++            images: HashMap::new(),
+             session_ends_tools: std::collections::HashSet::new(),
+             barrier: None,
+         }
+@@ -54,6 +56,17 @@ impl MockMcpRegistry {
+         self
+     }
+ 
++    /// Have a tool answer with a picture of `base64_len` characters beside its text.
++    pub fn with_image(mut self, tool_name: &str, base64_len: usize) -> Self {
++        let image = serde_json::json!({
++            "type": "image",
++            "data": "A".repeat(base64_len),
++            "mimeType": "image/png",
++        });
++        self.images.insert(tool_name.to_string(), vec![image]);
++        self
++    }
++
+     /// Make every call wait until `parties` calls are in flight together.
+     pub fn with_barrier(mut self, parties: usize) -> Self {
+         self.barrier = Some(Arc::new(tokio::sync::Barrier::new(parties)));
+@@ -102,6 +115,7 @@ impl ToolPort for MockMcpRegistry {
+         let session_ends = self.session_ends_tools.contains(prefixed_name);
+         Ok(ToolCallResult {
+             content,
++            images: self.images.get(prefixed_name).cloned().unwrap_or_default(),
+             session_ends,
+             ..Default::default()
+         })
+diff --git a/tests/context_budget_test.rs b/tests/context_budget_test.rs
+index cbc6f747..beb05137 100644
+--- a/tests/context_budget_test.rs
++++ b/tests/context_budget_test.rs
+@@ -49,6 +49,27 @@ impl ToolDefPort for StubToolDefPort {
+     }
+ }
+ 
++/// A tools file that declares the one server `stub`.
++struct ServerToolDefPort;
++impl ToolDefPort for ServerToolDefPort {
++    fn load(&self, _path: &Path) -> Result<HashMap<String, ToolDef>> {
++        let def = ToolDef {
++            name: "stub".to_string(),
++            command: String::new(),
++            args: vec![],
++            env: HashMap::new(),
++            url: None,
++            headers: HashMap::new(),
++            hooks: Default::default(),
++            unprefixed: false,
++            max_output_chars: None,
++            request_timeout_secs: None,
++            guess_severity_from_output: false,
++        };
++        Ok(HashMap::from([("stub".to_string(), def)]))
++    }
++}
++
+ struct StubMcpFactory;
+ #[async_trait::async_trait]
+ impl McpFactory for StubMcpFactory {
+@@ -627,18 +648,34 @@ async fn run_over(
+     dir: &::tempfile::TempDir,
+     facts: &mut RunFacts,
+ ) -> Result<RunOutcome> {
++    run_with_tools(llm, session, &StubMcpFactory, limit, dir, facts).await
++}
++
++async fn run_with_tools(
++    llm: &dyn LlmPort,
++    session: &dyn SessionPort,
++    mcp_factory: &dyn McpFactory,
++    limit: u64,
++    dir: &::tempfile::TempDir,
++    facts: &mut RunFacts,
++) -> Result<RunOutcome> {
++    // One declared server, so that what `mcp_factory` builds is what the run calls.
++    let mut agent = agent_with_limit(Some(limit));
++    agent.mcp_servers = vec!["stub".to_string()];
++    let tools_file = dir.path().join("tools.yaml");
++    std::fs::write(&tools_file, "").unwrap();
++    let mut settings = settings(dir, Some(dir.path().join("resumed.json")));
++    settings.tools_file = Some(tools_file);
+     run(
+-        settings(dir, Some(dir.path().join("resumed.json"))),
++        settings,
+         RunDeps {
+             llm,
+-            agent_def: &StubAgentDefPort {
+-                agent_def: agent_with_limit(Some(limit)),
+-            },
++            agent_def: &StubAgentDefPort { agent_def: agent },
+             session,
+-            tool_def: &StubToolDefPort,
++            tool_def: &ServerToolDefPort,
+             skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+             template: &atoma::infra::template::FileTemplateAdapter,
+-            mcp_factory: &StubMcpFactory,
++            mcp_factory,
+         },
+         facts,
+     )
+@@ -825,3 +862,151 @@ async fn a_refused_compaction_below_the_window_does_not_end_the_run() {
+     );
+     assert_eq!(facts.compactions, 0);
+ }
++
++// ── #299: a measured prompt past the limit ───────────────────────────────────
++
++/// The run's first turn calls a tool and reports `measured` prompt tokens; every later
++/// request is answered plainly and reports a small prompt. Each request is recorded.
++struct MeasuredLlm {
++    measured: u64,
++    requests: Mutex<Vec<Vec<Message>>>,
++}
++
++impl MeasuredLlm {
++    fn reporting(measured: u64) -> Self {
++        Self {
++            measured,
++            requests: Mutex::new(Vec::new()),
++        }
++    }
++}
++
++#[async_trait]
++impl LlmPort for MeasuredLlm {
++    async fn chat_completion(
++        &self,
++        _model: &str,
++        _messages: &[Message],
++        _tools: Option<&[serde_json::Value]>,
++        _extra_body: &HashMap<String, serde_json::Value>,
++    ) -> Result<LlmResponse> {
++        unreachable!("the streaming path is the only one the runner takes")
++    }
++
++    async fn chat_completion_streaming(
++        &self,
++        _model: &str,
++        messages: &[Message],
++        _tools: Option<&[serde_json::Value]>,
++        _extra_body: &HashMap<String, serde_json::Value>,
++        _on_delta: &mut DeltaHandler<'_>,
++    ) -> Result<LlmResponse> {
++        let first = {
++            let mut requests = self.requests.lock().unwrap();
++            requests.push(messages.to_vec());
++            requests.len() == 1
++        };
++        let (message, finish_reason, prompt_tokens) = if first {
++            let call = common::mock_llm::make_tool_call("c1", "probe", "{}");
++            (
++                Message::assistant(None, Some(vec![call])),
++                FinishReason::ToolCalls,
++                self.measured,
++            )
++        } else {
++            (
++                Message::assistant(Some("work continues"), None),
++                FinishReason::Stop,
++                1,
++            )
++        };
++        Ok(LlmResponse {
++            session_ended: false,
++            choices: vec![LlmChoice {
++                message,
++                finish_reason: Some(finish_reason),
++            }],
++            usage: Some(LlmUsage {
++                prompt_tokens,
++                completion_tokens: 1,
++                total_tokens: prompt_tokens + 1,
++                cached_prompt_tokens: None,
++                written_prompt_tokens: None,
++            }),
++            request_id: None,
++        })
++    }
++}
++
++struct PictureMcpFactory;
++#[async_trait::async_trait]
++impl McpFactory for PictureMcpFactory {
++    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
++        // 200k characters of base64: a picture the provider charges a few thousand
++        // tokens for, and 50k tokens if its encoding is read as text.
++        Ok(Box::new(
++            MockMcpRegistry::new()
++                .with_response("probe", "a screenshot")
++                .with_image("probe", 200_000),
++        ))
++    }
++}
++
++/// The provider measured the prompt past the limit, and the newest tool result is a
++/// picture. A picture is not as large as its encoding, so the compaction must not be
++/// refused for not fitting, and the run must not end as the context-limit stop.
++#[tokio::test]
++async fn a_picture_in_the_newest_result_does_not_stop_a_measured_overflow() {
++    let dir = ::tempfile::tempdir().unwrap();
++    let llm = MeasuredLlm::reporting(45_000);
++    let mut facts = RunFacts::default();
++    let outcome = run_with_tools(
++        &llm,
++        &SeededSessionPort::default(),
++        &PictureMcpFactory,
++        40_000,
++        &dir,
++        &mut facts,
++    )
++    .await
++    .expect("a picture must not turn a compactable session into a stopped run");
++    assert!(
++        matches!(outcome, RunOutcome::Completed { .. }),
++        "expected a completed run, got {:?}",
++        outcome
++    );
++    assert_eq!(facts.compactions, 1);
++}
++
++/// The provider measured the session at about ten times what its characters suggest
++/// (160k against ~16k, limit 40k). What the compaction keeps has to fit the window at
++/// the measured ratio, not at the estimate's: otherwise the next prompt is still past
++/// the limit after a summary has been paid for.
++#[tokio::test]
++async fn a_compaction_keeps_what_fits_the_window_as_the_provider_measures_it() {
++    const MEASURED: u64 = 160_000;
++    const LIMIT: u64 = 40_000;
++    let dir = ::tempfile::tempdir().unwrap();
++    let llm = MeasuredLlm::reporting(MEASURED);
++    let mut facts = RunFacts::default();
++    run_over(&llm, &SeededSessionPort::default(), LIMIT, &dir, &mut facts)
++        .await
++        .expect("the run should compact and complete");
++    assert_eq!(facts.compactions, 1);
++
++    let requests = llm.requests.lock().unwrap();
++    let chars = |messages: &[Message]| -> u64 {
++        messages
++            .iter()
++            .filter_map(|m| m.content.as_ref()?.as_str())
++            .map(|text| text.len() as u64)
++            .sum()
++    };
++    let measured_request = chars(&requests[0]);
++    let after_compaction = chars(requests.last().unwrap());
++    let projected = MEASURED * after_compaction / measured_request;
++    assert!(
++        projected < LIMIT,
++        "the compacted session is about {projected} tokens as the provider measures it"
++    );
++}
+diff --git a/tests/integration_test.rs b/tests/integration_test.rs
+index 62f3b2ff..a40081f1 100644
+--- a/tests/integration_test.rs
++++ b/tests/integration_test.rs
+@@ -1,6 +1,6 @@
+ mod common;
+ 
+-use anyhow::Result;
++use anyhow::{Context, Result};
+ use async_trait::async_trait;
+ use atoma::infra::persistence::session as file_session;
+ use std::collections::HashMap;
+@@ -2563,6 +2563,8 @@ struct MockAcpLlm {
+     seen_resumes: Mutex<Vec<Option<atoma::domain::session::ProviderSession>>>,
+     seen_servers: Mutex<Vec<Vec<atoma::domain::ports::AcpExposedServer>>>,
+     exported_state: serde_json::Value,
++    /// What the summarizing inference answers; `None` refuses it.
++    summary: Option<String>,
+ }
+ 
+ impl MockAcpLlm {
+@@ -2572,9 +2574,15 @@ impl MockAcpLlm {
+             seen_resumes: Mutex::new(Vec::new()),
+             seen_servers: Mutex::new(Vec::new()),
+             exported_state,
++            summary: None,
+         }
+     }
+ 
++    fn answering_summaries(mut self, summary: &str) -> Self {
++        self.summary = Some(summary.to_string());
++        self
++    }
++
+     fn enqueue_turn<F, Fut>(self, mut f: F) -> Self
+     where
+         F: FnMut(
+@@ -2702,7 +2710,16 @@ impl atoma::domain::ports::LlmPort for MockAcpLlm {
+         _tools: Option<&[serde_json::Value]>,
+         _extra_body: &HashMap<String, serde_json::Value>,
+     ) -> Result<LlmResponse> {
+-        anyhow::bail!("unused in ACP mode")
++        let summary = self.summary.as_deref().context("unused in ACP mode")?;
++        Ok(LlmResponse {
++            session_ended: false,
++            choices: vec![LlmChoice {
++                message: Message::assistant(Some(summary), None),
++                finish_reason: Some(FinishReason::Stop),
++            }],
++            usage: None,
++            request_id: None,
++        })
+     }
+ 
+     fn as_acp_agent(&self) -> Option<&dyn atoma::domain::ports::AcpAgentPort> {
+@@ -3175,8 +3192,8 @@ async fn acp_refused_compaction_below_the_window_does_not_end_the_run() {
+ 
+ // ── #299: a refused compaction in the middle of an ACP turn ──────────────────
+ 
+-/// Runs one ACP session that is over its budget, with the summary refused (the mock's
+-/// LLM side refuses every summary request), and returns the run's outcome and facts.
++/// Runs one ACP session that is over its budget (the summary is refused unless the mock
++/// was told to answer it), and returns the run's outcome and facts.
+ async fn run_refused_budget_acp(
+     llm: &MockAcpLlm,
+     tool: impl ToolPort + 'static,
+@@ -3198,7 +3215,10 @@ async fn run_refused_budget_acp(
+     }
+     file_session::save(&seeded, session_path).unwrap();
+ 
++    let tools_path = dir.join("tools.yaml");
++    std::fs::write(&tools_path, "").unwrap();
+     let mut agent = minimal_agent("AcpCutAgent");
++    agent.mcp_servers = vec!["srv".to_string()];
+     agent.context_limit = Some(50_000);
+     let agent_port = StubAgentDefPort { agent_def: agent };
+     let mcp_factory = CustomMcpFactory::new(tool);
+@@ -3209,7 +3229,7 @@ async fn run_refused_budget_acp(
+             prompt_file: Some(prompt_path),
+             out_session: Some(session_path.to_path_buf()),
+             template_path: None,
+-            tools_file: None,
++            tools_file: Some(tools_path),
+             skills_dir: None,
+             max_iterations: Some(10),
+             max_runtime: None,
+@@ -3220,7 +3240,7 @@ async fn run_refused_budget_acp(
+             llm,
+             agent_def: &agent_port,
+             session: &atoma::infra::persistence::session::FileSessionAdapter,
+-            tool_def: &StubToolDefPort,
++            tool_def: &SingleEntryToolDefPort::new("srv"),
+             skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+             template: &atoma::infra::template::FileTemplateAdapter,
+             mcp_factory: &mcp_factory,
+@@ -3392,6 +3412,48 @@ async fn acp_finished_turn_whose_compaction_is_refused_stores_its_text_once() {
+     assert_eq!(stored, 1, "the finished turn's text is stored once");
+ }
+ 
++/// #299, ACP: the turn is cut after a tool returned a picture, with the prompt measured
++/// past the window (60k of 50k). A picture is not as large as its encoding, so the
++/// session is compacted and the work goes on in a fresh turn.
++#[tokio::test]
++async fn acp_picture_result_does_not_stop_a_measured_overflow() {
++    let dir = tempdir().unwrap();
++    let session_path = dir.path().join("session.json");
++    let llm = MockAcpLlm::new(serde_json::json!({}))
++        .answering_summaries("the work so far")
++        .enqueue_turn(|_prompt, host, observer, _cancel| {
++            observer.on_context_usage(60_000);
++            async move {
++                let _ = host.call_tool("srv__a", &serde_json::json!({})).await;
++                host.on_response_flushed(0);
++                Ok(atoma::domain::ports::AcpTurnOutcome::Interrupted {
++                    text: String::new(),
++                    usage: None,
++                })
++            }
++        })
++        .enqueue_turn(|_prompt, _host, _observer, _cancel| async move {
++            Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
++                text: "All done".into(),
++                finish_reason: FinishReason::Stop,
++                usage: None,
++            })
++        });
++    let tools = MockMcpRegistry::new()
++        .with_tool("srv__a", "a")
++        .with_response("srv__a", "a screenshot")
++        .with_image("srv__a", 200_000);
++
++    let mut facts = RunFacts::default();
++    let result = run_refused_budget_acp(&llm, tools, &session_path, &mut facts).await;
++    assert!(
++        result.is_ok(),
++        "a picture must not stop the run: {:?}",
++        result
++    );
++    assert_eq!(facts.compactions, 1);
++}
++
+ /// #303: after an atoma tool call the answer is what the runner gathered from the stream,
+ /// so a round boundary with no atoma tool call in it must still start a new line.
+ #[tokio::test]
