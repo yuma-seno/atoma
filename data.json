@@ -1,8 +1,8 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T15:25:39.111Z",
-  "runNumber": "373",
+  "generatedAt": "2026-12-22T15:31:17.759Z",
+  "runNumber": "46",
   "issues": [
     {
       "number": 299,
@@ -24,7 +24,7 @@
           "state": "OPEN",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-22T15:25:34Z"
+          "updatedAt": "2026-12-22T15:27:34Z"
         }
       ]
     },
@@ -40,6 +40,20 @@
         "total": 0
       },
       "updatedAt": "2026-12-22T05:21:19Z",
+      "prs": []
+    },
+    {
+      "number": 303,
+      "title": "ACP: atoma を通らないツール呼び出しを挟むと、前後の文が改行なしでつながる",
+      "url": "https://github.com/yuma-seno/atoma/issues/303",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T15:31:16Z",
       "prs": []
     },
     {
