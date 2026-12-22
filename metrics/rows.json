@@ -12090,8 +12090,8 @@
     {
       "path": "sessions/issue-300/atomaton.json",
       "agent": "atomaton",
-      "messages": 107,
-      "calls": 52,
+      "messages": 114,
+      "calls": 53,
       "failed": 4,
       "refused": 0,
       "skills": [],
@@ -12103,7 +12103,8 @@
         "edit": 10,
         "commit_and_push": 1,
         "get_issue": 1,
-        "create_pr": 2
+        "create_pr": 2,
+        "request_close_issue": 1
       },
       "acts": {
         "other": 20,
@@ -12132,6 +12133,21 @@
             },
             "shell": {
               "bash": 23
+            }
+          },
+          "loop_recoveries": 0
+        },
+        {
+          "started": "2026-12-22T14:52:11Z",
+          "ended": "2026-12-22T14:52:25Z",
+          "seconds": 14,
+          "ended_because": "completed",
+          "messages": 114,
+          "compactions": 0,
+          "iterations": 2,
+          "server_calls": {
+            "atomaton": {
+              "request_close_issue": 1
             }
           },
           "loop_recoveries": 0
@@ -17677,6 +17693,14 @@
       "counts": {}
     },
     {
+      "runId": "51087395674",
+      "attempt": "1",
+      "workflow": "Atomaton Deploy",
+      "job": "deploy-w1",
+      "at": "2026-12-22T14:51:39.692Z",
+      "counts": {}
+    },
+    {
       "runId": "51087170893",
       "attempt": "1",
       "workflow": "Atomaton Check",
@@ -17698,6 +17722,44 @@
       }
     },
     {
+      "runId": "51086822196",
+      "attempt": "1",
+      "workflow": "Atomaton Runner",
+      "job": "run",
+      "at": "2026-12-22T14:52:20.516Z",
+      "counts": {
+        "api rate_limit": 2,
+        "pr view": 12,
+        "api graphql": 29,
+        "api repos/:repo/issues/:n": 17,
+        "api repos/:repo/pulls/:n": 2,
+        "api repos/:repo/issues/:n/comments": 17,
+        "api repos/:repo/pulls/:n/reviews": 1,
+        "api repos/:repo/pulls/:n/comments": 1,
+        "pr list": 1,
+        "api repos/:repo/issues/comments/:n": 3,
+        "api repos/:repo/collaborators": 1,
+        "label create": 1,
+        "api repos/:repo/issues/:n/labels": 1,
+        "api repos/:repo/rules/branches/main": 6,
+        "api repos/:repo/commits/589dbf43c5aa51e23e6b42b9d484a7796c4b15d9/check-runs": 6,
+        "api repos/:repo/actions/runs/:n": 1,
+        "run list": 12,
+        "api repos/:repo/actions/workflows/atomaton-check.yml/runs": 2,
+        "api repos/:repo/actions/runs": 2,
+        "api repos/:repo/compare/main...589dbf43c5aa51e23e6b42b9d484a7796c4b15d9": 2,
+        "api repos/:repo/pulls/:n/files": 2,
+        "api repos/:repo/issues/comments": 1,
+        "api repos/:repo/actions/artifacts": 1,
+        "api repos/:repo/actions/artifacts/:n/zip": 66,
+        "api repos/:repo/issues/:n/labels/atomaton%2Fin-progress": 1
+      },
+      "coreUsed": {
+        "start": 305,
+        "end": 510
+      }
+    },
+    {
       "runId": "51086949987",
       "attempt": "1",
       "workflow": "Atomaton Validate PR",
@@ -17706,11 +17768,29 @@
       "counts": {}
     },
     {
+      "runId": "51087170893",
+      "attempt": "1",
+      "workflow": "Atomaton Check",
+      "job": "atomaton-check",
+      "at": "2026-12-22T14:52:19.989Z",
+      "counts": {
+        "api repos/:repo/issues/:n/comments": 1
+      }
+    },
+    {
       "runId": "51086126564",
       "attempt": "1",
       "workflow": "Atomaton Check",
       "job": "plan-checks",
       "at": "2026-12-22T14:45:17.351Z",
+      "counts": {}
+    },
+    {
+      "runId": "51087170893",
+      "attempt": "1",
+      "workflow": "Atomaton Check",
+      "job": "checks-w1",
+      "at": "2026-12-22T14:52:02.361Z",
       "counts": {}
     },
     {
@@ -17810,6 +17890,16 @@
       "job": "machinery",
       "at": "2026-12-22T14:50:53.808Z",
       "counts": {}
+    },
+    {
+      "runId": "51087395674",
+      "attempt": "1",
+      "workflow": "Atomaton Deploy",
+      "job": "dispatch-new-tags",
+      "at": "2026-12-22T14:51:57.470Z",
+      "counts": {
+        "api repos/:repo/git/matching-refs/tags": 1
+      }
     },
     {
       "runId": "51084006487",
