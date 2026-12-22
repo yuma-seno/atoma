@@ -31,9 +31,11 @@ jobs:
   update:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
     timeout-minutes: 60
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, the tree the update lands on
         uses: actions/checkout@v4
         with:

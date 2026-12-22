@@ -32,10 +32,12 @@ jobs:
       number: ${{ steps.target.outputs.number }}
       type: ${{ steps.target.outputs.type }}
       notify: ${{ steps.target.outputs.notify }}
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/gh-calls.jsonl
     if: (github.event.comment.user.type != 'Bot') || ((github.event.comment.user.type == 'Bot') && (contains(github.event.comment.body, 'atomaton:dispatch')))
     steps:
+      - name: Name the file this job's gh calls are counted in
+        shell: bash
+        run: |
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:

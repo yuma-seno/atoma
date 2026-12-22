@@ -120,8 +120,6 @@ jobs:
       pull-requests: write
       contents: write
       checks: read
-    env:
-      ATOMATON_GH_CALLS_FILE: ${{ runner.temp }}/atomaton-run/gh-calls.jsonl
     steps:
       - name: Check the runner image has the tools this run needs
         shell: bash
@@ -182,6 +180,9 @@ jobs:
         run: |
           mkdir -p "${RUNNER_TEMP}/atomaton-run"
           echo "this run's files: ${RUNNER_TEMP}/atomaton-run"
+          # Under the run directory because that is what the tool users may write: the agent's
+          # MCP servers inherit this variable and append their `gh` counts to the same file.
+          echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/atomaton-run/gh-calls.jsonl" >> "$GITHUB_ENV"
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
