@@ -49,6 +49,27 @@ impl ToolDefPort for StubToolDefPort {
     }
 }
 
+/// A tools file that declares the one server `stub`.
+struct ServerToolDefPort;
+impl ToolDefPort for ServerToolDefPort {
+    fn load(&self, _path: &Path) -> Result<HashMap<String, ToolDef>> {
+        let def = ToolDef {
+            name: "stub".to_string(),
+            command: String::new(),
+            args: vec![],
+            env: HashMap::new(),
+            url: None,
+            headers: HashMap::new(),
+            hooks: Default::default(),
+            unprefixed: false,
+            max_output_chars: None,
+            request_timeout_secs: None,
+            guess_severity_from_output: false,
+        };
+        Ok(HashMap::from([("stub".to_string(), def)]))
+    }
+}
+
 struct StubMcpFactory;
 #[async_trait::async_trait]
 impl McpFactory for StubMcpFactory {
@@ -627,18 +648,34 @@ async fn run_over(
     dir: &::tempfile::TempDir,
     facts: &mut RunFacts,
 ) -> Result<RunOutcome> {
+    run_with_tools(llm, session, &StubMcpFactory, limit, dir, facts).await
+}
+
+async fn run_with_tools(
+    llm: &dyn LlmPort,
+    session: &dyn SessionPort,
+    mcp_factory: &dyn McpFactory,
+    limit: u64,
+    dir: &::tempfile::TempDir,
+    facts: &mut RunFacts,
+) -> Result<RunOutcome> {
+    // One declared server, so that what `mcp_factory` builds is what the run calls.
+    let mut agent = agent_with_limit(Some(limit));
+    agent.mcp_servers = vec!["stub".to_string()];
+    let tools_file = dir.path().join("tools.yaml");
+    std::fs::write(&tools_file, "").unwrap();
+    let mut settings = settings(dir, Some(dir.path().join("resumed.json")));
+    settings.tools_file = Some(tools_file);
     run(
-        settings(dir, Some(dir.path().join("resumed.json"))),
+        settings,
         RunDeps {
             llm,
-            agent_def: &StubAgentDefPort {
-                agent_def: agent_with_limit(Some(limit)),
-            },
+            agent_def: &StubAgentDefPort { agent_def: agent },
             session,
-            tool_def: &StubToolDefPort,
+            tool_def: &ServerToolDefPort,
             skill: &atoma::infra::persistence::skill::FileSkillAdapter,
             template: &atoma::infra::template::FileTemplateAdapter,
-            mcp_factory: &StubMcpFactory,
+            mcp_factory,
         },
         facts,
     )
@@ -824,4 +861,152 @@ async fn a_refused_compaction_below_the_window_does_not_end_the_run() {
         "the summary was asked and refused"
     );
     assert_eq!(facts.compactions, 0);
+}
+
+// ── #299: a measured prompt past the limit ───────────────────────────────────
+
+/// The run's first turn calls a tool and reports `measured` prompt tokens; every later
+/// request is answered plainly and reports a small prompt. Each request is recorded.
+struct MeasuredLlm {
+    measured: u64,
+    requests: Mutex<Vec<Vec<Message>>>,
+}
+
+impl MeasuredLlm {
+    fn reporting(measured: u64) -> Self {
+        Self {
+            measured,
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl LlmPort for MeasuredLlm {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        unreachable!("the streaming path is the only one the runner takes")
+    }
+
+    async fn chat_completion_streaming(
+        &self,
+        _model: &str,
+        messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+        _on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        let first = {
+            let mut requests = self.requests.lock().unwrap();
+            requests.push(messages.to_vec());
+            requests.len() == 1
+        };
+        let (message, finish_reason, prompt_tokens) = if first {
+            let call = common::mock_llm::make_tool_call("c1", "probe", "{}");
+            (
+                Message::assistant(None, Some(vec![call])),
+                FinishReason::ToolCalls,
+                self.measured,
+            )
+        } else {
+            (
+                Message::assistant(Some("work continues"), None),
+                FinishReason::Stop,
+                1,
+            )
+        };
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message,
+                finish_reason: Some(finish_reason),
+            }],
+            usage: Some(LlmUsage {
+                prompt_tokens,
+                completion_tokens: 1,
+                total_tokens: prompt_tokens + 1,
+                cached_prompt_tokens: None,
+                written_prompt_tokens: None,
+            }),
+            request_id: None,
+        })
+    }
+}
+
+struct PictureMcpFactory;
+#[async_trait::async_trait]
+impl McpFactory for PictureMcpFactory {
+    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
+        // 200k characters of base64: a picture the provider charges a few thousand
+        // tokens for, and 50k tokens if its encoding is read as text.
+        Ok(Box::new(
+            MockMcpRegistry::new()
+                .with_response("probe", "a screenshot")
+                .with_image("probe", 200_000),
+        ))
+    }
+}
+
+/// The provider measured the prompt past the limit, and the newest tool result is a
+/// picture. A picture is not as large as its encoding, so the compaction must not be
+/// refused for not fitting, and the run must not end as the context-limit stop.
+#[tokio::test]
+async fn a_picture_in_the_newest_result_does_not_stop_a_measured_overflow() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = MeasuredLlm::reporting(45_000);
+    let mut facts = RunFacts::default();
+    let outcome = run_with_tools(
+        &llm,
+        &SeededSessionPort::default(),
+        &PictureMcpFactory,
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("a picture must not turn a compactable session into a stopped run");
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "expected a completed run, got {:?}",
+        outcome
+    );
+    assert_eq!(facts.compactions, 1);
+}
+
+/// The provider measured the session at about ten times what its characters suggest
+/// (160k against ~16k, limit 40k). What the compaction keeps has to fit the window at
+/// the measured ratio, not at the estimate's: otherwise the next prompt is still past
+/// the limit after a summary has been paid for.
+#[tokio::test]
+async fn a_compaction_keeps_what_fits_the_window_as_the_provider_measures_it() {
+    const MEASURED: u64 = 160_000;
+    const LIMIT: u64 = 40_000;
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = MeasuredLlm::reporting(MEASURED);
+    let mut facts = RunFacts::default();
+    run_over(&llm, &SeededSessionPort::default(), LIMIT, &dir, &mut facts)
+        .await
+        .expect("the run should compact and complete");
+    assert_eq!(facts.compactions, 1);
+
+    let requests = llm.requests.lock().unwrap();
+    let chars = |messages: &[Message]| -> u64 {
+        messages
+            .iter()
+            .filter_map(|m| m.content.as_ref()?.as_str())
+            .map(|text| text.len() as u64)
+            .sum()
+    };
+    let measured_request = chars(&requests[0]);
+    let after_compaction = chars(requests.last().unwrap());
+    let projected = MEASURED * after_compaction / measured_request;
+    assert!(
+        projected < LIMIT,
+        "the compacted session is about {projected} tokens as the provider measures it"
+    );
 }

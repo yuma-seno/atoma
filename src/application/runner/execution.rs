@@ -592,7 +592,11 @@ async fn summarize_and_replace(
     // lets the request carry only the part being replaced: the kept tail would be
     // paid for here and then carried again verbatim, and the summary prompt could
     // not name how many messages follow it.
-    let Some(selection) = context_budget::select(&session.messages, exceeded.context_limit) else {
+    let Some(selection) = context_budget::select(
+        &session.messages,
+        exceeded.context_limit,
+        exceeded.prompt_tokens,
+    ) else {
         anyhow::bail!(
             "the session cannot be compacted: there is nothing older to summarize, \
              or even the notice and the summary would exceed the context budget"
