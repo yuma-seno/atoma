@@ -631,6 +631,48 @@ fn build_mcp_servers(endpoints: &[BridgeEndpoint], bearer_token: &str) -> Vec<Mc
         .collect()
 }
 
+/// Builds the system prompt and `_meta` that every session-opening request
+/// carries, for `session/new`, `session/resume` and `session/load` alike.
+/// Built here once so a resumed session gets what a new one gets:
+/// claude-agent-acp falls back to its own `claude_code` preset (built-in
+/// tools, system prompt) for anything these requests leave out.
+fn session_prompt_and_meta(
+    wiring: SystemPromptWiring,
+    system_prompt: &str,
+    mut meta: Meta,
+) -> (Option<SystemPrompt>, Option<Meta>) {
+    let mut prompt = None;
+    if !system_prompt.is_empty() {
+        match wiring {
+            SystemPromptWiring::Append => {
+                prompt = Some(
+                    SystemPrompt::new(vec![ContentBlock::from(system_prompt.to_string())])
+                        .mode(SystemPromptMode::Append),
+                );
+            }
+            SystemPromptWiring::Override => {
+                prompt = Some(
+                    SystemPrompt::new(vec![ContentBlock::from(system_prompt.to_string())])
+                        .mode(SystemPromptMode::Override),
+                );
+            }
+            SystemPromptWiring::MetaAntigravityAppend => {
+                let entry = meta
+                    .entry("antigravity".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert(
+                        "systemPrompt".to_string(),
+                        serde_json::json!({ "append": system_prompt }),
+                    );
+                }
+            }
+            SystemPromptWiring::None => {}
+        }
+    }
+    (prompt, (!meta.is_empty()).then_some(meta))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn initialize_and_open_session<'a>(
     cx: &'a ConnectionTo<Agent>,
@@ -638,7 +680,7 @@ async fn initialize_and_open_session<'a>(
     mcp_servers: Vec<McpServer>,
     spec: &AcpSessionSpec,
     system_prompt_wiring: SystemPromptWiring,
-    mut new_session_meta: Meta,
+    new_session_meta: Meta,
     extra_config_options: &[(String, String)],
     resume_session_id: Option<&str>,
     tolerate_unlisted_model: bool,
@@ -652,6 +694,12 @@ async fn initialize_and_open_session<'a>(
         .await
         .map_err(|e| anyhow::anyhow!("ACP initialize failed: {e}"))?;
 
+    // The same prompt and `_meta` go to all three session-opening requests. An
+    // agent that is not sent them falls back to its own defaults, so a resumed
+    // session must not lose them.
+    let (system_prompt, meta) =
+        session_prompt_and_meta(system_prompt_wiring, &spec.system_prompt, new_session_meta);
+
     // Attempt native resume if a session id was supplied and agent supports it.
     // `session/resume` is preferred: `session/load` replays the whole history
     // as `session/update` notifications, which would otherwise be read as the
@@ -664,7 +712,9 @@ async fn initialize_and_open_session<'a>(
             .is_some()
         {
             let req = ResumeSessionRequest::new(sid.to_string(), cwd.to_path_buf())
-                .mcp_servers(mcp_servers.clone());
+                .mcp_servers(mcp_servers.clone())
+                .system_prompt(system_prompt.clone())
+                .meta(meta.clone());
             match cx
                 .resume_session_from(req)
                 .block_task()
@@ -695,7 +745,9 @@ async fn initialize_and_open_session<'a>(
             }
         } else if init_resp.agent_capabilities.load_session {
             let req = LoadSessionRequest::new(sid.to_string(), cwd.to_path_buf())
-                .mcp_servers(mcp_servers.clone());
+                .mcp_servers(mcp_servers.clone())
+                .system_prompt(system_prompt.clone())
+                .meta(meta.clone());
             match cx.load_session_from(req).block_task().start_session().await {
                 Ok(SessionSetup {
                     mut session,
@@ -727,37 +779,10 @@ async fn initialize_and_open_session<'a>(
         }
     }
 
-    let mut req = NewSessionRequest::new(cwd.to_path_buf()).mcp_servers(mcp_servers);
-    match system_prompt_wiring {
-        SystemPromptWiring::Append if !spec.system_prompt.is_empty() => {
-            req = req.system_prompt(
-                SystemPrompt::new(vec![ContentBlock::from(spec.system_prompt.clone())])
-                    .mode(SystemPromptMode::Append),
-            );
-        }
-        SystemPromptWiring::Override if !spec.system_prompt.is_empty() => {
-            req = req.system_prompt(
-                SystemPrompt::new(vec![ContentBlock::from(spec.system_prompt.clone())])
-                    .mode(SystemPromptMode::Override),
-            );
-        }
-        SystemPromptWiring::MetaAntigravityAppend if !spec.system_prompt.is_empty() => {
-            let entry = new_session_meta
-                .entry("antigravity".to_string())
-                .or_insert_with(|| serde_json::json!({}));
-            if let Some(obj) = entry.as_object_mut() {
-                obj.insert(
-                    "systemPrompt".to_string(),
-                    serde_json::json!({ "append": spec.system_prompt }),
-                );
-            }
-        }
-        _ => {}
-    }
-
-    if !new_session_meta.is_empty() {
-        req = req.meta(new_session_meta);
-    }
+    let req = NewSessionRequest::new(cwd.to_path_buf())
+        .mcp_servers(mcp_servers)
+        .system_prompt(system_prompt)
+        .meta(meta);
 
     let SessionSetup {
         session,
@@ -1609,18 +1634,23 @@ mod tests {
     /// Runs one prompt against a mock agent resumed from "sess-old". The
     /// agent replays "前の返事" on `session/load`, as the ACP spec says it
     /// must. Returns the turn text, observed deltas and the session methods
-    /// the client called.
-    async fn resume_with_mock(supports_resume: bool) -> (String, Vec<String>, Vec<&'static str>) {
+    /// the client called, and for each of those requests whether it carried a
+    /// system prompt and `_meta`.
+    async fn resume_with_mock(
+        supports_resume: bool,
+    ) -> (String, Vec<String>, Vec<&'static str>, Vec<(bool, bool)>) {
         use agent_client_protocol::v1::schema::{
             LoadSessionRequest as LoadReq, LoadSessionResponse, ResumeSessionRequest as ResumeReq,
             ResumeSessionResponse, SessionCapabilities, SessionResumeCapabilities,
         };
         let calls: Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();
+        let opened: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Default::default();
         let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
         let (c_read, c_write) = tokio::io::split(client_io);
         let (a_read, a_write) = tokio::io::split(agent_io);
 
         let (c_load, c_resume) = (calls.clone(), calls.clone());
+        let (o_load, o_resume) = (opened.clone(), opened.clone());
         let agent_task = tokio::spawn(async move {
             let transport = ByteStreams::new(TokioWriteCompat(a_write), TokioReadCompat(a_read));
             Agent
@@ -1646,6 +1676,10 @@ mod tests {
                 .on_receive_request(
                     async move |req: LoadReq, responder, cx| {
                         c_load.lock().unwrap().push("load");
+                        o_load
+                            .lock()
+                            .unwrap()
+                            .push((req.system_prompt.is_some(), req.meta.is_some()));
                         let _ = cx.send_notification(SessionNotification::new(
                             req.session_id.clone(),
                             SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::from(
@@ -1663,8 +1697,12 @@ mod tests {
                     agent_client_protocol::on_receive_request!(),
                 )
                 .on_receive_request(
-                    async move |_req: ResumeReq, responder, _cx| {
+                    async move |req: ResumeReq, responder, _cx| {
                         c_resume.lock().unwrap().push("resume");
+                        o_resume
+                            .lock()
+                            .unwrap()
+                            .push((req.system_prompt.is_some(), req.meta.is_some()));
                         responder.respond(ResumeSessionResponse::new())
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -1697,7 +1735,10 @@ mod tests {
             extra_env: HashMap::new(),
             cwd: std::env::current_dir().unwrap(),
             system_prompt_wiring: SystemPromptWiring::Append,
-            new_session_meta: serde_json::Map::new(),
+            new_session_meta: serde_json::json!({ "disableBuiltInTools": true })
+                .as_object()
+                .unwrap()
+                .clone(),
             extra_config_options: vec![],
             usage_reporting: UsageReporting::PerTurn,
             tolerate_unlisted_model_option: true,
@@ -1735,22 +1776,27 @@ mod tests {
         let _ = handle.shutdown(1).await;
         let _ = agent_task.await;
         let called = calls.lock().unwrap().clone();
-        (text, observer.deltas, called)
+        let carried = opened.lock().unwrap().clone();
+        (text, observer.deltas, called, carried)
     }
 
     #[tokio::test]
     async fn resume_via_load_does_not_leak_replayed_history_into_the_new_turn() {
-        let (text, deltas, calls) = resume_with_mock(false).await;
+        let (text, deltas, calls, carried) = resume_with_mock(false).await;
         assert_eq!(calls, vec!["load"]);
         assert_eq!(text, "新しい返事");
         assert_eq!(deltas, vec!["新しい返事"]);
+        // Without the prompt and `_meta`, the agent falls back to its own
+        // defaults, so the loaded session must carry both.
+        assert_eq!(carried, vec![(true, true)]);
     }
 
     #[tokio::test]
     async fn resume_prefers_session_resume_when_agent_supports_both() {
-        let (text, deltas, calls) = resume_with_mock(true).await;
+        let (text, deltas, calls, carried) = resume_with_mock(true).await;
         assert_eq!(calls, vec!["resume"]);
         assert_eq!(text, "新しい返事");
         assert_eq!(deltas, vec!["新しい返事"]);
+        assert_eq!(carried, vec![(true, true)]);
     }
 }
