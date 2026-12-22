@@ -891,9 +891,13 @@ pub async fn inference_loop(
         // the session in place and the loop continues, or the ending is the soft
         // stop a rescuable-but-uncompacted session deserves. Either way the
         // session saved this iteration is one a run can pick up.
-        if let Some(exceeded) =
-            context_budget::budget_exceeded(context_limit, facts.last_prompt_tokens)
-        {
+        // Before the first inference of this run there is no provider count yet. A
+        // session resumed past the trigger must still be compacted before it is
+        // sent again (#299), so the estimate stands in for the count on that one turn.
+        let measured = facts.last_prompt_tokens.or_else(|| {
+            (iteration == 1).then(|| context_budget::estimated_prompt_tokens(&session.messages))
+        });
+        if let Some(exceeded) = context_budget::budget_exceeded(context_limit, measured) {
             compact_session(
                 session,
                 out_session_path,

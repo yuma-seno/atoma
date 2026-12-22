@@ -141,11 +141,12 @@ Two further soft stops are not flags:
 ### Context limit
 
 If the agent definition sets `context_limit` and the previous inference reported a
-prompt above it, Atoma compacts the session: older messages are replaced by a summary
+prompt at or above 80% of it (or, before the first inference of a resumed session, the
+session's estimated size does), Atoma compacts the session: older messages are replaced by a summary
 (one extra summarizing inference; `before_compaction` hooks from the tools file run
 first), logged as `ATOMA_COMPACTION: N of M messages replaced by a summary`, and
-counted in `compactions`. When compaction is not possible — nothing older than the recent
-window to summarize, the result would still not fit, or the summarizing inference failed —
+counted in `compactions`. When compaction is not possible — only one exchange in the session,
+the result would still not fit, or the summarizing inference failed —
 the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:
 "context_limit"`, exit 2).
