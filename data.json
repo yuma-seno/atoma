@@ -1,9 +1,42 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T17:42:35.061Z",
-  "runNumber": "387",
+  "generatedAt": "2026-12-22T17:42:39.471Z",
+  "runNumber": "386",
   "issues": [
+    {
+      "number": 299,
+      "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
+      "url": "https://github.com/yuma-seno/atoma/issues/299",
+      "state": "needs",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T17:42:38Z",
+      "prs": [
+        {
+          "number": 307,
+          "title": "Do not let the size estimate stop or defeat a compaction (#299)",
+          "url": "https://github.com/yuma-seno/atoma/pull/307",
+          "state": "MERGED",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T17:35:43Z"
+        },
+        {
+          "number": 301,
+          "title": "Compact before the context window is full, and count what the provider is sent (#299)",
+          "url": "https://github.com/yuma-seno/atoma/pull/301",
+          "state": "MERGED",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T16:10:56Z"
+        }
+      ]
+    },
     {
       "number": 309,
       "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
@@ -41,39 +74,6 @@
       },
       "updatedAt": "2026-12-22T05:21:19Z",
       "prs": []
-    },
-    {
-      "number": 299,
-      "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
-      "url": "https://github.com/yuma-seno/atoma/issues/299",
-      "state": "running",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-22T17:39:25Z",
-      "prs": [
-        {
-          "number": 307,
-          "title": "Do not let the size estimate stop or defeat a compaction (#299)",
-          "url": "https://github.com/yuma-seno/atoma/pull/307",
-          "state": "MERGED",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-22T17:35:43Z"
-        },
-        {
-          "number": 301,
-          "title": "Compact before the context window is full, and count what the provider is sent (#299)",
-          "url": "https://github.com/yuma-seno/atoma/pull/301",
-          "state": "MERGED",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-22T16:10:56Z"
-        }
-      ]
     },
     {
       "number": 310,
