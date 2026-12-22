@@ -12671,25 +12671,28 @@
     {
       "path": "sessions/issue-309/atomaton.json",
       "agent": "atomaton",
-      "messages": 93,
-      "calls": 43,
-      "failed": 10,
-      "refused": 1,
+      "messages": 145,
+      "calls": 68,
+      "failed": 3,
+      "refused": 2,
       "skills": [
         "japanese"
       ],
-      "reported": true,
+      "reported": false,
       "tools": {
-        "grep": 7,
-        "read": 3,
+        "grep": 12,
+        "read": 7,
         "load_skill": 1,
         "get_issue": 2,
-        "bash": 20,
+        "bash": 25,
         "fetch": 9,
-        "get_workflow_run": 1
+        "get_workflow_run": 1,
+        "edit": 9,
+        "commit_and_push": 1,
+        "create_pr": 1
       },
       "acts": {
-        "other": 20
+        "other": 25
       },
       "runs": [
         {
@@ -12726,6 +12729,30 @@
             },
             "web": {
               "fetch": 9
+            }
+          },
+          "loop_recoveries": 0
+        },
+        {
+          "started": "2026-12-22T17:29:41Z",
+          "ended": "2026-12-22T17:32:11Z",
+          "seconds": 150,
+          "ended_because": "completed",
+          "messages": 145,
+          "compactions": 0,
+          "iterations": 20,
+          "server_calls": {
+            "files": {
+              "edit": 9,
+              "grep": 5,
+              "read": 4
+            },
+            "github": {
+              "commit_and_push": 1,
+              "create_pr": 1
+            },
+            "shell": {
+              "bash": 5
             }
           },
           "loop_recoveries": 0
@@ -18364,6 +18391,16 @@
   ],
   "ghCalls": [
     {
+      "runId": "51123873167",
+      "attempt": "1",
+      "workflow": "Atomaton Sub-Issue Closed",
+      "job": "resume-waiting",
+      "at": "2026-12-22T17:32:11.080Z",
+      "counts": {
+        "api repos/:repo/issues/:n": 1
+      }
+    },
+    {
       "runId": "51122675668",
       "attempt": "1",
       "workflow": "Atomaton Run Watch",
@@ -18426,12 +18463,52 @@
       }
     },
     {
+      "runId": "51123873167",
+      "attempt": "1",
+      "workflow": "Atomaton Sub-Issue Closed",
+      "job": "strip-turn-labels",
+      "at": "2026-12-22T17:32:14.116Z",
+      "counts": {
+        "api repos/:repo/issues/:n": 2,
+        "api repos/:repo/issues/:n/labels/atomaton%2Fin-progress": 1
+      }
+    },
+    {
+      "runId": "51123992786",
+      "attempt": "1",
+      "workflow": "Atomaton Validate PR",
+      "job": "machinery",
+      "at": "2026-12-22T17:32:13.789Z",
+      "counts": {}
+    },
+    {
+      "runId": "51123873167",
+      "attempt": "1",
+      "workflow": "Atomaton Sub-Issue Closed",
+      "job": "prune",
+      "at": "2026-12-22T17:32:20.693Z",
+      "counts": {
+        "api repos/:repo/issues": 2,
+        "api repos/:repo/issues/:n/comments": 3
+      }
+    },
+    {
       "runId": "51123044323",
       "attempt": "1",
       "workflow": "Atomaton Check",
       "job": "checks-w1",
       "at": "2026-12-22T17:30:18.677Z",
       "counts": {}
+    },
+    {
+      "runId": "51123873167",
+      "attempt": "1",
+      "workflow": "Atomaton Sub-Issue Closed",
+      "job": "check",
+      "at": "2026-12-22T17:32:12.423Z",
+      "counts": {
+        "api graphql": 1
+      }
     },
     {
       "runId": "51122162475",
@@ -18449,6 +18526,24 @@
       "at": "2026-12-22T17:24:16.898Z",
       "counts": {
         "api repos/:repo/issues/:n": 1
+      }
+    },
+    {
+      "runId": "51123953342",
+      "attempt": "1",
+      "workflow": "Atomaton Run Watch",
+      "job": "watch",
+      "at": "2026-12-22T17:32:14.566Z",
+      "counts": {
+        "api rate_limit": 2,
+        "api repos/:repo/issues/:n/comments": 2,
+        "api repos/:repo/issues/:n": 4,
+        "api graphql": 4,
+        "run list": 4
+      },
+      "coreUsed": {
+        "start": 898,
+        "end": 931
       }
     },
     {
@@ -18514,6 +18609,18 @@
       "job": "atomaton-check",
       "at": "2026-12-22T17:30:36.823Z",
       "counts": {}
+    },
+    {
+      "runId": "51123872675",
+      "attempt": "1",
+      "workflow": "Atomaton Manual Comment",
+      "job": "parse",
+      "at": "2026-12-22T17:31:38.073Z",
+      "counts": {
+        "api repos/:repo/issues/comments/:n": 3,
+        "api repos/:repo/collaborators/yuma-seno/permission": 1,
+        "api repos/:repo/issues/:n/comments": 1
+      }
     },
     {
       "runId": "51117506760",
@@ -18670,6 +18777,52 @@
       "coreUsed": {
         "start": 10,
         "end": 13
+      }
+    },
+    {
+      "runId": "51123082467",
+      "attempt": "1",
+      "workflow": "Atomaton Validate PR",
+      "job": "validate",
+      "at": "2026-12-22T17:31:13.250Z",
+      "counts": {
+        "pr view": 3,
+        "api repos/:repo/rules/branches/main": 2,
+        "api repos/:repo/actions/workflows/atomaton-check.yml/runs": 8,
+        "api repos/:repo/issues/:n": 4,
+        "api repos/:repo/issues/:n/comments": 5,
+        "api graphql": 3,
+        "api repos/:repo/actions/runs/:n": 1,
+        "run list": 4,
+        "api repos/:repo/commits/94fc980b5129b61891b0461aaf4ba8bbc6404875/check-runs": 2,
+        "api repos/:repo/check-runs": 1,
+        "api repos/:repo/issues/comments/:n": 2,
+        "label create": 1,
+        "api repos/:repo/issues/:n/labels/atomaton%2Fin-progress": 1,
+        "api repos/:repo/issues/:n/labels": 1
+      }
+    },
+    {
+      "runId": "51123873167",
+      "attempt": "1",
+      "workflow": "Atomaton Sub-Issue Closed",
+      "job": "branch-guard",
+      "at": "2026-12-22T17:31:56.503Z",
+      "counts": {
+        "api repos/:repo/git/matching-refs/heads/atomaton/issue-310": 1
+      }
+    },
+    {
+      "runId": "51123873167",
+      "attempt": "1",
+      "workflow": "Atomaton Sub-Issue Closed",
+      "job": "stop-run",
+      "at": "2026-12-22T17:32:19.644Z",
+      "counts": {
+        "api repos/:repo/issues/:n": 1,
+        "api repos/:repo/issues/:n/comments": 1,
+        "api graphql": 3,
+        "pr list": 1
       }
     },
     {
