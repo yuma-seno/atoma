@@ -1,9 +1,33 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T17:36:41.515Z",
-  "runNumber": "387",
+  "generatedAt": "2026-12-22T17:38:18.179Z",
+  "runNumber": "385",
   "issues": [
+    {
+      "number": 309,
+      "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
+      "url": "https://github.com/yuma-seno/atoma/issues/309",
+      "state": "needs",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T17:36:54Z",
+      "prs": [
+        {
+          "number": 311,
+          "title": "Rename the built-in MCP server from atoma_builtin to builtin",
+          "url": "https://github.com/yuma-seno/atoma/pull/311",
+          "state": "OPEN",
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T17:36:38Z"
+        }
+      ]
+    },
     {
       "number": 297,
       "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
@@ -48,30 +72,6 @@
           "draft": false,
           "checks": "PENDING",
           "updatedAt": "2026-12-22T16:10:56Z"
-        }
-      ]
-    },
-    {
-      "number": 309,
-      "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
-      "url": "https://github.com/yuma-seno/atoma/issues/309",
-      "state": "running",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-22T17:35:55Z",
-      "prs": [
-        {
-          "number": 311,
-          "title": "Rename the built-in MCP server from atoma_builtin to builtin",
-          "url": "https://github.com/yuma-seno/atoma/pull/311",
-          "state": "OPEN",
-          "draft": false,
-          "checks": "PENDING",
-          "updatedAt": "2026-12-22T17:36:38Z"
         }
       ]
     },
