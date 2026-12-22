@@ -1,9 +1,23 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-22T17:20:23.572Z",
-  "runNumber": "384",
+  "generatedAt": "2026-12-22T17:25:29.944Z",
+  "runNumber": "168",
   "issues": [
+    {
+      "number": 309,
+      "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
+      "url": "https://github.com/yuma-seno/atoma/issues/309",
+      "state": "needs",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-22T17:25:28Z",
+      "prs": []
+    },
     {
       "number": 299,
       "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
@@ -22,9 +36,9 @@
           "title": "Do not let the size estimate stop or defeat a compaction (#299)",
           "url": "https://github.com/yuma-seno/atoma/pull/307",
           "state": "OPEN",
-          "draft": true,
-          "checks": "FAILURE",
-          "updatedAt": "2026-12-22T17:20:21Z"
+          "draft": false,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-22T17:24:21Z"
         },
         {
           "number": 301,
@@ -52,17 +66,17 @@
       "prs": []
     },
     {
-      "number": 309,
-      "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
-      "url": "https://github.com/yuma-seno/atoma/issues/309",
-      "state": "running",
+      "number": 310,
+      "title": "claude-code: 再開・読み込みしたセッションに `_meta` とシステムプロンプトが渡らない",
+      "url": "https://github.com/yuma-seno/atoma/issues/310",
+      "state": "open",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T17:13:23Z",
+      "updatedAt": "2026-12-22T17:21:29Z",
       "prs": []
     },
     {
