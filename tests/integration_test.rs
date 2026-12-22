@@ -3093,3 +3093,69 @@ async fn acp_summary_failure_ends_as_context_limit() {
     assert!(result.is_err());
     assert_eq!(facts.ended_because, "context_limit");
 }
+
+/// #303: after an atoma tool call the answer is what the runner gathered from the stream,
+/// so a round boundary with no atoma tool call in it must still start a new line.
+#[tokio::test]
+async fn acp_answer_after_a_foreign_tool_call_starts_on_its_own_line() {
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    let session_path = dir.path().join("session.json");
+    std::fs::write(&agent_path, "").unwrap();
+
+    let llm = MockAcpLlm::new(serde_json::json!({})).enqueue_turn(|_prompt, host, obs, _cancel| {
+        // The observer cannot move into the future, so the stream is played around an
+        // atoma tool call that completes immediately.
+        futures_util::FutureExt::now_or_never(host.call_tool("read", &serde_json::json!({})))
+            .expect("the mock tool answers without waiting");
+        let _ = obs.on_text_delta("前の文。");
+        obs.on_model_round_started();
+        let _ = obs.on_text_delta("回答");
+        async move {
+            Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                // Empty so the mock handle streams nothing further.
+                text: String::new(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            })
+        }
+    });
+
+    let outcome = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: None,
+            prompt_file: None,
+            out_session: Some(session_path.clone()),
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &StubAgentDefPort {
+                agent_def: minimal_agent("AcpRoundBreakAgent"),
+            },
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &StubMcpFactory::new(MockMcpRegistry::new()),
+        },
+        &mut RunFacts::default(),
+    )
+    .await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+
+    let saved = file_session::load(&session_path).unwrap();
+    let answer = saved.messages.last().unwrap();
+    assert_eq!(answer.role, "assistant");
+    assert_eq!(
+        answer.content.as_ref().and_then(|c| c.as_str()),
+        Some("前の文。\n\n回答")
+    );
+}
