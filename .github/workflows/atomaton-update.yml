@@ -24,6 +24,7 @@ permissions:
   pull-requests: write
   checks: read
   actions: write
+  statuses: write
 concurrency:
   group: atomaton-update
   cancel-in-progress: false
