@@ -805,7 +805,7 @@ async fn drive_acp_turns(
             }
             compacted_without_progress = true;
             let iter = host.current_iteration();
-            compact_session(
+            match compact_session(
                 session,
                 session_path,
                 llm_for_summary,
@@ -817,32 +817,42 @@ async fn drive_acp_turns(
                 iter,
                 facts,
             )
-            .await?;
-
-            host.reset_after_compaction();
-            let covered_before = session
-                .messages
-                .iter()
-                .filter(|m| m.role != "system")
-                .count();
-            if let Some(old) = handle_slot.take() {
-                let _ = old.shutdown(covered_before).await;
+            .await
+            {
+                Ok(()) => {
+                    host.reset_after_compaction();
+                    let covered_before = session
+                        .messages
+                        .iter()
+                        .filter(|m| m.role != "system")
+                        .count();
+                    if let Some(old) = handle_slot.take() {
+                        let _ = old.shutdown(covered_before).await;
+                    }
+                    session.provider_session = None;
+                    let fresh = acp_agent
+                        .start_session(
+                            AcpSessionSpec {
+                                model: agent.model.clone(),
+                                system_prompt: system_prompt.to_string(),
+                                resume_state: None,
+                            },
+                            host.clone(),
+                        )
+                        .await?;
+                    *handle_slot = Some(fresh);
+                    next_prompt = vec![AcpPromptBlock::Text(
+                        "Continue from the compacted summary above.".to_string(),
+                    )];
+                }
+                // Below the window a refused compaction does not end the run, as in
+                // `execution::inference_loop`: the turn goes ahead, and the next
+                // measurement is allowed its own attempt rather than the stop above.
+                Err(_) if exceeded.prompt_tokens < exceeded.context_limit => {
+                    compacted_without_progress = false;
+                }
+                Err(stop) => return Err(stop.into()),
             }
-            session.provider_session = None;
-            let fresh = acp_agent
-                .start_session(
-                    AcpSessionSpec {
-                        model: agent.model.clone(),
-                        system_prompt: system_prompt.to_string(),
-                        resume_state: None,
-                    },
-                    host.clone(),
-                )
-                .await?;
-            *handle_slot = Some(fresh);
-            next_prompt = vec![AcpPromptBlock::Text(
-                "Continue from the compacted summary above.".to_string(),
-            )];
         }
 
         if let Err(PendingStop::MaxIterations(limit)) = host.begin_prompt_turn() {
@@ -951,7 +961,7 @@ async fn drive_acp_turns(
                 }
                 compacted_without_progress = true;
                 let iter = host.current_iteration();
-                compact_session(
+                match compact_session(
                     session,
                     session_path,
                     llm_for_summary,
@@ -963,32 +973,42 @@ async fn drive_acp_turns(
                     iter,
                     facts,
                 )
-                .await?;
-                host.reset_after_compaction();
-                let covered_before = session
-                    .messages
-                    .iter()
-                    .filter(|m| m.role != "system")
-                    .count();
-                if let Some(old) = handle_slot.take() {
-                    let _ = old.shutdown(covered_before).await;
+                .await
+                {
+                    Ok(()) => {
+                        host.reset_after_compaction();
+                        let covered_before = session
+                            .messages
+                            .iter()
+                            .filter(|m| m.role != "system")
+                            .count();
+                        if let Some(old) = handle_slot.take() {
+                            let _ = old.shutdown(covered_before).await;
+                        }
+                        session.provider_session = None;
+                        let fresh = acp_agent
+                            .start_session(
+                                AcpSessionSpec {
+                                    model: agent.model.clone(),
+                                    system_prompt: system_prompt.to_string(),
+                                    resume_state: None,
+                                },
+                                host.clone(),
+                            )
+                            .await?;
+                        *handle_slot = Some(fresh);
+                        next_prompt = vec![AcpPromptBlock::Text(
+                            "Continue from the compacted summary above.".to_string(),
+                        )];
+                        continue;
+                    }
+                    // The turn that just ended stands: its text is already in the session.
+                    // The next measurement is allowed its own attempt.
+                    Err(_) if exceeded.prompt_tokens < exceeded.context_limit => {
+                        compacted_without_progress = false;
+                    }
+                    Err(stop) => return Err(stop.into()),
                 }
-                session.provider_session = None;
-                let fresh = acp_agent
-                    .start_session(
-                        AcpSessionSpec {
-                            model: agent.model.clone(),
-                            system_prompt: system_prompt.to_string(),
-                            resume_state: None,
-                        },
-                        host.clone(),
-                    )
-                    .await?;
-                *handle_slot = Some(fresh);
-                next_prompt = vec![AcpPromptBlock::Text(
-                    "Continue from the compacted summary above.".to_string(),
-                )];
-                continue;
             }
             None => {}
         }

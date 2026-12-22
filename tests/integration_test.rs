@@ -3093,3 +3093,82 @@ async fn acp_summary_failure_ends_as_context_limit() {
     assert!(result.is_err());
     assert_eq!(facts.ended_because, "context_limit");
 }
+
+/// #299, ACP: a turn that reports a prompt past the 80% trigger but under the window
+/// (45k of 50k) asks for a compaction, the summary is refused, and the run still
+/// completes. Before the fix the refusal ended the run as the context-limit stop.
+#[tokio::test]
+async fn acp_refused_compaction_below_the_window_does_not_end_the_run() {
+    let dir = tempdir().unwrap();
+    let agent_path = dir.path().join("agent.md");
+    let prompt_path = dir.path().join("prompt.txt");
+    let session_path = dir.path().join("session.json");
+    std::fs::write(&agent_path, "").unwrap();
+    std::fs::write(&prompt_path, "next step").unwrap();
+
+    // 20 messages of 4,000 characters: more than the recent window (a third of
+    // 50k tokens), so a compaction has something to summarize, and the summary is
+    // the request the mock refuses.
+    let mut seeded = Session::default();
+    for i in 0..20 {
+        seeded
+            .messages
+            .push(Message::user(&format!("turn {i}: {}", "x".repeat(4_000))));
+    }
+    file_session::save(&seeded, &session_path).unwrap();
+
+    let llm = MockAcpLlm::new(serde_json::json!({ "session_id": "s1" })).enqueue_turn(
+        |_prompt, _host, observer, _cancel| {
+            // Reported before the future is built: the observer is only borrowed here.
+            observer.on_context_usage(45_000);
+            async move {
+                Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                    text: "Done!".into(),
+                    finish_reason: FinishReason::Stop,
+                    usage: None,
+                })
+            }
+        },
+    );
+
+    let mut agent = minimal_agent("AcpBudgetAgent");
+    agent.context_limit = Some(50_000);
+    let agent_port = StubAgentDefPort { agent_def: agent };
+    let mcp_factory = StubMcpFactory::new(MockMcpRegistry::new());
+    let mut facts = RunFacts::default();
+    let result = run(
+        RunSettings {
+            agent_def_path: agent_path,
+            in_session: Some(session_path.clone()),
+            prompt_file: Some(prompt_path),
+            out_session: Some(session_path.clone()),
+            template_path: None,
+            tools_file: None,
+            skills_dir: None,
+            max_iterations: Some(10),
+            max_runtime: None,
+            stop_file: None,
+            loop_retries: false,
+        },
+        RunDeps {
+            llm: &llm,
+            agent_def: &agent_port,
+            session: &atoma::infra::persistence::session::FileSessionAdapter,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &mcp_factory,
+        },
+        &mut facts,
+    )
+    .await;
+    assert!(
+        result.is_ok(),
+        "a refused compaction below the window must not end the run: {:?}",
+        result
+    );
+    assert_eq!(
+        facts.compactions, 0,
+        "the summary was refused, so nothing was compacted"
+    );
+}
