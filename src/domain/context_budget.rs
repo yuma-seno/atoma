@@ -44,8 +44,15 @@
 //! token, and kept a recent window a third larger than the share it claims.
 //!
 //! The estimate is not a measurement. What decides whether to compact is the
-//! provider's own count of the last prompt ([`budget_exceeded`]); this only sizes
-//! the window that survives.
+//! provider's own count of the last prompt ([`budget_exceeded`]), and the estimate
+//! stands in only before the first inference of a resumed session, when no count
+//! exists yet ([`estimated_prompt_tokens`]). It also sizes the window that survives.
+//!
+//! # Compacting before the window is full
+//!
+//! A compaction starts at [`TRIGGER_SHARE`] of the window, not at the window's edge.
+//! At the edge the summary request itself is the prompt that overflows, and a
+//! session with a single large exchange has nothing to shed but that exchange.
 use serde_json::Value;
 
 use crate::domain::session::Message;
@@ -77,7 +84,16 @@ pub struct BudgetExceeded {
     pub context_limit: u64,
 }
 
-/// Whether the last inference's prompt has crossed the declared limit.
+/// The share of the window at which a compaction starts.
+///
+/// Four fifths: the summary request is a prefix of the prompt that triggered it,
+/// so it must fit the window with room to spare, and the replacement must be
+/// well under the window for the next turn to have room. Waiting for the edge
+/// (`prompt >= limit`) left both without room, and left a session whose tail
+/// filled the window with nothing older to summarize.
+pub const TRIGGER_SHARE: f64 = 0.8;
+
+/// Whether the last inference's prompt has crossed the trigger for the declared limit.
 ///
 /// `None` when the definition declares no limit -- every agent written before
 /// this field existed runs unchanged -- or when no usage was reported, which is
@@ -89,10 +105,21 @@ pub fn budget_exceeded(
 ) -> Option<BudgetExceeded> {
     let limit = context_limit?;
     let prompt = last_prompt_tokens?;
-    (prompt >= limit).then_some(BudgetExceeded {
+    let trigger = (limit as f64 * TRIGGER_SHARE) as u64;
+    (prompt >= trigger).then_some(BudgetExceeded {
         prompt_tokens: prompt,
         context_limit: limit,
     })
+}
+
+/// The estimated prompt of a session, in tokens, for the one inference that has no
+/// measured count yet: the first one of a session resumed from disk.
+///
+/// It counts what the provider is sent, so it is the same measurement the recent
+/// window uses. An estimate can run low; it is used only where nothing better exists.
+pub fn estimated_prompt_tokens(messages: &[Message]) -> u64 {
+    let units: usize = messages.iter().map(message_units).sum();
+    (units / CHARS_PER_TOKEN) as u64
 }
 
 /// The message that opens a compacted session: what happened to the history.
@@ -230,12 +257,20 @@ pub fn select(messages: &[Message], context_limit: u64) -> Option<Selection<'_>>
         batches += 1;
     }
 
+    // The estimate can say the whole session fits the recent window while the
+    // provider has measured it past the trigger: it does not count everything the
+    // provider is sent, and a Japanese token is measured at one character. That
+    // disagreement is not a reason to refuse. Keep only the newest batch, which is
+    // the anchor the resumed run continues from, and summarize the rest. A session
+    // with a single batch has nothing before it, and is still refused below.
+    if keep_from == 0 && !body.is_empty() {
+        keep_from = batch_start(body, body.len() - 1);
+        kept_units = body[keep_from..].iter().map(message_units).sum();
+    }
+
     // A compaction must DROP at least one whole batch: a keep that reaches back
     // to the session's own opening has nothing before it to summarize (the
-    // summary would restate the kept turns). Dropping everything older than a
-    // single kept batch is a legitimate compaction -- that batch is the anchor
-    // the resumed run continues from -- so the number of kept batches is not
-    // itself a refusal reason.
+    // summary would restate the kept turns).
     if keep_from == 0 {
         return None;
     }
@@ -329,8 +364,11 @@ fn text_units(text: &str) -> usize {
         .sum()
 }
 
-/// The size of a message in the units of [`text_units`]: its content, and the
-/// arguments of any calls it makes.
+/// The size of a message in the units of [`text_units`]: everything the provider is
+/// sent with it -- its content, the arguments of any calls it makes, its reasoning,
+/// and the provider items a dialect requires back. A thinking-mode provider's
+/// reasoning is resent on every turn, so leaving it out made the estimate run far
+/// below the prompt the provider measured.
 fn message_units(message: &Message) -> usize {
     let text = message.content.as_ref().map(|content| match content {
         Value::String(text) => text_units(text),
@@ -346,7 +384,14 @@ fn message_units(message: &Message) -> usize {
                 .sum::<usize>()
         })
         .unwrap_or(0);
-    text.unwrap_or(0) + calls
+    let reasoning = message.reasoning_content.as_deref().map_or(0, text_units);
+    let items: usize = message
+        .provider_items
+        .iter()
+        .flatten()
+        .map(|item| text_units(&item.to_string()))
+        .sum();
+    text.unwrap_or(0) + calls + reasoning + items
 }
 
 #[cfg(test)]
@@ -407,11 +452,56 @@ mod tests {
         assert!(budget_exceeded(Some(1_000), None).is_none());
     }
 
+    /// Compaction starts at the trigger share of the window, not at its edge: a
+    /// prompt that has reached 80% of the limit is compacted before the next turn
+    /// has no room left (#299).
     #[test]
-    fn the_limit_fires_at_and_past_itself() {
-        let hit = budget_exceeded(Some(100_000), Some(100_000)).unwrap();
-        assert_eq!(hit.prompt_tokens, 100_000);
-        assert!(budget_exceeded(Some(100_000), Some(99_999)).is_none());
+    fn the_trigger_fires_at_the_trigger_share_and_past_it() {
+        let hit = budget_exceeded(Some(100_000), Some(80_000)).unwrap();
+        assert_eq!(hit.prompt_tokens, 80_000);
+        assert!(budget_exceeded(Some(100_000), Some(79_999)).is_none());
+        assert!(budget_exceeded(Some(100_000), Some(100_000)).is_some());
+    }
+
+    /// The second run of #299 in miniature: the provider measured the session
+    /// past the limit, and the estimate could not see why. Reasoning is resent on
+    /// every turn and was left out of the estimate, so the recent window looked
+    /// like it fitted and nothing was summarized. The session must compact.
+    #[test]
+    fn a_session_measured_past_the_limit_with_reasoning_is_compacted() {
+        let mut messages = vec![user("the task")];
+        for i in 0..3 {
+            let mut turn_messages = turn(i, 100);
+            turn_messages[1].reasoning_content = Some("r".repeat(5_000));
+            messages.extend(turn_messages);
+        }
+        let compacted = compact(&messages, "summary", 4_000)
+            .expect("the session must compact, not report nothing to summarize");
+        assert!(compacted.dropped_messages > 0);
+        assert_eq!(
+            compacted.messages.len() - 1,
+            3,
+            "only the newest batch is kept"
+        );
+    }
+
+    /// Reasoning and provider items are sent to the provider, so they are counted.
+    #[test]
+    fn the_estimate_counts_reasoning_and_provider_items() {
+        let mut message = turn(0, 0).remove(1);
+        let plain = estimated_prompt_tokens(std::slice::from_ref(&message));
+        message.reasoning_content = Some("r".repeat(4_000));
+        message.provider_items = Some(vec![serde_json::json!({ "blob": "b".repeat(4_000) })]);
+        let counted = estimated_prompt_tokens(std::slice::from_ref(&message));
+        assert!(counted >= plain + 2_000, "plain {plain}, counted {counted}");
+    }
+
+    /// A session that is one batch long has nothing before its newest exchange,
+    /// so there is nothing to summarize and the compaction is refused.
+    #[test]
+    fn a_session_of_one_batch_has_nothing_to_summarize() {
+        let messages = vec![user(&"x".repeat(20_000))];
+        assert!(select(&messages, 1_000).is_none());
     }
 
     #[test]
@@ -548,15 +638,20 @@ mod tests {
         assert!(compact(&messages, "summary", 1_000).is_none());
     }
 
+    /// A session whose estimate fits the recent window is still compacted when the
+    /// trigger has fired: only the newest batch is kept, and the older turns are
+    /// summarized. Refusing here left a measured overflow with nothing to do (#299).
     #[test]
-    fn a_session_that_fits_the_recent_window_has_nothing_to_summarize() {
+    fn a_session_that_fits_the_recent_window_keeps_only_its_newest_batch() {
         let mut messages = vec![user("the task")];
         for i in 0..3 {
             messages.extend(turn(i, 100));
         }
-        // ~430 units, far under a third of 4,000 tokens (16k units): keeping it
-        // all is not a compaction, and a summary would restate the kept turns.
-        assert!(compact(&messages, "summary", 4_000).is_none());
+        // ~430 units, far under a third of 4,000 tokens (16k units). The newest
+        // batch is the assistant call and its answer: two messages.
+        let out = compact(&messages, "summary", 4_000).unwrap();
+        assert!(out.dropped_messages > 0);
+        assert_eq!(out.messages.len() - 1, 2, "only the newest batch is kept");
     }
 
     /// The observed failure (#441): the summary succeeded, only the newest batch
