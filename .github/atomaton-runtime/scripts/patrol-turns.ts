@@ -318,6 +318,8 @@ function parseCoreRateLimit(response) {
 function quotaLow(core, threshold) {
   return core.remaining < threshold;
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -1163,6 +1165,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -5729,6 +5733,7 @@ function listSessionRefs(dir) {
 `).map((line) => line.trim()).filter((line) => line.endsWith(".json"))
   };
 }
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
 // src/entrypoints/machinery/lib/pr-head-branch.ts
 function prHead(pr) {

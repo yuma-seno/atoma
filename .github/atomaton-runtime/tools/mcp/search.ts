@@ -18032,6 +18032,33 @@ function rankIssues(chunks, scores, limit) {
   return [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+// src/entrypoints/tools/lib/shared-load.ts
+var RERANKER_DEADLINE_MS = 240000;
+function sharedLoad(load) {
+  let loading;
+  function start() {
+    if (loading)
+      return loading;
+    loading = load();
+    loading.catch(() => {
+      loading = undefined;
+    });
+    return loading;
+  }
+  async function until(deadline) {
+    let timer;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("the reranker was not ready before this call's deadline")), Math.max(0, deadline - Date.now()));
+    });
+    try {
+      return await Promise.race([start(), expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { start, until };
+}
+
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
@@ -18241,6 +18268,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -19229,6 +19258,8 @@ function parseCoreRateLimit(response) {
 function quotaLow(core, threshold) {
   return core.remaining < threshold;
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -19568,7 +19599,9 @@ function safeEnd(text, count) {
 // src/adapters/github/issue-index.ts
 var INDEX_BRANCH = "atomaton-index";
 var INDEX_PATH = "issue-index.json";
-var INDEX_VERSION = 4;
+var SHARD_SPAN = 1000;
+var shardPath = (shard) => `issue-index-${shard}.json`;
+var INDEX_VERSION = 5;
 function log(message) {
   console.error(`[atomaton-search] ${message}`);
 }
@@ -19698,6 +19731,54 @@ function newestTimestamp(issues, fallback) {
       newest = issue.updatedAt;
   return newest;
 }
+function indexFiles(index) {
+  const shards = new Map;
+  for (const issue of index.issues) {
+    const shard = Math.floor(issue.number / SHARD_SPAN);
+    const held = shards.get(shard);
+    if (held)
+      held.push(issue);
+    else
+      shards.set(shard, [issue]);
+  }
+  const { version, updatedThrough, lastSweep } = index;
+  const files = new Map([[INDEX_PATH, JSON.stringify({ version, updatedThrough, lastSweep, shards: [...shards.keys()] })]]);
+  for (const [shard, issues] of shards)
+    files.set(shardPath(shard), JSON.stringify({ issues }));
+  return files;
+}
+function readIndexFiles(read) {
+  const parse = (path) => {
+    const text = read(path);
+    if (text === undefined)
+      throw new Error(`${path} could not be read`);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`${path} was not valid JSON`);
+    }
+  };
+  try {
+    const meta = parse(INDEX_PATH);
+    if (meta.version !== INDEX_VERSION)
+      return { unusable: `index format ${meta.version} is not ${INDEX_VERSION}` };
+    const issues = meta.shards.flatMap((shard) => {
+      const path = shardPath(shard);
+      const held = parse(path).issues;
+      if (!Array.isArray(held))
+        throw new Error(`${path} holds no issue list`);
+      return held;
+    });
+    return {
+      version: INDEX_VERSION,
+      updatedThrough: meta.updatedThrough,
+      ...meta.lastSweep ? { lastSweep: meta.lastSweep } : {},
+      issues: issues.sort((a, b) => b.number - a.number)
+    };
+  } catch (error) {
+    return { unusable: error.message };
+  }
+}
 function withDerived(index) {
   const chunks = chunksFor(index.issues);
   const titles = new Map(index.issues.map((issue) => [issue.number, issue.title]));
@@ -19707,6 +19788,7 @@ ${chunk.text}`);
 }
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
+var DATA_BRANCH = "atomaton-data";
 function gitPipe(input, ...args) {
   const proc = Bun.spawnSync({ cmd: ["git", ...args], stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe" });
   return {
@@ -19715,27 +19797,34 @@ function gitPipe(input, ...args) {
     stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
   };
 }
-function restoreFromBranch(branch, targetPath) {
+function restoreFromBranch(branch) {
   const fetched = gitRun("fetch", "origin", branch, "--depth=1");
   if (fetched.code !== 0) {
     console.error(`[atomaton-index] no stored index: git fetch ${branch} failed: ${fetched.stderr || fetched.stdout || "(no output)"}`);
     return;
   }
-  if (gitRun("cat-file", "-e", `origin/${branch}:${targetPath}`).code !== 0)
+  const tip = gitRun("rev-parse", "--verify", `origin/${branch}^{commit}`);
+  if (tip.code !== 0)
     return;
-  const shown = gitRun("show", `origin/${branch}:${targetPath}`);
-  return shown.code === 0 ? shown.stdout : undefined;
+  return (path) => {
+    const shown = gitRun("show", `${tip.stdout}:${path}`);
+    return shown.code === 0 ? shown.stdout : undefined;
+  };
 }
-function saveAsOnlyCommit(branch, targetPath, content, commitMessage) {
+function saveAsOnlyCommit(branch, files, commitMessage) {
   gitRun("config", "user.email", "action@github.com");
   gitRun("config", "user.name", "GitHub Actions");
-  const blob = gitPipe(content, "hash-object", "-w", "--stdin");
-  if (blob.code !== 0)
-    return `could not hash-object the index: ${blob.stderr || blob.stdout || "(no output)"}`;
-  const tree = gitPipe(`100644 blob ${blob.stdout}	${targetPath}
-`, "mktree");
+  let entries = "";
+  for (const [path, content] of files) {
+    const blob = gitPipe(content, "hash-object", "-w", "--stdin");
+    if (blob.code !== 0)
+      return `could not hash-object ${path}: ${blob.stderr || blob.stdout || "(no output)"}`;
+    entries += `100644 blob ${blob.stdout}	${path}
+`;
+  }
+  const tree = gitPipe(entries, "mktree");
   if (tree.code !== 0)
-    return `could not mktree for ${targetPath}: ${tree.stderr || tree.stdout || "(no output)"}`;
+    return `could not mktree for ${[...files.keys()].join(", ")}: ${tree.stderr || tree.stdout || "(no output)"}`;
   const commit = gitPipe(commitMessage, "commit-tree", tree.stdout);
   if (commit.code !== 0)
     return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
@@ -19745,6 +19834,7 @@ function saveAsOnlyCommit(branch, targetPath, content, commitMessage) {
   }
   return;
 }
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
 // src/entrypoints/tools/lib/harden.ts
 import { statSync as statSync2 } from "fs";
@@ -19852,18 +19942,14 @@ function currentIssue() {
   return nodeNumber();
 }
 function loadIndex() {
-  const stored = restoreFromBranch(INDEX_BRANCH, INDEX_PATH);
+  const read = restoreFromBranch(INDEX_BRANCH);
   let previous;
-  if (stored) {
-    try {
-      const parsed = JSON.parse(stored);
-      if (parsed.version === INDEX_VERSION)
-        previous = parsed;
-      else
-        log2(`index format ${parsed.version} is not ${INDEX_VERSION}; rebuilding it`);
-    } catch {
-      log2("the stored index was not valid JSON; rebuilding it");
-    }
+  if (read) {
+    const stored = readIndexFiles(read);
+    if ("unusable" in stored)
+      log2(`${stored.unusable}; rebuilding the index`);
+    else
+      previous = stored;
   }
   const now = new Date;
   const plan = planIndexLoad(previous, now, deferReason);
@@ -19880,7 +19966,7 @@ function loadIndex() {
     log2(`sweep: ${swept.length} issues after listing every one`);
   if (previous && fresh.length === 0 && !sweep) {
     log2(`index current: ${previous.issues.length} issues, nothing changed since ${since}`);
-    return previous.bm25 && previous.chunks ? previous : withDerived(previous);
+    return withDerived(previous);
   }
   const issues = mergeIssues(swept ?? previous?.issues ?? [], fresh);
   log2(`index: ${issues.length} issues (${fresh.length} fetched${since ? ` since ${since}` : " \u2014 full build"})`);
@@ -19890,37 +19976,16 @@ function loadIndex() {
     ...sweep ? { lastSweep: now.toISOString() } : previous?.lastSweep ? { lastSweep: previous.lastSweep } : {},
     issues
   });
-  const reason = saveAsOnlyCommit(INDEX_BRANCH, INDEX_PATH, JSON.stringify(index), `atomaton: issue search index (${issues.length} issues)`);
+  const reason = saveAsOnlyCommit(INDEX_BRANCH, indexFiles(index), `atomaton: issue search index (${issues.length} issues)`);
   if (reason) {
     report("warning", `could not save the search index; every search from here rebuilds it (${reason})`);
   }
   return index;
 }
-var loading;
-function loadReranker() {
-  if (loading)
-    return loading;
-  loading = loadRerankerOnce();
-  loading.catch(() => {
-    loading = undefined;
-  });
-  return loading;
-}
+var reranking = sharedLoad(loadRerankerOnce);
 function cacheDirectory() {
   const base = process.env.XDG_CACHE_HOME?.trim() || "/tmp";
   return `${base}/${MODEL_CACHE_DIR}`;
-}
-var RERANKER_WAIT_MS = 45000;
-async function rerankerWithinBudget() {
-  let timer;
-  const expired = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`the reranker was not ready after ${RERANKER_WAIT_MS / 1000}s`)), RERANKER_WAIT_MS);
-  });
-  try {
-    return await Promise.race([loadReranker(), expired]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 async function loadRerankerOnce() {
   const model = getRerankerModel();
@@ -19959,13 +20024,14 @@ ${passage}`.slice(0, DOCUMENT_BUDGET2);
 ${issue.body.slice(0, remaining)}` : head;
 }
 async function searchIssues(a) {
+  const deadline = Date.now() + RERANKER_DEADLINE_MS;
   if (!REPO) {
     throw new Error("GITHUB_REPOSITORY is not set, so this server was started without a repository and nothing was searched. That is this run's environment, not a finding about the issues: read them with the github tools (`list_issues`, `get_issue`) instead.");
   }
   const index = loadIndex();
   const chunks = index.chunks;
   const bm25 = index.bm25;
-  if (!chunks?.length || !bm25) {
+  if (!chunks.length) {
     throw new Error("The issue index holds no issues, so nothing was searched. An index that never filled looks exactly like a repository with no issues, and this cannot tell them apart: `list_issues` answers directly, and `get_issue` reads one whose number you already have.");
   }
   const candidates = rankIssues(chunks, score(bm25, a.query), CANDIDATES2).filter((match) => match.issue !== currentIssue());
@@ -19975,7 +20041,7 @@ async function searchIssues(a) {
   const documents = candidates.map((match) => documentFor2(byNumber.get(match.issue), chunks[match.chunk]?.text ?? ""));
   let ordered = candidates;
   try {
-    const reranker = await rerankerWithinBudget();
+    const reranker = await reranking.until(deadline);
     const scores = reranker ? await reranker.score(a.query, documents) : undefined;
     if (scores)
       ordered = candidates.map((match, i) => [match, scores[i] ?? 0]).sort((x, y) => y[1] - x[1]).map(([match]) => match);
@@ -20042,6 +20108,7 @@ function codePassages() {
   return passages;
 }
 async function searchCode(a) {
+  const deadline = Date.now() + RERANKER_DEADLINE_MS;
   const passages = codePassages();
   if (passages.length === 0) {
     throw new Error("search_code found nothing to index: `git ls-files` listed the tracked paths and the index kept none of " + "them, so nothing was searched \u2014 binary, generated, dependency and lock files are left out by design. " + "That is not evidence the answer is absent: `grep` through the shell finds a string you already know, and a path you already know is worth opening directly.");
@@ -20060,7 +20127,7 @@ async function searchCode(a) {
   let ordered = candidates;
   try {
     const documents = candidates.map((match) => documentFor(passages[match.passage]));
-    const reranker = await rerankerWithinBudget();
+    const reranker = await reranking.until(deadline);
     const scores = reranker ? await reranker.score(a.query, documents) : undefined;
     if (scores)
       ordered = candidates.map((match, i) => [match, scores[i] ?? 0]).sort((x, y) => y[1] - x[1]).map(([match]) => match);
@@ -20093,7 +20160,7 @@ var { tools, dispatch: rawDispatch } = buildMcpTools([
 ]);
 var dispatch = withoutBookkeeping(rawDispatch, ["search_issues"]);
 function preloadReranker() {
-  loadReranker().catch((error) => {
+  reranking.start().catch((error) => {
     report("warning", `could not preload the reranker (${error.message}); the first search will try again`);
   });
 }

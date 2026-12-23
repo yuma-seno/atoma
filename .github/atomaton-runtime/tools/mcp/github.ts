@@ -18183,6 +18183,8 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -18534,8 +18536,8 @@ function ghJsonPagesOrThrow(...args) {
   return flat;
 }
 function filterCount(field, states, labels) {
-  const [owner, name] = REPO.split("/", 2);
-  if (!owner || !name)
+  const [owner, repo] = REPO.split("/", 2);
+  if (!owner || !repo)
     return { total_unavailable: `"${REPO}" is not an owner/name repository` };
   const filter = [
     `states:[${states.join(",")}]`,
@@ -18545,7 +18547,7 @@ function filterCount(field, states, labels) {
   try {
     const data = ghGraphqlRead(query, {
       owner,
-      name
+      repo
     });
     const count = data.repository?.[field]?.totalCount;
     return typeof count === "number" ? { total: count } : { total_unavailable: "GitHub returned no totalCount" };
@@ -18660,7 +18662,8 @@ var LIST_WORKFLOW_RUNS_SCHEMA = objectType({
   limit: positiveInt("Maximum runs to return, newest first. Defaults to 10; maximum 50.").max(50).optional()
 });
 var GET_WORKFLOW_RUN_SCHEMA = objectType({
-  run_id: positiveInt("Workflow run id, as `list_workflow_runs` returns it as `id`.")
+  run_id: positiveInt("Workflow run id, as `list_workflow_runs` returns it as `id`."),
+  from: positiveInt("First job to return, counting from 1 in the order this tool lists them (failed jobs first). " + "A cut result's `note` names the value that reads the rest.").optional()
 });
 var GET_JOB_LOG_SCHEMA = objectType({
   job_id: positiveInt("Job id, as `get_workflow_run` returns it in `jobs[].id`."),
@@ -19078,6 +19081,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -23774,7 +23779,7 @@ function planUnknown(why) {
   log7(`WARN ${why}; cutting from the base branch instead`);
   return { kind: "unknown", why };
 }
-function materialize(repo, plan) {
+function materialize(repo, plan, headFallback = true) {
   if (plan.kind === "base")
     return { known: true, branch: "" };
   if (plan.kind === "unknown")
@@ -23786,7 +23791,7 @@ function materialize(repo, plan) {
     return { known: true, branch: plan.name };
   }
   const { parentBranch } = plan;
-  const above = materialize(repo, plan.from);
+  const above = materialize(repo, plan.from, headFallback);
   if (!above.known)
     return above;
   let sha = "";
@@ -23799,6 +23804,8 @@ function materialize(repo, plan) {
     const tip = baseTipOnOrigin();
     if (tip.known) {
       sha = tip.sha;
+    } else if (!headFallback) {
+      return unknownBase(tip.why);
     } else {
       log7(`WARN ${tip.why}; creating ${parentBranch} at this checkout's HEAD instead`);
       const head = gitRun("rev-parse", "HEAD");
@@ -23813,7 +23820,7 @@ function materialize(repo, plan) {
   const fetched = gitRun("fetch", "origin", `refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
   if (fetched.code)
     return unknownBase(`could not fetch the new ${parentBranch}`);
-  log7(`commitAndPush: created parent branch ${parentBranch}`);
+  log7(`created parent branch ${parentBranch}`);
   return { known: true, branch: parentBranch };
 }
 function deliveryPathOf(repo, from) {
@@ -23936,6 +23943,23 @@ function branchForCommit(repo) {
   return name;
 }
 function stackedPrBase(repo) {
+  const work = parentWork(repo);
+  return work?.branch && work.present ? work.branch : undefined;
+}
+function createPrBase(repo) {
+  const issue = runIssueNumber();
+  const work = parentWork(repo);
+  if (issue === undefined || !work?.branch)
+    return;
+  if (work.present)
+    return work.branch;
+  const made = materialize(repo, cutPlanOf(repo, issue), false);
+  if (!made.known) {
+    throw new Error(`The parent branch ${work.branch} is not on origin and could not be created, so no pull request was opened: ` + `${made.why}. Retry the call; if it keeps failing, report it on the issue.`);
+  }
+  return made.branch || undefined;
+}
+function parentWork(repo) {
   const issue = runIssueNumber();
   if (issue === undefined)
     return;
@@ -23949,7 +23973,7 @@ function stackedPrBase(repo) {
   if (!work.known) {
     throw new Error(`Cannot tell where #${found.parent}'s work lives, so the base branch for this pull request is unknown: ` + `${work.why}. Retry the call.`);
   }
-  return work.branch && work.present ? work.branch : undefined;
+  return work;
 }
 function runIssueNumber() {
   if (!isIssueRun())
@@ -25144,9 +25168,8 @@ function createPr(a) {
   }
   const reviewer = writtenName(resolution);
   const reviewerAgent = acceptedAddressee(resolution);
-  const base = stackedPrBase(REPO) ?? getBaseBranch();
   body = injectParentIssue(body, reviewer);
-  log(`createPr: title=${JSON.stringify(title)}, base=${JSON.stringify(base)}, REPO=${JSON.stringify(REPO)}`);
+  log(`createPr: title=${JSON.stringify(title)}, REPO=${JSON.stringify(REPO)}`);
   const branch = resolveBranch();
   log(`createPr: resolved branch=${JSON.stringify(branch)}`);
   if (isUpdateBranch(branch)) {
@@ -25170,6 +25193,8 @@ function createPr(a) {
   if (remote.sha !== head.stdout.trim()) {
     mcpFail(`Remote branch '${branch}' is not at local HEAD. Call sync_branch and inspect its status; ` + `if it reports 'ahead', call commit_and_push before creating the PR.`);
   }
+  const base = createPrBase(REPO) ?? getBaseBranch();
+  log(`createPr: base=${JSON.stringify(base)}`);
   const cmd = ["pr", "create", "--repo", REPO, "--title", title, "--head", branch];
   if (body)
     cmd.push("--body", body);
@@ -26192,8 +26217,10 @@ function listWorkflowRuns(a) {
 var MAX_STEPS_PER_JOB = 40;
 function getWorkflowRun(a) {
   const run = ghJsonOrThrow("api", `repos/${REPO}/actions/runs/${a.run_id}`);
-  const d = ghJsonOrThrow("api", `repos/${REPO}/actions/runs/${a.run_id}/jobs?per_page=100`);
-  const jobs = (d?.jobs ?? []).map((job) => {
+  const listing = gh("api", `repos/${REPO}/actions/runs/${a.run_id}/jobs?per_page=100`, "--paginate");
+  if (listing.code)
+    mcpFail(listing.stderr || listing.stdout);
+  const jobs = splitConcatenatedJson(listing.stdout).flatMap((page) => page.jobs ?? []).map((job) => {
     const steps = (job.steps ?? []).map((s) => pick2(s, ["name", "status", "conclusion"]));
     const failed = steps.filter((s) => s.conclusion === "failure").map((s) => s.name);
     return {
@@ -26203,13 +26230,32 @@ function getWorkflowRun(a) {
       ...steps.length > MAX_STEPS_PER_JOB ? { steps_note: `${steps.length - MAX_STEPS_PER_JOB} further steps not listed; failed_steps names the failing ones.` } : {}
     };
   });
-  const { kept, omitted } = fitItems(jobs);
-  const total = d?.total_count ?? jobs.length;
-  const note = omitted > 0 || total > jobs.length ? `Showing ${kept.length} of ${total} jobs; the rest are not shown.` : undefined;
+  const rank = (job) => job.conclusion === "failure" || job.conclusion === "timed_out" ? 0 : job.conclusion === "success" || job.conclusion === "skipped" ? 2 : 1;
+  jobs.sort((x, y) => rank(x) - rank(y));
+  const from = a.from ?? 1;
+  let shown = jobs.slice(from - 1);
+  let stripped = false;
+  for (const lowestRank of [2, 0]) {
+    if (fitItems(shown).omitted === 0)
+      break;
+    shown = shown.map((job) => {
+      if (rank(job) < lowestRank)
+        return job;
+      const { steps: _steps, steps_note: _note, ...rest } = job;
+      stripped = true;
+      return rest;
+    });
+  }
+  const { kept, omitted } = fitItems(shown);
+  const notes = [
+    ...stripped ? ["`steps` were left out of some jobs to fit; `failed_steps` still names the failing ones."] : [],
+    ...omitted > 0 || from > 1 ? [`Showing ${kept.length} of ${jobs.length} jobs from number ${from}, failed ones first.`] : [],
+    ...omitted > 0 ? [`get_workflow_run(run_id: ${a.run_id}, from: ${from + kept.length}) reads the rest.`] : []
+  ];
   return JSON.stringify({
     ...pick2(run, ["id", "name", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url"]),
     jobs: kept,
-    ...note ? { note } : {}
+    ...notes.length ? { note: notes.join(" ") } : {}
   });
 }
 function getJobLog(a) {
@@ -26416,9 +26462,12 @@ function autoMergeEligibility(facts, params) {
     return refuse("it was not opened by a bot");
   if (facts.statuses === undefined)
     return refuse("the head's commit statuses could not be read");
-  const status = facts.statuses.sha === facts.headSha ? facts.statuses.list.find((s) => s.context === PROVENANCE_CONTEXT) : undefined;
+  const status = facts.statuses.find((s) => s.context === PROVENANCE_CONTEXT);
   if (status === undefined || status.state !== "success") {
     return refuse(`the head ${facts.headSha} has no successful \`${PROVENANCE_CONTEXT}\` status`);
+  }
+  if (status.creator === undefined) {
+    return refuse(`who wrote the \`${PROVENANCE_CONTEXT}\` status could not be read`);
   }
   if (status.creator !== PROVENANCE_CREATOR) {
     return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
@@ -26502,21 +26551,22 @@ function machineryMayMerge(signals, refs, provenance, params, mergingAs) {
   return { ok: true };
 }
 function readProvenance(repo, sha) {
-  const read = ghRead("api", `repos/${repo}/commits/${sha}/status`);
+  const read = ghRead("api", `repos/${repo}/commits/${sha}/statuses?per_page=100`, "--paginate");
   if (read.code) {
     log10(`WARN could not read the statuses on ${sha}: ${read.stderr || read.stdout}`);
     return;
   }
   try {
-    const body = JSON.parse(read.stdout);
-    return {
-      sha: body.sha ?? "",
-      list: (body.statuses ?? []).map((s) => ({
-        context: s.context ?? "",
-        state: s.state ?? "",
-        creator: s.creator?.login ?? ""
-      }))
-    };
+    const pages = splitConcatenatedJson(read.stdout);
+    if (pages.length === 0 || !pages.every(Array.isArray)) {
+      log10(`WARN the statuses on ${sha} were not a list`);
+      return;
+    }
+    return pages.flat().map((s) => ({
+      context: s.context ?? "",
+      state: s.state ?? "",
+      creator: s.creator?.login
+    }));
   } catch {
     log10("WARN the statuses were not JSON");
     return;
@@ -26651,7 +26701,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and `showing` always names which of how many against GitHub's count of the whole conversation, so a read that is not the whole of it says how to read the rest rather than looking like the end. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
   defineMcpTool({
     name: "create_pr",
-    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch, and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the agent you named in `reviewer`, on green and on red alike (red is not routed back to the engineer; the named agent reads the failure comment). Pass `draft: true` to open a draft: it is validated and handed over the same way, but cannot be merged until `mark_ready_for_review`. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
+    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch (created here if it is not on origin yet; the call is refused when that fails), and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the agent you named in `reviewer`, on green and on red alike (red is not routed back to the engineer; the named agent reads the failure comment). Pass `draft: true` to open a draft: it is validated and handed over the same way, but cannot be merged until `mark_ready_for_review`. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
     schema: CREATE_PR_SCHEMA,
     handler: createPr,
     guidance: (args) => ("reviewer" in args) ? undefined : "create_pr needs `reviewer`: name the pull request's next holder with one value -- an " + `existing agent's name (for example "reviewer") to have that agent dispatched once CI ` + 'passes, or "" to hand the pull request to a person. There is no default and no way to ' + "leave it unnamed; call it again with one of those."
@@ -26694,7 +26744,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "get_workflow_run",
-    description: "Read one workflow run and its jobs. Returns the run's {id, name, status, conclusion, head_branch, head_sha, created_at, html_url} and `jobs`, each with {id, name, status, conclusion, failed_steps, steps}, " + "where `steps` are {name, status, conclusion} (at most 40 per job; `failed_steps` always names the failing ones). A `note` says when jobs were not all shown. " + "Use get_job_log with a job's `id` for its log. Read-only.",
+    description: "Read one workflow run and its jobs. Returns the run's {id, name, status, conclusion, head_branch, head_sha, created_at, html_url} and `jobs`, each with {id, name, status, conclusion, failed_steps, steps}, " + "where `steps` are {name, status, conclusion} (at most 40 per job; `failed_steps` always names the failing ones). Failed and timed-out jobs come first, passed and skipped ones last. " + "When the answer is too large, `steps` are dropped from jobs before any job is; if jobs are still left over, the `note` names the `from` that reads them. " + "Use get_job_log with a job's `id` for its log. Read-only.",
     schema: GET_WORKFLOW_RUN_SCHEMA,
     handler: getWorkflowRun
   }),
