@@ -3,6 +3,7 @@
 
 // src/entrypoints/machinery/update-atomaton.ts
 import { parseArgs } from "util";
+import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -2261,6 +2262,69 @@ function refusedAbandonedPaths(stderr, abandoned) {
 
 // src/entrypoints/machinery/lib/git-read.ts
 var REFUSED_TRAILER = "Atomaton-Refused";
+function git(root, args) {
+  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
+  return {
+    code: run.exitCode ?? 1,
+    bytes: run.stdout ?? Buffer.alloc(0),
+    text: run.stdout?.toString("utf8") ?? "",
+    stderr: run.stderr?.toString("utf8") ?? ""
+  };
+}
+function gitOrFail(root, args, what) {
+  const result = git(root, args);
+  if (result.code !== 0) {
+    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
+  }
+  return { stdout: result.text };
+}
+function commitId(root, commit) {
+  const read = gitOrFail(root, ["rev-parse", "--verify", `${commit}^{commit}`], `find the commit ${commit}`);
+  return "why" in read ? read : { id: read.stdout.trim() };
+}
+function committedPaths(root, commit, directory) {
+  const listed = gitOrFail(root, ["ls-tree", "-r", "-z", "--name-only", commit, directory], `list ${commit}'s ${directory} files`);
+  return "why" in listed ? listed : { paths: listed.stdout.split("\x00").filter((path) => path !== "") };
+}
+function treeContents(root, commit, paths) {
+  const found = commitId(root, commit);
+  if ("why" in found)
+    return found;
+  const requests = [...paths].map((path) => ({ path, object: `${found.id}:${path}` }));
+  const contents = new Map;
+  if (requests.length === 0)
+    return contents;
+  const run = Bun.spawnSync({
+    cmd: ["git", "-C", root, "cat-file", "--batch"],
+    stdin: Buffer.from(requests.map(({ object }) => `${object}
+`).join(""), "utf8"),
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  const failed = (reason) => ({ why: `could not read ${found.id.slice(0, 12)}'s tree: ${reason}` });
+  if (run.exitCode !== 0)
+    return failed(run.stderr?.toString("utf8").trim() || `git exited ${run.exitCode}`);
+  const out = run.stdout ?? Buffer.alloc(0);
+  let cursor = 0;
+  for (const { path, object } of requests) {
+    const headerEnd = out.indexOf(10, cursor);
+    if (headerEnd < 0)
+      return failed(`git's answer ends before ${path}`);
+    const header = out.subarray(cursor, headerEnd).toString("utf8");
+    cursor = headerEnd + 1;
+    if (header === `${object} missing`)
+      continue;
+    const size = /^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1];
+    if (size === undefined)
+      return failed(`git answered \`${header}\` for ${path}`);
+    const length = Number(size);
+    if (cursor + length >= out.length)
+      return failed(`git's answer is cut off inside ${path}`);
+    contents.set(path, out.subarray(cursor, cursor + length).toString("utf8"));
+    cursor += length + 1;
+  }
+  return contents;
+}
 
 // src/domain/machinery/abandoned-files.ts
 function classifyLeftovers(leftovers, base, treeContent) {
@@ -2462,7 +2526,7 @@ function updateMergeVerdict(input) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync4, readdirSync as readdirSync2, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join2 } from "path";
 
@@ -2596,35 +2660,6 @@ function releaseFiles(tag) {
       rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {}
   }
-}
-function readTreeFiles(paths) {
-  const files = new Map;
-  for (const path of paths) {
-    const onDisk = machineryPath(path);
-    if (!existsSync4(onDisk))
-      continue;
-    try {
-      files.set(path, readFileSync4(onDisk, "utf8"));
-    } catch {}
-  }
-  return files;
-}
-function treePaths() {
-  const root = machineryPath(".github");
-  if (!existsSync4(root))
-    return [];
-  const found = [];
-  const walk = (dir, prefix) => {
-    for (const entry of readdirSync2(dir, { withFileTypes: true })) {
-      const here = `${prefix}/${entry.name}`;
-      if (entry.isDirectory())
-        walk(join2(dir, entry.name), here);
-      else
-        found.push(here);
-    }
-  };
-  walk(root, ".github");
-  return found.sort();
 }
 function readLocalManifest() {
   const path = machineryPath(RELEASE_MANIFEST);
@@ -6700,13 +6735,13 @@ function logOp(op, payload = {}) {
     console.error(`[ops-log] WARN: failed to write op log: ${e}`);
   }
 }
+
 // src/adapters/github/sub-issue-report.ts
 var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
 var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
 ${REPORT_FOLD_OPEN}
 
 **Sub-issue #`;
-
 // src/adapters/actions/workflow-change-notice.ts
 function log4(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -6940,7 +6975,7 @@ function definitionDiff(from, to) {
 }
 
 // src/entrypoints/machinery/lib/update-apply.ts
-import { mkdirSync as mkdirSync2, readdirSync as readdirSync3, rmSync as rmSync4, statSync as statSync2, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync as mkdirSync2, readdirSync as readdirSync2, rmSync as rmSync4, statSync as statSync2, writeFileSync as writeFileSync3 } from "fs";
 import { dirname as dirname2, join as join4, resolve, sep } from "path";
 function insideTree(treeRoot, path) {
   const root = resolve(treeRoot);
@@ -6979,7 +7014,7 @@ function applyPlan(treeRoot, plan, target, abandoned = []) {
       return false;
     }
   };
-  const filesUnder = (absolute, prefix) => readdirSync3(absolute, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? filesUnder(join4(absolute, entry.name), `${prefix}/${entry.name}`) : [`${prefix}/${entry.name}`]);
+  const filesUnder = (absolute, prefix) => readdirSync2(absolute, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? filesUnder(join4(absolute, entry.name), `${prefix}/${entry.name}`) : [`${prefix}/${entry.name}`]);
   const localDifferences = plan.localDifferences.map((entry) => entry.path);
   for (const path of overwritten) {
     let parent = dirname2(path);
@@ -7101,9 +7136,10 @@ function configProblemsOf(targetTag, target) {
     log6(`WARN config.yaml not checked against ${targetTag}: ${judged.why}`);
     return [];
   }
-  const text = readTreeFiles([CONFIG_FILE]).get(CONFIG_FILE);
-  if (text === undefined)
+  const onDisk = machineryPath(CONFIG_FILE);
+  if (!existsSync5(onDisk))
     return [];
+  const text = readFileSync5(onDisk, "utf8");
   const read = readConfigText(text, CONFIG_FILE);
   if (read.status !== "read" || read.config === undefined) {
     log6(`WARN config.yaml not checked against ${targetTag}: it could not be read as YAML`);
@@ -7176,7 +7212,7 @@ function alreadyReported(repo, number, said) {
 function log6(message) {
   console.error(`[update] ${message}`);
 }
-function git(args) {
+function git2(args) {
   const run = Bun.spawnSync({ cmd: ["git", ...args], stdout: "pipe", stderr: "pipe" });
   return {
     code: run.exitCode ?? 1,
@@ -7184,8 +7220,8 @@ function git(args) {
     stderr: run.stderr?.toString("utf8") ?? ""
   };
 }
-function gitOrFail(args, what) {
-  const result = git(args);
+function gitOrFail2(args, what) {
+  const result = git2(args);
   if (result.code !== 0) {
     return { fail: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
   }
@@ -7207,20 +7243,20 @@ function pushArgs(url, token, branch) {
   ];
 }
 function pushBranch(branch, token) {
-  const origin = gitOrFail(["remote", "get-url", "origin"], "read the origin remote");
+  const origin = gitOrFail2(["remote", "get-url", "origin"], "read the origin remote");
   if ("fail" in origin)
     return origin;
-  const pushed = gitOrFail(pushArgs(origin.stdout.trim(), token, branch), `push ${branch}`);
+  const pushed = gitOrFail2(pushArgs(origin.stdout.trim(), token, branch), `push ${branch}`);
   return "fail" in pushed ? pushed : { ok: true };
 }
 function remoteBranchTree(branch) {
-  const fetched = git(["fetch", "--quiet", "--no-tags", "origin", `refs/heads/${branch}`]);
+  const fetched = git2(["fetch", "--quiet", "--no-tags", "origin", `refs/heads/${branch}`]);
   if (fetched.code !== 0) {
     if (/find remote ref/i.test(fetched.stderr))
       return { tree: null };
     return { fail: `could not read ${branch} from origin: ${fetched.stderr.trim() || `git exited ${fetched.code}`}` };
   }
-  const tree = gitOrFail(["rev-parse", "FETCH_HEAD^{tree}"], "read the fetched branch's tree");
+  const tree = gitOrFail2(["rev-parse", "FETCH_HEAD^{tree}"], "read the fetched branch's tree");
   if ("fail" in tree)
     return tree;
   return { tree: tree.stdout.trim() };
@@ -7235,7 +7271,7 @@ function defaultBranch(repo) {
   return branch === "" ? null : branch;
 }
 function requireCleanTree() {
-  const status = gitOrFail(["status", "--porcelain"], "read the working tree's status");
+  const status = gitOrFail2(["status", "--porcelain"], "read the working tree's status");
   if ("fail" in status) {
     console.error(`::error::${status.fail}. The update applies to a checkout, and this run is not standing in one it can trust.`);
     process.exit(1);
@@ -7279,7 +7315,17 @@ function openUpdatePullRequest(run) {
   }
   const checks = checksVerdict(configOf(baseRelease.files.files, local.manifest.version), configOf(targetRelease.files.files, targetTag));
   const paths = new Set([...baseRelease.files.files.keys(), ...targetRelease.files.files.keys()]);
-  const tree = readTreeFiles(paths);
+  const root = machineryPath(".");
+  const unreadable = (why) => {
+    console.error(`::error::this repository's own files could not be read: ${why}. Nothing was written.`);
+    process.exit(1);
+  };
+  const head = commitId(root, "HEAD");
+  if ("why" in head)
+    return unreadable(head.why);
+  const tree = treeContents(root, head.id, paths);
+  if ("why" in tree)
+    return unreadable(tree.why);
   const plan = overwritePlan(local.manifest.version, targetTag, baseRelease.files.files, targetRelease.files.files, tree);
   const definitionsDiff = definitionDiff(baseRelease.files.files, targetRelease.files.files);
   const configProblemList = configProblemsOf(targetTag, targetRelease.files);
@@ -7304,22 +7350,28 @@ function openUpdatePullRequest(run) {
   if (onHead.kind === "open" && run.stopIfOpen) {
     return { stopped: "pr-open", pr: onHead.number, why: `a pull request for ${targetTag} is already open` };
   }
-  const leftovers = leftoversOf(targetRelease.files.manifest, treePaths());
-  const { abandoned, modified } = classifyLeftovers(leftovers, baseRelease.files.files, readTreeFiles(leftovers));
+  const listed = committedPaths(root, head.id, ".github");
+  if ("why" in listed)
+    return unreadable(listed.why);
+  const leftovers = leftoversOf(targetRelease.files.manifest, listed.paths);
+  const leftoverContents = treeContents(root, head.id, leftovers);
+  if ("why" in leftoverContents)
+    return unreadable(leftoverContents.why);
+  const { abandoned, modified } = classifyLeftovers(leftovers, baseRelease.files.files, leftoverContents);
   const notice = findOpenNotice(repo);
-  const applied = applyPlan(machineryPath("."), plan, new Map([...targetRelease.files.files].filter(([path]) => isOverwrittenByUpdate(path))), abandoned);
+  const applied = applyPlan(root, plan, new Map([...targetRelease.files.files].filter(([path]) => isOverwrittenByUpdate(path))), abandoned);
   if ("why" in applied) {
     console.error(`::error::the plan could not be applied: ${applied.why}. The tree is left as it was before this run.`);
     process.exit(1);
   }
   const { overwritten, removed, localDifferences } = applied.result;
   log6(`applied: ${overwritten.length} overwritten, ${removed.length} removed` + (localDifferences.length > 0 ? `, ${localDifferences.length} of them replacing content this repository had written` : ""));
-  const branched = gitOrFail(["switch", "-C", branch], `create the branch ${branch}`);
+  const branched = gitOrFail2(["switch", "-C", branch], `create the branch ${branch}`);
   if ("fail" in branched) {
     console.error(`::error::${branched.fail}. The tree holds the applied plan but nothing has been committed.`);
     process.exit(1);
   }
-  const staged = gitOrFail(["add", "-A"], "stage the applied plan");
+  const staged = gitOrFail2(["add", "-A"], "stage the applied plan");
   if ("fail" in staged) {
     console.error(`::error::${staged.fail}. The tree holds the applied plan but nothing has been committed.`);
     process.exit(1);
@@ -7343,7 +7395,7 @@ function openUpdatePullRequest(run) {
     ].join(`
 `)
   ];
-  const committed = gitOrFail(commitArgs([], false), "commit the applied plan");
+  const committed = gitOrFail2(commitArgs([], false), "commit the applied plan");
   if ("fail" in committed) {
     console.error(`::error::${committed.fail}. The tree holds the applied plan but nothing has been committed.`);
     process.exit(1);
@@ -7360,8 +7412,8 @@ function openUpdatePullRequest(run) {
       refused = refusedAbandonedPaths(pushed.fail, abandoned);
       if (refused.length > 0) {
         log6(`the push refused the deletion of ${refused.join(", ")}; keeping them and pushing again`);
-        const restored = gitOrFail(["checkout", "HEAD^", "--", ...refused], "restore the refused paths");
-        const amended = "fail" in restored ? restored : gitOrFail(commitArgs(refused, true), "amend the overwrite commit");
+        const restored = gitOrFail2(["checkout", "HEAD^", "--", ...refused], "restore the refused paths");
+        const amended = "fail" in restored ? restored : gitOrFail2(commitArgs(refused, true), "amend the overwrite commit");
         pushed = "fail" in amended ? amended : pushBranch(branch, token);
       }
     }
@@ -7370,7 +7422,7 @@ function openUpdatePullRequest(run) {
       process.exit(1);
     }
   } else {
-    const local = gitOrFail(["rev-parse", "HEAD^{tree}"], "read the tree this run committed");
+    const local = gitOrFail2(["rev-parse", "HEAD^{tree}"], "read the tree this run committed");
     if ("fail" in local) {
       console.error(`::error::${local.fail}. Nothing was pushed; the commit exists locally as ${branch}.`);
       process.exit(1);

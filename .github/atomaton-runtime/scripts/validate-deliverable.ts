@@ -1092,10 +1092,10 @@ function readConfigText(text, path) {
 }
 
 // src/domain/machinery/atoma-pin.ts
-var ATOMA_DEFAULT_VERSION = "v0.12.6";
+var ATOMA_DEFAULT_VERSION = "v0.12.7";
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync5, readdirSync as readdirSync2, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join2 } from "path";
 
@@ -5662,7 +5662,7 @@ ${Bun.YAML.stringify(composed, null, 2)}
 }
 
 // src/adapters/runner/models.ts
-import { existsSync as existsSync5, mkdirSync, readdirSync as readdirSync3, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "fs";
+import { existsSync as existsSync5, mkdirSync, readdirSync as readdirSync2, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "fs";
 import { join as join3 } from "path";
 function readModelsConfig(path) {
   return parseModelsConfig(readFileSync6(path, "utf8"), path);
@@ -5678,7 +5678,7 @@ function readDefinitions(atomatonDir) {
   const found = [];
   const agentsDir = join3(atomatonDir, "agent-definitions");
   if (existsSync5(agentsDir)) {
-    for (const file of readdirSync3(agentsDir).sort()) {
+    for (const file of readdirSync2(agentsDir).sort()) {
       if (!file.endsWith(".md"))
         continue;
       const path = join3(agentsDir, file);
@@ -5687,7 +5687,7 @@ function readDefinitions(atomatonDir) {
   }
   const delegatesDir = join3(atomatonDir, "delegates");
   if (existsSync5(delegatesDir)) {
-    for (const entry of readdirSync3(delegatesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    for (const entry of readdirSync2(delegatesDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
       const path = join3(delegatesDir, entry.name, "agent.md");
       if (entry.isDirectory() && existsSync5(path))
         found.push({ name: entry.name, path, kind: "delegate", text: readFileSync6(path, "utf8") });

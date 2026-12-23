@@ -1663,13 +1663,13 @@ function runInFlight(repo, number, options = {}) {
 function commentOn(repo, number, body) {
   return gh("issue", "comment", String(number), "--repo", repo, "--body", body).code === 0;
 }
+
 // src/adapters/github/sub-issue-report.ts
 var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
 var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
 ${REPORT_FOLD_OPEN}
 
 **Sub-issue #`;
-
 // src/adapters/github/branch-names.ts
 var BRANCH_PREFIX = "atomaton/issue-";
 var OWNED_SUFFIX = /^-(\d+)$/;

@@ -10005,11 +10005,47 @@ function newestWaiting(entries) {
   }
   return;
 }
+function parkReading(shaped) {
+  const neither = { parked: false, claimed: false, awaitingChecks: false };
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return neither;
+  const comments = shaped.comments;
+  let ending = comments.length - 1;
+  for (;ending >= 0; ending -= 1) {
+    const entry = comments[ending];
+    if (entry.quoted)
+      continue;
+    if (ENDED_TAG.readProse(entry.body)?.verb === "waiting")
+      break;
+  }
+  const park = comments[ending];
+  if (park === undefined)
+    return neither;
+  const awaitingChecks = isResultComment(park.body);
+  for (let index = ending + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.claim(entry.body) !== undefined)
+      return { parked: false, claimed: true, awaitingChecks };
+  }
+  return { parked: true, claimed: false, awaitingChecks };
+}
+function openClaimOn(repo, number) {
+  const shaped = readComments(repo, number);
+  if (shaped.openClaim === undefined)
+    return;
+  const { parked, claimed } = parkReading(shaped);
+  return { ...shaped.openClaim, parked, claimed };
+}
 function wasLaunchedOn(repo, number) {
   return wasLaunched(readComments(repo, number).comments, readers);
 }
 function wasLaunchedByAgentOn(repo, number) {
   return readComments(repo, number).comments.some((comment) => readers.isDispatchMarker(comment.body) && DISPATCHED_BY_TAG.readProse(comment.body) !== undefined);
+}
+function requestOutstandingOn(repo, number, excludeCommentId) {
+  return requestOutstanding(readThread(repo, number, excludeCommentId).shaped.events);
 }
 function checkDispatchMarker(repo, number, markerId, peersWith) {
   const comments = listComments(repo, number);
@@ -10190,73 +10226,6 @@ function standingStopAt(repo, number, ownRun) {
   const id = standing.standingStop.id;
   const at = entries.find((entry) => entry.id === id)?.createdAt;
   return at === undefined ? undefined : Date.parse(at);
-}
-
-// src/domain/work/start-blocker.ts
-function startBlocker(chain, since) {
-  let unreadable;
-  for (const node of chain) {
-    if (!node.read) {
-      unreadable ??= { kind: "unreadable", node: node.number, of: node.of, why: node.why };
-      continue;
-    }
-    if (node.state !== "open")
-      return { kind: "blocked", node: node.number, reason: node.state };
-    if (node.stopAt !== undefined && node.stopAt > since) {
-      return { kind: "blocked", node: node.number, reason: "stopped" };
-    }
-  }
-  return unreadable ?? { kind: "clear" };
-}
-// src/adapters/github/node-lock.ts
-function standingAskOn(repo, number, presence, excludeCommentId, runListing) {
-  const comments = readAskState(repo, number, undefined, runListing).comments;
-  const newestEvent = newestEventEntry(comments, readers);
-  if (newestEvent !== undefined && readers.isMachineryHold(newestEvent.body))
-    return;
-  const ask = newestRequest(comments, excludeCommentId);
-  if (ask === undefined)
-    return;
-  const status = askStanding(comments, readers, ask.id);
-  const bodies = comments.map((comment) => comment.body);
-  return {
-    ask: ask.id,
-    agent: readers.requestedAgent(ask.body),
-    human: ask.isHuman,
-    at: ask.createdAt,
-    claimed: status === "claimed",
-    answered: comments.some((comment) => comment.quoted !== true && readers.answeredAsk(comment.body) === ask.id),
-    settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
-    run: presence
-  };
-}
-function standingAskVerdict(repo, number, liveness, excludeCommentId, runListing) {
-  const standing = standingAskOn(repo, number, liveness.node, excludeCommentId, runListing);
-  return {
-    standing,
-    verdict: lockVerdict({
-      claim: undefined,
-      parked: false,
-      parkedSince: "",
-      openUnder: 0,
-      ...standing === undefined ? {} : { standing },
-      liveness,
-      nowMs: Date.now()
-    })
-  };
-}
-function newestRequest(comments, excludeCommentId) {
-  const excluded = String(excludeCommentId ?? "").trim();
-  for (let index = comments.length - 1;index >= 0; index -= 1) {
-    const entry = comments[index];
-    if (excluded !== "" && String(entry.id) === excluded)
-      continue;
-    if (entry.quoted === true)
-      continue;
-    if (isRequest(entry.body, readers))
-      return entry;
-  }
-  return;
 }
 
 // src/adapters/github/sub-issue-report.ts
@@ -10442,16 +10411,31 @@ function countOpenSiblings(opts) {
   if (links.unavailable) {
     throw new Error(`countOpenSiblings: could not read the sub-issues of #${opts.parent}: ${links.unavailable}`);
   }
-  const held = heldLaunchTasks(opts.repo, opts.parent).length;
-  const open = links.children.filter((child) => child.state === "open");
+  return heldLaunchTasks(opts.repo, opts.parent).length + unfinishedChildren(links.children, opts).length;
+}
+function unfinishedChildren(children, opts, finishedByMerge = (child) => mergedPullRequestOf(opts.repo, child)) {
+  const open = children.filter((child) => child.state === "open");
   if (open.length === 0)
-    return held;
+    return [];
   const reported = reportedChildren(opts.repo, opts.parent);
-  return held + open.filter((child) => childStillWorking({
+  return open.filter((child) => childStillWorking({
     launched: wasLaunchedByAgentOn(opts.repo, child.number),
     reported: reported.has(child.number),
-    merged: mergedPullRequestOf(opts.repo, child.number)
-  })).length;
+    merged: finishedByMerge(child.number)
+  })).map((child) => child.number);
+}
+function workingChildren(repo, parent) {
+  const links = issueLinks(repo, parent);
+  if (links.unavailable)
+    throw new Error(`could not read the sub-issues of #${parent}: ${links.unavailable}`);
+  return unfinishedChildren(links.children, { repo, parent }, (child) => mergedPullRequestOf(repo, child) && !goingOnAfterMerge(repo, child));
+}
+function runsOn(repo, node) {
+  const claim = openClaimOn(repo, node);
+  return claim !== undefined && !claim.parked;
+}
+function goingOnAfterMerge(repo, child) {
+  return runsOn(repo, child) || requestOutstandingOn(repo, child) || issueLinks(repo, child).pullRequests.some((pr) => pr.state === "open") || workingChildren(repo, child).length > 0;
 }
 function siblingsHoldingClose(opts) {
   const links = issueLinks(opts.repo, opts.parent);
@@ -10478,6 +10462,73 @@ function mergedPullRequestOf(repo, child) {
   if (links.unavailable !== undefined)
     return false;
   return links.pullRequests.some((pr) => pr.state === "done");
+}
+
+// src/domain/work/start-blocker.ts
+function startBlocker(chain, since) {
+  let unreadable;
+  for (const node of chain) {
+    if (!node.read) {
+      unreadable ??= { kind: "unreadable", node: node.number, of: node.of, why: node.why };
+      continue;
+    }
+    if (node.state !== "open")
+      return { kind: "blocked", node: node.number, reason: node.state };
+    if (node.stopAt !== undefined && node.stopAt > since) {
+      return { kind: "blocked", node: node.number, reason: "stopped" };
+    }
+  }
+  return unreadable ?? { kind: "clear" };
+}
+// src/adapters/github/node-lock.ts
+function standingAskOn(repo, number, presence, excludeCommentId, runListing) {
+  const comments = readAskState(repo, number, undefined, runListing).comments;
+  const newestEvent = newestEventEntry(comments, readers);
+  if (newestEvent !== undefined && readers.isMachineryHold(newestEvent.body))
+    return;
+  const ask = newestRequest(comments, excludeCommentId);
+  if (ask === undefined)
+    return;
+  const status = askStanding(comments, readers, ask.id);
+  const bodies = comments.map((comment) => comment.body);
+  return {
+    ask: ask.id,
+    agent: readers.requestedAgent(ask.body),
+    human: ask.isHuman,
+    at: ask.createdAt,
+    claimed: status === "claimed",
+    answered: comments.some((comment) => comment.quoted !== true && readers.answeredAsk(comment.body) === ask.id),
+    settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
+    run: presence
+  };
+}
+function standingAskVerdict(repo, number, liveness, excludeCommentId, runListing) {
+  const standing = standingAskOn(repo, number, liveness.node, excludeCommentId, runListing);
+  return {
+    standing,
+    verdict: lockVerdict({
+      claim: undefined,
+      parked: false,
+      parkedSince: "",
+      openUnder: 0,
+      ...standing === undefined ? {} : { standing },
+      liveness,
+      nowMs: Date.now()
+    })
+  };
+}
+function newestRequest(comments, excludeCommentId) {
+  const excluded = String(excludeCommentId ?? "").trim();
+  for (let index = comments.length - 1;index >= 0; index -= 1) {
+    const entry = comments[index];
+    if (excluded !== "" && String(entry.id) === excluded)
+      continue;
+    if (entry.quoted === true)
+      continue;
+    if (isRequest(entry.body, readers))
+      return entry;
+  }
+  return;
 }
 
 // src/adapters/github/busy-descendants.ts
@@ -11207,6 +11258,38 @@ function refuseRejectedDispatch(d, markerId, failed) {
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
   return "failed";
 }
+function refuseWhileChildrenWork(d, chain, commandedByPerson) {
+  if (commandedByPerson || d.resumedByPerson === true)
+    return;
+  const target = Number(d.number);
+  if (d.type === "issue" && target === nodeNumber())
+    return;
+  const above = d.type === "issue" ? target : chain[1]?.number;
+  if (above === undefined)
+    return;
+  let working;
+  try {
+    if (above === 0)
+      throw new Error(`the issue #${target} delivers could not be read`);
+    const repo = d.repo ?? resolveRepoSlug();
+    if (repo === undefined)
+      throw new Error("no repository is named, so the sub-issues could not be read");
+    working = workingChildren(repo, above);
+  } catch (error) {
+    const why = error.message;
+    if (defers(d, why))
+      return deferDispatch(d, why);
+    return refuseClosedTarget(d, { known: false, why }, undefined, false);
+  }
+  if (working.length === 0)
+    return;
+  const log = d.log ?? ((message) => console.error(message));
+  log(`${d.context}: ${working.map((n) => `#${n}`).join(", ")} still working under #${above}, ` + `so ${d.agent} was not started on #${target}`);
+  if (d.markerCommentId !== undefined && String(d.markerCommentId).trim() !== "") {
+    gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`);
+  }
+  return "refused-working-children";
+}
 function dispatchRunner(d) {
   if (!d.agent.trim()) {
     const log = d.log ?? ((message) => console.error(message));
@@ -11229,6 +11312,9 @@ function dispatchRunner(d) {
     const state = { known: true, kind, state: verdict.reason === "merged" ? "done" : "abandoned" };
     return refuseClosedTarget(d, state, verdict, commandedByPerson);
   }
+  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson);
+  if (refusedForChildren !== undefined)
+    return refusedForChildren;
   if (d.type === "issue") {
     const under = busyDescendants(d.repo ?? "{owner}/{repo}", target);
     if (under.kind === "unreadable" && defers(d, under.why))
@@ -11300,6 +11386,9 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
   }
   if (outcome === "refused-unreadable") {
     throw new Error(`${name} was not started on #${issue}: its state could not be read, so whether it is open is unknown. ` + "Try the launch again after a while; the reason is in the run log.");
+  }
+  if (outcome === "refused-working-children") {
+    throw new Error(`#${issue} has sub-issues still working, so ${name} was not started on it.`);
   }
   if (outcome === "refused-outstanding") {
     throw new Error(`#${issue} already has an agent asked for on it, so ${name} was not started. ` + "Wait for that run, or comment on the issue yourself.");
@@ -11888,6 +11977,13 @@ ${line}`));
   }
   if (outcome === "refused-outstanding")
     return { kind: "parent-busy" };
+  if (outcome === "refused-working-children") {
+    try {
+      return { kind: "waiting", remaining: count() };
+    } catch (error) {
+      return withNotice(opts, { kind: "undetermined", why: `could not count #${opts.parent}'s open sub-issues: ${error.message}` });
+    }
+  }
   if (outcome === "refused-busy") {
     takeBackMarker(`work under #${opts.parent} is still running`);
     const line = `Atomaton: #${opts.closedNum} completed, but \`${agent}\` was not started on #${opts.parent} because work under it ` + `is still running. If nothing wakes it when that finishes, comment \`/${agent}\` here (\`!stop\` stops the work first).`;

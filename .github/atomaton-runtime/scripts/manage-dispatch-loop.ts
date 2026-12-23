@@ -13,10 +13,13 @@ function resolveLimit(configured, fallback) {
 // src/domain/work/progress.ts
 var DEFAULT_NO_PROGRESS_LIMIT = 2;
 var SELF_HANDOFF_LIMIT = 2;
-function runsWithoutChange(comments, isNoChangeResult) {
+function runsWithoutChange(comments, isNoChangeResult, isSkipped = () => false) {
   let runs = 0;
   for (let i = comments.length - 1;i >= 0; i--) {
-    if (!isNoChangeResult(comments[i]?.body ?? ""))
+    const body = comments[i]?.body ?? "";
+    if (isSkipped(body))
+      continue;
+    if (!isNoChangeResult(body))
       break;
     runs++;
   }
@@ -2056,7 +2059,7 @@ function main() {
     console.error(`::warning::could not read comments on ${repo}#${number}: ${error}. ` + "The count of runs that changed nothing started again from zero, so the chain's limit was not checked against the earlier runs.");
   }
   const stalled = runsWithoutChange(comments, (body) => isResultComment(body) && CHANGED_TAG.readProse(body) === "no");
-  const selfHandoffs = runsWithoutChange(comments, (body) => isResultComment(body) && CHANGED_TAG.readProse(body) !== "yes" && NEXT_TAG.readProse(body) !== undefined && NEXT_TAG.readProse(body) === AGENT_TAG.readProse(body));
+  const selfHandoffs = runsWithoutChange(comments, (body) => isResultComment(body) && CHANGED_TAG.readProse(body) !== "yes" && NEXT_TAG.readProse(body) !== undefined && NEXT_TAG.readProse(body) === AGENT_TAG.readProse(body), (body) => LLM_CONTEXT_TAG.readProse(body) === "exclude" && (TOOK_TAG.hasProse(body) || DISPATCH_TAG.hasProse(body)) && !DISPATCHED_BY_TAG.hasProse(body));
   const decision = stopReason({ runsWithoutChange: stalled, noProgressLimit, selfHandoffs });
   writeStepOutput({
     loop_limit_reached: decision.stop,

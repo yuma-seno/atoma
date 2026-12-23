@@ -3388,8 +3388,44 @@ function newestWaiting(entries) {
   }
   return;
 }
+function parkReading(shaped) {
+  const neither = { parked: false, claimed: false, awaitingChecks: false };
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return neither;
+  const comments = shaped.comments;
+  let ending = comments.length - 1;
+  for (;ending >= 0; ending -= 1) {
+    const entry = comments[ending];
+    if (entry.quoted)
+      continue;
+    if (ENDED_TAG.readProse(entry.body)?.verb === "waiting")
+      break;
+  }
+  const park = comments[ending];
+  if (park === undefined)
+    return neither;
+  const awaitingChecks = isResultComment(park.body);
+  for (let index = ending + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.claim(entry.body) !== undefined)
+      return { parked: false, claimed: true, awaitingChecks };
+  }
+  return { parked: true, claimed: false, awaitingChecks };
+}
+function openClaimOn(repo, number) {
+  const shaped = readComments(repo, number);
+  if (shaped.openClaim === undefined)
+    return;
+  const { parked, claimed } = parkReading(shaped);
+  return { ...shaped.openClaim, parked, claimed };
+}
 function wasLaunchedByAgentOn(repo, number) {
   return readComments(repo, number).comments.some((comment) => readers.isDispatchMarker(comment.body) && DISPATCHED_BY_TAG.readProse(comment.body) !== undefined);
+}
+function requestOutstandingOn(repo, number, excludeCommentId) {
+  return requestOutstanding(readThread(repo, number, excludeCommentId).shaped.events);
 }
 function checkDispatchMarker(repo, number, markerId, peersWith) {
   const comments = listComments(repo, number);
@@ -3908,23 +3944,6 @@ function standingStopAt(repo, number, ownRun) {
   return at === undefined ? undefined : Date.parse(at);
 }
 
-// src/domain/work/start-blocker.ts
-function startBlocker(chain, since) {
-  let unreadable;
-  for (const node of chain) {
-    if (!node.read) {
-      unreadable ??= { kind: "unreadable", node: node.number, of: node.of, why: node.why };
-      continue;
-    }
-    if (node.state !== "open")
-      return { kind: "blocked", node: node.number, reason: node.state };
-    if (node.stopAt !== undefined && node.stopAt > since) {
-      return { kind: "blocked", node: node.number, reason: "stopped" };
-    }
-  }
-  return unreadable ?? { kind: "clear" };
-}
-
 // src/adapters/github/sub-issue-report.ts
 var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
 var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
@@ -4003,11 +4022,52 @@ function heldLaunchTasks(repo, parent) {
     return [];
   return commitCiStranded(repo, standing.record.sha) ? [] : standing.record.tasks.map((task) => task.issue);
 }
+function unfinishedChildren(children, opts, finishedByMerge = (child) => mergedPullRequestOf(opts.repo, child)) {
+  const open = children.filter((child) => child.state === "open");
+  if (open.length === 0)
+    return [];
+  const reported = reportedChildren(opts.repo, opts.parent);
+  return open.filter((child) => childStillWorking({
+    launched: wasLaunchedByAgentOn(opts.repo, child.number),
+    reported: reported.has(child.number),
+    merged: finishedByMerge(child.number)
+  })).map((child) => child.number);
+}
+function workingChildren(repo, parent) {
+  const links = issueLinks(repo, parent);
+  if (links.unavailable)
+    throw new Error(`could not read the sub-issues of #${parent}: ${links.unavailable}`);
+  return unfinishedChildren(links.children, { repo, parent }, (child) => mergedPullRequestOf(repo, child) && !goingOnAfterMerge(repo, child));
+}
+function runsOn(repo, node) {
+  const claim = openClaimOn(repo, node);
+  return claim !== undefined && !claim.parked;
+}
+function goingOnAfterMerge(repo, child) {
+  return runsOn(repo, child) || requestOutstandingOn(repo, child) || issueLinks(repo, child).pullRequests.some((pr) => pr.state === "open") || workingChildren(repo, child).length > 0;
+}
 function mergedPullRequestOf(repo, child) {
   const links = issueLinks(repo, child);
   if (links.unavailable !== undefined)
     return false;
   return links.pullRequests.some((pr) => pr.state === "done");
+}
+
+// src/domain/work/start-blocker.ts
+function startBlocker(chain, since) {
+  let unreadable;
+  for (const node of chain) {
+    if (!node.read) {
+      unreadable ??= { kind: "unreadable", node: node.number, of: node.of, why: node.why };
+      continue;
+    }
+    if (node.state !== "open")
+      return { kind: "blocked", node: node.number, reason: node.state };
+    if (node.stopAt !== undefined && node.stopAt > since) {
+      return { kind: "blocked", node: node.number, reason: "stopped" };
+    }
+  }
+  return unreadable ?? { kind: "clear" };
 }
 
 // src/adapters/github/busy-descendants.ts
@@ -4720,6 +4780,38 @@ function refuseRejectedDispatch(d, markerId, failed) {
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
   return "failed";
 }
+function refuseWhileChildrenWork(d, chain, commandedByPerson) {
+  if (commandedByPerson || d.resumedByPerson === true)
+    return;
+  const target = Number(d.number);
+  if (d.type === "issue" && target === nodeNumber())
+    return;
+  const above = d.type === "issue" ? target : chain[1]?.number;
+  if (above === undefined)
+    return;
+  let working;
+  try {
+    if (above === 0)
+      throw new Error(`the issue #${target} delivers could not be read`);
+    const repo = d.repo ?? resolveRepoSlug();
+    if (repo === undefined)
+      throw new Error("no repository is named, so the sub-issues could not be read");
+    working = workingChildren(repo, above);
+  } catch (error) {
+    const why = error.message;
+    if (defers(d, why))
+      return deferDispatch(d, why);
+    return refuseClosedTarget(d, { known: false, why }, undefined, false);
+  }
+  if (working.length === 0)
+    return;
+  const log = d.log ?? ((message) => console.error(message));
+  log(`${d.context}: ${working.map((n) => `#${n}`).join(", ")} still working under #${above}, ` + `so ${d.agent} was not started on #${target}`);
+  if (d.markerCommentId !== undefined && String(d.markerCommentId).trim() !== "") {
+    gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`);
+  }
+  return "refused-working-children";
+}
 function dispatchRunner(d) {
   if (!d.agent.trim()) {
     const log = d.log ?? ((message) => console.error(message));
@@ -4742,6 +4834,9 @@ function dispatchRunner(d) {
     const state = { known: true, kind, state: verdict.reason === "merged" ? "done" : "abandoned" };
     return refuseClosedTarget(d, state, verdict, commandedByPerson);
   }
+  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson);
+  if (refusedForChildren !== undefined)
+    return refusedForChildren;
   if (d.type === "issue") {
     const under = busyDescendants(d.repo ?? "{owner}/{repo}", target);
     if (under.kind === "unreadable" && defers(d, under.why))
@@ -4804,12 +4899,11 @@ function handbackStands(state) {
   if (standing.nodeClosed) {
     return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
   }
-  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
-    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
-    if (owned) {
+  if (state.checksScope === "passing" && standing.checks !== undefined && standing.checks.length > 0) {
+    if (standing.checks.every((verdict) => verdict.standing === "passing")) {
       return {
         stands: false,
-        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+        why: "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off"
       };
     }
   }
@@ -5314,6 +5408,9 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
   }
   if (outcome === "refused-unreadable") {
     throw new Error(`${name} was not started on #${issue}: its state could not be read, so whether it is open is unknown. ` + "Try the launch again after a while; the reason is in the run log.");
+  }
+  if (outcome === "refused-working-children") {
+    throw new Error(`#${issue} has sub-issues still working, so ${name} was not started on it.`);
   }
   if (outcome === "refused-outstanding") {
     throw new Error(`#${issue} already has an agent asked for on it, so ${name} was not started. ` + "Wait for that run, or comment on the issue yourself.");
@@ -5890,6 +5987,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const checks = standingVerdicts(runs?.check_runs ?? [], ciRuns.latest);
   const activeRuns = sha ? [...readActiveRuns(repo, sha), ...ciRuns.active] : [];
   const headStarted = checks.length > 0 || activeRuns.length > 0 || ciRuns.namesHead;
+  const headVerdictWritten = (runs?.check_runs ?? []).some((run) => run.name === CHECK_JOB_NAME && isMirrorCheckRun(run) && run.status === "completed");
   const baseRefName = view.baseRefName ?? "";
   const state = view.state ?? "UNKNOWN";
   const required = readBranchRules(repo, baseRefName);
@@ -5932,7 +6030,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefOid: sha,
       body: view.body ?? "",
       changedPaths: changed.problem ? undefined : changed.files.map((file) => file.path)
-    }
+    },
+    headVerdictWritten
   };
 }
 
@@ -6019,6 +6118,21 @@ function deferReason(what) {
   if (core === null || !quotaLow(core, threshold))
     return;
   return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
+}
+
+// src/domain/work/patrol-sweep.ts
+var STEP = (Math.sqrt(5) - 1) / 2;
+function rotatedForRun(items, runNumber) {
+  const start = Math.floor(runNumber * STEP % 1 * items.length);
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+function visitUntil(items, deadline, now, visit) {
+  for (const [index, item] of items.entries()) {
+    if (now() >= deadline)
+      return items.length - index;
+    visit(item);
+  }
+  return 0;
 }
 
 // src/domain/machinery/data-layout.ts
@@ -6465,7 +6579,7 @@ function stripClosedNode(node, repo) {
   }
 }
 var NO_REFUSAL_TEXT = "GitHub gave no reason for the refusals. Check the dispatch workflow.";
-var NO_CI_STARTED = "GitHub gave no reason, and no CI run started for the head commit.";
+var NO_VERDICT = "GitHub gave no reason, and no validation verdict reached the head commit.";
 function redispatchRecordBody(agent, attempt, refusal) {
   return withLLMContext("exclude", [
     PATROL_TAG.write(PATROL_REDISPATCHED),
@@ -6479,7 +6593,7 @@ function validationRecordBody(attempt, refusal, entryFailure) {
   return withLLMContext("exclude", [
     PATROL_TAG.write(PATROL_REDISPATCHED),
     "",
-    "Atomaton: no CI run was ever started for this pull request's head commit, so the patrol started " + `validation again (attempt ${attempt} of ${PATROL_ATTEMPT_LIMIT}).`,
+    "Atomaton: no validation verdict is on this pull request's head commit, so the patrol started " + `validation again (attempt ${attempt} of ${PATROL_ATTEMPT_LIMIT}).`,
     ...entryFailureLines(entryFailure),
     ...refusal === undefined ? [] : ["", "GitHub refused this attempt:", "", "```text", refusal.replaceAll("```", "'''"), "```"]
   ].join(`
@@ -6519,7 +6633,7 @@ function escalationBody(args) {
     PATROL_TAG.write(PATROL_ESCALATED),
     "",
     triedSentence(args, what),
-    ...args.lastRefusal === undefined ? args.recordFailed === true ? [] : ["", args.agent === "validation" ? NO_CI_STARTED : NO_REFUSAL_TEXT] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
+    ...args.lastRefusal === undefined ? args.recordFailed === true ? [] : ["", args.agent === "validation" ? NO_VERDICT : NO_REFUSAL_TEXT] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
     ...entryFailureLines(args.entryFailure),
     "",
     `@${args.notify} \u2014 nothing is running here, and the patrol has stopped trying. Start it by hand, ` + `or close this ${what} if the work is no longer wanted.`
@@ -6584,12 +6698,12 @@ function patrolUnvalidatedHead(repo, node, standing, runs) {
   }
   if (live.live)
     return "skipped";
-  const { standing: pullRequest, refs } = gatherMergeSignals(repo, number, (why) => {
+  const { standing: pullRequest, refs, headVerdictWritten } = gatherMergeSignals(repo, number, (why) => {
     throw new Error(why);
   });
   const mirrorBehind = pullRequest.checks.some((check) => check.stale);
-  if (!pullRequest.isOpen || pullRequest.headStarted && !mirrorBehind) {
-    log8(`#${number}: the head already had CI started or the pull request is closed, so no validation is restarted`);
+  if (!pullRequest.isOpen || headVerdictWritten && !mirrorBehind) {
+    log8(`#${number}: the head already carries a validation's verdict or the pull request is closed, so no validation is restarted`);
     return;
   }
   if (heldAt === undefined) {
@@ -6637,6 +6751,15 @@ function patrolParkedValidation(repo, node, standing, runs) {
   });
 }
 function restartValidation(repo, number, standing, branch, options) {
+  const origin = readPullRequest(repo, number, ["isCrossRepository"]);
+  if (!origin.known) {
+    log8(`#${number}: whether the head is a fork's did not answer (${origin.why}), so nothing is restarted`);
+    return "skipped";
+  }
+  if (origin.value.isCrossRepository !== false) {
+    log8(`#${number}: the head is a fork's, so no validation is restarted`);
+    return;
+  }
   const records = patrolRecords(standing.comments);
   if (records.escalated)
     return;
@@ -6656,7 +6779,7 @@ function restartValidation(repo, number, standing, branch, options) {
       lastRefusal: records.lastRefusal ?? (refused === undefined ? undefined : REFUSAL_FENCE.exec(refused.body)?.[1]),
       entryFailure
     });
-    log8(`#${number}: ${records.attempts} validation restarts and no CI run, so ` + `${told ? "a person was told" : "nothing was written"}`);
+    log8(`#${number}: ${records.attempts} validation restarts and no verdict, so ` + `${told ? "a person was told" : "nothing was written"}`);
     return told ? "escalated" : "skipped";
   }
   let refusal;
@@ -6831,7 +6954,7 @@ function patrolNode(repo, node, runs) {
     fulfils: ask,
     restart: { ask, attempt: records.attempts + 1, limit: PATROL_ATTEMPT_LIMIT }
   });
-  if (outcome === "superseded" || outcome === "refused-outstanding" || outcome === "refused-closed" || outcome === "refused-unreadable" || outcome === "refused-busy") {
+  if (outcome === "superseded" || outcome === "refused-outstanding" || outcome === "refused-closed" || outcome === "refused-unreadable" || outcome === "refused-busy" || outcome === "refused-working-children") {
     log8(`#${number}: ${agent} was not started \u2014 ${outcome}`);
     return "refused";
   }
@@ -6947,7 +7070,11 @@ function turnLabelsFor(phase) {
 function sameLabels(a, b) {
   return a.length === b.length && a.every((name) => b.includes(name));
 }
+function budgetMs() {
+  return Number(process.env.ATOMATON_PATROL_BUDGET_MS ?? 15 * 60000);
+}
 function main() {
+  const deadline = Date.now() + budgetMs();
   const { values } = parseArgs({
     args: Bun.argv.slice(2),
     options: { repo: { type: "string" } }
@@ -6976,7 +7103,8 @@ function main() {
     "waiting-on-children": 0,
     refused: 0
   };
-  for (const node of nodes) {
+  const order = rotatedForRun(nodes, Number(process.env.GITHUB_RUN_NUMBER ?? 0));
+  const unreached = visitUntil(order, deadline, Date.now, (node) => {
     if (node.pull_request === undefined) {
       try {
         const settled = patrolLaunchGate(repo, node.number, PATROL_ATTEMPT_LIMIT);
@@ -6992,7 +7120,9 @@ function main() {
       console.error(`[patrol-turns] #${node.number}: ${error.message}`);
     }
     reconcileLabels(repo, node, runs);
-  }
+  });
+  if (unreached > 0)
+    log8(`out of time: ${unreached} open node(s) not reached, left for later runs.`);
   try {
     for (const node of closedNodesWearingTurnLabels(repo))
       stripClosedNode(node, repo);

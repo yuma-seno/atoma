@@ -27,7 +27,7 @@ concurrency:
 jobs:
   patrol:
     runs-on: ${{ fromJSON(github.event.repository.private && (vars.ATOMATON_RUNS_ON_WATCH || vars.ATOMATON_RUNS_ON) || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 20
     steps:
       - name: Name the file this job's gh calls are counted in
         shell: bash

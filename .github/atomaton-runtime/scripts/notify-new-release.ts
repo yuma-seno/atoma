@@ -893,6 +893,15 @@ function verdictSentence(base, target, differenceCount) {
   return `Taking ${target} onto ${base} replaces ${differenceCount} path(s) where this tree differs from the ` + "release it came from: the release's copy stands there afterwards, and the follow-up issue the update " + "opens names each of them with its old content, so what was written here can be put back.";
 }
 
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
+
 // src/domain/machinery/machinery-code.ts
 var MACHINERY_CODE_ROOTS = [RUNTIME_ROOT, ".github/workflows"];
 function isMachineryCodePath(path) {
@@ -925,6 +934,67 @@ function changedDefinitionPaths(from, to) {
 // src/entrypoints/machinery/lib/overwrite-plan.ts
 function overwritePlan(base, target, baseFiles, targetFiles, ours) {
   return restrictPlan(planUpdate(base, target, baseFiles, targetFiles, ours), isOverwrittenByUpdate);
+}
+
+// src/entrypoints/machinery/lib/git-read.ts
+function git(root, args) {
+  const run = Bun.spawnSync({ cmd: ["git", "-C", root, ...args], stdout: "pipe", stderr: "pipe" });
+  return {
+    code: run.exitCode ?? 1,
+    bytes: run.stdout ?? Buffer.alloc(0),
+    text: run.stdout?.toString("utf8") ?? "",
+    stderr: run.stderr?.toString("utf8") ?? ""
+  };
+}
+function gitOrFail(root, args, what) {
+  const result = git(root, args);
+  if (result.code !== 0) {
+    return { why: `could not ${what}: ${result.stderr.trim() || `git exited ${result.code}`}` };
+  }
+  return { stdout: result.text };
+}
+function commitId(root, commit) {
+  const read = gitOrFail(root, ["rev-parse", "--verify", `${commit}^{commit}`], `find the commit ${commit}`);
+  return "why" in read ? read : { id: read.stdout.trim() };
+}
+function treeContents(root, commit, paths) {
+  const found = commitId(root, commit);
+  if ("why" in found)
+    return found;
+  const requests = [...paths].map((path) => ({ path, object: `${found.id}:${path}` }));
+  const contents = new Map;
+  if (requests.length === 0)
+    return contents;
+  const run = Bun.spawnSync({
+    cmd: ["git", "-C", root, "cat-file", "--batch"],
+    stdin: Buffer.from(requests.map(({ object }) => `${object}
+`).join(""), "utf8"),
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  const failed = (reason) => ({ why: `could not read ${found.id.slice(0, 12)}'s tree: ${reason}` });
+  if (run.exitCode !== 0)
+    return failed(run.stderr?.toString("utf8").trim() || `git exited ${run.exitCode}`);
+  const out = run.stdout ?? Buffer.alloc(0);
+  let cursor = 0;
+  for (const { path, object } of requests) {
+    const headerEnd = out.indexOf(10, cursor);
+    if (headerEnd < 0)
+      return failed(`git's answer ends before ${path}`);
+    const header = out.subarray(cursor, headerEnd).toString("utf8");
+    cursor = headerEnd + 1;
+    if (header === `${object} missing`)
+      continue;
+    const size = /^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1];
+    if (size === undefined)
+      return failed(`git answered \`${header}\` for ${path}`);
+    const length = Number(size);
+    if (cursor + length >= out.length)
+      return failed(`git's answer is cut off inside ${path}`);
+    contents.set(path, out.subarray(cursor, cursor + length).toString("utf8"));
+    cursor += length + 1;
+  }
+  return contents;
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -2006,15 +2076,6 @@ function workflowFilesIn(workflowDir) {
   return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml")).sort();
 }
 
-// src/adapters/runner/machinery.ts
-function machineryRoot() {
-  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
-}
-function machineryPath(relative) {
-  const root = machineryRoot();
-  return root ? `${root}/${relative}` : relative;
-}
-
 // src/adapters/runner/config.ts
 function configPath() {
   return machineryPath(CONFIG_FILE);
@@ -2258,6 +2319,7 @@ function updateBranchFor(tag) {
 
 // src/adapters/runner/ops-log.ts
 var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+
 // src/adapters/github/sub-issue-report.ts
 var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
 var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
@@ -2276,7 +2338,7 @@ function dispatchUpdate(repo, source) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync5, readdirSync as readdirSync2, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join2 } from "path";
 
@@ -2410,18 +2472,6 @@ function releaseFiles(tag) {
       rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {}
   }
-}
-function readTreeFiles(paths) {
-  const files = new Map;
-  for (const path of paths) {
-    const onDisk = machineryPath(path);
-    if (!existsSync4(onDisk))
-      continue;
-    try {
-      files.set(path, readFileSync5(onDisk, "utf8"));
-    } catch {}
-  }
-  return files;
 }
 function readLocalManifest() {
   const path = machineryPath(RELEASE_MANIFEST);
@@ -2722,15 +2772,19 @@ ${LLM_CONTEXT_TAG.write("exclude")}
     planWhy = `the target release (${latest.tag}) could not be read: ${targetRelease.why}`;
   } else {
     const paths = new Set([...baseRelease.files.files.keys(), ...targetRelease.files.files.keys()]);
-    const tree = readTreeFiles(paths);
-    const computed = overwritePlan(local.manifest.version, latest.tag, baseRelease.files.files, targetRelease.files.files, tree);
-    plan = {
-      take: computed.take,
-      add: computed.add,
-      deleted: computed.delete,
-      localDifferences: computed.localDifferences,
-      definitionChanges: changedDefinitionPaths(baseRelease.files.files, targetRelease.files.files)
-    };
+    const tree = treeContents(machineryPath("."), "HEAD", paths);
+    if ("why" in tree) {
+      planWhy = `this repository's own files could not be read: ${tree.why}`;
+    } else {
+      const computed = overwritePlan(local.manifest.version, latest.tag, baseRelease.files.files, targetRelease.files.files, tree);
+      plan = {
+        take: computed.take,
+        add: computed.add,
+        deleted: computed.delete,
+        localDifferences: computed.localDifferences,
+        definitionChanges: changedDefinitionPaths(baseRelease.files.files, targetRelease.files.files)
+      };
+    }
   }
   const input = {
     localVersion: local.manifest.version,
