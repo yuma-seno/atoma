@@ -183,6 +183,9 @@ jobs:
           # Under the run directory because that is what the tool users may write: the agent's
           # MCP servers inherit this variable and append their `gh` counts to the same file.
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/atomaton-run/gh-calls.jsonl" >> "$GITHUB_ENV"
+          # Not under the run directory, for the same reason the other way round: what a tool user
+          # could write there, a 304 would hand to a decision. Only this user's steps keep answers.
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout repository
         uses: actions/checkout@v4
         with:

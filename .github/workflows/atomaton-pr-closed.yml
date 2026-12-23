@@ -32,6 +32,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -98,6 +99,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -165,6 +167,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -237,6 +240,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -307,6 +311,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -374,6 +379,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -440,6 +446,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:
@@ -502,6 +509,7 @@ jobs:
         shell: bash
         run: |
           echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+          if mkdir -m 700 "${RUNNER_TEMP}/gh-etag"; then echo "ATOMATON_GH_ETAG_DIR=${RUNNER_TEMP}/gh-etag" >> "$GITHUB_ENV"; fi
       - name: Checkout the default branch, whose machinery this is
         uses: actions/checkout@v4
         with:

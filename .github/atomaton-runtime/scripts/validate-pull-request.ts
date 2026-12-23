@@ -2,7 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/validate-pull-request.ts
-import { existsSync as existsSync4, readFileSync as readFileSync7 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync8 } from "fs";
 import { parseArgs } from "util";
 
 // src/shared/fence.ts
@@ -167,9 +167,13 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
+  notModified = 0;
   record(args, requests = 1) {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
+  }
+  recordNotModified() {
+    this.notModified++;
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -184,7 +188,8 @@ class CallCounter {
     if (this.total === 0)
       return "";
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+    const free = this.notModified > 0 ? ` not-modified=${this.notModified}` : "";
+    return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
 var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
@@ -244,6 +249,204 @@ function appendGhCallLine(line, env = process.env) {
     appendFileSync(file, `${line}
 `);
   } catch {}
+}
+
+// src/adapters/github/gh-conditional.ts
+import { createHash, randomBytes } from "crypto";
+import { existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+var GH_ETAG_DIR_ENV = "ATOMATON_GH_ETAG_DIR";
+var PAGE_SIZE = 100;
+var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
+function planRead(args, store, identity) {
+  if (store === null || args[0] !== "api")
+    return { kind: "plain" };
+  let path;
+  let paginate = false;
+  let jq = false;
+  const kept = [];
+  for (let i = 1;i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--paginate") {
+      paginate = true;
+      continue;
+    }
+    if (VALUE_FLAGS2.has(arg)) {
+      const value = args[i + 1];
+      if (value === undefined)
+        return { kind: "plain" };
+      if ((arg === "-H" || arg === "--header") && /^\s*if-(none-match|modified-since)\s*:/i.test(value)) {
+        return { kind: "plain" };
+      }
+      if (arg === "--jq" || arg === "-q")
+        jq = true;
+      kept.push(arg, value);
+      i++;
+      continue;
+    }
+    if (arg.startsWith("-"))
+      return { kind: "plain" };
+    if (path !== undefined)
+      return { kind: "plain" };
+    path = arg;
+  }
+  if (path === undefined)
+    return { kind: "plain" };
+  const bare = path.replace(/^\//, "").split(/[?#]/)[0];
+  if (bare === "graphql" || bare === "rate_limit")
+    return { kind: "plain" };
+  if (paginate && jq)
+    return { kind: "plain" };
+  if (paginate && !asksPageSizeOrNone(path))
+    return { kind: "plain" };
+  const key = createHash("sha256").update(JSON.stringify([args, identity.repo, identity.token])).digest("hex");
+  if (paginate && store.isPlain(key))
+    return { kind: "plain" };
+  const askedPath = paginate ? withPageSize(path) : path;
+  const read = store.get(key);
+  const argv = ["api", askedPath, ...kept, "-i"];
+  if (read !== null)
+    argv.push("-H", `If-None-Match: ${read.etag}`);
+  return { kind: "conditional", key, argv, kept: read, paginate };
+}
+function withPageSize(path) {
+  const [base, query = ""] = splitQuery(path);
+  if (pageSizes(query).length > 0)
+    return path;
+  return `${base}?${query === "" ? "" : `${query}&`}per_page=${PAGE_SIZE}`;
+}
+function asksPageSizeOrNone(path) {
+  return pageSizes(splitQuery(path)[1] ?? "").every((size) => size === String(PAGE_SIZE));
+}
+function pageSizes(query) {
+  return query === "" ? [] : query.split("&").filter((part) => part.startsWith("per_page=")).map((part) => part.slice("per_page=".length));
+}
+function splitQuery(path) {
+  const at = path.indexOf("?");
+  return at === -1 ? [path] : [path.slice(0, at), path.slice(at + 1)];
+}
+function splitIncluded(stdout) {
+  const status = /^HTTP\/[0-9.]+ ([0-9]{3})\b/.exec(stdout);
+  if (status === null)
+    return null;
+  const end = /\r?\n\r?\n/.exec(stdout);
+  const head = end === null ? stdout : stdout.slice(0, end.index);
+  const body = end === null ? "" : stdout.slice(end.index + end[0].length);
+  const headers = new Map;
+  for (const line of head.split(/\r?\n/).slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0)
+      continue;
+    headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+  }
+  return { status: Number(status[1]), headers, body: body.trim() };
+}
+function hasNextPage(link) {
+  return link !== undefined && /rel="next"/.test(link);
+}
+function settleRead(plan, result, store) {
+  const included = splitIncluded(result.stdout) ?? (/\bHTTP 304\b/.test(result.stderr) ? notModified() : null);
+  if (included === null) {
+    if (plan.paginate && result.code === 0) {
+      store.markPlain(plan.key);
+      return { kind: "reread" };
+    }
+    return { kind: "done", result };
+  }
+  if (included.status === 304) {
+    if (plan.kept === null)
+      return { kind: "reread" };
+    return { kind: "done", result: { code: 0, stdout: plan.kept.stdout, stderr: "" }, notModified: true };
+  }
+  const answered = { code: result.code, stdout: included.body, stderr: result.stderr };
+  if (included.status !== 200)
+    return { kind: "done", result: answered };
+  if (result.code !== 0) {
+    if (!plan.paginate)
+      return { kind: "done", result: answered };
+    store.markPlain(plan.key);
+    return { kind: "reread" };
+  }
+  if (plan.paginate && !isShortPage(included)) {
+    store.markPlain(plan.key);
+    store.drop(plan.key);
+    return { kind: "reread" };
+  }
+  const etag = included.headers.get("etag");
+  if (etag === undefined || etag === "")
+    store.drop(plan.key);
+  else
+    store.put(plan.key, { etag, stdout: included.body });
+  return { kind: "done", result: answered };
+}
+function notModified() {
+  return { status: 304, headers: new Map, body: "" };
+}
+function isShortPage(included) {
+  if (hasNextPage(included.headers.get("link")))
+    return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(included.body === "" ? "null" : included.body);
+  } catch {
+    return false;
+  }
+  return Array.isArray(parsed) && parsed.length < PAGE_SIZE;
+}
+function openStore(env = process.env, uid = process.getuid?.() ?? null) {
+  const dir = (env[GH_ETAG_DIR_ENV] ?? "").trim();
+  if (dir === "")
+    return null;
+  try {
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory())
+      return null;
+    if (stat.uid !== uid)
+      return null;
+    if ((stat.mode & 511) !== 448)
+      return null;
+  } catch {
+    return null;
+  }
+  return fileStore(dir);
+}
+function fileStore(dir) {
+  const file = (key) => join(dir, `${key}.json`);
+  const plain = (key) => join(dir, `${key}.plain`);
+  return {
+    get(key) {
+      try {
+        const read = JSON.parse(readFileSync2(file(key), "utf8"));
+        return typeof read.etag === "string" && typeof read.stdout === "string" ? { etag: read.etag, stdout: read.stdout } : null;
+      } catch {
+        return null;
+      }
+    },
+    put(key, read) {
+      const aside = join(dir, `${key}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+      try {
+        writeFileSync(aside, JSON.stringify(read), { mode: 384 });
+        renameSync(aside, file(key));
+      } catch {
+        try {
+          rmSync(aside, { force: true });
+        } catch {}
+      }
+    },
+    drop(key) {
+      try {
+        rmSync(file(key), { force: true });
+      } catch {}
+    },
+    isPlain(key) {
+      return existsSync2(plain(key));
+    },
+    markPlain(key) {
+      try {
+        writeFileSync(plain(key), "", { mode: 384 });
+      } catch {}
+    }
+  };
 }
 
 // src/adapters/github/gh.ts
@@ -306,15 +509,41 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  let result;
-  if (args.includes("--paginate")) {
-    result = runPaginated(args, env);
-  } else {
-    countCall(args);
-    result = run([...ghCommand(), ...args], env);
-  }
+  const result = runCounted(args, env);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
   return result;
+}
+function runCounted(args, env) {
+  const plan = env === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
+  if (plan.kind === "plain")
+    return runPlain(args, env);
+  countCall(args);
+  const settled = settleRead(plan, run([...ghCommand(), ...plan.argv]), readStore());
+  if (settled.kind === "done") {
+    if (settled.notModified)
+      countNotModified();
+    return settled.result;
+  }
+  return runPlain(args);
+}
+function runPlain(args, env) {
+  if (args.includes("--paginate"))
+    return runPaginated(args, env);
+  countCall(args);
+  return run([...ghCommand(), ...args], env);
+}
+function countNotModified() {
+  calls.recordNotModified();
+  appendGhCallLine(ghCallLine({ notModified: 1 }));
+}
+var store;
+function readStore() {
+  if (store === undefined)
+    store = openStore();
+  return store;
+}
+function ambientIdentity() {
+  return { repo: `cwd:${process.cwd()}`, token: process.env.GH_TOKEN ?? "" };
 }
 function runPaginated(args, env) {
   const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
@@ -1791,7 +2020,7 @@ function lastReopenedAt(repo, number) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync as readFileSync3 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 function pathMatches(file, pattern) {
@@ -2080,7 +2309,6 @@ function waitFor(entries) {
   return waitMinutes(planMinutes(wavePlan(entries)));
 }
 var DEFAULT_CHECK_WAIT_MINUTES = DEFAULT_CHECK_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
-var DEFAULT_DEPLOY_WAIT_MINUTES = DEFAULT_DEPLOY_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
 function waitProblem(entries) {
   const waves = wavePlan(entries);
   const work = waveMinutes(waves);
@@ -2171,7 +2399,7 @@ function resolveDeclaredJobs(raw, rules) {
     const gap = waveGapProblem(jobs.map((job) => job.wave));
     if (gap !== "")
       problems.push(`${rules.where} ${gap}`);
-    const wait = waitProblem(jobs);
+    const wait = rules.waitedFor ? waitProblem(jobs) : "";
     if (wait !== "")
       problems.push(`${rules.where}: ${wait}`);
   }
@@ -2261,6 +2489,7 @@ var CHECKS = {
   where: "checks.jobs",
   secrets: CHECK_JOB_RESERVED,
   defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+  waitedFor: true,
   extra: {
     keys: ["extras"],
     read: (entry, where, problems) => {
@@ -2792,9 +3021,9 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync as existsSync2, readdirSync, statSync } from "fs";
+import { existsSync as existsSync3, readdirSync, statSync } from "fs";
 function entriesIn(dir, cannot) {
-  if (!existsSync2(dir))
+  if (!existsSync3(dir))
     return [];
   if (!statSync(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
@@ -2828,7 +3057,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync2(path, "utf8");
+    text = readFileSync3(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -3131,7 +3360,7 @@ function newestWaiting(entries) {
 function wasLaunchedByAgentOn(repo, number) {
   return readComments(repo, number).comments.some((comment) => readers.isDispatchMarker(comment.body) && DISPATCHED_BY_TAG.readProse(comment.body) !== undefined);
 }
-function readAskState(repo, number, probeId) {
+function readAskState(repo, number, probeId, runListing) {
   const comments = listComments(repo, number);
   const probe = probeId === undefined ? undefined : String(probeId);
   const entries = comments.map((comment) => ({
@@ -3141,7 +3370,7 @@ function readAskState(repo, number, probeId) {
   }));
   return {
     probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
-    comments: healedThread(repo, number, entries, shapedThread(entries, readers)).comments
+    comments: healedThread(repo, number, entries, shapedThread(entries, readers), runListing).comments
   };
 }
 function requestRead(repo, number, forAgent) {
@@ -3181,12 +3410,12 @@ function latestRequestOn(repo, number, resolve) {
     ...heldFrom === undefined ? {} : { heldFrom }
   };
 }
-function healedThread(repo, number, entries, shaped) {
-  const hold = holdHealed(repo, number, shaped);
+function healedThread(repo, number, entries, shaped, runListing) {
+  const hold = holdHealed(repo, number, shaped, runListing);
   const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
   return { hold, released, comments: released ? entries : shaped.comments };
 }
-function holdHealed(repo, number, shaped) {
+function holdHealed(repo, number, shaped, runListing) {
   const hold = threadHold(shaped.events, shaped.openClaim);
   if (hold.kind !== "in-flight" && hold.kind !== "parked")
     return hold;
@@ -3200,7 +3429,7 @@ function holdHealed(repo, number, shaped) {
     awaitingChecksGraceMinutes: awaitingChecksGraceMinutes(),
     openUnder,
     reopenedSincePark: lock.park !== undefined && openUnder === 0 && reopenedAfter(repo, Number(number), lock.park.at),
-    liveness: runLivenessOn(repo, Number(number), lock.claim),
+    liveness: runLivenessOn(repo, Number(number), lock.claim, runListing),
     nowMs: Date.now()
   });
   return verdict === "release" ? { kind: "free" } : hold;
@@ -3924,8 +4153,8 @@ function endingAnchor(standing, ending) {
 }
 
 // src/entrypoints/machinery/lib/conflict-markers.ts
-import { readFileSync as readFileSync3, readdirSync as readdirSync2, statSync as statSync2 } from "fs";
-import { join, relative, sep } from "path";
+import { readFileSync as readFileSync4, readdirSync as readdirSync2, statSync as statSync2 } from "fs";
+import { join as join2, relative, sep } from "path";
 var START = /^<{7}(?: |$)/m;
 var END = /^>{7}(?: |$)/m;
 var SKIPPED_DIRS = new Set([".git", "node_modules"]);
@@ -3937,7 +4166,7 @@ function fileCarriesMarkers(path) {
   try {
     if (statSync2(path).size > MAX_BYTES)
       return false;
-    const bytes = readFileSync3(path);
+    const bytes = readFileSync4(path);
     if (bytes.includes(0))
       return false;
     return carriesConflictMarkers(bytes.toString("utf8"));
@@ -3955,7 +4184,7 @@ function findConflictMarkers(root) {
       return;
     }
     for (const entry of entries) {
-      const full = join(dir, entry.name);
+      const full = join2(dir, entry.name);
       if (entry.isSymbolicLink())
         continue;
       if (entry.isDirectory()) {
@@ -3971,7 +4200,7 @@ function findConflictMarkers(root) {
 }
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync3, readFileSync as readFileSync4 } from "fs";
+import { readdirSync as readdirSync3, readFileSync as readFileSync5 } from "fs";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
@@ -4372,11 +4601,17 @@ function threadStandingOn(source) {
     stopRequested: (body) => STOP_TAG.hasProse(body),
     ...source.nodeClosed === false ? {} : { nodeClosed: () => nodeIsClosed(source.repo, number) },
     ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {},
-    ...source.runLiveness === true ? { runLiveness: (facts) => runLivenessOn(source.repo, Number(number), facts.openClaim, source.runListing) } : {},
+    ...besideReads(source),
     ...sessions !== undefined ? { sessions: () => sessionsOn(sessions, number) } : {},
-    ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {},
-    ...source.siblings === true ? { siblings: () => siblingsOn(source.repo, Number(number)) } : {}
+    ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {}
   });
+}
+function besideReads(source) {
+  const number = Number(source.number);
+  return {
+    ...source.runLiveness === true ? { runLiveness: (facts) => runLivenessOn(source.repo, number, facts.openClaim, source.runListing) } : {},
+    ...source.siblings === true ? { siblings: () => siblingsOn(source.repo, number) } : {}
+  };
 }
 function nodeIsClosed(repo, number) {
   const state = readTargetState(number, repo);
@@ -4650,12 +4885,12 @@ function overwritePlan(base, target, baseFiles, targetFiles, ours) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync6, readdirSync as readdirSync4, rmSync } from "fs";
+import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync7, readdirSync as readdirSync4, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
-import { join as join2 } from "path";
+import { join as join3 } from "path";
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -4664,7 +4899,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync5(path);
+    buf = readFileSync6(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -4739,14 +4974,14 @@ function zipEntries(path) {
 var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
 var ASSET_NAME = "atomaton-delivery.zip";
 function releaseFiles(tag) {
-  const dir = mkdtempSync(join2(tmpdir(), "atomaton-release-"));
+  const dir = mkdtempSync(join3(tmpdir(), "atomaton-release-"));
   try {
     const downloaded = ghRead("release", "download", tag, "-R", UPSTREAM_REPOSITORY, "-p", ASSET_NAME, "-D", dir);
     if (downloaded.code !== 0) {
       return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
     }
-    const asset = join2(dir, ASSET_NAME);
-    if (!existsSync3(asset)) {
+    const asset = join3(dir, ASSET_NAME);
+    if (!existsSync4(asset)) {
       return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
     }
     const read = zipEntries(asset);
@@ -4778,7 +5013,7 @@ function releaseFiles(tag) {
     return { files: { manifest, files } };
   } finally {
     try {
-      rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {}
   }
 }
@@ -5407,11 +5642,11 @@ function main() {
     console.error("usage: validate-pull-request.ts ... --update-report FILE");
     process.exit(1);
   }
-  if (!existsSync4(updateReportPath)) {
+  if (!existsSync5(updateReportPath)) {
     log8(`cannot validate: no update overwrite report at ${updateReportPath}`);
     process.exit(1);
   }
-  const machineryProblems = readFileSync7(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const machineryProblems = readFileSync8(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (machineryProblems.length > 0) {
     log8(`the update overwrite check refused this pull request's machinery ` + `(${machineryProblems.length} problem(s)); CI will not be dispatched`);
   }
@@ -5420,11 +5655,11 @@ function main() {
     console.error("usage: validate-pull-request.ts ... --update-exempt FILE");
     process.exit(1);
   }
-  if (!existsSync4(updateExemptPath)) {
+  if (!existsSync5(updateExemptPath)) {
     log8(`cannot validate: no update exemption at ${updateExemptPath}`);
     process.exit(1);
   }
-  const updateExempt = readFileSync7(updateExemptPath, "utf8").trim();
+  const updateExempt = readFileSync8(updateExemptPath, "utf8").trim();
   if (updateExempt !== "")
     log8(`the deliverable check does not apply: ${updateExempt}`);
   const deliverableRan = machineryProblems.length === 0 && updateExempt === "";
@@ -5436,11 +5671,11 @@ function main() {
       console.error("usage: validate-pull-request.ts ... --deliverable-report FILE");
       process.exit(1);
     }
-    if (!existsSync4(reportPath)) {
+    if (!existsSync5(reportPath)) {
       log8(`cannot validate: no deliverable report at ${reportPath}`);
       process.exit(1);
     }
-    deliverableProblems = readFileSync7(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    deliverableProblems = readFileSync8(reportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
     if (deliverableProblems.length > 0) {
       log8(`the deliverable is inconsistent (${deliverableProblems.length} problem(s)); CI will not be dispatched`);
     }
@@ -5449,17 +5684,17 @@ function main() {
       console.error("usage: validate-pull-request.ts ... --cannot-check FILE");
       process.exit(1);
     }
-    if (!existsSync4(cannotCheckPath)) {
+    if (!existsSync5(cannotCheckPath)) {
       log8(`cannot validate: no deliverable check report at ${cannotCheckPath}`);
       process.exit(1);
     }
-    cannotCheck = readFileSync7(cannotCheckPath, "utf8").trim();
+    cannotCheck = readFileSync8(cannotCheckPath, "utf8").trim();
     if (cannotCheck !== "") {
       log8(`the deliverable could not be checked (${cannotCheck}); CI will not be dispatched`);
     }
   }
   const headTree = values["head-tree"] ?? "";
-  if (!headTree || !existsSync4(headTree)) {
+  if (!headTree || !existsSync5(headTree)) {
     log8(`cannot check for conflict markers: no pull request tree at ${headTree || "(nothing given)"}`);
     process.exit(1);
   }
@@ -5472,11 +5707,11 @@ function main() {
     console.error("usage: validate-pull-request.ts ... --definitions-report FILE");
     process.exit(1);
   }
-  if (!existsSync4(definitionsPath)) {
+  if (!existsSync5(definitionsPath)) {
     log8(`cannot validate: no second-stage definitions report at ${definitionsPath}`);
     process.exit(1);
   }
-  const definitionsProblems = readFileSync7(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const definitionsProblems = readFileSync8(definitionsPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (definitionsProblems.length > 0) {
     log8(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
     deliverableProblems.push(...definitionsProblems);
