@@ -20,11 +20,13 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage};
+use crate::domain::ports::{
+    DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage, PromptTooLong,
+};
 use crate::domain::session::{provider_item_owner, Message, ToolCall, ToolCallFunction};
 use crate::infra::llm::shared::{
-    merge_extra_body, report_unread_usage, send_json_with_retry, send_sse_with_retry,
-    tool_function, ProviderReply,
+    is_too_long_code, merge_extra_body, report_unread_usage, send_json_with_retry,
+    send_sse_with_retry, tool_function, ProviderReply,
 };
 
 pub struct OpenAIResponsesClient {
@@ -380,10 +382,18 @@ fn failed_response(
 ) -> anyhow::Error {
     let status = status.unwrap_or("failed");
     match error {
-        Some(error) => anyhow::anyhow!(
-            "the Responses API reported a failed response (status '{status}'): {}",
-            error.describe(error_type)
-        ),
+        Some(error) => {
+            let report = format!(
+                "the Responses API reported a failed response (status '{status}'): {}",
+                error.describe(error_type)
+            );
+            let mut codes = [error.code.as_deref(), error_type].into_iter().flatten();
+            if codes.any(is_too_long_code) {
+                PromptTooLong(report).into()
+            } else {
+                anyhow::anyhow!(report)
+            }
+        }
         None => anyhow::anyhow!(
             "the Responses API reported a failed response (status '{status}') with no error \
              detail; this is not an empty answer, and it was not retried"

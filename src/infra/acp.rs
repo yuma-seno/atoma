@@ -11,7 +11,7 @@
 use crate::domain::ports::{
     separate_model_round, AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec,
     AcpToolHost, AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice,
-    LlmResponse, LlmUsage,
+    LlmResponse, LlmUsage, PromptTooLong,
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::cli_env::{self, IsolatedHome};
@@ -887,6 +887,18 @@ fn track_tool_call_server(
     }
 }
 
+/// A failed `session/prompt` as an error. `codex-acp` names an exceeded context
+/// window in the error's `data`; the other adapters name nothing that does.
+fn prompt_error(error: agent_client_protocol::Error) -> anyhow::Error {
+    let report = format!("ACP prompt failed: {error}");
+    let info = error.data.as_ref().and_then(|d| d.get("codexErrorInfo"));
+    if info.and_then(serde_json::Value::as_str) == Some("contextWindowExceeded") {
+        PromptTooLong(report).into()
+    } else {
+        anyhow::anyhow!(report)
+    }
+}
+
 async fn execute_prompt_turn(
     cx: &ConnectionTo<Agent>,
     session: &mut ActiveSession<'_, Agent>,
@@ -1011,7 +1023,7 @@ async fn execute_prompt_turn(
             SessionMessage::PromptResponse(res) => {
                 let PromptResponse {
                     stop_reason, usage, ..
-                } = res.map_err(|e| anyhow::anyhow!("ACP prompt failed: {e}"))?;
+                } = res.map_err(prompt_error)?;
 
                 let llm_usage = usage
                     .map(|u| normalize_usage(&u, turn_ctx.usage_reporting, turn_ctx.cum_baseline));

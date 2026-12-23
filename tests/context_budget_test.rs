@@ -1105,7 +1105,10 @@ async fn a_prompt_still_refused_after_compaction_is_the_context_limit_stop() {
     assert_eq!(*llm.turns.lock().unwrap(), 2, "asked again exactly once");
     let saved = session.saved.lock().unwrap();
     let last = saved.last().expect("the session is saved for a resume");
-    assert!(last.len() < 30, "the compacted session is what was saved");
+    assert!(
+        !format!("{last:?}").contains("turn 0:"),
+        "the compacted session is what was saved"
+    );
 }
 
 #[tokio::test]
@@ -1149,10 +1152,20 @@ async fn run_over_without_limit(
 
 // The same on a CLI provider, where a turn is an ACP prompt.
 
-/// Refuses the first prompt as too long, then answers, recording each prompt.
-#[derive(Default, Clone)]
+/// Refuses the first `refusals` prompts as too long, then answers, recording each prompt.
+#[derive(Clone)]
 struct TooLongAcp {
+    refusals: usize,
     prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl TooLongAcp {
+    fn refusing(refusals: usize) -> Self {
+        Self {
+            refusals,
+            prompts: Arc::default(),
+        }
+    }
 }
 
 struct TooLongAcpSession(TooLongAcp);
@@ -1171,7 +1184,7 @@ impl AcpSessionHandle for TooLongAcpSession {
     ) -> Result<AcpTurnOutcome> {
         let mut prompts = self.0.prompts.lock().unwrap();
         prompts.push(format!("{prompt:?}"));
-        if prompts.len() == 1 {
+        if prompts.len() <= self.0.refusals {
             return Err(PromptTooLong("contextWindowExceeded".into()).into());
         }
         Ok(AcpTurnOutcome::Completed {
@@ -1237,7 +1250,7 @@ impl LlmPort for TooLongAcp {
 #[tokio::test]
 async fn an_acp_prompt_refused_as_too_long_is_asked_again_with_the_compacted_session() {
     let dir = ::tempfile::tempdir().unwrap();
-    let llm = TooLongAcp::default();
+    let llm = TooLongAcp::refusing(1);
     let mut facts = RunFacts::default();
     let outcome = run_over_without_limit(&llm, &SeededSessionPort::default(), &dir, &mut facts)
         .await
@@ -1251,5 +1264,23 @@ async fn an_acp_prompt_refused_as_too_long_is_asked_again_with_the_compacted_ses
         prompts[1].contains("THE-SUMMARY"),
         "the fresh session is told what the summary says: {}",
         prompts[1]
+    );
+}
+
+#[tokio::test]
+async fn an_acp_prompt_still_refused_after_compaction_is_the_context_limit_stop() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = TooLongAcp::refusing(usize::MAX);
+    let mut facts = RunFacts::default();
+    let error = run_over_without_limit(&llm, &SeededSessionPort::default(), &dir, &mut facts)
+        .await
+        .expect_err("the provider never accepts");
+
+    assert!(is_soft_stop(&error), "exit 2, not a failure: {error:#}");
+    assert_eq!(facts.compactions, 1);
+    assert_eq!(
+        llm.prompts.lock().unwrap().len(),
+        2,
+        "asked again exactly once"
     );
 }

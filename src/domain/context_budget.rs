@@ -112,6 +112,20 @@ pub fn budget_exceeded(
     })
 }
 
+/// The budget a compaction works to when the provider refused the prompt as too long.
+///
+/// The real window is unknown: the refusal says only that this prompt is past it. So
+/// the limit is the refused prompt's own estimated size, which makes the replacement
+/// smaller than what was refused, and a declared `context_limit` lowers it further
+/// but never raises it.
+pub fn refused_prompt(context_limit: Option<u64>, messages: &[Message]) -> BudgetExceeded {
+    let prompt = estimated_prompt_tokens(messages).max(1);
+    BudgetExceeded {
+        prompt_tokens: prompt,
+        context_limit: context_limit.map_or(prompt, |limit| limit.min(prompt)),
+    }
+}
+
 /// The estimated prompt of a session, in tokens, for the one inference that has no
 /// measured count yet: the first one of a session resumed from disk.
 ///
