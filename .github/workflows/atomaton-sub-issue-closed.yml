@@ -87,15 +87,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/check-sub-issue-closure.ts"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -152,15 +153,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts" --repo "${OWNER}/${REPO}" --parent "${PARENT}" --closed-num "${CLOSED_NUM}"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -216,15 +218,16 @@ jobs:
         if: '!(github.event_name == ''workflow_dispatch'')'
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -281,15 +284,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/stop-on-close.ts" --number "${NUMBER}" --closer "${CLOSER}" --closer-type "${CLOSER_TYPE}"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -343,15 +347,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/manage-turn-labels.ts" --act "closing" --number "${NUMBER}"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -406,15 +411,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/resume-waiting-issue.ts" --number "${NUMBER}"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -468,15 +474,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/prune-atomaton-data.ts"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true
@@ -530,15 +537,16 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts"
       - name: Total this job's gh calls
         continue-on-error: true
+        timeout-minutes: 2
         shell: bash
         run: |
-          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}"
+          bun run "./.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --push "true"
         if: always()
       - name: Keep this job's gh call record
         continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
-          name: gh-calls-${{ github.job }}
+          name: gh-calls-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
           path: ${{ runner.temp }}/gh-calls-${{ github.job }}.json
           if-no-files-found: ignore
           overwrite: true

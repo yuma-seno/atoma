@@ -177,6 +177,8 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -267,6 +269,20 @@ function looksTransient(result) {
 }
 function gitRun(...args) {
   return run(["git", ...args]);
+}
+function gitRunWith(options, ...args) {
+  const proc = Bun.spawnSync({
+    cmd: ["git", ...args],
+    stdout: "pipe",
+    stderr: "pipe",
+    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
+    env: { ...process.env, ...options.env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
 }
 
 // src/adapters/github/comments.ts
@@ -443,67 +459,99 @@ var DATA_BRANCH = "atomaton-data";
 function sessionTargetPath(type, number, agent) {
   return `${sessionDir(type, number)}/${agent}.json`;
 }
-function gitIn(cwd, ...args) {
-  const proc = Bun.spawnSync({ cmd: ["git", ...args], cwd, stdout: "pipe", stderr: "pipe" });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+var PUSH_ATTEMPTS = 10;
+function pushBackoff(attempt) {
+  if (attempt < PUSH_ATTEMPTS)
+    Bun.sleepSync(Math.random() * Math.min(attempt, 5) * 1000);
+}
+var DATA_IDENTITY = {
+  GIT_AUTHOR_NAME: "GitHub Actions",
+  GIT_AUTHOR_EMAIL: "action@github.com",
+  GIT_COMMITTER_NAME: "GitHub Actions",
+  GIT_COMMITTER_EMAIL: "action@github.com"
+};
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
+function dataFetcher() {
+  if (gitRun("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${DATA_BRANCH}`).code === 0) {
+    return () => gitRun("fetch", "origin", DATA_REFSPEC);
+  }
+  return () => {
+    const fetched = gitRun("fetch", "--depth=1", "--filter=blob:none", "origin", DATA_REFSPEC);
+    gitRun("config", "--unset", "remote.origin.partialclonefilter");
+    return fetched;
   };
 }
-function discardWorktree(worktreeDir) {
-  gitRun("worktree", "remove", "--force", worktreeDir);
-  try {
-    rmSync(worktreeDir, { recursive: true, force: true });
-  } catch {}
-}
-function saveSession(targetPath, content, commitMessage) {
-  if (gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code !== 0) {
-    gitRun("config", "user.email", "action@github.com");
-    gitRun("config", "user.name", "GitHub Actions");
-    const commit = gitRun("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${DATA_BRANCH} session store`).stdout;
-    const created = gitRun("push", "origin", `${commit}:refs/heads/${DATA_BRANCH}`);
-    if (created.code !== 0) {
+function commitDataChanges(changes, commitMessage) {
+  const exists = () => gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code === 0;
+  if (!exists()) {
+    const commit = gitRunWith({ env: DATA_IDENTITY }, "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${DATA_BRANCH} session store`);
+    if (commit.code !== 0 || commit.stdout === "") {
+      return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
+    }
+    const created = gitRun("push", "origin", `${commit.stdout}:refs/heads/${DATA_BRANCH}`);
+    if (created.code !== 0 && !exists()) {
       return `could not create ${DATA_BRANCH}: ${created.stderr || created.stdout || "(no output)"}`;
     }
   }
-  const fetched = gitRun("fetch", "origin", DATA_BRANCH);
-  if (fetched.code !== 0) {
-    return `could not fetch ${DATA_BRANCH}: ${fetched.stderr || fetched.stdout || "(no output)"}`;
-  }
-  const worktreeDir = mkdtempSync(join(tmpdir(), "atomaton-data-wt-"));
-  const added = gitRun("worktree", "add", worktreeDir, `origin/${DATA_BRANCH}`);
-  if (added.code !== 0) {
-    discardWorktree(worktreeDir);
-    return `could not check out ${DATA_BRANCH}: ${added.stderr || added.stdout || "(no output)"}`;
-  }
+  const fetchTip = dataFetcher();
+  const indexDir = mkdtempSync(join(tmpdir(), "atomaton-data-index-"));
+  const index = { env: { ...DATA_IDENTITY, GIT_INDEX_FILE: join(indexDir, "index") } };
+  const tip = `refs/remotes/origin/${DATA_BRANCH}`;
   let why;
   try {
-    gitIn(worktreeDir, "config", "user.email", "action@github.com");
-    gitIn(worktreeDir, "config", "user.name", "GitHub Actions");
-    for (let attempt = 1;attempt <= 5; attempt++) {
-      gitIn(worktreeDir, "fetch", "origin", DATA_BRANCH);
-      gitIn(worktreeDir, "reset", "--hard", `origin/${DATA_BRANCH}`);
-      const fullTarget = join(worktreeDir, targetPath);
-      mkdirSync(dirname(fullTarget), { recursive: true });
-      writeFileSync(fullTarget, content);
-      gitIn(worktreeDir, "add", targetPath);
-      if (gitIn(worktreeDir, "diff", "--cached", "--quiet").code === 0) {
-        return;
+    for (let attempt = 1;attempt <= PUSH_ATTEMPTS; attempt++) {
+      const fetched = fetchTip();
+      if (fetched.code !== 0) {
+        why = `could not fetch ${DATA_BRANCH}: ${fetched.stderr || fetched.stdout || "(no output)"}`;
+        if (attempt === 1)
+          return why;
+        console.error(`Fetch attempt ${attempt} failed -- retrying...`);
+        pushBackoff(attempt);
+        continue;
       }
-      gitIn(worktreeDir, "commit", "-m", commitMessage);
-      const pushed = gitIn(worktreeDir, "push", "origin", `HEAD:${DATA_BRANCH}`);
-      if (pushed.code === 0) {
-        return;
+      const read = gitRunWith(index, "read-tree", tip);
+      if (read.code !== 0)
+        return `could not read ${DATA_BRANCH}: ${read.stderr || read.stdout || "(no output)"}`;
+      const entries = [];
+      for (const { path, content } of changes.writes ?? []) {
+        const blob = gitRunWith({ env: {}, stdin: content }, "hash-object", "-w", "--stdin");
+        if (blob.code !== 0)
+          return `could not hash-object ${path}: ${blob.stderr || blob.stdout || "(no output)"}`;
+        entries.push(`100644 ${blob.stdout}	${path}`);
       }
+      for (const path of changes.deletes ?? [])
+        entries.push(`0 ${"0".repeat(40)}	${path}`);
+      if (entries.length > 0) {
+        const staged = gitRunWith({ ...index, stdin: `${entries.join(`
+`)}
+` }, "update-index", "--index-info");
+        if (staged.code !== 0)
+          return `could not stage the changes: ${staged.stderr || staged.stdout || "(no output)"}`;
+      }
+      const tree = gitRunWith(index, "write-tree", "--missing-ok");
+      if (tree.code !== 0)
+        return `could not write-tree: ${tree.stderr || tree.stdout || "(no output)"}`;
+      if (tree.stdout === gitRun("rev-parse", `${tip}^{tree}`).stdout)
+        return;
+      const commit = gitRunWith(index, "commit-tree", tree.stdout, "-p", tip, "-m", commitMessage);
+      if (commit.code !== 0 || commit.stdout === "")
+        return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
+      const pushed = gitRun("push", "origin", `${commit.stdout}:refs/heads/${DATA_BRANCH}`);
+      if (pushed.code === 0)
+        return;
       why = `could not push to ${DATA_BRANCH}: ${pushed.stderr || pushed.stdout || "(no output)"}`;
-      console.error(`Push attempt ${attempt} failed (concurrent push) -- resetting and retrying with a fresh pull...`);
-      Bun.sleepSync(attempt * 2000);
+      console.error(`Push attempt ${attempt} failed (concurrent push) -- refetching and retrying...`);
+      pushBackoff(attempt);
     }
   } finally {
-    discardWorktree(worktreeDir);
+    try {
+      rmSync(indexDir, { recursive: true, force: true });
+    } catch {}
   }
-  return why ?? `could not write ${targetPath} to ${DATA_BRANCH}`;
+  return why ?? `could not commit to ${DATA_BRANCH}`;
+}
+function saveSession(targetPath, content, commitMessage) {
+  return commitDataChanges({ writes: [{ path: targetPath, content }] }, commitMessage);
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts

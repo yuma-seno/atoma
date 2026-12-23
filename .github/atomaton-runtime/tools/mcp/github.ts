@@ -18183,6 +18183,8 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -18534,8 +18536,8 @@ function ghJsonPagesOrThrow(...args) {
   return flat;
 }
 function filterCount(field, states, labels) {
-  const [owner, name] = REPO.split("/", 2);
-  if (!owner || !name)
+  const [owner, repo] = REPO.split("/", 2);
+  if (!owner || !repo)
     return { total_unavailable: `"${REPO}" is not an owner/name repository` };
   const filter = [
     `states:[${states.join(",")}]`,
@@ -18545,7 +18547,7 @@ function filterCount(field, states, labels) {
   try {
     const data = ghGraphqlRead(query, {
       owner,
-      name
+      repo
     });
     const count = data.repository?.[field]?.totalCount;
     return typeof count === "number" ? { total: count } : { total_unavailable: "GitHub returned no totalCount" };
@@ -23774,7 +23776,7 @@ function planUnknown(why) {
   log7(`WARN ${why}; cutting from the base branch instead`);
   return { kind: "unknown", why };
 }
-function materialize(repo, plan) {
+function materialize(repo, plan, headFallback = true) {
   if (plan.kind === "base")
     return { known: true, branch: "" };
   if (plan.kind === "unknown")
@@ -23786,7 +23788,7 @@ function materialize(repo, plan) {
     return { known: true, branch: plan.name };
   }
   const { parentBranch } = plan;
-  const above = materialize(repo, plan.from);
+  const above = materialize(repo, plan.from, headFallback);
   if (!above.known)
     return above;
   let sha = "";
@@ -23799,6 +23801,8 @@ function materialize(repo, plan) {
     const tip = baseTipOnOrigin();
     if (tip.known) {
       sha = tip.sha;
+    } else if (!headFallback) {
+      return unknownBase(tip.why);
     } else {
       log7(`WARN ${tip.why}; creating ${parentBranch} at this checkout's HEAD instead`);
       const head = gitRun("rev-parse", "HEAD");
@@ -23813,7 +23817,7 @@ function materialize(repo, plan) {
   const fetched = gitRun("fetch", "origin", `refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
   if (fetched.code)
     return unknownBase(`could not fetch the new ${parentBranch}`);
-  log7(`commitAndPush: created parent branch ${parentBranch}`);
+  log7(`created parent branch ${parentBranch}`);
   return { known: true, branch: parentBranch };
 }
 function deliveryPathOf(repo, from) {
@@ -23936,6 +23940,23 @@ function branchForCommit(repo) {
   return name;
 }
 function stackedPrBase(repo) {
+  const work = parentWork(repo);
+  return work?.branch && work.present ? work.branch : undefined;
+}
+function createPrBase(repo) {
+  const issue = runIssueNumber();
+  const work = parentWork(repo);
+  if (issue === undefined || !work?.branch)
+    return;
+  if (work.present)
+    return work.branch;
+  const made = materialize(repo, cutPlanOf(repo, issue), false);
+  if (!made.known) {
+    throw new Error(`The parent branch ${work.branch} is not on origin and could not be created, so no pull request was opened: ` + `${made.why}. Retry the call; if it keeps failing, report it on the issue.`);
+  }
+  return made.branch || undefined;
+}
+function parentWork(repo) {
   const issue = runIssueNumber();
   if (issue === undefined)
     return;
@@ -23949,7 +23970,7 @@ function stackedPrBase(repo) {
   if (!work.known) {
     throw new Error(`Cannot tell where #${found.parent}'s work lives, so the base branch for this pull request is unknown: ` + `${work.why}. Retry the call.`);
   }
-  return work.branch && work.present ? work.branch : undefined;
+  return work;
 }
 function runIssueNumber() {
   if (!isIssueRun())
@@ -25144,9 +25165,8 @@ function createPr(a) {
   }
   const reviewer = writtenName(resolution);
   const reviewerAgent = acceptedAddressee(resolution);
-  const base = stackedPrBase(REPO) ?? getBaseBranch();
   body = injectParentIssue(body, reviewer);
-  log(`createPr: title=${JSON.stringify(title)}, base=${JSON.stringify(base)}, REPO=${JSON.stringify(REPO)}`);
+  log(`createPr: title=${JSON.stringify(title)}, REPO=${JSON.stringify(REPO)}`);
   const branch = resolveBranch();
   log(`createPr: resolved branch=${JSON.stringify(branch)}`);
   if (isUpdateBranch(branch)) {
@@ -25170,6 +25190,8 @@ function createPr(a) {
   if (remote.sha !== head.stdout.trim()) {
     mcpFail(`Remote branch '${branch}' is not at local HEAD. Call sync_branch and inspect its status; ` + `if it reports 'ahead', call commit_and_push before creating the PR.`);
   }
+  const base = createPrBase(REPO) ?? getBaseBranch();
+  log(`createPr: base=${JSON.stringify(base)}`);
   const cmd = ["pr", "create", "--repo", REPO, "--title", title, "--head", branch];
   if (body)
     cmd.push("--body", body);
@@ -26416,9 +26438,12 @@ function autoMergeEligibility(facts, params) {
     return refuse("it was not opened by a bot");
   if (facts.statuses === undefined)
     return refuse("the head's commit statuses could not be read");
-  const status = facts.statuses.sha === facts.headSha ? facts.statuses.list.find((s) => s.context === PROVENANCE_CONTEXT) : undefined;
+  const status = facts.statuses.find((s) => s.context === PROVENANCE_CONTEXT);
   if (status === undefined || status.state !== "success") {
     return refuse(`the head ${facts.headSha} has no successful \`${PROVENANCE_CONTEXT}\` status`);
+  }
+  if (status.creator === undefined) {
+    return refuse(`who wrote the \`${PROVENANCE_CONTEXT}\` status could not be read`);
   }
   if (status.creator !== PROVENANCE_CREATOR) {
     return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
@@ -26502,21 +26527,22 @@ function machineryMayMerge(signals, refs, provenance, params, mergingAs) {
   return { ok: true };
 }
 function readProvenance(repo, sha) {
-  const read = ghRead("api", `repos/${repo}/commits/${sha}/status`);
+  const read = ghRead("api", `repos/${repo}/commits/${sha}/statuses?per_page=100`, "--paginate");
   if (read.code) {
     log10(`WARN could not read the statuses on ${sha}: ${read.stderr || read.stdout}`);
     return;
   }
   try {
-    const body = JSON.parse(read.stdout);
-    return {
-      sha: body.sha ?? "",
-      list: (body.statuses ?? []).map((s) => ({
-        context: s.context ?? "",
-        state: s.state ?? "",
-        creator: s.creator?.login ?? ""
-      }))
-    };
+    const pages = splitConcatenatedJson(read.stdout);
+    if (pages.length === 0 || !pages.every(Array.isArray)) {
+      log10(`WARN the statuses on ${sha} were not a list`);
+      return;
+    }
+    return pages.flat().map((s) => ({
+      context: s.context ?? "",
+      state: s.state ?? "",
+      creator: s.creator?.login
+    }));
   } catch {
     log10("WARN the statuses were not JSON");
     return;
@@ -26651,7 +26677,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and `showing` always names which of how many against GitHub's count of the whole conversation, so a read that is not the whole of it says how to read the rest rather than looking like the end. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
   defineMcpTool({
     name: "create_pr",
-    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch, and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the agent you named in `reviewer`, on green and on red alike (red is not routed back to the engineer; the named agent reads the failure comment). Pass `draft: true` to open a draft: it is validated and handed over the same way, but cannot be merged until `mark_ready_for_review`. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
+    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch (created here if it is not on origin yet; the call is refused when that fails), and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the agent you named in `reviewer`, on green and on red alike (red is not routed back to the engineer; the named agent reads the failure comment). Pass `draft: true` to open a draft: it is validated and handed over the same way, but cannot be merged until `mark_ready_for_review`. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
     schema: CREATE_PR_SCHEMA,
     handler: createPr,
     guidance: (args) => ("reviewer" in args) ? undefined : "create_pr needs `reviewer`: name the pull request's next holder with one value -- an " + `existing agent's name (for example "reviewer") to have that agent dispatched once CI ` + 'passes, or "" to hand the pull request to a person. There is no default and no way to ' + "leave it unnamed; call it again with one of those."

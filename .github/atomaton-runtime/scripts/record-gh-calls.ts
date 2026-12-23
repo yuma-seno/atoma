@@ -1,32 +1,13 @@
 // @bun
 // src/entrypoints/machinery/record-gh-calls.ts
-import { writeFileSync } from "fs";
-import { join } from "path";
+import { rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
+import { join as join2 } from "path";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh-call-file.ts
 import { appendFileSync, existsSync, readFileSync } from "fs";
 
-// src/domain/delivery/api-usage.ts
-var VALUE_FLAGS = new Set([
-  "-X",
-  "--method",
-  "-f",
-  "--raw-field",
-  "-F",
-  "--field",
-  "-H",
-  "--header",
-  "-q",
-  "--jq",
-  "-t",
-  "--template",
-  "--input",
-  "-R",
-  "--repo",
-  "--cache",
-  "--hostname"
-]);
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function buildGhCallRecord(lines, env, at) {
   const counts = {};
@@ -70,6 +51,227 @@ function readGhCallLines(file) {
 `) : [];
 }
 
+// src/domain/record/metric-records.ts
+var CALL_RECORDS_DIR = "metrics/records/calls";
+var CALL_KEY = /^(\d+)-(\d+)-[A-Za-z_][A-Za-z0-9_-]*$/;
+function parseCallKey(key) {
+  const match = CALL_KEY.exec(key);
+  return match ? { key, runId: match[1], attempt: match[2] } : undefined;
+}
+function callKey(job) {
+  const suffix = job.index === undefined || job.index === "" ? "" : `-${job.index}`;
+  return parseCallKey(`${job.runId}-${job.attempt}-${job.job}${suffix}`)?.key;
+}
+var callRecordPath = (key) => `${CALL_RECORDS_DIR}/${key}.json`;
+
+// src/entrypoints/machinery/lib/atomaton-data.ts
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync as existsSync2,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readlinkSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync
+} from "fs";
+import { tmpdir } from "os";
+import { dirname, join, relative } from "path";
+
+// src/domain/work/mention.ts
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
+var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+
+// src/domain/delivery/api-usage.ts
+var VALUE_FLAGS = new Set([
+  "-X",
+  "--method",
+  "-f",
+  "--raw-field",
+  "-F",
+  "--field",
+  "-H",
+  "--header",
+  "-q",
+  "--jq",
+  "-t",
+  "--template",
+  "--input",
+  "-R",
+  "--repo",
+  "--cache",
+  "--hostname"
+]);
+function endpointKey(args) {
+  const positional = [];
+  for (let i = 0;i < args.length; i++) {
+    const arg = args[i];
+    if (arg.startsWith("-")) {
+      if (VALUE_FLAGS.has(arg))
+        i++;
+      continue;
+    }
+    positional.push(arg);
+  }
+  if (positional[0] !== "api")
+    return positional.slice(0, 2).join(" ") || "(none)";
+  const path = (positional[1] ?? "(none)").split(/[?#]/)[0].replace(/^\//, "");
+  return `api ${path.replace(/^repos\/[^/]+\/[^/]+/, "repos/:repo").replace(/\/\d+(?=\/|$)/g, "/:n")}`;
+}
+
+class CallCounter {
+  counts = new Map;
+  record(args) {
+    const key = endpointKey(args);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+  }
+  snapshot() {
+    return Object.fromEntries(this.counts);
+  }
+  get total() {
+    let sum = 0;
+    for (const n of this.counts.values())
+      sum += n;
+    return sum;
+  }
+  summary() {
+    if (this.total === 0)
+      return "";
+    const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+  }
+}
+
+// src/adapters/github/gh.ts
+var calls = new CallCounter;
+function run(cmd, env) {
+  const proc = Bun.spawnSync({
+    cmd,
+    stdout: "pipe",
+    stderr: "pipe",
+    ...env === undefined ? {} : { env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+function gitRun(...args) {
+  return run(["git", ...args]);
+}
+function gitRunWith(options, ...args) {
+  const proc = Bun.spawnSync({
+    cmd: ["git", ...args],
+    stdout: "pipe",
+    stderr: "pipe",
+    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
+    env: { ...process.env, ...options.env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
+}
+
+// src/entrypoints/machinery/lib/atomaton-data.ts
+var DATA_BRANCH = "atomaton-data";
+var PUSH_ATTEMPTS = 10;
+function pushBackoff(attempt) {
+  if (attempt < PUSH_ATTEMPTS)
+    Bun.sleepSync(Math.random() * Math.min(attempt, 5) * 1000);
+}
+var DATA_IDENTITY = {
+  GIT_AUTHOR_NAME: "GitHub Actions",
+  GIT_AUTHOR_EMAIL: "action@github.com",
+  GIT_COMMITTER_NAME: "GitHub Actions",
+  GIT_COMMITTER_EMAIL: "action@github.com"
+};
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
+function dataFetcher() {
+  if (gitRun("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${DATA_BRANCH}`).code === 0) {
+    return () => gitRun("fetch", "origin", DATA_REFSPEC);
+  }
+  return () => {
+    const fetched = gitRun("fetch", "--depth=1", "--filter=blob:none", "origin", DATA_REFSPEC);
+    gitRun("config", "--unset", "remote.origin.partialclonefilter");
+    return fetched;
+  };
+}
+function commitDataChanges(changes, commitMessage) {
+  const exists = () => gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code === 0;
+  if (!exists()) {
+    const commit = gitRunWith({ env: DATA_IDENTITY }, "commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${DATA_BRANCH} session store`);
+    if (commit.code !== 0 || commit.stdout === "") {
+      return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
+    }
+    const created = gitRun("push", "origin", `${commit.stdout}:refs/heads/${DATA_BRANCH}`);
+    if (created.code !== 0 && !exists()) {
+      return `could not create ${DATA_BRANCH}: ${created.stderr || created.stdout || "(no output)"}`;
+    }
+  }
+  const fetchTip = dataFetcher();
+  const indexDir = mkdtempSync(join(tmpdir(), "atomaton-data-index-"));
+  const index = { env: { ...DATA_IDENTITY, GIT_INDEX_FILE: join(indexDir, "index") } };
+  const tip = `refs/remotes/origin/${DATA_BRANCH}`;
+  let why;
+  try {
+    for (let attempt = 1;attempt <= PUSH_ATTEMPTS; attempt++) {
+      const fetched = fetchTip();
+      if (fetched.code !== 0) {
+        why = `could not fetch ${DATA_BRANCH}: ${fetched.stderr || fetched.stdout || "(no output)"}`;
+        if (attempt === 1)
+          return why;
+        console.error(`Fetch attempt ${attempt} failed -- retrying...`);
+        pushBackoff(attempt);
+        continue;
+      }
+      const read = gitRunWith(index, "read-tree", tip);
+      if (read.code !== 0)
+        return `could not read ${DATA_BRANCH}: ${read.stderr || read.stdout || "(no output)"}`;
+      const entries = [];
+      for (const { path, content } of changes.writes ?? []) {
+        const blob = gitRunWith({ env: {}, stdin: content }, "hash-object", "-w", "--stdin");
+        if (blob.code !== 0)
+          return `could not hash-object ${path}: ${blob.stderr || blob.stdout || "(no output)"}`;
+        entries.push(`100644 ${blob.stdout}	${path}`);
+      }
+      for (const path of changes.deletes ?? [])
+        entries.push(`0 ${"0".repeat(40)}	${path}`);
+      if (entries.length > 0) {
+        const staged = gitRunWith({ ...index, stdin: `${entries.join(`
+`)}
+` }, "update-index", "--index-info");
+        if (staged.code !== 0)
+          return `could not stage the changes: ${staged.stderr || staged.stdout || "(no output)"}`;
+      }
+      const tree = gitRunWith(index, "write-tree", "--missing-ok");
+      if (tree.code !== 0)
+        return `could not write-tree: ${tree.stderr || tree.stdout || "(no output)"}`;
+      if (tree.stdout === gitRun("rev-parse", `${tip}^{tree}`).stdout)
+        return;
+      const commit = gitRunWith(index, "commit-tree", tree.stdout, "-p", tip, "-m", commitMessage);
+      if (commit.code !== 0 || commit.stdout === "")
+        return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
+      const pushed = gitRun("push", "origin", `${commit.stdout}:refs/heads/${DATA_BRANCH}`);
+      if (pushed.code === 0)
+        return;
+      why = `could not push to ${DATA_BRANCH}: ${pushed.stderr || pushed.stdout || "(no output)"}`;
+      console.error(`Push attempt ${attempt} failed (concurrent push) -- refetching and retrying...`);
+      pushBackoff(attempt);
+    }
+  } finally {
+    try {
+      rmSync(indexDir, { recursive: true, force: true });
+    } catch {}
+  }
+  return why ?? `could not commit to ${DATA_BRANCH}`;
+}
+
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
 import { fileURLToPath } from "url";
@@ -105,14 +307,58 @@ var ref = defineScript(import.meta.url);
 function recordFileName(record) {
   return `gh-calls-${record.job}.json`;
 }
+function failureLine(why) {
+  const lines = why.split(`
+`);
+  const first = lines[0] ?? "";
+  const telling = lines.find((line) => /^\s*(!|error:|fatal:)/.test(line));
+  return telling === undefined || telling === first ? first : `${first} / ${telling.trim()}`;
+}
+function keepGhCallRecord(record, options, deps) {
+  const content = `${JSON.stringify(record)}
+`;
+  const key = callKey({ runId: record.runId, attempt: record.attempt, job: record.job, index: options.index });
+  const file = join2(options.outDir, recordFileName(record));
+  deps.write(file, content);
+  if (options.push) {
+    if (key === undefined) {
+      deps.log(`[gh-calls] not pushed: no record key for run=${record.runId} attempt=${record.attempt} job=${record.job}; keeping an artifact`);
+    } else {
+      let why;
+      try {
+        why = deps.commit({ writes: [{ path: callRecordPath(key), content }] }, `atomaton: gh calls of ${key}`);
+      } catch (error) {
+        why = error.message || "commit threw";
+      }
+      if (why === undefined) {
+        deps.log(`[gh-calls] pushed ${callRecordPath(key)}`);
+        try {
+          deps.remove(file);
+        } catch (error) {
+          deps.log(`[gh-calls] could not remove the artifact's file; the collection counts it once: ${error.message}`);
+        }
+        return "pushed";
+      }
+      deps.log(`[gh-calls] push failed, keeping an artifact: ${failureLine(why)}`);
+    }
+  }
+  return "artifact";
+}
 function main() {
-  const { values } = parseArgs({ args: Bun.argv.slice(2), options: { "out-dir": { type: "string" } } });
+  const { values } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: { "out-dir": { type: "string" }, index: { type: "string" }, push: { type: "string" } }
+  });
   try {
     const lines = readGhCallLines(process.env[GH_CALLS_FILE_ENV] ?? "");
     const record = buildGhCallRecord(lines, process.env, new Date().toISOString());
     console.log(ghCallRecordLine(record));
-    writeFileSync(join(values["out-dir"] ?? ".", recordFileName(record)), `${JSON.stringify(record)}
-`);
+    keepGhCallRecord(record, { push: values.push === "true", index: values.index, outDir: values["out-dir"] ?? "." }, {
+      commit: commitDataChanges,
+      write: (path, content) => writeFileSync2(path, content),
+      remove: (path) => rmSync2(path, { force: true }),
+      log: (line) => console.log(line)
+    });
   } catch (error) {
     console.log(`[gh-calls] could not be recorded: ${error.message.split(`
 `)[0]}`);
@@ -121,6 +367,8 @@ function main() {
 if (import.meta.main)
   main();
 export {
+  failureLine,
+  keepGhCallRecord,
   recordFileName,
   ref
 };
