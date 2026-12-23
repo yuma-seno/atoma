@@ -1,10 +1,60 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T14:39:08.774Z",
+  "generatedAt": "2026-12-23T14:42:52.138Z",
   "runNumber": "398",
   "truncated": [],
   "issues": [
+    {
+      "number": 297,
+      "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
+      "url": "https://github.com/yuma-seno/atoma/issues/297",
+      "state": "needs",
+      "subtreeState": "needs",
+      "labels": [
+        "atomaton/waiting-for-person"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "agent": "engineer",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-23T14:42:50Z",
+      "prs": [
+        {
+          "number": 313,
+          "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す",
+          "url": "https://github.com/yuma-seno/atoma/pull/313",
+          "state": "MERGED",
+          "turnState": "done",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [],
+          "updatedAt": "2026-12-23T14:34:32Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "agent": "reviewer",
+          "issues": [
+            297
+          ]
+        }
+      ]
+    },
     {
       "number": 309,
       "title": "claude-code: 一覧に出る load_skill の名前で呼ぶと「No such tool available」になる",
@@ -61,54 +111,25 @@
       ]
     },
     {
-      "number": 297,
-      "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
-      "url": "https://github.com/yuma-seno/atoma/issues/297",
-      "state": "running",
-      "subtreeState": "running",
-      "labels": [
-        "atomaton/in-progress"
-      ],
+      "number": 318,
+      "title": "ACP の provider で圧縮すると、要約が新しいセッションに届かない",
+      "url": "https://github.com/yuma-seno/atoma/issues/318",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
       "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
       },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "agent": "engineer",
+      "commenters": [],
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-23T14:39:07Z",
-      "prs": [
-        {
-          "number": 313,
-          "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す",
-          "url": "https://github.com/yuma-seno/atoma/pull/313",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-23T14:34:32Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "agent": "reviewer",
-          "issues": [
-            297
-          ]
-        }
-      ]
+      "updatedAt": "2026-12-23T14:42:14Z",
+      "prs": []
     },
     {
       "number": 299,
