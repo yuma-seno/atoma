@@ -18662,7 +18662,8 @@ var LIST_WORKFLOW_RUNS_SCHEMA = objectType({
   limit: positiveInt("Maximum runs to return, newest first. Defaults to 10; maximum 50.").max(50).optional()
 });
 var GET_WORKFLOW_RUN_SCHEMA = objectType({
-  run_id: positiveInt("Workflow run id, as `list_workflow_runs` returns it as `id`.")
+  run_id: positiveInt("Workflow run id, as `list_workflow_runs` returns it as `id`."),
+  from: positiveInt("First job to return, counting from 1 in the order this tool lists them (failed jobs first). " + "A cut result's `note` names the value that reads the rest.").optional()
 });
 var GET_JOB_LOG_SCHEMA = objectType({
   job_id: positiveInt("Job id, as `get_workflow_run` returns it in `jobs[].id`."),
@@ -19080,6 +19081,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -26214,8 +26217,10 @@ function listWorkflowRuns(a) {
 var MAX_STEPS_PER_JOB = 40;
 function getWorkflowRun(a) {
   const run = ghJsonOrThrow("api", `repos/${REPO}/actions/runs/${a.run_id}`);
-  const d = ghJsonOrThrow("api", `repos/${REPO}/actions/runs/${a.run_id}/jobs?per_page=100`);
-  const jobs = (d?.jobs ?? []).map((job) => {
+  const listing = gh("api", `repos/${REPO}/actions/runs/${a.run_id}/jobs?per_page=100`, "--paginate");
+  if (listing.code)
+    mcpFail(listing.stderr || listing.stdout);
+  const jobs = splitConcatenatedJson(listing.stdout).flatMap((page) => page.jobs ?? []).map((job) => {
     const steps = (job.steps ?? []).map((s) => pick2(s, ["name", "status", "conclusion"]));
     const failed = steps.filter((s) => s.conclusion === "failure").map((s) => s.name);
     return {
@@ -26225,13 +26230,32 @@ function getWorkflowRun(a) {
       ...steps.length > MAX_STEPS_PER_JOB ? { steps_note: `${steps.length - MAX_STEPS_PER_JOB} further steps not listed; failed_steps names the failing ones.` } : {}
     };
   });
-  const { kept, omitted } = fitItems(jobs);
-  const total = d?.total_count ?? jobs.length;
-  const note = omitted > 0 || total > jobs.length ? `Showing ${kept.length} of ${total} jobs; the rest are not shown.` : undefined;
+  const rank = (job) => job.conclusion === "failure" || job.conclusion === "timed_out" ? 0 : job.conclusion === "success" || job.conclusion === "skipped" ? 2 : 1;
+  jobs.sort((x, y) => rank(x) - rank(y));
+  const from = a.from ?? 1;
+  let shown = jobs.slice(from - 1);
+  let stripped = false;
+  for (const lowestRank of [2, 0]) {
+    if (fitItems(shown).omitted === 0)
+      break;
+    shown = shown.map((job) => {
+      if (rank(job) < lowestRank)
+        return job;
+      const { steps: _steps, steps_note: _note, ...rest } = job;
+      stripped = true;
+      return rest;
+    });
+  }
+  const { kept, omitted } = fitItems(shown);
+  const notes = [
+    ...stripped ? ["`steps` were left out of some jobs to fit; `failed_steps` still names the failing ones."] : [],
+    ...omitted > 0 || from > 1 ? [`Showing ${kept.length} of ${jobs.length} jobs from number ${from}, failed ones first.`] : [],
+    ...omitted > 0 ? [`get_workflow_run(run_id: ${a.run_id}, from: ${from + kept.length}) reads the rest.`] : []
+  ];
   return JSON.stringify({
     ...pick2(run, ["id", "name", "status", "conclusion", "head_branch", "head_sha", "created_at", "html_url"]),
     jobs: kept,
-    ...note ? { note } : {}
+    ...notes.length ? { note: notes.join(" ") } : {}
   });
 }
 function getJobLog(a) {
@@ -26720,7 +26744,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "get_workflow_run",
-    description: "Read one workflow run and its jobs. Returns the run's {id, name, status, conclusion, head_branch, head_sha, created_at, html_url} and `jobs`, each with {id, name, status, conclusion, failed_steps, steps}, " + "where `steps` are {name, status, conclusion} (at most 40 per job; `failed_steps` always names the failing ones). A `note` says when jobs were not all shown. " + "Use get_job_log with a job's `id` for its log. Read-only.",
+    description: "Read one workflow run and its jobs. Returns the run's {id, name, status, conclusion, head_branch, head_sha, created_at, html_url} and `jobs`, each with {id, name, status, conclusion, failed_steps, steps}, " + "where `steps` are {name, status, conclusion} (at most 40 per job; `failed_steps` always names the failing ones). Failed and timed-out jobs come first, passed and skipped ones last. " + "When the answer is too large, `steps` are dropped from jobs before any job is; if jobs are still left over, the `note` names the `from` that reads them. " + "Use get_job_log with a job's `id` for its log. Read-only.",
     schema: GET_WORKFLOW_RUN_SCHEMA,
     handler: getWorkflowRun
   }),

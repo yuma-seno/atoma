@@ -125,6 +125,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -1089,7 +1091,7 @@ function readConfigText(text, path) {
 }
 
 // src/domain/machinery/atoma-pin.ts
-var ATOMA_DEFAULT_VERSION = "v0.12.2";
+var ATOMA_DEFAULT_VERSION = "v0.12.6";
 
 // src/entrypoints/machinery/lib/release-files.ts
 import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync4, readdirSync as readdirSync2, rmSync } from "fs";

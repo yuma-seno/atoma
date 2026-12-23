@@ -52,6 +52,8 @@ function buildAgentEnv(source, paths) {
     ["ATOMATON_OPS_LOG", source.ATOMATON_OPS_LOG ?? ""],
     ["ATOMATON_RUN_DIR", paths.runDir],
     ["ATOMATON_RUN_URL", `${source.GITHUB_SERVER_URL ?? ""}/${source.GITHUB_REPOSITORY ?? ""}/actions/runs/${source.GITHUB_RUN_ID ?? ""}`],
+    ["MCP_TOOL_TIMEOUT", "3720000"],
+    ["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0"],
     ["XDG_CACHE_HOME", paths.toolCache],
     ["XDG_CONFIG_HOME", `${paths.toolCache}/config`],
     ["XDG_DATA_HOME", `${paths.toolCache}/data`],

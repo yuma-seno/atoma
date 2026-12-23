@@ -65,40 +65,8 @@ class CallCounter {
   }
 }
 
-// src/domain/record/gh-calls.ts
-var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
-function ghCallLine(line) {
-  return JSON.stringify(line);
-}
-
-// src/adapters/github/gh-call-file.ts
-import { appendFileSync, existsSync, readFileSync } from "fs";
-function appendGhCallLine(line, env = process.env) {
-  const file = env[GH_CALLS_FILE_ENV];
-  if (!file)
-    return;
-  try {
-    appendFileSync(file, `${line}
-`);
-  } catch {}
-}
-
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
-var exitHookRegistered = false;
-function countCall(args) {
-  if (!exitHookRegistered) {
-    exitHookRegistered = true;
-    process.on("exit", () => {
-      const line = calls.summary();
-      if (line === "")
-        return;
-      console.error(line);
-      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
-    });
-  }
-  calls.record(args);
-}
 function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
@@ -112,33 +80,12 @@ function run(cmd, env) {
     stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
   };
 }
-function ghCommand() {
-  const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
-}
-function gh(...args) {
-  return runGh(args);
-}
-var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
-function refuseDispatch(args) {
-  const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
-  const rest = args.find((arg) => REST_DISPATCH.test(arg));
-  if (!runs && rest === undefined)
-    return;
-  const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
-  throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
-}
-function runGh(args, env) {
-  refuseDispatch(args);
-  countCall(args);
-  return run([...ghCommand(), ...args], env);
-}
 function gitRun(...args) {
   return run(["git", ...args]);
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync as readFileSync2 } from "fs";
+import { readFileSync } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 var NEGATION = "!";
@@ -241,6 +188,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -1064,9 +1013,9 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync as existsSync2, readdirSync, statSync } from "fs";
+import { existsSync, readdirSync, statSync } from "fs";
 function entriesIn(dir, cannot) {
-  if (!existsSync2(dir))
+  if (!existsSync(dir))
     return [];
   if (!statSync(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
@@ -1100,7 +1049,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync2(path, "utf8");
+    text = readFileSync(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -1210,6 +1159,12 @@ function branchRange(base, git) {
   }
   return { known: true, range: `${mergeBase.stdout.trim()}..HEAD` };
 }
+var LATEST_RELEASE = "https://github.com/gitleaks/gitleaks/releases/latest";
+var RELEASE_REDIRECT = /^https:\/\/github\.com\/gitleaks\/gitleaks\/releases\/tag\/(v[0-9A-Za-z._-]+)$/;
+function curl(...args) {
+  const result = Bun.spawnSync({ cmd: ["curl", ...args], stdout: "pipe", stderr: "pipe" });
+  return { code: result.exitCode ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+}
 function run2(cmd) {
   return Bun.spawnSync({ cmd, stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
 }
@@ -1230,11 +1185,16 @@ function scanSecrets(deps) {
     deps.out("0 commits: nothing this branch adds");
     return 0;
   }
-  const release = deps.gh("api", "repos/gitleaks/gitleaks/releases/latest", "--jq", ".tag_name");
-  if (release.code !== 0 || !release.stdout.trim()) {
-    return didNotRun(deps, `could not resolve the latest gitleaks release (gh exited ${release.code})`);
+  const latest = deps.curl("-sSf", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_RELEASE);
+  if (latest.code !== 0) {
+    deps.err(latest.stderr.trim());
+    return didNotRun(deps, `could not resolve the latest gitleaks release (curl exited ${latest.code})`);
   }
-  const tag = release.stdout.trim();
+  const redirect = latest.stdout.trim();
+  const tag = RELEASE_REDIRECT.exec(redirect)?.[1];
+  if (!tag) {
+    return didNotRun(deps, `could not resolve the latest gitleaks release (redirected to '${redirect}', not to a release tag)`);
+  }
   const url = `https://github.com/gitleaks/gitleaks/releases/download/${tag}/gitleaks_${tag.replace(/^v/, "")}_linux_x64.tar.gz`;
   if (deps.run(["bash", "-c", `set -o pipefail; curl -sSfL "${url}" | tar -xz -C /tmp gitleaks`]) !== 0) {
     return didNotRun(deps, `could not download gitleaks ${tag}`);
@@ -1249,7 +1209,7 @@ function scanSecrets(deps) {
 function main() {
   const status = scanSecrets({
     git: gitRun,
-    gh,
+    curl,
     run: run2,
     env: process.env,
     projectBase: baseBranch,
