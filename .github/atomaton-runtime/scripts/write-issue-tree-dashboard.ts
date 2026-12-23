@@ -2059,6 +2059,8 @@ var CSS = String.raw`
 
 // src/domain/record/issue-tree-dashboard-data.ts
 var DASHBOARD_DATA_SCHEMA_VERSION = 2;
+var DASHBOARD_BRANCH = "atomaton-dashboard";
+var DASHBOARD_DATA_PATH = "data.json";
 var newestFirst = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.number - a.number;
 function assembleSnapshot(snapshot) {
   const prsOf = new Map(snapshot.issues.map((i) => [i.number, []]));
@@ -2115,12 +2117,13 @@ function issueOf(node, repo) {
     prs: issue.prs.map((pr) => prOf(pr, repo))
   };
 }
-function renderDashboardData(snapshot, meta, generatedAt) {
+function renderDashboardData(snapshot, meta, generatedAt, fullReadAt) {
   const { issues, unlinked } = assembleSnapshot(snapshot);
   return {
     schemaVersion: DASHBOARD_DATA_SCHEMA_VERSION,
     repo: meta.repo,
     generatedAt,
+    ...fullReadAt === undefined ? {} : { fullReadAt },
     ...meta.runNumber === undefined ? {} : { runNumber: meta.runNumber },
     truncated: snapshot.truncated,
     issues: buildForest(issues).map((node) => issueOf(node, meta.repo)),
@@ -2247,9 +2250,7 @@ var logo_default = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
 
 // src/entrypoints/machinery/write-issue-tree-dashboard.ts
 var ref = defineScript(import.meta.url);
-var BRANCH = "atomaton-dashboard";
 var PAGE_PATH = "index.html";
-var DATA_PATH = "data.json";
 var STATE_PATH = "state.json";
 var MAX_PAGES2 = 200;
 var PUSH_ATTEMPTS = 10;
@@ -2493,23 +2494,23 @@ function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math
   const inRepo = (...args) => gitRun("-C", repoDir, ...args);
   const inTree = (...args) => gitRun("-C", worktreeDir, ...args);
   try {
-    const listed = inRepo("ls-remote", "--exit-code", "origin", BRANCH);
+    const listed = inRepo("ls-remote", "--exit-code", "origin", DASHBOARD_BRANCH);
     if (listed.code === 2) {
       inRepo("config", "user.email", "action@github.com");
       inRepo("config", "user.name", "GitHub Actions");
-      const treeCommit = inRepo("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${BRANCH} dashboard`);
+      const treeCommit = inRepo("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${DASHBOARD_BRANCH} dashboard`);
       if (treeCommit.code !== 0 || !treeCommit.stdout) {
-        return `could not start ${BRANCH}: commit-tree failed ${treeCommit.stderr || treeCommit.stdout || "(no output)"}`;
+        return `could not start ${DASHBOARD_BRANCH}: commit-tree failed ${treeCommit.stderr || treeCommit.stdout || "(no output)"}`;
       }
-      inRepo("push", "origin", `${treeCommit.stdout}:refs/heads/${BRANCH}`);
+      inRepo("push", "origin", `${treeCommit.stdout}:refs/heads/${DASHBOARD_BRANCH}`);
     } else if (listed.code !== 0) {
-      return `could not ask for ${BRANCH}: ${listed.stderr || listed.stdout || `exit ${listed.code}`}`;
+      return `could not ask for ${DASHBOARD_BRANCH}: ${listed.stderr || listed.stdout || `exit ${listed.code}`}`;
     }
-    const fetched = inRepo("fetch", "origin", BRANCH);
+    const fetched = inRepo("fetch", "origin", DASHBOARD_BRANCH);
     if (fetched.code !== 0)
-      return `could not fetch ${BRANCH}: ${fetched.stderr || fetched.stdout}`;
-    if (inRepo("worktree", "add", "--detach", worktreeDir, `origin/${BRANCH}`).code !== 0) {
-      return `could not check out ${BRANCH}`;
+      return `could not fetch ${DASHBOARD_BRANCH}: ${fetched.stderr || fetched.stdout}`;
+    if (inRepo("worktree", "add", "--detach", worktreeDir, `origin/${DASHBOARD_BRANCH}`).code !== 0) {
+      return `could not check out ${DASHBOARD_BRANCH}`;
     }
     inTree("config", "user.email", "action@github.com");
     inTree("config", "user.name", "GitHub Actions");
@@ -2524,10 +2525,10 @@ function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math
     for (let attempt = 0;attempt < PUSH_ATTEMPTS; attempt++) {
       if (attempt > 0) {
         pause(attempt);
-        const refetched = inTree("fetch", "origin", BRANCH);
+        const refetched = inTree("fetch", "origin", DASHBOARD_BRANCH);
         if (refetched.code !== 0)
-          return `could not fetch ${BRANCH}: ${refetched.stderr || refetched.stdout}`;
-        inTree("reset", "--hard", `origin/${BRANCH}`);
+          return `could not fetch ${DASHBOARD_BRANCH}: ${refetched.stderr || refetched.stdout}`;
+        inTree("reset", "--hard", `origin/${DASHBOARD_BRANCH}`);
       }
       const built = build(published);
       if (built === undefined)
@@ -2540,22 +2541,22 @@ function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math
         return;
       if (inTree("commit", "-m", message).code !== 0)
         return "could not commit the page";
-      const pushed = inTree("push", "origin", `HEAD:${BRANCH}`);
+      const pushed = inTree("push", "origin", `HEAD:${DASHBOARD_BRANCH}`);
       if (pushed.code === 0)
         return;
       refused = pushed.stderr || pushed.stdout;
     }
-    return `could not push to ${BRANCH} in ${PUSH_ATTEMPTS} attempts: ${refused}`;
+    return `could not push to ${DASHBOARD_BRANCH} in ${PUSH_ATTEMPTS} attempts: ${refused}`;
   } finally {
     rmSync2(worktreeDir, { recursive: true, force: true });
     inRepo("worktree", "prune");
   }
 }
-function renderData(snapshot, repo, runNumber, now) {
+function renderData(snapshot, repo, runNumber, now, fullReadAt) {
   if (snapshot.truncated.length > 0) {
     console.log(`::warning::Issue tree dashboard is incomplete: the ${snapshot.truncated.join(" and ")} walk hit its page bound`);
   }
-  return `${JSON.stringify(renderDashboardData(snapshot, { repo, runNumber }, new Date(now).toISOString()), null, 2)}
+  return `${JSON.stringify(renderDashboardData(snapshot, { repo, runNumber }, new Date(now).toISOString(), fullReadAt), null, 2)}
 `;
 }
 function writeDashboard(options) {
@@ -2587,16 +2588,16 @@ function writeDashboard(options) {
     const next = applyReading(state ?? emptyState(repo), reading);
     const snapshot = snapshotOf(next);
     count = snapshot.issues.length;
-    const data = renderData(snapshot, repo, runNumber, Date.parse(reading.readAt));
+    const data = renderData(snapshot, repo, runNumber, Date.parse(reading.readAt), next.fullReadAt);
     const message = runNumber === undefined ? `dashboard: between runs (${count} issues)` : `dashboard: after run ${runNumber} (${count} issues)`;
     return {
-      files: { [PAGE_PATH]: renderDashboardPage(logo_default), [DATA_PATH]: data, [STATE_PATH]: `${JSON.stringify(next, null, 2)}
+      files: { [PAGE_PATH]: renderDashboardPage(logo_default), [DASHBOARD_DATA_PATH]: data, [STATE_PATH]: `${JSON.stringify(next, null, 2)}
 ` },
       message
     };
   }, options.repoDir, options.pause);
   if (!why)
-    log(`wrote ${BRANCH} (${count} issues)`);
+    log(`wrote ${DASHBOARD_BRANCH} (${count} issues)`);
   return why;
 }
 async function main() {
@@ -2616,7 +2617,12 @@ async function main() {
     throw new Error("no --repo and no GITHUB_REPOSITORY: nowhere to read the issues from");
   const runNumber = values["run-number"];
   if (values.stdout) {
-    console.log(values.json ? renderData(collectAll(repoCoordinates(repo)), repo, runNumber, Date.now()) : renderDashboardPage(logo_default));
+    if (!values.json) {
+      console.log(renderDashboardPage(logo_default));
+      return;
+    }
+    const now = Date.now();
+    console.log(renderData(collectAll(repoCoordinates(repo)), repo, runNumber, now, new Date(now).toISOString()));
     return;
   }
   const node = values.node === undefined || values.node === "" ? undefined : Number(values.node);

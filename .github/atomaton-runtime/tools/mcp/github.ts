@@ -17999,44 +17999,6 @@ async function serveMcpServer(options) {
   await server.connect(new StdioServerTransport);
 }
 
-// src/domain/work/filed-issue.ts
-var AGENT_ISSUE_OFF = "off";
-function resolveAgentIssueLauncher(value) {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (raw === AGENT_ISSUE_OFF)
-    return { agent: "" };
-  if (isAgentName(raw))
-    return { agent: raw };
-  return {
-    agent: "",
-    problem: raw === "" ? `\`agents.on_agent_issue\` is unset, so no agent could be started; set it to an agent name or \`${AGENT_ISSUE_OFF}\`` : `\`agents.on_agent_issue\` is '${raw}', which is neither an agent name nor \`${AGENT_ISSUE_OFF}\``
-  };
-}
-function normaliseIssueTitle(title) {
-  return title.trim().replace(/\s+/g, " ").toLowerCase();
-}
-function duplicateIssueOf(title, open) {
-  const wanted = normaliseIssueTitle(title);
-  if (wanted === "")
-    return 0;
-  return open.find((issue) => normaliseIssueTitle(issue.title) === wanted)?.number ?? 0;
-}
-var DEFECT_KINDS = ["no_answer", "error", "wrong_result", "missing"];
-var NON_SERVER_SOURCES = ["atoma_builtin", "workflow", "environment", "prompt"];
-function defectKeyText(key) {
-  return `${key.source}/${key.kind}`;
-}
-function reportedFromLine(report) {
-  const where = report.node === undefined ? "" : `#${report.node}`;
-  const by = (report.agent ?? "").trim();
-  const url = (report.runUrl ?? "").trim();
-  const origin = [where, by === "" ? "" : `by \`${by}\``].filter((part) => part !== "").join(" ");
-  if (origin === "" && url === "")
-    return "";
-  const link = url === "" ? "" : ` (${url})`;
-  return `Reported from ${origin === "" ? "a run" : origin}${link}.`;
-}
-
 // src/domain/work/closed-target.ts
 function isMerged(target) {
   return target.known && target.kind === "pr" && target.state === "done";
@@ -18731,6 +18693,136 @@ function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
   }
 }
 
+// src/adapters/runner/run-node.ts
+function nodeType() {
+  const raw = (process.env.TYPE ?? "").trim().toLowerCase();
+  return raw === "issue" || raw === "pr" ? raw : undefined;
+}
+function isPrRun() {
+  return nodeType() === "pr";
+}
+function isIssueRun() {
+  return nodeType() === "issue";
+}
+function nodeNumber() {
+  const parsed = Number((process.env.NUMBER ?? "").trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+function refusePrRun(tool, instead) {
+  throw new Error(`${tool} is for an issue run, and this run is on a pull request \u2014 a leaf of the work tree, ` + "which reviews or fixes one pull request and adds nothing below it. " + instead);
+}
+
+// src/domain/record/issue-family.ts
+var ELSEWHERE = "Missing here does not mean it does not exist: read it with get_issue or get_pr.";
+function rows(role, issue) {
+  const { done, total } = issue.progress;
+  const title = issue.title.replace(/\s+/g, " ");
+  return [
+    `${role} #${issue.number} [${issue.state}] children ${done}/${total} \u2014 ${title}`,
+    ...issue.prs.map((pr) => `    PR #${pr.number} ${pr.state}${pr.draft ? " draft" : ""} CI ${pr.checks} turn ${pr.turnState}`)
+  ];
+}
+function renderIssueFamily(data, node) {
+  const byNumber = new Map;
+  const collect = (issue) => {
+    byNumber.set(issue.number, issue);
+    issue.children.forEach(collect);
+  };
+  data.issues.forEach(collect);
+  const asOf = data.fullReadAt ? `data last written ${data.generatedAt}, everything last read ${data.fullReadAt} (an item may be as old as that)` : `data last written ${data.generatedAt}, not everything has been read yet (an item's age is unknown)`;
+  const self = node.isPr ? [...byNumber.values()].find((issue) => issue.prs.some((pr) => pr.number === node.number)) : byNumber.get(node.number);
+  if (!self) {
+    const what = node.isPr ? `The issue for PR #${node.number}` : `Issue #${node.number}`;
+    return `${what} is not in the dashboard data (${asOf}). ${ELSEWHERE}`;
+  }
+  const lines = [`Family of #${self.number}, ${asOf} (a snapshot, not live)`];
+  if (self.parent === null) {
+    lines.push("parent: none, so no siblings");
+  } else {
+    const parent = byNumber.get(self.parent);
+    lines.push(...parent ? rows("parent", parent) : [`parent #${self.parent}: not in the data`]);
+    const siblings = [...byNumber.values()].filter((i) => i.parent === self.parent && i.number !== self.number);
+    lines.push(...siblings.length ? siblings.flatMap((i) => rows("sibling", i)) : ["siblings: none in the data"]);
+  }
+  lines.push(...rows("self", self));
+  lines.push(...self.children.length ? self.children.flatMap((i) => rows("child", i)) : ["children: none in the data"]);
+  lines.push(ELSEWHERE);
+  return lines.join(`
+`);
+}
+
+// src/domain/record/issue-tree-dashboard-data.ts
+var DASHBOARD_DATA_SCHEMA_VERSION = 2;
+var DASHBOARD_BRANCH = "atomaton-dashboard";
+var DASHBOARD_DATA_PATH = "data.json";
+
+// src/entrypoints/tools/mcp/lib/github/family.ts
+function readDashboardData() {
+  const source = `${DASHBOARD_DATA_PATH} on the ${DASHBOARD_BRANCH} branch`;
+  const tracking = `refs/remotes/origin/${DASHBOARD_BRANCH}`;
+  const fetched = gitRun("fetch", "--depth=1", "origin", `+refs/heads/${DASHBOARD_BRANCH}:${tracking}`);
+  if (fetched.code !== 0)
+    return `Could not fetch ${source}: ${fetched.stderr || fetched.stdout}`;
+  const shown = gitRun("show", `${tracking}:${DASHBOARD_DATA_PATH}`);
+  if (shown.code !== 0)
+    return `Could not read ${source}: ${shown.stderr || shown.stdout}`;
+  let data;
+  try {
+    data = JSON.parse(shown.stdout);
+  } catch (error) {
+    return `Could not parse ${source}: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  if (data.schemaVersion !== DASHBOARD_DATA_SCHEMA_VERSION) {
+    return `Cannot read ${source} (data as of ${data.generatedAt}): schemaVersion ${data.schemaVersion}, expected ${DASHBOARD_DATA_SCHEMA_VERSION}.`;
+  }
+  return data;
+}
+function getIssueFamily() {
+  const number = nodeNumber();
+  if (number === undefined)
+    return "This run has no issue or pull request number (NUMBER), so there is no tree to start from.";
+  const data = readDashboardData();
+  return typeof data === "string" ? data : renderIssueFamily(data, { number, isPr: isPrRun() });
+}
+
+// src/domain/work/filed-issue.ts
+var AGENT_ISSUE_OFF = "off";
+function resolveAgentIssueLauncher(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (raw === AGENT_ISSUE_OFF)
+    return { agent: "" };
+  if (isAgentName(raw))
+    return { agent: raw };
+  return {
+    agent: "",
+    problem: raw === "" ? `\`agents.on_agent_issue\` is unset, so no agent could be started; set it to an agent name or \`${AGENT_ISSUE_OFF}\`` : `\`agents.on_agent_issue\` is '${raw}', which is neither an agent name nor \`${AGENT_ISSUE_OFF}\``
+  };
+}
+function normaliseIssueTitle(title) {
+  return title.trim().replace(/\s+/g, " ").toLowerCase();
+}
+function duplicateIssueOf(title, open) {
+  const wanted = normaliseIssueTitle(title);
+  if (wanted === "")
+    return 0;
+  return open.find((issue) => normaliseIssueTitle(issue.title) === wanted)?.number ?? 0;
+}
+var DEFECT_KINDS = ["no_answer", "error", "wrong_result", "missing"];
+var NON_SERVER_SOURCES = ["atoma_builtin", "workflow", "environment", "prompt"];
+function defectKeyText(key) {
+  return `${key.source}/${key.kind}`;
+}
+function reportedFromLine(report) {
+  const where = report.node === undefined ? "" : `#${report.node}`;
+  const by = (report.agent ?? "").trim();
+  const url = (report.runUrl ?? "").trim();
+  const origin = [where, by === "" ? "" : `by \`${by}\``].filter((part) => part !== "").join(" ");
+  if (origin === "" && url === "")
+    return "";
+  const link = url === "" ? "" : ` (${url})`;
+  return `Reported from ${origin === "" ? "a run" : origin}${link}.`;
+}
+
 // src/adapters/github/repo-slug.ts
 var GITHUB_REMOTE_PREFIXES = ["https://github.com/", "git@github.com:"];
 function repoSlugFromRemoteUrl(url) {
@@ -18752,25 +18844,6 @@ function resolveRepoSlug() {
       return repoSlugFromRemoteUrl(stdout);
   } catch {}
   return;
-}
-
-// src/adapters/runner/run-node.ts
-function nodeType() {
-  const raw = (process.env.TYPE ?? "").trim().toLowerCase();
-  return raw === "issue" || raw === "pr" ? raw : undefined;
-}
-function isPrRun() {
-  return nodeType() === "pr";
-}
-function isIssueRun() {
-  return nodeType() === "issue";
-}
-function nodeNumber() {
-  const parsed = Number((process.env.NUMBER ?? "").trim());
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
-}
-function refusePrRun(tool, instead) {
-  throw new Error(`${tool} is for an issue run, and this run is on a pull request \u2014 a leaf of the work tree, ` + "which reviews or fixes one pull request and adds nothing below it. " + instead);
 }
 
 // src/entrypoints/tools/lib/harden.ts
@@ -18945,9 +19018,6 @@ var ROOT_ISSUE_ARGS_SCHEMA = ISSUE_ARGS_SCHEMA.extend({
     kind: enumType(DEFECT_KINDS).describe("`no_answer`: no result came back (timed out, hung, crashed, stopped responding). " + "`error`: a result came back saying it failed or was refused. " + "`wrong_result`: it reported success, but the answer was wrong or degraded. " + "`missing`: a feature, tool or dependency the work needs is not there.")
   }).nullable().describe("The key of a defect report: an open issue filed with the same key gets this report as a comment " + "instead of a second issue. `null` when this is not a defect report, such as a decision to be made " + "or a `security-finding:`."),
   waiting_issue: numberType().int().positive().optional().describe("Number of an issue that is waiting for this one. When this issue is closed as completed, the " + "machinery comments on that issue and starts an agent on it again; closed as not planned, " + "nothing is started. Omit it when nothing waits.")
-});
-var REPORT_TO_OWNER_SCHEMA = objectType({
-  body: stringType().describe("The report, in prose: what is wrong in the tree's code, how to reproduce it, and where. " + "Written for the owner's agent, which decides whether to fix it or split it into a child. " + "Required in substance: an empty body is refused.")
 });
 var LIST_ISSUES_SCHEMA = objectType({
   state: enumType(["open", "closed", "all"]).optional().describe("Issue state filter. Defaults to 'open'."),
@@ -21948,11 +22018,47 @@ function newestWaiting(entries) {
   }
   return;
 }
+function parkReading(shaped) {
+  const neither = { parked: false, claimed: false, awaitingChecks: false };
+  if (shaped.events[shaped.events.length - 1] !== "waiting")
+    return neither;
+  const comments = shaped.comments;
+  let ending = comments.length - 1;
+  for (;ending >= 0; ending -= 1) {
+    const entry = comments[ending];
+    if (entry.quoted)
+      continue;
+    if (ENDED_TAG.readProse(entry.body)?.verb === "waiting")
+      break;
+  }
+  const park = comments[ending];
+  if (park === undefined)
+    return neither;
+  const awaitingChecks = isResultComment(park.body);
+  for (let index = ending + 1;index < comments.length; index += 1) {
+    const entry = comments[index];
+    if (entry.quoted)
+      continue;
+    if (readers.claim(entry.body) !== undefined)
+      return { parked: false, claimed: true, awaitingChecks };
+  }
+  return { parked: true, claimed: false, awaitingChecks };
+}
+function openClaimOn(repo, number) {
+  const shaped = readComments(repo, number);
+  if (shaped.openClaim === undefined)
+    return;
+  const { parked, claimed } = parkReading(shaped);
+  return { ...shaped.openClaim, parked, claimed };
+}
 function wasLaunchedOn(repo, number) {
   return wasLaunched(readComments(repo, number).comments, readers);
 }
 function wasLaunchedByAgentOn(repo, number) {
   return readComments(repo, number).comments.some((comment) => readers.isDispatchMarker(comment.body) && DISPATCHED_BY_TAG.readProse(comment.body) !== undefined);
+}
+function requestOutstandingOn(repo, number, excludeCommentId) {
+  return requestOutstanding(readThread(repo, number, excludeCommentId).shaped.events);
 }
 function checkDispatchMarker(repo, number, markerId, peersWith) {
   const comments = listComments(repo, number);
@@ -22210,16 +22316,31 @@ function countOpenSiblings(opts) {
   if (links.unavailable) {
     throw new Error(`countOpenSiblings: could not read the sub-issues of #${opts.parent}: ${links.unavailable}`);
   }
-  const held = heldLaunchTasks(opts.repo, opts.parent).length;
-  const open = links.children.filter((child) => child.state === "open");
+  return heldLaunchTasks(opts.repo, opts.parent).length + unfinishedChildren(links.children, opts).length;
+}
+function unfinishedChildren(children, opts, finishedByMerge = (child) => mergedPullRequestOf(opts.repo, child)) {
+  const open = children.filter((child) => child.state === "open");
   if (open.length === 0)
-    return held;
+    return [];
   const reported = reportedChildren(opts.repo, opts.parent);
-  return held + open.filter((child) => childStillWorking({
+  return open.filter((child) => childStillWorking({
     launched: wasLaunchedByAgentOn(opts.repo, child.number),
     reported: reported.has(child.number),
-    merged: mergedPullRequestOf(opts.repo, child.number)
-  })).length;
+    merged: finishedByMerge(child.number)
+  })).map((child) => child.number);
+}
+function workingChildren(repo, parent) {
+  const links = issueLinks(repo, parent);
+  if (links.unavailable)
+    throw new Error(`could not read the sub-issues of #${parent}: ${links.unavailable}`);
+  return unfinishedChildren(links.children, { repo, parent }, (child) => mergedPullRequestOf(repo, child) && !goingOnAfterMerge(repo, child));
+}
+function runsOn(repo, node) {
+  const claim = openClaimOn(repo, node);
+  return claim !== undefined && !claim.parked;
+}
+function goingOnAfterMerge(repo, child) {
+  return runsOn(repo, child) || requestOutstandingOn(repo, child) || issueLinks(repo, child).pullRequests.some((pr) => pr.state === "open") || workingChildren(repo, child).length > 0;
 }
 function mergedPullRequestOf(repo, child) {
   const links = issueLinks(repo, child);
@@ -23146,6 +23267,38 @@ function refuseRejectedDispatch(d, markerId, failed) {
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
   return "failed";
 }
+function refuseWhileChildrenWork(d, chain, commandedByPerson) {
+  if (commandedByPerson || d.resumedByPerson === true)
+    return;
+  const target = Number(d.number);
+  if (d.type === "issue" && target === nodeNumber())
+    return;
+  const above = d.type === "issue" ? target : chain[1]?.number;
+  if (above === undefined)
+    return;
+  let working;
+  try {
+    if (above === 0)
+      throw new Error(`the issue #${target} delivers could not be read`);
+    const repo = d.repo ?? resolveRepoSlug();
+    if (repo === undefined)
+      throw new Error("no repository is named, so the sub-issues could not be read");
+    working = workingChildren(repo, above);
+  } catch (error) {
+    const why = error.message;
+    if (defers(d, why))
+      return deferDispatch(d, why);
+    return refuseClosedTarget(d, { known: false, why }, undefined, false);
+  }
+  if (working.length === 0)
+    return;
+  const log = d.log ?? ((message) => console.error(message));
+  log(`${d.context}: ${working.map((n) => `#${n}`).join(", ")} still working under #${above}, ` + `so ${d.agent} was not started on #${target}`);
+  if (d.markerCommentId !== undefined && String(d.markerCommentId).trim() !== "") {
+    gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`);
+  }
+  return "refused-working-children";
+}
 function dispatchRunner(d) {
   if (!d.agent.trim()) {
     const log = d.log ?? ((message) => console.error(message));
@@ -23168,6 +23321,9 @@ function dispatchRunner(d) {
     const state = { known: true, kind, state: verdict.reason === "merged" ? "done" : "abandoned" };
     return refuseClosedTarget(d, state, verdict, commandedByPerson);
   }
+  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson);
+  if (refusedForChildren !== undefined)
+    return refusedForChildren;
   if (d.type === "issue") {
     const under = busyDescendants(d.repo ?? "{owner}/{repo}", target);
     if (under.kind === "unreadable" && defers(d, under.why))
@@ -23431,6 +23587,13 @@ ${line}`));
   }
   if (outcome === "refused-outstanding")
     return { kind: "parent-busy" };
+  if (outcome === "refused-working-children") {
+    try {
+      return { kind: "waiting", remaining: count() };
+    } catch (error) {
+      return withNotice(opts, { kind: "undetermined", why: `could not count #${opts.parent}'s open sub-issues: ${error.message}` });
+    }
+  }
   if (outcome === "refused-busy") {
     takeBackMarker(`work under #${opts.parent} is still running`);
     const line = `Atomaton: #${opts.closedNum} completed, but \`${agent}\` was not started on #${opts.parent} because work under it ` + `is still running. If nothing wakes it when that finishes, comment \`/${agent}\` here (\`!stop\` stops the work first).`;
@@ -23897,71 +24060,6 @@ function findOpenIssueWithDefect(repo, key) {
   const matches = parsed.flatMap(({ number, body }) => typeof number === "number" && typeof body === "string" && DEFECT_TAG.readProse(body.split(`
 `)[0]) === key ? [number] : []);
   return matches.length === 0 ? 0 : Math.min(...matches);
-}
-
-// src/adapters/github/pull-request.ts
-function viewArgs(repo, number, fields) {
-  const json = typeof fields === "string" ? fields : fields.join(",");
-  return ["pr", "view", String(number), "--repo", repo, "--json", json];
-}
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequest(repo, number, fields) {
-  const what = `gh pr view ${number} --repo ${repo}`;
-  const result = ghRead(...viewArgs(repo, number, fields));
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-function readPullRequestOrThrow(repo, number, fields) {
-  const read = readPullRequest(repo, number, fields);
-  if (!read.known)
-    throw new Error(read.why);
-  return read.value;
-}
-var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
-var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
-function diffFromFiles(stdout) {
-  const sections = [];
-  for (const line of stdout.split(`
-`)) {
-    if (!line.trim())
-      continue;
-    let file;
-    try {
-      file = JSON.parse(line);
-    } catch {
-      sections.push(UNREADABLE_ENTRY);
-      continue;
-    }
-    const header = `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
-    sections.push(`${header}
-${file.patch ?? NO_PATCH}`);
-  }
-  return sections.join(`
-`);
-}
-function readPullRequestDiff(repo, number) {
-  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
-  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
-  if (result.code === 0)
-    return { known: true, diff: result.stdout };
-  const refusal = `${result.stderr} ${result.stdout}`;
-  if (!/HTTP 406|exceeded the maximum number of lines/i.test(refusal)) {
-    return { known: false, why: whyNot(what, result) };
-  }
-  const filesWhat = `gh api repos/${repo}/pulls/${number}/files`;
-  const files = ghRead("api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | @json");
-  if (files.code !== 0)
-    return { known: false, why: whyNot(filesWhat, files) };
-  return { known: true, diff: diffFromFiles(files.stdout) };
 }
 
 // src/adapters/actions/workflow-change-notice.ts
@@ -24550,22 +24648,6 @@ function dispatchAgentOnFiledIssue(repo, issue, agent, options = {}) {
 ` + "Start with the reproduction. If it no longer reproduces, or the defect is already fixed, " + "comment the evidence and propose closing \u2014 the decision to close is the notifying " + "person's. Otherwise take it as a normal run: investigate, fix, open a pull request, and " + "let the reviewer judge it."
   });
 }
-function dispatchAgentOnOwnerReport(repo, owner, agent, options) {
-  const notify = (options.notify ?? "").trim();
-  const from = reportedFromLine(options.report ?? {});
-  return dispatchDirective(repo, owner, agent, {
-    context: `a defect found in the work tree of #${owner} was reported to it, so ${agent} was asked to take it up`,
-    notify,
-    directive: `${mentionPrefix(notify)}\`${agent}\` is asked to take up this report.
-
-` + "An agent working inside this issue's tree found a defect in the tree's code. No issue was " + `opened for it: whether to fix it here or to split it into a child is this issue's decision.
-` + (from === "" ? "" : `${from}
-`) + `
----
-
-` + withoutTags(options.body)
-  });
-}
 function filedIssueStartNote(outcome, agent) {
   switch (outcome) {
     case "dispatched":
@@ -24573,6 +24655,8 @@ function filedIssueStartNote(outcome, agent) {
     case "refused-outstanding":
     case "refused-peer":
       return "A run on this issue had already been asked for, so nobody was started twice.";
+    case "refused-working-children":
+      return "Sub-issues are still working under that issue, so nobody was started on it. The agent that takes it up when they finish reads its thread.";
     case "refused-busy":
       return "Work under the issue is running, so nothing was started on it.";
     case "refused-closed":
@@ -24907,67 +24991,6 @@ function reportingRun() {
     agent: (process.env.AGENT ?? "").trim()
   };
 }
-function treeOwner(node) {
-  let issue = node;
-  if (isPrRun()) {
-    const read = readPullRequest(REPO, node, "body");
-    const delivered = read.known ? PARENT_ISSUE_TAG.readProse(read.value.body ?? "") : undefined;
-    if (delivered === undefined) {
-      return { problem: `pull request #${node} names no issue it delivers, so there is no owner to report to.` };
-    }
-    issue = delivered;
-  }
-  const found = parentIssueOf(REPO, issue);
-  if (!found.known)
-    return { problem: `${found.why}, so the owner of the tree could not be found.` };
-  if (found.parent === 0) {
-    return { problem: `#${issue} has no parent: this run's issue owns its tree, so it decides about the defect itself.` };
-  }
-  return { owner: found.parent };
-}
-async function reportToOwner(a) {
-  const node = nodeNumber();
-  if (node === undefined) {
-    mcpFail("report_to_owner finds the owner from the node this run sits on, and this run has no node number in its environment.");
-  }
-  const body = checkedIssueBody(a.body, "A report goes on the owner's thread for its agent to read, so describe the defect in prose.", "A report is what the owner's agent reads to decide about the defect.");
-  const found = treeOwner(node);
-  if ("problem" in found) {
-    mcpFail(`${found.problem} Use create_sub_issue under this run's issue for work of its own, or create_root_issue for a defect in the tools or the environment.`);
-  }
-  const owner = found.owner;
-  const agent = mostRecentAgentOn(REPO, owner);
-  const report = {
-    node,
-    runUrl: (process.env.ATOMATON_RUN_URL ?? "").trim(),
-    agent: (process.env.AGENT ?? "").trim()
-  };
-  if (agent === "") {
-    const posted = commentOnDetailed(REPO, owner, `A defect was reported from #${node}; no agent is known on this issue to take it up.
-
----
-
-${withoutTags(body)}`);
-    if (!posted.ok)
-      mcpFail(`The report could not be posted on #${owner}: ${(posted.stderr || posted.stdout).trim().slice(0, 300)}`);
-    logOp("report_to_owner", { owner, from: node, outcome: "no-agent" });
-    return JSON.stringify({ owner, reported: true, auto_start: { outcome: "no-agent" }, note: `The report is on #${owner}, but no agent was found there to start.` });
-  }
-  const outcome = dispatchAgentOnOwnerReport(REPO, owner, agent, {
-    body,
-    notify: (process.env.NOTIFY ?? "").trim(),
-    report
-  });
-  logOp("report_to_owner", { owner, from: node, agent, outcome });
-  const note = filedIssueStartNote(outcome, agent);
-  return JSON.stringify({
-    owner,
-    reported: outcome !== "failed",
-    created: false,
-    auto_start: { agent, outcome, ...note === "" ? {} : { note } },
-    note: `The report was put on #${owner}'s thread; no issue was created. The owner decides whether to fix it or split it into a child.`
-  });
-}
 function linkToExisting(number, title, body, found) {
   const same = found.defectKey === undefined ? "this title" : `the defect key \`${found.defectKey}\``;
   const waiting = found.waiting === number ? undefined : found.waiting;
@@ -25270,6 +25293,71 @@ function unattendedNotice(notify, agent, ciStarted = true) {
   const mention = mentionPrefix(notify);
   const checks = ciStarted ? "CI still runs and its result stands." : "CI could not be started, so no check will appear until someone starts one.";
   return `${mention}This pull request was opened by \`${agent}\` with no reviewer named and nobody mentioned, ` + `so nothing is scheduled to look at it. ${checks} ` + `Comment \`/reviewer\` to have it reviewed, or take it from here.`;
+}
+
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+function readPullRequestOrThrow(repo, number, fields) {
+  const read = readPullRequest(repo, number, fields);
+  if (!read.known)
+    throw new Error(read.why);
+  return read.value;
+}
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+function diffFromFiles(stdout) {
+  const sections = [];
+  for (const line of stdout.split(`
+`)) {
+    if (!line.trim())
+      continue;
+    let file;
+    try {
+      file = JSON.parse(line);
+    } catch {
+      sections.push(UNREADABLE_ENTRY);
+      continue;
+    }
+    const header = `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
+    sections.push(`${header}
+${file.patch ?? NO_PATCH}`);
+  }
+  return sections.join(`
+`);
+}
+function readPullRequestDiff(repo, number) {
+  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
+  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
+  if (result.code === 0)
+    return { known: true, diff: result.stdout };
+  const refusal = `${result.stderr} ${result.stdout}`;
+  if (!/HTTP 406|exceeded the maximum number of lines/i.test(refusal)) {
+    return { known: false, why: whyNot(what, result) };
+  }
+  const filesWhat = `gh api repos/${repo}/pulls/${number}/files`;
+  const files = ghRead("api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | @json");
+  if (files.code !== 0)
+    return { known: false, why: whyNot(filesWhat, files) };
+  return { known: true, diff: diffFromFiles(files.stdout) };
 }
 
 // src/adapters/runner/agent-definitions.ts
@@ -26475,6 +26563,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const checks = standingVerdicts(runs?.check_runs ?? [], ciRuns.latest);
   const activeRuns = sha ? [...readActiveRuns(repo, sha), ...ciRuns.active] : [];
   const headStarted = checks.length > 0 || activeRuns.length > 0 || ciRuns.namesHead;
+  const headVerdictWritten = (runs?.check_runs ?? []).some((run) => run.name === CHECK_JOB_NAME && isMirrorCheckRun(run) && run.status === "completed");
   const baseRefName = view.baseRefName ?? "";
   const state = view.state ?? "UNKNOWN";
   const required = readBranchRules(repo, baseRefName);
@@ -26517,7 +26606,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefOid: sha,
       body: view.body ?? "",
       changedPaths: changed.problem ? undefined : changed.files.map((file) => file.path)
-    }
+    },
+    headVerdictWritten
   };
 }
 
@@ -27054,6 +27144,16 @@ ${formatBlockers(readiness.blockers)}`
       });
     case "reinvoke-origin-agent": {
       const outcome = dispatchPostMergeAgent(REPO, handoff.parentIssue, addresseeName(handoff.agent), word.notify);
+      if (outcome === "refused-working-children") {
+        return JSON.stringify({
+          merged: true,
+          closed_issue: null,
+          parent_issue: handoff.parentIssue,
+          parent_outcome: "held",
+          ...stackedMerge,
+          note: `No agent was started on #${handoff.parentIssue}, because sub-issues there are still working. It is not closed; it is taken up when they finish.`
+        });
+      }
       if (outcome === "dispatched") {
         return JSON.stringify({
           merged: true,
@@ -27101,14 +27201,8 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
     handler: closeSubIssue
   }),
   defineMcpTool({
-    name: "report_to_owner",
-    description: "Report a defect you noticed in the code of the work tree this run is in -- a run on an `atomaton/issue-*` branch, an issue that has a parent, or a pull request that delivers one -- to the issue that owns the tree: the report is posted on its thread and the agent that was on it is asked to take it up. It decides whether to fix the defect itself or split it into a child; no issue is created and no run is started on anything but the owner. Use this INSTEAD of create_root_issue for such defects, which would be an issue with no parent that no tree counts and no owner chose; create_root_issue stays for what is not the tree's code -- a defect in the tools or the environment. The owner is found from this run's own node: an issue's parent, or the issue a pull request delivers. Refused on a run whose issue has no parent, since that run owns its tree and decides itself. This mutates GitHub and records the operation in Atomaton's audit log.",
-    schema: REPORT_TO_OWNER_SCHEMA,
-    handler: reportToOwner
-  }),
-  defineMcpTool({
     name: "create_root_issue",
-    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. NOT for a defect in the code of the work tree this run is in (a run on a `atomaton/issue-*` branch or on an issue that has a parent): that goes to the tree's owner with report_to_owner, which makes no issue. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. For a defect report pass `defect: {source, kind}`, and pass `defect: null` for anything else. An open issue filed with the same `defect` key, however differently it is worded, or one that already carries the same title, is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself \u2014 and `linked` says whether that comment landed: when it is false the report reached nobody, `note` carries the reason GitHub gave, and calling the tool again retries the comment without filing a second issue. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away (not on one matched by its `defect` key, which has had its own) \u2014 the machinery's own filing produces no event any workflow would react to. When this run's own issue cannot go on until the new one is fixed, pass `waiting_issue` (that issue's number): once the new issue is closed as completed the machinery comments on the waiting issue and starts an agent on it again, and a close as not planned starts nothing. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the key or the title.",
+    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. NOT for a defect in the code of the work tree this run is in (a run on a `atomaton/issue-*` branch or on an issue that has a parent): report that on your own issue or pull request and leave the turn with a person. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. For a defect report pass `defect: {source, kind}`, and pass `defect: null` for anything else. An open issue filed with the same `defect` key, however differently it is worded, or one that already carries the same title, is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself \u2014 and `linked` says whether that comment landed: when it is false the report reached nobody, `note` carries the reason GitHub gave, and calling the tool again retries the comment without filing a second issue. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away (not on one matched by its `defect` key, which has had its own) \u2014 the machinery's own filing produces no event any workflow would react to. When this run's own issue cannot go on until the new one is fixed, pass `waiting_issue` (that issue's number): once the new issue is closed as completed the machinery comments on the waiting issue and starts an agent on it again, and a close as not planned starts nothing. No agent is started on an issue while its sub-issues are still working, here or for a duplicate filed onto it. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the key or the title.",
     schema: ROOT_ISSUE_ARGS_SCHEMA,
     handler: createRootIssue,
     guidance: (args) => ("defect" in args) ? undefined : "create_root_issue needs `defect`: `{source, kind}` for a defect report, so that a second " + "report of it lands on the same issue, or `null` for anything else. Call it again with one of those."
@@ -27128,6 +27222,12 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
     description: "Replace one pull request's body, keeping the parts of it the machinery wrote. Use this after a review round " + "or a conflict resolution has changed what the pull request does: its body is what a later reader reads " + "first, and this is the only tool that writes one. `pull_number` is required \u2014 the target is never inferred " + "from this run. The text you pass replaces the prose, and these are kept from the body being replaced and " + "written around it: the `/<agent>` reviewer line, the parent-issue, notify and origin-agent tags, the " + "`Part of #N` line and the `Opened by` footnote. None of those may appear in the body you pass \u2014 the call is " + "refused rather than duplicating one \u2014 and neither may a closing keyword (`Closes #N`) or a command on a " + "line of its own. The title is not changed. Returns {number, url}.",
     schema: UPDATE_PR_SCHEMA,
     handler: updatePr
+  }),
+  defineMcpTool({
+    name: "get_issue_family",
+    description: "See the current state of this run's issue and its relatives in one call: the parent, the siblings, this issue and " + "its children, each with whose turn it is and how many of its own children are done, and each pull request with " + "OPEN/MERGED/CLOSED, draft, CI and whose turn. Takes no arguments; on a pull request run it starts from the issue " + "that pull request delivers. Turn words: needs (a person's), running (an agent run holds it), open (neither), done. " + "Makes no GitHub API call: it reads the dashboard's data.json over git, a snapshot, not live. The writes at the start and " + "end of agent runs and when an issue closes re-read only around their own issue and the recently updated items; the " + "patrol re-reads everything about once an hour. So an item, such as a sibling's CI result, can be older than the last " + "write, and the answer gives both the last write and the last read of everything. Something missing " + "from the data is not proof that it does not exist. To read one of them in detail or live, open it with get_issue, " + "get_issue_comments, get_pr, get_pr_diff, get_pr_reviews or list_pr_review_comments. Does not mutate GitHub.",
+    schema: objectType({}),
+    handler: getIssueFamily
   }),
   defineMcpTool({ name: "get_pr", description: "Retrieve one pull request's metadata, including state and base/head branches. Use this for PR status and identity; use get_pr_diff or review tools for code and review details. Returns a JSON object and does not mutate GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPr }),
   defineMcpTool({ name: "get_pr_diff", description: "Retrieve one pull request's unified diff, saved to a file rather than returned as text: the result is that path and a summary, never the diff itself. The file holds the whole diff when it fits; past that it holds the first part, with a note where the cut falls and `truncated` plus `dropped` saying how much is missing, so read it as partial rather than as all of it. Read the part you need from that path with the `read` tool and a line range, and `grep -n '^diff --git' <path>` shows where each file's section starts. Calling it again for the same pull request overwrites the file with the diff as it is at that call. Returns {saved_to, files_changed, insertions, deletions, truncated, dropped} and does not change GitHub.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPrDiff }),

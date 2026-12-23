@@ -703,7 +703,7 @@ function gitOrFail(root, args, what) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync4, readdirSync, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync3, mkdtempSync, readFileSync as readFileSync4, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join2 } from "path";
 

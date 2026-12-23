@@ -983,12 +983,11 @@ function handbackStands(state) {
   if (standing.nodeClosed) {
     return { stands: false, why: "the node is closed, and a closed node is nobody's turn to hand to a person" };
   }
-  if (state.checksScope !== "none" && standing.checks !== undefined && standing.checks.length > 0) {
-    const owned = standing.checks.every((verdict) => state.checksScope === "concluded" ? verdict.standing === "passing" || verdict.standing === "failing" : verdict.standing === "passing");
-    if (owned) {
+  if (state.checksScope === "passing" && standing.checks !== undefined && standing.checks.length > 0) {
+    if (standing.checks.every((verdict) => verdict.standing === "passing")) {
       return {
         stands: false,
-        why: state.checksScope === "passing" ? "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off" : "the head's required checks have their conclusion, and the verdict that wrote it owns the hand-off"
+        why: "the head's required checks have concluded passing, so the verdict that wrote them owns the hand-off"
       };
     }
   }
@@ -1119,7 +1118,7 @@ function decideValidationOutcome(input) {
   if (cannotCheck) {
     return {
       verdict: "deliverable-unchecked",
-      summary: `The deliverable could not be checked: ${cannotCheck}. CI was not run, and nothing was dispatched.${askFor(engineerAgent)}`
+      summary: `This pull request could not be checked: ${cannotCheck}. CI was not run, and nothing was dispatched.${askFor(engineerAgent)}`
     };
   }
   const dispatchRefused = (input.dispatchRefused ?? "").trim();
@@ -3595,6 +3594,7 @@ function readTargetState(number, repo) {
   }
   return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
+
 // src/adapters/github/sub-issue-report.ts
 var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
 var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
@@ -3625,7 +3625,6 @@ function mergedPullRequestOf(repo, child) {
     return false;
   return links.pullRequests.some((pr) => pr.state === "done");
 }
-
 // src/adapters/github/removed-comment.ts
 var MAX_PRESERVED_CHARS = 30000;
 function fenceFor(text) {
@@ -4473,6 +4472,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const checks = standingVerdicts(runs?.check_runs ?? [], ciRuns.latest);
   const activeRuns = sha ? [...readActiveRuns(repo, sha), ...ciRuns.active] : [];
   const headStarted = checks.length > 0 || activeRuns.length > 0 || ciRuns.namesHead;
+  const headVerdictWritten = (runs?.check_runs ?? []).some((run) => run.name === CHECK_JOB_NAME && isMirrorCheckRun(run) && run.status === "completed");
   const baseRefName = view.baseRefName ?? "";
   const state = view.state ?? "UNKNOWN";
   const required = readBranchRules(repo, baseRefName);
@@ -4515,7 +4515,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefOid: sha,
       body: view.body ?? "",
       changedPaths: changed.problem ? undefined : changed.files.map((file) => file.path)
-    }
+    },
+    headVerdictWritten
   };
 }
 
@@ -4697,20 +4698,20 @@ function isThisFollowUp(entry, marker) {
 function ensureFollowUpIssue(request) {
   const found = findStanding(request);
   if ("why" in found)
-    return { number: 0, opened: false, why: found.why };
+    return { done: false, why: found.why };
   if (found.number > 0) {
     log6(`#${found.number} already carries this update's follow-up; nothing was opened`);
-    return { number: found.number, opened: false, why: "" };
+    return { done: true, number: found.number, opened: false };
   }
   const created = gh("issue", "create", "--repo", request.repo, "--title", request.title, "--body", request.body);
   if (created.code !== 0) {
     const why = created.stderr.trim() || `gh exited ${created.code}`;
     log6(`WARN could not open the follow-up issue in ${request.repo}: ${why}`);
-    return { number: 0, opened: false, why };
+    return { done: false, why };
   }
   const number = numberOf(created.stdout);
   log6(`opened${number > 0 ? ` #${number}` : ""}: ${created.stdout.trim()}`);
-  return { number, opened: true, why: "" };
+  return { done: true, number, opened: true };
 }
 function closeStandingFollowUp(request, comment) {
   const found = findStanding(request);
@@ -4775,6 +4776,53 @@ function trailersOf(root, commit, key) {
   const read = git(root, ["log", "-1", `--format=%(trailers:key=${key},valueonly)`, commit]);
   return read.code === 0 ? read.text.split(`
 `).map((line) => line.trim()).filter((line) => line !== "") : [];
+}
+function commitId(root, commit) {
+  const read = gitOrFail(root, ["rev-parse", "--verify", `${commit}^{commit}`], `find the commit ${commit}`);
+  return "why" in read ? read : { id: read.stdout.trim() };
+}
+function committedPaths(root, commit, directory) {
+  const listed = gitOrFail(root, ["ls-tree", "-r", "-z", "--name-only", commit, directory], `list ${commit}'s ${directory} files`);
+  return "why" in listed ? listed : { paths: listed.stdout.split("\x00").filter((path) => path !== "") };
+}
+function treeContents(root, commit, paths) {
+  const found = commitId(root, commit);
+  if ("why" in found)
+    return found;
+  const requests = [...paths].map((path) => ({ path, object: `${found.id}:${path}` }));
+  const contents = new Map;
+  if (requests.length === 0)
+    return contents;
+  const run = Bun.spawnSync({
+    cmd: ["git", "-C", root, "cat-file", "--batch"],
+    stdin: Buffer.from(requests.map(({ object }) => `${object}
+`).join(""), "utf8"),
+    stdout: "pipe",
+    stderr: "pipe"
+  });
+  const failed = (reason) => ({ why: `could not read ${found.id.slice(0, 12)}'s tree: ${reason}` });
+  if (run.exitCode !== 0)
+    return failed(run.stderr?.toString("utf8").trim() || `git exited ${run.exitCode}`);
+  const out = run.stdout ?? Buffer.alloc(0);
+  let cursor = 0;
+  for (const { path, object } of requests) {
+    const headerEnd = out.indexOf(10, cursor);
+    if (headerEnd < 0)
+      return failed(`git's answer ends before ${path}`);
+    const header = out.subarray(cursor, headerEnd).toString("utf8");
+    cursor = headerEnd + 1;
+    if (header === `${object} missing`)
+      continue;
+    const size = /^[0-9a-f]+ blob (\d+)$/.exec(header)?.[1];
+    if (size === undefined)
+      return failed(`git answered \`${header}\` for ${path}`);
+    const length = Number(size);
+    if (cursor + length >= out.length)
+      return failed(`git's answer is cut off inside ${path}`);
+    contents.set(path, out.subarray(cursor, cursor + length).toString("utf8"));
+    cursor += length + 1;
+  }
+  return contents;
 }
 
 // src/domain/machinery/abandoned-files.ts
@@ -4885,7 +4933,7 @@ function overwritePlan(base, target, baseFiles, targetFiles, ours) {
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync7, readdirSync as readdirSync4, rmSync as rmSync2 } from "fs";
+import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync7, rmSync as rmSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join3 } from "path";
 
@@ -5056,39 +5104,6 @@ function releaseAt(lookup, tag) {
   }
   return read;
 }
-function treeContents(root, commit, paths) {
-  const contents = new Map;
-  if (paths.length === 0)
-    return contents;
-  const run = Bun.spawnSync({
-    cmd: ["git", "-C", root, "cat-file", "--batch"],
-    stdin: Buffer.from(`${paths.map((path) => `${commit}:${path}`).join(`
-`)}
-`, "utf8"),
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  if ((run.exitCode ?? 1) !== 0) {
-    const stderr = run.stderr?.toString("utf8").trim() ?? "";
-    return { why: `could not read ${commit.slice(0, 12)}'s tree: ${stderr || `git exited ${run.exitCode}`}` };
-  }
-  const out = run.stdout ?? Buffer.alloc(0);
-  let cursor = 0;
-  for (const path of paths) {
-    const headerEnd = out.indexOf(10, cursor);
-    if (headerEnd < 0)
-      break;
-    const header = out.subarray(cursor, headerEnd).toString("utf8");
-    cursor = headerEnd + 1;
-    const size = /^[0-9a-f]+ \w+ (\d+)$/.exec(header);
-    const length = Number(size?.[1] ?? "");
-    if (size === null || !Number.isFinite(length))
-      continue;
-    contents.set(path, out.subarray(cursor, cursor + length).toString("utf8"));
-    cursor += length + 1;
-  }
-  return contents;
-}
 function overwrittenPaths(input) {
   const lookup = input.release ?? downloadRelease;
   const { trail } = input;
@@ -5123,11 +5138,10 @@ function overwrittenByTheUpdate(input) {
   return { trail: read.trail, ...replaced };
 }
 function modifiedLeftovers(input) {
-  const listed = gitOrFail(input.root, ["ls-tree", "-r", "--name-only", "HEAD", ".github"], "list the head tree's .github files");
+  const listed = committedPaths(input.root, "HEAD", ".github");
   if ("why" in listed)
     return listed;
-  const leftovers = leftoversOf(input.target.manifest, listed.stdout.split(`
-`).filter((line) => line !== ""));
+  const leftovers = leftoversOf(input.target.manifest, listed.paths);
   if (leftovers.length === 0)
     return { modified: [] };
   const contents = treeContents(input.root, "HEAD", leftovers);
@@ -5141,20 +5155,21 @@ function log7(message) {
   console.error(`[update-follow-up] ${message}`);
 }
 function fileUpdateFollowUp(filing) {
-  const nothing = { number: 0, opened: false, why: "" };
+  const nothing = { done: true, number: 0, opened: false };
   const read = overwrittenByTheUpdate({
     root: filing.headTree,
     ...filing.release ? { release: filing.release } : {}
   });
   if ("why" in read) {
     log7(`WARN the paths this update replaced could not be established in ${filing.headTree}: ${read.why} \u2014 ` + `no follow-up issue was opened for #${filing.pullRequest}`);
-    return { number: 0, opened: false, why: read.why };
+    return { done: false, why: read.why };
   }
   const left = modifiedLeftovers({ root: filing.headTree, base: read.base, target: read.target });
   if ("why" in left) {
-    log7(`WARN the files the update left for a person could not be established: ${left.why} \u2014 the issue names none`);
+    log7(`WARN the files the update left for a person could not be established: ${left.why}`);
+    return { done: false, why: left.why };
   }
-  const modified = "why" in left ? [] : left.modified;
+  const { modified } = left;
   const refused = read.trail.refused.filter((path) => git(filing.headTree, ["cat-file", "-e", `HEAD:${path}`]).code === 0);
   if (read.differences.length === 0 && modified.length === 0 && refused.length === 0) {
     log7(`#${filing.pullRequest} replaced nothing this repository had written and left nothing for a person; there is nothing to follow up`);
@@ -5737,6 +5752,15 @@ function main() {
   } else if (requiredContexts.length === 0) {
     log8(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
   }
+  if (updateExempt !== "") {
+    const followUp = fileUpdateFollowUp({ repo, pullRequest: Number(values.number ?? 0), branch, headTree });
+    if (!followUp.done) {
+      const why = `the follow-up issue for what this update replaced could not be established: ${followUp.why}`;
+      log8(`${why}`);
+      if (machineryProblems.length === 0 && deliverableProblems.length === 0)
+        cannotCheck = why;
+    }
+  }
   const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]), (values.ask ?? "").trim(), Number((values["ci-run"] ?? "").trim()) || 0);
   if (ci.parked) {
     log8(`waiting for CI on ${headSha.slice(0, 7)}; its last job starts the validation again`);
@@ -5816,14 +5840,6 @@ function main() {
   }
   if (outcome.next === undefined && isTrue(values["asked-by-person"]) && Number.isInteger(askId) && askId > 0) {
     closeAsk({ repo, number: values.number ?? "", askId, closing: { kind: "never-run", reason: outcome.summary }, log: log8 });
-  }
-  if (updateExempt !== "") {
-    fileUpdateFollowUp({
-      repo,
-      pullRequest: Number(values.number ?? 0),
-      branch,
-      headTree
-    });
   }
   writeStepOutput({
     next_agent: outcome.next === undefined ? "" : addresseeName(outcome.next.agent),

@@ -18059,6 +18059,14 @@ function signalCommand(child, signal) {
     process.kill(-child.pid, signal);
   } catch {}
 }
+var runningCalls = new Map;
+function endWithCaller() {
+  for (const [callId, child] of runningCalls) {
+    signalCommand(child, "SIGKILL");
+    signalMarked(callId, "SIGKILL");
+  }
+  process.exit(0);
+}
 function timeoutOutcome(exitCode, stoppedBy) {
   if (stoppedBy === "SIGKILL")
     return { exitCode: KILLED_EXIT.SIGKILL, signal: "SIGKILL" };
@@ -18084,6 +18092,7 @@ async function executeShell(args) {
     stderr: "pipe",
     detached: true
   });
+  runningCalls.set(callId, child);
   if (args.input_data !== undefined) {
     if (!child.stdin)
       throw new Error("Shell process stdin is unavailable");
@@ -18131,6 +18140,7 @@ async function executeShell(args) {
     clearTimeout(timer);
     if (killTimer)
       clearTimeout(killTimer);
+    runningCalls.delete(callId);
   }
   const stdout = outPipe.text();
   const stderr = errPipe.text();
@@ -18173,6 +18183,9 @@ var { tools, dispatch } = buildMcpTools([
   })
 ]);
 async function main() {
+  process.stdin.once("end", endWithCaller);
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"])
+    process.once(signal, endWithCaller);
   await serveMcpServer({
     name: "atomaton-shell-mcp",
     version: "1.0.0",
