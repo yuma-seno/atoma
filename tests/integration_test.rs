@@ -3507,6 +3507,53 @@ async fn acp_prompt_after_a_compaction_carries_the_summary() {
     );
 }
 
+/// #318: the compaction at the top of the loop, between turns, sends the fresh session the
+/// summary too. The first turn finishes empty after measuring 60k of a 50k window, so no
+/// cut happens: the measurement is what asks for the compaction, on the next pass round.
+#[tokio::test]
+async fn acp_prompt_after_a_between_turns_compaction_carries_the_summary() {
+    let dir = tempdir().unwrap();
+    let session_path = dir.path().join("session.json");
+    let prompts_after: Arc<Mutex<Vec<String>>> = Arc::default();
+    let recorded = prompts_after.clone();
+    let llm = MockAcpLlm::new(serde_json::json!({}))
+        .answering_summaries("the work so far")
+        .enqueue_turn(|_prompt, _host, _observer, _cancel| async move {
+            Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                text: String::new(),
+                finish_reason: FinishReason::Stop,
+                usage: Some(atoma::domain::ports::LlmUsage {
+                    prompt_tokens: 60_000,
+                    ..Default::default()
+                }),
+            })
+        })
+        .enqueue_turn(move |prompt, _host, _observer, _cancel| {
+            recorded.lock().unwrap().push(format!("{prompt:?}"));
+            async move {
+                Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                    text: "All done".into(),
+                    finish_reason: FinishReason::Stop,
+                    usage: None,
+                })
+            }
+        });
+
+    let mut facts = RunFacts::default();
+    let result =
+        run_refused_budget_acp(&llm, MockMcpRegistry::new(), &session_path, &mut facts).await;
+    assert!(result.is_ok(), "the run must complete: {:?}", result);
+    assert_eq!(facts.compactions, 1);
+
+    let prompts = prompts_after.lock().unwrap();
+    assert_eq!(prompts.len(), 1, "one prompt after the compaction");
+    assert!(
+        prompts[0].contains("the work so far"),
+        "the fresh session must be told the summary, got: {}",
+        prompts[0]
+    );
+}
+
 /// #303: after an atoma tool call the answer is what the runner gathered from the stream,
 /// so a round boundary with no atoma tool call in it must still start a new line.
 #[tokio::test]
