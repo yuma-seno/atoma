@@ -182,6 +182,8 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -3596,6 +3598,7 @@ function listSessionRefs(dir) {
 `).map((line) => line.trim()).filter((line) => line.endsWith(".json"))
   };
 }
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
 // src/entrypoints/machinery/lib/thread-standing.ts
 function threadStandingOn(source) {

@@ -3,7 +3,7 @@
 
 // src/entrypoints/machinery/write-issue-tree-dashboard.ts
 import { parseArgs } from "util";
-import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 
 // src/domain/work/actor.ts
@@ -188,6 +188,8 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -295,6 +297,22 @@ function graphqlResult({ code, stdout, stderr }) {
 }
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
+}
+function ghGraphqlReadLookups(query, variables = {}) {
+  return lookupsResult(ghRead(...graphqlArgs(query, variables)));
+}
+function lookupsResult(result) {
+  let parsed;
+  try {
+    parsed = JSON.parse(result.stdout);
+  } catch {
+    parsed = undefined;
+  }
+  const errors = parsed?.errors;
+  const onlyNotFound = Array.isArray(errors) && errors.length > 0 && errors.every((error) => typeof error === "object" && error !== null && error.type === "NOT_FOUND");
+  if (onlyNotFound && parsed?.data !== undefined && parsed.data !== null)
+    return parsed.data;
+  return graphqlResult(result);
 }
 function gitRun(...args) {
   return run(["git", ...args]);
@@ -1114,10 +1132,11 @@ function buildForest(issues) {
 }
 function toNode(issue) {
   const state = classifyState(issue);
-  return { issue, state, dominant: state, children: [] };
+  const turns = issue.prs.map(classifyPr).filter((s) => s === "needs" || s === "running");
+  return { issue, state, dominant: strongestState([state, ...turns]), children: [] };
 }
 function recomputeDominant(node) {
-  node.dominant = strongestState([node.state, ...node.children.map(recomputeDominant)]);
+  node.dominant = strongestState([node.dominant, ...node.children.map(recomputeDominant)]);
   return node.dominant;
 }
 function rowAttributes(kind, row) {
@@ -1152,6 +1171,8 @@ function ciChip(pr) {
     return `<span class="ci ci-fail"><span class="mark">\u2717</span>CI failing</span>`;
   if (pr.checks === "SUCCESS")
     return `<span class="ci ci-green"><span class="mark">\u2713</span>CI green</span>`;
+  if (pr.checks === "NONE")
+    return `<span class="ci ci-draft"><span class="mark">\u2013</span>no CI</span>`;
   return `<span class="ci ci-run"><span class="mark">\u25F7</span>CI running</span>`;
 }
 function avatar(person, small, what) {
@@ -1742,7 +1763,41 @@ var CSS = String.raw`
 `;
 
 // src/domain/record/issue-tree-dashboard-data.ts
-var DASHBOARD_DATA_SCHEMA_VERSION = 1;
+var DASHBOARD_DATA_SCHEMA_VERSION = 2;
+var newestFirst = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.number - a.number;
+function assembleSnapshot(snapshot) {
+  const prsOf = new Map(snapshot.issues.map((i) => [i.number, []]));
+  const unlinked = [];
+  for (const pr of [...snapshot.prs].sort(newestFirst)) {
+    const targets = pr.issues.flatMap((n) => {
+      const list = prsOf.get(n);
+      return list ? [list] : [];
+    });
+    if (targets.length === 0)
+      unlinked.push(pr);
+    for (const list of targets)
+      list.push(pr);
+  }
+  const issues = [...snapshot.issues].sort(newestFirst).map((issue) => ({ ...issue, prs: prsOf.get(issue.number) ?? [] }));
+  return { issues, unlinked };
+}
+function prOf(pr, repo) {
+  return {
+    number: pr.number,
+    title: pr.title,
+    url: prUrl(repo, pr.number),
+    state: pr.state,
+    turnState: classifyPr(pr),
+    draft: pr.draft,
+    checks: pr.checks,
+    labels: pr.labels,
+    updatedAt: pr.updatedAt,
+    author: pr.author,
+    commenters: pr.commenters,
+    agent: pr.agent,
+    issues: pr.issues
+  };
+}
 function issueOf(node, repo) {
   const { issue } = node;
   return {
@@ -1750,6 +1805,11 @@ function issueOf(node, repo) {
     title: issue.title,
     url: issueUrl(repo, issue.number),
     state: classifyState(issue),
+    subtreeState: node.dominant,
+    labels: issue.labels,
+    author: issue.author,
+    commenters: issue.commenters,
+    agent: issue.agent,
     parent: issue.parentNumber ?? null,
     children: node.children.map((child) => issueOf(child, repo)),
     progress: {
@@ -1757,25 +1817,133 @@ function issueOf(node, repo) {
       total: node.children.length
     },
     updatedAt: issue.updatedAt,
-    prs: issue.prs.map((pr) => ({
-      number: pr.number,
-      title: pr.title,
-      url: prUrl(repo, pr.number),
-      state: pr.state,
-      draft: pr.draft,
-      checks: pr.checks,
-      updatedAt: pr.updatedAt
-    }))
+    prs: issue.prs.map((pr) => prOf(pr, repo))
   };
 }
-function renderDashboardData(issues, meta, generatedAt) {
+function renderDashboardData(snapshot, meta, generatedAt) {
+  const { issues, unlinked } = assembleSnapshot(snapshot);
   return {
     schemaVersion: DASHBOARD_DATA_SCHEMA_VERSION,
     repo: meta.repo,
     generatedAt,
     ...meta.runNumber === undefined ? {} : { runNumber: meta.runNumber },
-    issues: buildForest(issues).map((node) => issueOf(node, meta.repo))
+    truncated: snapshot.truncated,
+    issues: buildForest(issues).map((node) => issueOf(node, meta.repo)),
+    unlinkedPrs: unlinked.map((pr) => prOf(pr, meta.repo))
   };
+}
+
+// src/domain/record/issue-tree-dashboard-state.ts
+var DASHBOARD_STATE_SCHEMA_VERSION = 1;
+var FULL_READ_MAX_AGE_MS = 45 * 60000;
+var AROUND_MAX = 50;
+function emptyState(repo) {
+  return { schemaVersion: DASHBOARD_STATE_SCHEMA_VERSION, repo, truncated: [], issues: [], prs: [] };
+}
+var timeOf = (iso) => iso === undefined ? Number.NEGATIVE_INFINITY : Date.parse(iso);
+var byNumber = (a, b) => a.number - b.number;
+function applyReading(state, reading) {
+  const at = Date.parse(reading.readAt);
+  const issues = new Map(state.issues.map((issue) => [issue.number, issue]));
+  for (const read of reading.issues) {
+    const kept = issues.get(read.number);
+    if (kept && timeOf(kept.readAt) > at)
+      continue;
+    const { parentNumber: _ignored, ...facts } = read;
+    issues.set(read.number, {
+      ...facts,
+      readAt: reading.readAt,
+      ...kept?.parentNumber === undefined ? {} : { parentNumber: kept.parentNumber },
+      ...kept?.parentReadAt === undefined ? {} : { parentReadAt: kept.parentReadAt }
+    });
+  }
+  for (const [number, parent] of reading.parents) {
+    const kept = issues.get(number);
+    if (!kept || timeOf(kept.parentReadAt) > at)
+      continue;
+    const { parentNumber: _old, ...rest } = kept;
+    issues.set(number, { ...rest, ...parent === undefined ? {} : { parentNumber: parent }, parentReadAt: reading.readAt });
+  }
+  const prs = new Map(state.prs.map((pr) => [pr.number, pr]));
+  for (const read of reading.prs) {
+    const kept = prs.get(read.number);
+    if (kept && timeOf(kept.readAt) > at)
+      continue;
+    prs.set(read.number, { ...read, readAt: reading.readAt });
+  }
+  if (reading.full) {
+    const seenIssues = new Set(reading.issues.map((i) => i.number));
+    const seenPrs = new Set(reading.prs.map((p) => p.number));
+    if (!reading.full.truncated.includes("issues")) {
+      for (const [number, issue] of issues)
+        if (!seenIssues.has(number) && timeOf(issue.readAt) < at)
+          issues.delete(number);
+    }
+    if (!reading.full.truncated.includes("pullRequests")) {
+      for (const [number, pr] of prs)
+        if (!seenPrs.has(number) && timeOf(pr.readAt) < at)
+          prs.delete(number);
+    }
+  }
+  const fullReadAt = reading.full && timeOf(state.fullReadAt) < at ? reading.readAt : state.fullReadAt;
+  return {
+    schemaVersion: DASHBOARD_STATE_SCHEMA_VERSION,
+    repo: state.repo,
+    ...fullReadAt === undefined ? {} : { fullReadAt },
+    truncated: reading.full ? reading.full.truncated : state.truncated,
+    issues: [...issues.values()].sort(byNumber),
+    prs: [...prs.values()].sort(byNumber)
+  };
+}
+function snapshotOf(state) {
+  return {
+    issues: state.issues.map(({ readAt: _r, parentReadAt: _p, ...issue }) => issue),
+    prs: state.prs.map(({ readAt: _r, ...pr }) => pr),
+    truncated: state.truncated
+  };
+}
+var isTime = (value) => typeof value === "string" && !Number.isNaN(Date.parse(value));
+function parseState(text, repo) {
+  if (text === undefined)
+    return;
+  try {
+    const state = JSON.parse(text);
+    if (state.schemaVersion !== DASHBOARD_STATE_SCHEMA_VERSION || state.repo !== repo)
+      return;
+    if (!Array.isArray(state.issues) || !Array.isArray(state.prs) || !Array.isArray(state.truncated))
+      return;
+    if (state.fullReadAt !== undefined && !isTime(state.fullReadAt))
+      return;
+    const fine = (item) => typeof item?.number === "number" && isTime(item.readAt);
+    if (!state.issues.every(fine) || !state.prs.every(fine))
+      return;
+    return state;
+  } catch {
+    return;
+  }
+}
+function fullReadIsDue(state, nowMs) {
+  if (state?.fullReadAt === undefined)
+    return true;
+  return nowMs - Date.parse(state.fullReadAt) >= FULL_READ_MAX_AGE_MS;
+}
+function numbersAround(state, node) {
+  const wanted = [node];
+  const issue = state.issues.find((i) => i.number === node);
+  if (issue) {
+    for (const pr of state.prs)
+      if (pr.issues.includes(node) && pr.state === "OPEN")
+        wanted.push(pr.number);
+    if (issue.parentNumber !== undefined)
+      wanted.push(issue.parentNumber);
+    for (const child of state.issues)
+      if (child.parentNumber === node && child.state === "OPEN")
+        wanted.push(child.number);
+  }
+  const pr = state.prs.find((p) => p.number === node);
+  if (pr)
+    wanted.push(...pr.issues);
+  return [...new Set(wanted)].slice(0, AROUND_MAX);
 }
 
 // assets/logo.svg
@@ -1787,8 +1955,14 @@ var ref = defineScript(import.meta.url);
 var BRANCH = "atomaton-dashboard";
 var PAGE_PATH = "index.html";
 var DATA_PATH = "data.json";
-var CLOSED_CEILING = 400;
-var MAX_PAGES2 = 60;
+var STATE_PATH = "state.json";
+var MAX_PAGES2 = 200;
+var PUSH_ATTEMPTS = 10;
+var PUSH_WAIT_MAX_MS = 3000;
+var MAX_REQUESTS = 10;
+var RECENT = 50;
+var BY_NUMBER_BATCH = 25;
+var PARENTS_MAX = 25;
 var COMMENTS = 3;
 var COMMENTERS_SHOWN = 2;
 function repoCoordinates(repo) {
@@ -1797,16 +1971,23 @@ function repoCoordinates(repo) {
     throw new Error(`--repo must be OWNER/REPO, got ${repo}`);
   return { owner, name };
 }
+var ISSUE_FIELDS = `
+          number title state updatedAt
+          labels(first: 40) { nodes { name } }
+          author { login avatarUrl }
+          comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }`;
+var PR_FIELDS = `
+          number title state isDraft updatedAt body headRefName
+          labels(first: 40) { nodes { name } }
+          author { login avatarUrl }
+          comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }
+          commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
 var ISSUES_QUERY = `
   query($owner: String!, $name: String!, $cursor: String) {
     repository(owner: $owner, name: $name) {
       issues(first: 80, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, CLOSED]) {
         pageInfo { hasNextPage endCursor }
-        nodes {
-          number title state updatedAt
-          labels(first: 40) { nodes { name } }
-          author { login avatarUrl }
-          comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }
+        nodes {${ISSUE_FIELDS}
         }
       }
     }
@@ -1816,56 +1997,59 @@ var PRS_QUERY = `
     repository(owner: $owner, name: $name) {
       pullRequests(first: 80, after: $cursor, orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, MERGED, CLOSED]) {
         pageInfo { hasNextPage endCursor }
-        nodes {
-          number title state isDraft updatedAt body headRefName
-          labels(first: 40) { nodes { name } }
-          author { login avatarUrl }
-          comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }
-          commits(last: 1) { nodes { commit { status { state } checkSuites(first: 10) { nodes { conclusion } } } } }
+        nodes {${PR_FIELDS}
         }
       }
     }
   }`;
-function walk(kind, coords, read) {
-  const issues = [];
-  const prs = [];
-  let cursor = null;
+var RECENT_QUERY = `
+  query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      issues(first: ${RECENT}, orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, CLOSED]) {
+        nodes {${ISSUE_FIELDS}
+        }
+      }
+      pullRequests(first: ${RECENT}, orderBy: {field: UPDATED_AT, direction: DESC}, states: [OPEN, MERGED, CLOSED]) {
+        nodes {${PR_FIELDS}
+        }
+      }
+    }
+  }`;
+var byNumberQuery = (numbers) => `
+  query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {${numbers.map((n) => `
+      k${n}: issueOrPullRequest(number: ${n}) {
+        __typename
+        ... on Issue {${ISSUE_FIELDS}
+        }
+        ... on PullRequest {${PR_FIELDS}
+        }
+      }`).join("")}
+    }
+  }`;
+function walk(kind, query, coords, read) {
+  const nodes = [];
+  let cursor = "";
   for (let page = 0;page < MAX_PAGES2; page++) {
-    const data = read(kind === "issues" ? ISSUES_QUERY : PRS_QUERY, {
-      owner: coords.owner,
-      name: coords.name,
-      cursor: cursor ?? ""
-    });
+    const data = read(query, { owner: coords.owner, name: coords.name, cursor });
     const conn = data.repository?.[kind];
     if (!conn)
-      break;
-    if (kind === "issues")
-      issues.push(...conn.nodes);
-    else
-      prs.push(...conn.nodes);
+      throw new Error(`GraphQL returned no ${kind} for ${coords.owner}/${coords.name}`);
+    nodes.push(...conn.nodes);
     if (!conn.pageInfo.hasNextPage || conn.pageInfo.endCursor === null)
-      break;
+      return { nodes, truncated: false };
     cursor = conn.pageInfo.endCursor;
-    if (kind === "issues") {
-      const closed = issues.filter((i) => i.state === "CLOSED").length;
-      if (closed >= CLOSED_CEILING)
-        break;
-    }
   }
-  return { issues, prs };
+  return { nodes, truncated: true };
 }
 function checksOf(pr) {
-  const commit = pr.commits.nodes[0]?.commit;
-  const status = commit?.status?.state ?? "PENDING";
-  const conclusions = commit?.checkSuites?.nodes.map((s) => s.conclusion) ?? [];
-  if (status === "FAILURE" || status === "ERROR" || conclusions.some((c) => c === "FAILURE" || c === "TIMED_OUT" || c === "CANCELLED" || c === "ACTION_REQUIRED")) {
-    return "FAILURE";
-  }
-  if (status === "SUCCESS" && (conclusions.length === 0 || conclusions.every((c) => c === "SUCCESS" || c === "SKIPPED" || c === "NEUTRAL"))) {
+  const state = pr.commits.nodes[0]?.commit.statusCheckRollup?.state;
+  if (state === undefined)
+    return "NONE";
+  if (state === "SUCCESS")
     return "SUCCESS";
-  }
-  if (status === "PENDING" || status === "EXPECTED" || conclusions.length === 0)
-    return "PENDING";
+  if (state === "FAILURE" || state === "ERROR")
+    return "FAILURE";
   return "PENDING";
 }
 function issuesForPr(pr) {
@@ -1934,20 +2118,75 @@ function prDataOf(pr) {
     agent: agentOf(pr)
   };
 }
-function collectIssues(coords, read = ghGraphqlRead) {
-  const { issues: rawIssues } = walk("issues", coords, read);
-  const { prs: rawPrs } = walk("pullRequests", coords, read);
-  const byIssue = new Map(rawIssues.map((i) => [i.number, []]));
-  for (const pr of rawPrs) {
-    const data = prDataOf(pr);
-    for (const number of issuesForPr(pr))
-      byIssue.get(number)?.push(data);
+function withParents(coords, issues, read) {
+  const parents = replayedParents(`${coords.owner}/${coords.name}`, issues.map((i) => i.number), read);
+  return issues.map((issue) => issueDataOf(issue, parents.get(issue.number)));
+}
+var linkedPr = (pr) => ({ ...prDataOf(pr), issues: issuesForPr(pr) });
+function collectAll(coords, read = ghGraphqlRead) {
+  const issues = walk("issues", ISSUES_QUERY, coords, read);
+  const prs = walk("pullRequests", PRS_QUERY, coords, read);
+  return {
+    issues: withParents(coords, issues.nodes, read),
+    prs: prs.nodes.map(linkedPr),
+    truncated: [...issues.truncated ? ["issues"] : [], ...prs.truncated ? ["pullRequests"] : []]
+  };
+}
+function readEverything(coords, readAt, read = ghGraphqlRead) {
+  const snapshot = collectAll(coords, read);
+  return {
+    readAt,
+    issues: snapshot.issues,
+    prs: snapshot.prs,
+    parents: new Map(snapshot.issues.map((issue) => [issue.number, issue.parentNumber])),
+    full: { truncated: snapshot.truncated }
+  };
+}
+function boundedReader(read, max) {
+  let sent = 0;
+  return (query, variables) => {
+    if (sent >= max)
+      throw new Error(`a write around one node may send ${max} requests, and this would be one more`);
+    sent++;
+    return read(query, variables);
+  };
+}
+function readAround(coords, node, state, readAt, read = ghGraphqlReadLookups) {
+  const bounded = boundedReader(read, MAX_REQUESTS);
+  const vars = { owner: coords.owner, name: coords.name };
+  const recent = bounded(RECENT_QUERY, vars).repository;
+  if (!recent?.issues || !recent.pullRequests)
+    throw new Error(`GraphQL returned no recent issues for ${coords.owner}/${coords.name}`);
+  const issues = recent.issues.nodes.map((issue) => issueDataOf(issue));
+  const prs = recent.pullRequests.nodes.map(linkedPr);
+  const seen = new Set([...issues, ...prs].map((item) => item.number));
+  const wanted = numbersAround(state, node).filter((n) => !seen.has(n));
+  for (let i = 0;i < wanted.length; i += BY_NUMBER_BATCH) {
+    const chunk = wanted.slice(i, i + BY_NUMBER_BATCH);
+    const found = bounded(byNumberQuery(chunk), vars).repository;
+    if (!found)
+      throw new Error(`GraphQL returned no repository for ${coords.owner}/${coords.name}`);
+    for (const n of chunk) {
+      const item = found[`k${n}`];
+      if (item?.__typename === "Issue")
+        issues.push(issueDataOf(item));
+      else if (item?.__typename === "PullRequest")
+        prs.push(linkedPr(item));
+    }
   }
-  const parents = replayedParents(`${coords.owner}/${coords.name}`, rawIssues.map((i) => i.number), read);
-  return rawIssues.map((issue) => ({
-    ...issueDataOf(issue, parents.get(issue.number)),
-    prs: byIssue.get(issue.number) ?? []
-  }));
+  const known = new Set(state.issues.map((issue) => issue.number));
+  const read_ = new Set(issues.map((issue) => issue.number));
+  const toReplay = [...new Set([node, ...issues.map((issue) => issue.number).filter((n) => !known.has(n))])].filter((n) => read_.has(n)).slice(0, PARENTS_MAX);
+  const parents = new Map;
+  try {
+    const replayed = replayedParents(`${coords.owner}/${coords.name}`, toReplay, bounded);
+    for (const n of toReplay)
+      parents.set(n, replayed.get(n));
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    console.log(`::warning::Issue tree dashboard: the parents were not read (${why}); the page keeps the ones it had until the patrol reads everything`);
+  }
+  return { readAt, issues, prs, parents };
 }
 function utcClock(now) {
   return new Date(now).toISOString().slice(11, 16);
@@ -1955,57 +2194,120 @@ function utcClock(now) {
 function log(message) {
   console.error(`[dashboard] ${message}`);
 }
-function pushPage(files, message) {
+function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math.floor(Math.random() * PUSH_WAIT_MAX_MS))) {
   const worktreeDir = mkdtempSync(`${tmpdir()}/atomaton-dashboard-wt-`);
+  const inRepo = (...args) => gitRun("-C", repoDir, ...args);
   const inTree = (...args) => gitRun("-C", worktreeDir, ...args);
-  const writeAndCommit = () => {
-    for (const [path, content] of Object.entries(files))
-      writeFileSync(`${worktreeDir}/${path}`, content);
-    inTree("add", ...Object.keys(files));
-    if (inTree("diff", "--cached", "--quiet").code === 0)
-      return;
-    if (inTree("commit", "-m", message).code !== 0)
-      return "could not commit the page";
-    return;
-  };
   try {
-    if (gitRun("ls-remote", "--exit-code", "origin", BRANCH).code !== 0) {
-      gitRun("config", "user.email", "action@github.com");
-      gitRun("config", "user.name", "GitHub Actions");
-      const treeCommit = gitRun("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${BRANCH} dashboard`);
+    const listed = inRepo("ls-remote", "--exit-code", "origin", BRANCH);
+    if (listed.code === 2) {
+      inRepo("config", "user.email", "action@github.com");
+      inRepo("config", "user.name", "GitHub Actions");
+      const treeCommit = inRepo("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${BRANCH} dashboard`);
       if (treeCommit.code !== 0 || !treeCommit.stdout) {
         return `could not start ${BRANCH}: commit-tree failed ${treeCommit.stderr || treeCommit.stdout || "(no output)"}`;
       }
-      const created = gitRun("push", "origin", `${treeCommit.stdout}:refs/heads/${BRANCH}`);
-      if (created.code !== 0)
-        return `could not create ${BRANCH}: ${created.stderr || created.stdout}`;
+      inRepo("push", "origin", `${treeCommit.stdout}:refs/heads/${BRANCH}`);
+    } else if (listed.code !== 0) {
+      return `could not ask for ${BRANCH}: ${listed.stderr || listed.stdout || `exit ${listed.code}`}`;
     }
-    const fetched = gitRun("fetch", "origin", BRANCH);
+    const fetched = inRepo("fetch", "origin", BRANCH);
     if (fetched.code !== 0)
       return `could not fetch ${BRANCH}: ${fetched.stderr || fetched.stdout}`;
-    if (gitRun("worktree", "add", "--detach", worktreeDir, `origin/${BRANCH}`).code !== 0) {
+    if (inRepo("worktree", "add", "--detach", worktreeDir, `origin/${BRANCH}`).code !== 0) {
       return `could not check out ${BRANCH}`;
     }
     inTree("config", "user.email", "action@github.com");
     inTree("config", "user.name", "GitHub Actions");
-    const committed = writeAndCommit();
-    if (committed)
-      return committed;
-    const pushed = inTree("push", "origin", `HEAD:${BRANCH}`);
-    if (pushed.code !== 0) {
-      inTree("fetch", "origin", BRANCH);
-      inTree("reset", "--hard", `origin/${BRANCH}`);
-      const again = writeAndCommit();
-      if (again)
-        return again;
-      const retried = inTree("push", "origin", `HEAD:${BRANCH}`);
-      if (retried.code !== 0)
-        return `could not push to ${BRANCH}: ${retried.stderr || retried.stdout}`;
+    const published = (path) => {
+      try {
+        return readFileSync2(`${worktreeDir}/${path}`, "utf8");
+      } catch {
+        return;
+      }
+    };
+    let refused = "";
+    for (let attempt = 0;attempt < PUSH_ATTEMPTS; attempt++) {
+      if (attempt > 0) {
+        pause(attempt);
+        const refetched = inTree("fetch", "origin", BRANCH);
+        if (refetched.code !== 0)
+          return `could not fetch ${BRANCH}: ${refetched.stderr || refetched.stdout}`;
+        inTree("reset", "--hard", `origin/${BRANCH}`);
+      }
+      const built = build(published);
+      if (built === undefined)
+        return;
+      const { files, message } = built;
+      for (const [path, content] of Object.entries(files))
+        writeFileSync(`${worktreeDir}/${path}`, content);
+      inTree("add", ...Object.keys(files));
+      if (inTree("diff", "--cached", "--quiet").code === 0)
+        return;
+      if (inTree("commit", "-m", message).code !== 0)
+        return "could not commit the page";
+      const pushed = inTree("push", "origin", `HEAD:${BRANCH}`);
+      if (pushed.code === 0)
+        return;
+      refused = pushed.stderr || pushed.stdout;
     }
-    return;
+    return `could not push to ${BRANCH} in ${PUSH_ATTEMPTS} attempts: ${refused}`;
   } finally {
     rmSync(worktreeDir, { recursive: true, force: true });
+    inRepo("worktree", "prune");
   }
+}
+function renderFiles(snapshot, repo, runNumber, now) {
+  const meta = { repo, logoSvg: logo_default, generatedAtUtc: utcClock(now), runNumber };
+  if (snapshot.truncated.length > 0) {
+    console.log(`::warning::Issue tree dashboard is incomplete: the ${snapshot.truncated.join(" and ")} walk hit its page bound`);
+  }
+  return {
+    html: renderDashboard(assembleSnapshot(snapshot).issues, meta, now),
+    data: `${JSON.stringify(renderDashboardData(snapshot, meta, new Date(now).toISOString()), null, 2)}
+`
+  };
+}
+function writeDashboard(options) {
+  const { repo, runNumber, node, rebuildIfStale = false, read = ghGraphqlReadLookups, clock = Date.now } = options;
+  if (rebuildIfStale === (node !== undefined))
+    throw new Error("give exactly one of --node N and --rebuild-if-stale");
+  const coords = repoCoordinates(repo);
+  let reading;
+  let count = 0;
+  const why = publishDashboard((published) => {
+    const state = parseState(published(STATE_PATH), repo);
+    if (reading === undefined) {
+      const now = clock();
+      const readAt = new Date(now).toISOString();
+      if (rebuildIfStale && !fullReadIsDue(state, now)) {
+        log(`everything was read at ${state?.fullReadAt}, less than ${FULL_READ_MAX_AGE_MS / 60000} minutes ago: nothing to do`);
+        reading = "skip";
+      } else if (node === undefined) {
+        reading = readEverything(coords, readAt, read);
+      } else {
+        reading = readAround(coords, node, state ?? emptyState(repo), readAt, read);
+      }
+      if (reading !== "skip") {
+        log(`read ${reading.full ? "everything" : `around #${node}`}: ${reading.issues.length} issues and ${reading.prs.length} pull requests`);
+      }
+    }
+    if (reading === "skip")
+      return;
+    const next = applyReading(state ?? emptyState(repo), reading);
+    const snapshot = snapshotOf(next);
+    count = snapshot.issues.length;
+    const { html, data } = renderFiles(snapshot, repo, runNumber, Date.parse(reading.readAt));
+    const message = runNumber === undefined ? `dashboard: between runs (${count} issues)` : `dashboard: after run ${runNumber} (${count} issues)`;
+    return {
+      files: { [PAGE_PATH]: html, [DATA_PATH]: data, [STATE_PATH]: `${JSON.stringify(next, null, 2)}
+` },
+      message
+    };
+  }, options.repoDir, options.pause);
+  if (!why)
+    log(`wrote ${BRANCH} (${count} issues)`);
+  return why;
 }
 async function main() {
   const { values } = parseArgs({
@@ -2013,6 +2315,8 @@ async function main() {
     options: {
       repo: { type: "string" },
       "run-number": { type: "string" },
+      node: { type: "string" },
+      "rebuild-if-stale": { type: "boolean", default: false },
       stdout: { type: "boolean", default: false },
       json: { type: "boolean", default: false }
     }
@@ -2021,29 +2325,18 @@ async function main() {
   if (!repo)
     throw new Error("no --repo and no GITHUB_REPOSITORY: nowhere to read the issues from");
   const runNumber = values["run-number"];
-  const now = Date.now();
-  const coords = repoCoordinates(repo);
-  const issues = collectIssues(coords);
-  const meta = {
-    repo,
-    logoSvg: logo_default,
-    generatedAtUtc: utcClock(now),
-    runNumber
-  };
-  const html = renderDashboard(issues, meta, now);
-  const data = `${JSON.stringify(renderDashboardData(issues, meta, new Date(now).toISOString()), null, 2)}
-`;
   if (values.stdout) {
+    const { html, data } = renderFiles(collectAll(repoCoordinates(repo)), repo, runNumber, Date.now());
     console.log(values.json ? data : html);
     return;
   }
-  const message = runNumber === undefined ? `dashboard: between runs (${issues.length} issues)` : `dashboard: after run ${runNumber} (${issues.length} issues)`;
-  const why = pushPage({ [PAGE_PATH]: html, [DATA_PATH]: data }, message);
+  const node = values.node === undefined || values.node === "" ? undefined : Number(values.node);
+  if (node !== undefined && !(Number.isInteger(node) && node > 0))
+    throw new Error(`--node must be an issue number, got ${values.node}`);
+  const why = writeDashboard({ repo, runNumber, node, rebuildIfStale: values["rebuild-if-stale"] });
   if (why) {
     console.log(`::warning::Issue tree dashboard not written: ${why}`);
     log(`not written: ${why}`);
-  } else {
-    log(`wrote ${PAGE_PATH} and ${DATA_PATH} to ${BRANCH} (${issues.length} issues)`);
   }
 }
 if (import.meta.main) {
@@ -2052,14 +2345,20 @@ if (import.meta.main) {
   });
 }
 export {
+  MAX_REQUESTS,
   agentOf,
+  boundedReader,
   checksOf,
-  collectIssues,
+  collectAll,
   commentersOf,
   issueDataOf,
   issuesForPr,
   personOf,
   prDataOf,
+  publishDashboard,
+  readAround,
+  readEverything,
   ref,
-  repoCoordinates
+  repoCoordinates,
+  writeDashboard
 };

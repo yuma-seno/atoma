@@ -127,6 +127,12 @@ function gitIn(cwd, ...args) {
     stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
   };
 }
+var PUSH_ATTEMPTS = 10;
+function pushBackoff(attempt) {
+  if (attempt < PUSH_ATTEMPTS)
+    Bun.sleepSync(Math.random() * Math.min(attempt, 5) * 1000);
+}
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 function archiveSession(type, number, agent, content) {
   if (gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH).code !== 0)
     return;
@@ -137,7 +143,7 @@ function archiveSession(type, number, agent, content) {
   try {
     gitIn(worktreeDir, "config", "user.email", "action@github.com");
     gitIn(worktreeDir, "config", "user.name", "GitHub Actions");
-    for (let attempt = 1;attempt <= 5; attempt++) {
+    for (let attempt = 1;attempt <= PUSH_ATTEMPTS; attempt++) {
       gitIn(worktreeDir, "fetch", "origin", DATA_BRANCH);
       gitIn(worktreeDir, "reset", "--hard", `origin/${DATA_BRANCH}`);
       const archiveDir = join(worktreeDir, sessionDir(type, number), ARCHIVE_DIR);
@@ -154,7 +160,7 @@ function archiveSession(type, number, agent, content) {
         break;
       }
       console.error(`Archive push attempt ${attempt} failed -- retrying with the latest ${DATA_BRANCH} branch.`);
-      Bun.sleepSync(attempt * 2000);
+      pushBackoff(attempt);
     }
   } finally {
     gitRun("worktree", "remove", "--force", worktreeDir);

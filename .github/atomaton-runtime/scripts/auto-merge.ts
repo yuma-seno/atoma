@@ -182,6 +182,8 @@ class CallCounter {
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -3391,9 +3393,12 @@ function autoMergeEligibility(facts, params) {
     return refuse("it was not opened by a bot");
   if (facts.statuses === undefined)
     return refuse("the head's commit statuses could not be read");
-  const status = facts.statuses.sha === facts.headSha ? facts.statuses.list.find((s) => s.context === PROVENANCE_CONTEXT) : undefined;
+  const status = facts.statuses.find((s) => s.context === PROVENANCE_CONTEXT);
   if (status === undefined || status.state !== "success") {
     return refuse(`the head ${facts.headSha} has no successful \`${PROVENANCE_CONTEXT}\` status`);
+  }
+  if (status.creator === undefined) {
+    return refuse(`who wrote the \`${PROVENANCE_CONTEXT}\` status could not be read`);
   }
   if (status.creator !== PROVENANCE_CREATOR) {
     return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
@@ -3477,21 +3482,22 @@ function machineryMayMerge(signals, refs, provenance, params, mergingAs) {
   return { ok: true };
 }
 function readProvenance(repo, sha) {
-  const read = ghRead("api", `repos/${repo}/commits/${sha}/status`);
+  const read = ghRead("api", `repos/${repo}/commits/${sha}/statuses?per_page=100`, "--paginate");
   if (read.code) {
     log5(`WARN could not read the statuses on ${sha}: ${read.stderr || read.stdout}`);
     return;
   }
   try {
-    const body = JSON.parse(read.stdout);
-    return {
-      sha: body.sha ?? "",
-      list: (body.statuses ?? []).map((s) => ({
-        context: s.context ?? "",
-        state: s.state ?? "",
-        creator: s.creator?.login ?? ""
-      }))
-    };
+    const pages = splitConcatenatedJson(read.stdout);
+    if (pages.length === 0 || !pages.every(Array.isArray)) {
+      log5(`WARN the statuses on ${sha} were not a list`);
+      return;
+    }
+    return pages.flat().map((s) => ({
+      context: s.context ?? "",
+      state: s.state ?? "",
+      creator: s.creator?.login
+    }));
   } catch {
     log5("WARN the statuses were not JSON");
     return;
