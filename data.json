@@ -1,23 +1,9 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T02:01:47.706Z",
-  "runNumber": "390",
+  "generatedAt": "2026-12-23T02:02:07.062Z",
+  "runNumber": "175",
   "issues": [
-    {
-      "number": 297,
-      "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
-      "url": "https://github.com/yuma-seno/atoma/issues/297",
-      "state": "needs",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-23T02:00:49Z",
-      "prs": []
-    },
     {
       "number": 299,
       "title": "文脈が満ちる前に要約して続ける（窓いっぱいになるまで要約が動かず、「要約する古い部分が無い」で止まる）",
@@ -74,6 +60,20 @@
           "updatedAt": "2026-12-23T02:01:43Z"
         }
       ]
+    },
+    {
+      "number": 297,
+      "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
+      "url": "https://github.com/yuma-seno/atoma/issues/297",
+      "state": "running",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-23T02:02:06Z",
+      "prs": []
     },
     {
       "number": 310,
