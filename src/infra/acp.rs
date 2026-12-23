@@ -1404,7 +1404,7 @@ mod tests {
 
     #[test]
     fn permission_filter_allows_registered_mcp_and_rejects_builtins() {
-        let allowed = HashSet::from(["atoma_builtin".to_string(), "filesystem".to_string()]);
+        let allowed = HashSet::from(["builtin".to_string(), "filesystem".to_string()]);
         assert!(is_mcp_permission_allowed(
             &perm_req(Some("mcp__filesystem__read_file"), None),
             &allowed,
@@ -1413,9 +1413,7 @@ mod tests {
         assert!(is_mcp_permission_allowed(
             &perm_req(
                 Some("McpTool"),
-                Some(
-                    serde_json::json!({ "ServerName": "atoma_builtin", "ToolName": "load_skill" })
-                )
+                Some(serde_json::json!({ "ServerName": "builtin", "ToolName": "load_skill" }))
             ),
             &allowed,
             None

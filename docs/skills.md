@@ -51,4 +51,4 @@ Calling a skill's name as if it were a tool is answered with a message saying th
 
 ## The loader is built in
 
-`load_skill` is added by Atoma itself and is not listed in `tools.yaml`. The tools file can only declare external MCP servers, so there is no setting to remove or rename `load_skill` or to change its parameters. Its name has no `server__` prefix, and an external server cannot define a tool in the reserved `atoma_builtin__` namespace (see [tools.md](tools.md#names-prefixes-and-reserved-namespaces)).
+`load_skill` is added by Atoma itself and is not listed in `tools.yaml`. The tools file can only declare external MCP servers, so there is no setting to remove or rename `load_skill` or to change its parameters. Its name has no `server__` prefix, and an external server cannot define a tool in the reserved `builtin__` namespace (see [tools.md](tools.md#names-prefixes-and-reserved-namespaces)).
