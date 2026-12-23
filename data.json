@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T14:43:16.231Z",
+  "generatedAt": "2026-12-23T14:48:19.263Z",
   "runNumber": "399",
   "truncated": [],
   "issues": [
@@ -124,14 +124,35 @@
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
       },
       "commenters": [],
+      "agent": "atomaton",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-23T14:43:13Z",
-      "prs": []
+      "updatedAt": "2026-12-23T14:48:17Z",
+      "prs": [
+        {
+          "number": 319,
+          "title": "fix(acp): send the compacted session to the fresh ACP session after a budget compaction",
+          "url": "https://github.com/yuma-seno/atoma/pull/319",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "NONE",
+          "labels": [],
+          "updatedAt": "2026-12-23T14:47:43Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "issues": [
+            318
+          ]
+        }
+      ]
     },
     {
       "number": 299,
