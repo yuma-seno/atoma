@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T14:42:52.138Z",
-  "runNumber": "398",
+  "generatedAt": "2026-12-23T14:43:16.231Z",
+  "runNumber": "399",
   "truncated": [],
   "issues": [
     {
@@ -114,9 +114,11 @@
       "number": 318,
       "title": "ACP の provider で圧縮すると、要約が新しいセッションに届かない",
       "url": "https://github.com/yuma-seno/atoma/issues/318",
-      "state": "open",
-      "subtreeState": "open",
-      "labels": [],
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
@@ -128,7 +130,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-23T14:42:14Z",
+      "updatedAt": "2026-12-23T14:43:13Z",
       "prs": []
     },
     {
