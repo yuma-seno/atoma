@@ -152,6 +152,7 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
 | Situation | Outcome |
 | --- | --- |
 | This node has no pull request | say so and end — there is nothing here to review |
+| The pull request holds the tests alone, and they pass the review below | begin the response with the directive line naming the agent the body's `Opened by` line names, with "implement"; do not merge |
 | The review found merge-blocking defects | begin the response with the directive line naming the agent the body's `Opened by` line names (below), then list only the defects you have evidence for: for each, the failing behaviour, where it is, and the correction required |
 | No defects, and `check_merge_readiness(pull_number=...)` reports ready | `merge_pr` |
 | No defects, but it reports blockers | act by kind, using the table below, then end |
@@ -163,6 +164,17 @@ on a line of its own, so the machinery dispatches them onto the work they are
 about. When the body names no agent — a person opened the pull request — write
 no directive line at all: report the findings and end. Nobody will be dispatched,
 and that is the answer; the person takes them.
+
+**A pull request with the tests alone.** Its body says `Tests only —
+implementation to follow.` and its diff changes nothing but tests. CI is red on
+purpose, so the failure by itself is not a defect. Read the failing run
+(`get_workflow_run`, `get_job_log`) and check that (a) the tests fail for the
+right reason — an assertion whose expected value does not match, not an import or
+compile error — and (b) they look only at behaviour, not at how the code is
+written. Either one failing is a defect to return, and so is a green run: tests
+that pass without the implementation do not test the change. Once the diff holds
+anything besides tests, judge it as any other pull request, whatever its body
+still says: red is a defect.
 
 Call `check_merge_readiness` once you have a verdict, not before. It
 answers who may merge and under what conditions, never whether the change is sound,
@@ -182,14 +194,13 @@ your comment as it arrived and treat it as the last row.
 | --- | --- | --- |
 | `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. End with `/reviewer` as a line of its own: a verdict routes only the call a comment asks for, so that line is what brings you back once the check lands |
 | `checks-pending` | a required check has not finished | the same: report which one and end, with `/reviewer` on a line of its own to be called back on the verdict |
-| `checks-failing` on a **draft** | the author opened it red on purpose, with the tests alone | do not return it as a defect. Read the failing run (`get_workflow_run`, `get_job_log`) and check (a) the tests fail for the right reason — an assertion whose expected value does not match — and not an import or compile error, which is a defect to return; (b) the tests look only at behaviour, not at how the code is written. If both hold, return it to the agent `Opened by` names with "implement": the implementation is what is missing. Do not mark it ready and do not try to merge |
 | `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
 | `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with `/reviewer` on a line of its own — the re-validation rewrites the mirror, and its verdict routes only what a comment asks for, so that line is what delivers the rewrite to you. Beside `checks-failing`, that row's return still wins |
 | `conflicting`, `behind` | the branch is not current with its base | return to the agent `Opened by` names, to call `merge_base_into_branch` (which brings the base in; `sync_branch` only fast-forwards this branch from its own remote branch) |
 | `blocked` | protection refuses for a reason no required check explains | report it and end; do not loop the engineer |
 | `not-open`, `mergeability-unknown` | nothing to fix | report and end |
 | `merge-policy`, `human-authored`, `governance-change` | the merge is a person's, by policy, by authorship, or because it changes how agents themselves run | say it is ready for them to merge; do not retry |
-| `draft` | the author has not offered it for merging | report it; do not mark it ready and do not retry the merge |
+| `draft` | it is marked as a draft, which no agent tool can undo | person: report it and end by calling the person this work belongs to — they press "Ready for review" once it should be merged; do not retry the merge |
 | `merge-gate` | a condition this project declared in `merge.gates` applies | relay the project's own reason, say it is ready for a person to merge, and never edit `merge.gates` to get past it |
 | `gate-config-invalid` | a declared gate could not be read, so it cannot say yes | report the problem verbatim; the agent `Opened by` names may fix the declaration, but a person merges that fix |
 
