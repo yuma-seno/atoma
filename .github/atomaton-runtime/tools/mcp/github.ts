@@ -18113,6 +18113,16 @@ function dispatchUnconfirmedNotice(unconfirmed) {
   ].join(`
 `);
 }
+function dispatchBusyNotice(refused) {
+  const { agent, number, busy, why, notify } = refused;
+  const reason = busy.length > 0 ? `work under it is still running: ${busy.map((n) => `#${n}`).join(", ")}` : `it could not tell whether work under it is still running (${why ?? "unknown"})`;
+  return [
+    `${mentionList(notify ? [notify] : [])}Atomaton: \`${agent}\` was not started on #${number}, because ${reason}.`,
+    "",
+    `Comment \`/${agent}\` on #${number} again once that work has finished, or comment \`!stop\` on #${number} ` + "to stop it first."
+  ].join(`
+`);
+}
 
 // src/domain/delivery/api-usage.ts
 var VALUE_FLAGS = new Set([
@@ -21867,15 +21877,15 @@ function gateStanding(entries) {
 function heldLaunchTasks(repo, parent) {
   const standing = gateStanding(gateEntries(listComments(repo, parent)));
   if (standing === undefined || standing.done !== undefined)
-    return 0;
-  return commitCiStranded(repo, standing.record.sha) ? 0 : standing.record.tasks.length;
+    return [];
+  return commitCiStranded(repo, standing.record.sha) ? [] : standing.record.tasks.map((task) => task.issue);
 }
 function countOpenSiblings(opts) {
   const links = issueLinks(opts.repo, opts.parent);
   if (links.unavailable) {
     throw new Error(`countOpenSiblings: could not read the sub-issues of #${opts.parent}: ${links.unavailable}`);
   }
-  const held = heldLaunchTasks(opts.repo, opts.parent);
+  const held = heldLaunchTasks(opts.repo, opts.parent).length;
   const open = links.children.filter((child) => child.state === "open");
   if (open.length === 0)
     return held;
@@ -22060,6 +22070,84 @@ function newestRequest(comments, excludeCommentId) {
       return entry;
   }
   return;
+}
+
+// src/adapters/github/busy-descendants.ts
+function busyDescendants(repo, root, ownRunId = askingRunId()) {
+  try {
+    let listing;
+    const runs = () => listing ??= listLiveRuns(repo);
+    const busy = new Set;
+    const seen = new Set([root]);
+    const queue = [{ number: root, open: true }];
+    for (let at = 0;at < queue.length; at += 1) {
+      const node = queue[at];
+      const links = issueLinks(repo, node.number);
+      if (links.unavailable !== undefined)
+        throw new Error(`the links of #${node.number}: ${links.unavailable}`);
+      if (node.open)
+        for (const task of heldLaunchTasks(repo, node.number))
+          busy.add(task);
+      for (const pr of links.pullRequests) {
+        if (pr.state !== "open" || seen.has(pr.number))
+          continue;
+        seen.add(pr.number);
+        if (working(repo, pr.number, ownRunId, runs))
+          busy.add(pr.number);
+      }
+      const reported = links.children.some((child) => child.state === "open") ? reportedChildren(repo, node.number) : new Set;
+      for (const child of links.children) {
+        if (seen.has(child.number))
+          continue;
+        seen.add(child.number);
+        queue.push({ number: child.number, open: child.state === "open" });
+        if (child.state !== "open" || reported.has(child.number))
+          continue;
+        if (working(repo, child.number, ownRunId, runs) && !merged(repo, child.number))
+          busy.add(child.number);
+      }
+    }
+    return busy.size === 0 ? { kind: "idle" } : { kind: "busy", numbers: [...busy].sort((a, b) => a - b) };
+  } catch (error) {
+    return { kind: "unreadable", why: error.message };
+  }
+}
+function merged(repo, number) {
+  return issueLinks(repo, number).pullRequests.some((pr) => pr.state === "done");
+}
+function working(repo, number, ownRunId, runs) {
+  const standing = readThreadStanding({
+    readers,
+    thread: () => threadOrUnreadable(repo, number),
+    stopRequested: (body) => STOP_TAG.hasProse(body)
+  });
+  if (!standing.readable)
+    throw new Error(`the thread of #${number} could not be read`);
+  const claim = standing.openClaim;
+  if (claim !== undefined && claim.run !== ownRunId) {
+    const status = readRunStatus(repo, claim.run);
+    if (!status.read)
+      throw new Error(`run ${claim.run} of #${number}: ${status.why}`);
+    if (!status.finished)
+      return true;
+  }
+  const presence = liveRunForNode(repo, number, ownRunId, runs());
+  if (!presence.read)
+    throw new Error(`the runs of #${number}: ${presence.why}`);
+  if (presence.live && standing.newestTurnEvent === undefined)
+    return true;
+  if (standing.machineryHold !== undefined && standing.machineryHold === standing.newestTurnEvent?.id) {
+    const validation = liveValidationRun(repo, number, ownRunId);
+    if (!validation.read)
+      throw new Error(`the validation of #${number}: ${validation.why}`);
+    return validation.live;
+  }
+  const ask = standingAskOn(repo, number, presence);
+  if (ask === undefined || ask.claimed || ask.answered || ask.settled)
+    return false;
+  if (presence.live)
+    return true;
+  return standing.standingStop === undefined && askFreshness(ask, Date.now()) === "fresh";
 }
 
 // src/adapters/github/handover-record.ts
@@ -22300,6 +22388,52 @@ function describeBlock(blocker, state) {
   if (blocker !== undefined)
     return `#${blocker.node} is ${blocker.reason}`;
   return state.known ? "not open" : `state not readable: ${state.why}`;
+}
+function refuseBusyTarget(d, under, commandedByPerson) {
+  const log = d.log ?? ((message) => console.error(message));
+  const busy = under.kind === "busy" ? under.numbers : [];
+  const why = under.kind === "busy" ? `#${busy.join(", #")} still running` : under.why;
+  log(`${d.context}: refused to dispatch onto #${d.number} (${why})`);
+  const notice = dispatchBusyNotice({
+    agent: d.agent,
+    number: Number(d.number),
+    busy,
+    ...under.kind === "unreadable" ? { why: under.why } : {},
+    notify: d.notify ?? ""
+  });
+  if (d.directive !== undefined && d.markerCommentId !== undefined) {
+    const body = withLLMContext("include", `${notice}
+
+---
+
+The request that was not run:
+
+${withoutTags(d.directive)}`);
+    const path = `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`;
+    const patched = gh("api", path, "--method", "PATCH", "-f", `body=${body}`);
+    if (patched.code !== 0)
+      log(`${d.context}: could not rewrite the request on #${d.number}: ${patched.stderr || patched.stdout}`);
+  } else if (commandedByPerson || d.refusalEnding !== undefined) {
+    const body = [...refusalEndingLines(d), notice].join(`
+`);
+    const posted = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
+    if (posted.code !== 0)
+      log(`${d.context}: could not post the notice on #${d.number}: ${posted.stderr || posted.stdout}`);
+  }
+  const askId = askIdOf(d) ?? d.fulfils;
+  if (askId !== undefined) {
+    closeAsk({
+      ...d.repo === undefined ? {} : { repo: d.repo },
+      number: d.number,
+      askId,
+      closing: {
+        kind: "never-run",
+        reason: "Nothing is started on an issue while work under it is running, so this command was not run."
+      },
+      log
+    });
+  }
+  return "refused-busy";
 }
 function personCommandAt(d) {
   const id = askIdOf(d) ?? d.fulfils;
@@ -22689,6 +22823,13 @@ function dispatchRunner(d) {
     const state = { known: true, kind, state: verdict.reason === "merged" ? "done" : "abandoned" };
     return refuseClosedTarget(d, state, verdict, commandedByPerson);
   }
+  if (d.type === "issue") {
+    const under = busyDescendants(d.repo ?? "{owner}/{repo}", target);
+    if (under.kind === "unreadable" && defers(d, under.why))
+      return deferDispatch(d, under.why);
+    if (under.kind !== "idle")
+      return refuseBusyTarget(d, under, commandedByPerson);
+  }
   let ask;
   let markerId;
   if (d.claim !== undefined) {
@@ -22937,6 +23078,12 @@ ${line}`));
   }
   if (outcome === "refused-outstanding")
     return { kind: "parent-busy" };
+  if (outcome === "refused-busy") {
+    takeBackMarker(`work under #${opts.parent} is still running`);
+    const line = `Atomaton: #${opts.closedNum} completed, but \`${agent}\` was not started on #${opts.parent} because work under it ` + `is still running. If nothing wakes it when that finishes, comment \`/${agent}\` here (\`!stop\` stops the work first).`;
+    commentOn(opts.repo, opts.parent, withLLMContext("exclude", line));
+    return { kind: "parent-busy" };
+  }
   if (outcome === "refused-peer")
     return { kind: "already-aggregated" };
   if (outcome === "unconfirmed")
@@ -23940,7 +24087,7 @@ function dispatchPostMergeAgent(repo, subIssueNum, agent, notify) {
     notify: notify ?? resolveNotify(repo, subIssueNum),
     directive: "Atomaton: the pull request for this issue merged. Decide whether what merged satisfies what " + "this issue asked for. Say which acceptance criteria are met and which are not; conclude the " + "issue when they are met, and carry on with the work when they are not.",
     continuesChain: true
-  }) === "dispatched";
+  });
 }
 function defaultBranchInputDeclaration(repo, workflow, input) {
   const viewed = ghRead("workflow", "view", workflow, ...repo ? ["--repo", repo] : [], "--yaml");
@@ -24030,6 +24177,8 @@ function filedIssueStartNote(outcome, agent) {
     case "refused-outstanding":
     case "refused-peer":
       return "A run on this issue had already been asked for, so nobody was started twice.";
+    case "refused-busy":
+      return "Work under the issue is running, so nothing was started on it.";
     case "refused-closed":
       return "The issue is closed, so nothing was started on it and nothing will be.";
     case "unconfirmed":
@@ -24059,6 +24208,7 @@ ${request.directive}`);
     notify: request.notify ?? "",
     repo,
     markerCommentId,
+    directive: request.directive,
     ...request.continuesChain === true ? { continuesChain: true } : {},
     log: log8
   });
@@ -26435,8 +26585,9 @@ ${formatBlockers(readiness.blockers)}`
         ...stackedMerge,
         note: 'GitHub closed the parent itself, from a "Closes #N" line. Nothing further was needed.'
       });
-    case "reinvoke-origin-agent":
-      if (dispatchPostMergeAgent(REPO, handoff.parentIssue, addresseeName(handoff.agent), word.notify)) {
+    case "reinvoke-origin-agent": {
+      const outcome = dispatchPostMergeAgent(REPO, handoff.parentIssue, addresseeName(handoff.agent), word.notify);
+      if (outcome === "dispatched") {
         return JSON.stringify({
           merged: true,
           closed_issue: null,
@@ -26446,7 +26597,18 @@ ${formatBlockers(readiness.blockers)}`
           ...stackedMerge
         });
       }
+      if (outcome === "refused-busy") {
+        return JSON.stringify({
+          merged: true,
+          closed_issue: null,
+          parent_issue: handoff.parentIssue,
+          parent_outcome: "busy",
+          ...stackedMerge,
+          note: `#${handoff.parentIssue} was left open and ${addresseeName(handoff.agent)} was not started on it: work under it is running, or could not be read. The reason is on its thread.`
+        });
+      }
       return await closeParentAndReport(handoff.parentIssue, stackedMerge);
+    }
     case "close-directly":
       return await closeParentAndReport(handoff.parentIssue, stackedMerge);
   }

@@ -3104,6 +3104,13 @@ function readTargetState(number, repo) {
   }
   return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
+// src/adapters/github/sub-issue-report.ts
+var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
+var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
+${REPORT_FOLD_OPEN}
+
+**Sub-issue #`;
+
 // src/adapters/actions/workflow-change-notice.ts
 function log3(message) {
   console.error(`[atomaton-github] ${message}`);
