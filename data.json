@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T02:02:07.062Z",
+  "generatedAt": "2026-12-23T02:10:42.410Z",
   "runNumber": "175",
   "issues": [
     {
@@ -15,7 +15,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-22T17:42:38Z",
+      "updatedAt": "2026-12-23T02:09:48Z",
       "prs": [
         {
           "number": 307,
@@ -57,7 +57,7 @@
           "state": "OPEN",
           "draft": false,
           "checks": "PENDING",
-          "updatedAt": "2026-12-23T02:01:43Z"
+          "updatedAt": "2026-12-23T02:04:18Z"
         }
       ]
     },
@@ -72,8 +72,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-23T02:02:06Z",
-      "prs": []
+      "updatedAt": "2026-12-23T02:10:41Z",
+      "prs": [
+        {
+          "number": 313,
+          "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す",
+          "url": "https://github.com/yuma-seno/atoma/pull/313",
+          "state": "OPEN",
+          "draft": true,
+          "checks": "PENDING",
+          "updatedAt": "2026-12-23T02:09:48Z"
+        }
+      ]
     },
     {
       "number": 310,
