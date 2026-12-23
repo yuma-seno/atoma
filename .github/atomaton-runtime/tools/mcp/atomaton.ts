@@ -6882,9 +6882,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -6901,6 +6901,46 @@ class CallCounter {
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
+}
+var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
+var REQUEST_LINE = /^\* Request to /;
+function splitDebugStderr(stderr) {
+  let requests = 0;
+  const kept = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    if (REQUEST_LINE.test(line))
+      requests++;
+    if (!DEBUG_LINE.test(line))
+      kept.push(line);
+  }
+  return { requests, stderr: kept.join(`
+`).trim() };
+}
+function looksRateLimited(text) {
+  return /rate limit|HTTP 429/i.test(text);
+}
+function parseRateBuckets(response) {
+  const resources = response?.resources;
+  if (resources === null || typeof resources !== "object")
+    return [];
+  const buckets = [];
+  for (const [name, value] of Object.entries(resources)) {
+    const { limit, used, remaining, reset } = value ?? {};
+    if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+      continue;
+    buckets.push({ name, limit, used, remaining, reset });
+  }
+  return buckets;
+}
+function refusalLine(error, buckets, resetAt) {
+  const said = error.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+  if (buckets.length === 0)
+    return `[rate-limit] refused: ${said} -- buckets unknown`;
+  const empty = buckets.filter((b) => b.remaining === 0);
+  const which = empty.length > 0 ? `empty: ${empty.map((b) => b.name).join(", ")}` : "no bucket empty, so a secondary limit";
+  const shown = buckets.filter((b) => b.name === "core" || b.name === "graphql" || b.remaining === 0);
+  const rows = shown.map((b) => `${b.name} used=${b.used}/${b.limit} reset=${resetAt(b.reset)}`);
+  return `[rate-limit] refused: ${said} -- ${which} -- ${rows.join(", ")}`;
 }
 
 // src/domain/record/gh-calls.ts
@@ -6924,18 +6964,31 @@ function appendGhCallLine(line, env = process.env) {
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var exitHookRegistered = false;
-function countCall(args) {
+function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line === "")
-        return;
-      console.error(line);
-      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
+      if (line !== "")
+        console.error(line);
     });
   }
-  calls.record(args);
+  calls.record(args, requests);
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+}
+var refusalExplained = false;
+function explainRefusal(result, env) {
+  if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
+    return;
+  refusalExplained = true;
+  const limits = ["api", "rate_limit"];
+  countCall(limits);
+  const read = run([...ghCommand(), ...limits], env);
+  let buckets = [];
+  try {
+    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
+  } catch {}
+  console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -6968,12 +7021,27 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  countCall(args);
-  return run([...ghCommand(), ...args], env);
+  let result;
+  if (args.includes("--paginate")) {
+    result = runPaginated(args, env);
+  } else {
+    countCall(args);
+    result = run([...ghCommand(), ...args], env);
+  }
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  return result;
+}
+function runPaginated(args, env) {
+  const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
+  const { requests, stderr } = splitDebugStderr(result.stderr);
+  countCall(args, Math.max(1, requests));
+  return { ...result, stderr };
 }
 function runDispatch(argv) {
   countCall(argv);
-  return run([...ghCommand(), ...argv]);
+  const result = run([...ghCommand(), ...argv]);
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout });
+  return result;
 }
 function ghRead(...args) {
   return retryRead(args, () => gh(...args));
@@ -7217,6 +7285,7 @@ var AGENT_ENV_NAMES = [
   "TYPE",
   "ATOMATON_RELOAD_COUNT",
   "ATOMATON_OPS_LOG",
+  "ATOMATON_GH_CALLS_FILE",
   "ATOMATON_RUN_DIR",
   "ATOMATON_RUN_URL",
   "ATOMATON_DISPATCHED_BY",
@@ -8822,6 +8891,7 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -9752,7 +9822,7 @@ function readAskState(repo, number, probeId) {
   }));
   return {
     probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
-    comments: shapedThread(entries, readers).comments
+    comments: healedThread(repo, number, entries, shapedThread(entries, readers)).comments
   };
 }
 function isAskSuperseded(repo, number, args) {
@@ -9767,9 +9837,7 @@ function readThreadRequest(repo, number) {
 }
 function requestRead(repo, number, forAgent) {
   const { body, entries, shaped } = readThread(repo, number);
-  const hold = holdHealed(repo, number, shaped);
-  const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
-  const comments = released ? entries : shaped.comments;
+  const { hold, released, comments } = healedThread(repo, number, entries, shaped);
   const newest = latestRequest(body, comments, forAgent, released);
   const heldFrom = heldHandOffAuthor(comments, newest);
   return { newest, hold, ...heldFrom === undefined ? {} : { heldFrom } };
@@ -9784,6 +9852,11 @@ function heldHandOffAuthor(comments, newest) {
   if (ENDED_TAG.readProse(entry.body)?.verb !== "waiting")
     return;
   return AGENT_TAG.readProse(entry.body);
+}
+function healedThread(repo, number, entries, shaped) {
+  const hold = holdHealed(repo, number, shaped);
+  const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
+  return { hold, released, comments: released ? entries : shaped.comments };
 }
 function holdHealed(repo, number, shaped) {
   const hold = threadHold(shaped.events, shaped.openClaim);
@@ -9923,7 +9996,7 @@ function standingAskOn(repo, number, presence, excludeCommentId) {
     human: ask.isHuman,
     at: ask.createdAt,
     claimed: status === "claimed",
-    answered: status === "answered",
+    answered: comments.some((comment) => comment.quoted !== true && readers.answeredAsk(comment.body) === ask.id),
     settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
     run: presence
   };
@@ -10431,14 +10504,30 @@ function refusalEndingLines(d) {
   ];
 }
 function refuseClosedTarget(d, state, blocker, commandedByPerson) {
+  if (!state.known)
+    d.onUnreadable?.(state.why);
+  const outcome = state.known ? "refused-closed" : "refused-unreadable";
+  const what = state.known ? "not open" : "state not readable";
   const log = d.log ?? ((message) => console.error(message));
+  if (!state.known && d.directive !== undefined && d.markerCommentId !== undefined) {
+    const notice = dispatchRefusedNotice({
+      agent: d.agent,
+      number: Number(d.number),
+      context: d.context,
+      state,
+      notify: d.notify ?? ""
+    });
+    rewriteRefusedDirective(d, d.markerCommentId, d.directive, notice);
+    log(`${d.context}: refused to dispatch onto #${d.number} (${describeBlock(blocker, state)})`);
+    return outcome;
+  }
   if (!commandedByPerson && d.refusalEnding === undefined) {
     log(`${d.context}: refused to dispatch onto #${d.number} (${describeBlock(blocker, state)}); no notice posted`);
     closeAskOf(d, {
       kind: "never-run",
-      reason: "Nothing is started while the issue, or an issue above it, is closed or stopped, so this command was never going to run."
+      reason: state.known ? "Nothing is started while the issue, or an issue above it, is closed or stopped, so this command was never going to run." : "The state of the issue could not be read, so this command was not run. Ask again to run it."
     });
-    return "refused-closed";
+    return outcome;
   }
   if (state.known && state.kind === "pr" && (blocker === undefined || blocker.node === Number(d.number))) {
     log(`${d.context}: refused to dispatch onto #${d.number} (pull request, not open); no notice posted`);
@@ -10457,21 +10546,35 @@ function refuseClosedTarget(d, state, blocker, commandedByPerson) {
 `);
     const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
     if (code !== 0) {
-      log(`${d.context}: refused to dispatch onto #${d.number} (not open), and could not post the notice: ${stderr || stdout}`);
+      log(`${d.context}: refused to dispatch onto #${d.number} (${what}), and could not post the notice: ${stderr || stdout}`);
     } else {
-      log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
+      log(`${d.context}: refused to dispatch onto #${d.number} (${what}); notice posted`);
     }
   }
   closeAskOf(d, {
     kind: "never-run",
-    reason: "Nothing is started on a closed issue or pull request, so this command was never going to run."
+    reason: state.known ? "Nothing is started on a closed issue or pull request, so this command was never going to run." : "The state of the issue or pull request could not be read, so this command was not run. Ask again to run it."
   });
-  return "refused-closed";
+  return outcome;
 }
 function describeBlock(blocker, state) {
   if (blocker !== undefined)
     return `#${blocker.node} is ${blocker.reason}`;
   return state.known ? "not open" : `state not readable: ${state.why}`;
+}
+function rewriteRefusedDirective(d, markerId, directive, notice) {
+  const log = d.log ?? ((message) => console.error(message));
+  const body = withLLMContext("include", `${notice}
+
+---
+
+The request that was not run:
+
+${withoutTags(directive)}`);
+  const path = `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`;
+  const patched = gh("api", path, "--method", "PATCH", "-f", `body=${body}`);
+  if (patched.code !== 0)
+    log(`${d.context}: could not rewrite the request on #${d.number}: ${patched.stderr || patched.stdout}`);
 }
 function refuseBusyTarget(d, under, commandedByPerson) {
   const log = d.log ?? ((message) => console.error(message));
@@ -10486,17 +10589,7 @@ function refuseBusyTarget(d, under, commandedByPerson) {
     notify: d.notify ?? ""
   });
   if (d.directive !== undefined && d.markerCommentId !== undefined) {
-    const body = withLLMContext("include", `${notice}
-
----
-
-The request that was not run:
-
-${withoutTags(d.directive)}`);
-    const path = `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`;
-    const patched = gh("api", path, "--method", "PATCH", "-f", `body=${body}`);
-    if (patched.code !== 0)
-      log(`${d.context}: could not rewrite the request on #${d.number}: ${patched.stderr || patched.stdout}`);
+    rewriteRefusedDirective(d, d.markerCommentId, d.directive, notice);
   } else if (commandedByPerson || d.refusalEnding !== undefined) {
     const body = [...refusalEndingLines(d), notice].join(`
 `);
@@ -10974,7 +11067,10 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
     dispatchedBy
   });
   if (outcome === "refused-closed") {
-    throw new Error(`${name} was not started on #${issue}: the issue or an issue above it is closed or has a stop requested ` + "(or its state could not be read). Check the parent's thread for a stop receipt; the reason is in the run log.");
+    throw new Error(`${name} was not started on #${issue}: the issue or an issue above it is closed or has a stop requested. ` + "Check the parent's thread for a stop receipt; the reason is in the run log.");
+  }
+  if (outcome === "refused-unreadable") {
+    throw new Error(`${name} was not started on #${issue}: its state could not be read, so whether it is open is unknown. ` + "Try the launch again after a while; the reason is in the run log.");
   }
   if (outcome === "refused-outstanding") {
     throw new Error(`#${issue} already has an agent asked for on it, so ${name} was not started. ` + "Wait for that run, or comment on the issue yourself.");
@@ -11517,7 +11613,11 @@ ${line}`));
   const context = `all sub-issues of #${opts.parent} are complete, so the agent that was on it was to be re-invoked`;
   const notify = resolveNotify(opts.repo, opts.parent);
   let rejection;
+  let unreadable = "";
   const outcome = dispatchRunner({
+    onUnreadable: (why) => {
+      unreadable = why;
+    },
     context,
     agent,
     type: "issue",
@@ -11552,6 +11652,10 @@ ${line}`));
   if (outcome === "refused-closed") {
     takeBackDispatchTag();
     return { kind: "parent-closed" };
+  }
+  if (outcome === "refused-unreadable") {
+    const why = `could not read the state of #${opts.parent} (${unreadable})`;
+    return withNotice(opts, { kind: "undetermined", why }, takeBackMarker(why));
   }
   if (outcome === "refused-outstanding")
     return { kind: "parent-busy" };
@@ -11605,12 +11709,12 @@ function stoppedParentNotice(opts, stopId) {
   }
   return { kind: "parent-stopped" };
 }
-function withNotice(opts, result) {
+function withNotice(opts, result, canRetry = true) {
   if (result.kind !== "undetermined")
     return result;
   const body = withLLMContext("exclude", `Atomaton: this sub-issue's completion could not be aggregated into this issue \u2014 ` + `${result.why}.
 
-` + `Nothing will retry on its own, and the work under this issue is done. ` + `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.`);
+` + `Nothing will retry on its own, and the work under this issue is done. ` + (canRetry ? `Fix the cause and comment \`/atomaton\` here to continue, or close one of the ` + `sub-issues again to retry the aggregation.` : `Fix the cause and comment \`/atomaton\` here to continue. Closing a sub-issue again ` + `will not retry it, because the aggregation marker could not be removed.`));
   if (!commentOn(opts.repo, opts.parent, body)) {
     console.error(`could not post the "could not aggregate" notice on #${opts.parent}, so nothing on the thread says ` + `this completion was not aggregated \u2014 the log line above is the only record`);
   }
@@ -23232,7 +23336,11 @@ function handleReloadEnvironment(args) {
   if (!Number.isInteger(handOffId) || handOffId <= 0) {
     mcpFail("Could not dispatch the new run: the hand-off comment this restart is recorded on was not posted, " + "so nothing was rebuilt. Report what you found rather than retrying.");
   }
+  let unreadable = "";
   const outcome = dispatchRunner({
+    onUnreadable: (why) => {
+      unreadable = why;
+    },
     context: `${agent} was to be restarted on #${number} after an environment rebuild`,
     agent,
     type: nodeType() ?? "issue",
@@ -23246,6 +23354,10 @@ function handleReloadEnvironment(args) {
   if (outcome === "refused-closed") {
     takeBackReloadHandOff(endingCommentId, number);
     mcpFail(`#${number} is no longer open, so the environment was not rebuilt and nothing was restarted. ` + "Report what you found rather than retrying.");
+  }
+  if (outcome === "refused-unreadable") {
+    takeBackReloadHandOff(endingCommentId, number);
+    mcpFail(`The state of #${number} could not be read (${unreadable}), so the environment was not rebuilt and nothing was restarted. ` + "This does not mean it is closed. No reload was used up: call reload_environment again after a while.");
   }
   if (outcome !== "dispatched") {
     takeBackReloadHandOff(endingCommentId, number);

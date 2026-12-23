@@ -191,6 +191,7 @@ jobs:
           NUMBER: ${{ steps.target.outputs.number }}
           ERROR: ${{ steps.command.outputs.error }}
         run: |
+          echo '{"counts":{"issue comment":1}}' >> "${ATOMATON_GH_CALLS_FILE:-/dev/null}" || true
           gh issue comment "${NUMBER}" --body "<!-- atomaton:llm-context=exclude -->
           Atomaton command error: ${ERROR}"
         if: steps.command.outputs.error != ''

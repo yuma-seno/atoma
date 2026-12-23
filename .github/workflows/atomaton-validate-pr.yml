@@ -33,6 +33,11 @@ run-name: '#${{ inputs.number }}'
         required: false
         type: string
         default: 'false'
+      ci_run:
+        description: CI run id that resumes a validation waiting on the shipped CI, set by that run's last job or by the patrol. Empty otherwise
+        required: false
+        type: string
+        default: ''
 permissions:
   actions: write
   issues: write
@@ -447,8 +452,9 @@ jobs:
             fi
           fi
           bun run "./.github/atomaton-runtime/scripts/validate-pull-request.ts" --repo "${{ github.repository }}" --number "${{ inputs.number }}" --branch "${{ inputs.branch }}" --def-dir "./.github/atomaton/agent-definitions" \
-            --asked-by-person "${{ inputs.asked_by_person }}" --ask "${{ inputs.ask }}" --deliverable-report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" --cannot-check "${RUNNER_TEMP}/atomaton-deliverable-cannot-check.txt" \
-            --head-tree "pr-head" --definitions-report "${RUNNER_TEMP}/atomaton-definitions-problems.txt" --update-report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" --update-exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt"
+            --asked-by-person "${{ inputs.asked_by_person }}" --ask "${{ inputs.ask }}" --ci-run "${{ inputs.ci_run }}" --deliverable-report "${RUNNER_TEMP}/atomaton-deliverable-problems.txt" \
+            --cannot-check "${RUNNER_TEMP}/atomaton-deliverable-cannot-check.txt" --head-tree "pr-head" --definitions-report "${RUNNER_TEMP}/atomaton-definitions-problems.txt" --update-report "${RUNNER_TEMP}/atomaton-update-overwrite-problems.txt" \
+            --update-exempt "${RUNNER_TEMP}/atomaton-update-exempt.txt"
       - name: Dispatch the agent the result calls for
         shell: bash
         env:
@@ -487,7 +493,7 @@ jobs:
           CI_RUN: ${{ steps.validate.outputs.ci_run }}
         run: |
           bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion" --ask "${ASK}" --ci-run "${CI_RUN}"
-        if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && steps.validate.outputs.cannot_check != 'true' && inputs.asked_by_person != 'true'
+        if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && steps.validate.outputs.cannot_check != 'true' && steps.validate.outputs.parked != 'true' && inputs.asked_by_person != 'true'
       - name: Total this job's gh calls
         continue-on-error: true
         timeout-minutes: 2

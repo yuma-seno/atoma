@@ -49,9 +49,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -68,6 +68,46 @@ class CallCounter {
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
+}
+var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
+var REQUEST_LINE = /^\* Request to /;
+function splitDebugStderr(stderr) {
+  let requests = 0;
+  const kept = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    if (REQUEST_LINE.test(line))
+      requests++;
+    if (!DEBUG_LINE.test(line))
+      kept.push(line);
+  }
+  return { requests, stderr: kept.join(`
+`).trim() };
+}
+function looksRateLimited(text) {
+  return /rate limit|HTTP 429/i.test(text);
+}
+function parseRateBuckets(response) {
+  const resources = response?.resources;
+  if (resources === null || typeof resources !== "object")
+    return [];
+  const buckets = [];
+  for (const [name, value] of Object.entries(resources)) {
+    const { limit, used, remaining, reset } = value ?? {};
+    if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+      continue;
+    buckets.push({ name, limit, used, remaining, reset });
+  }
+  return buckets;
+}
+function refusalLine(error, buckets, resetAt) {
+  const said = error.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+  if (buckets.length === 0)
+    return `[rate-limit] refused: ${said} -- buckets unknown`;
+  const empty = buckets.filter((b) => b.remaining === 0);
+  const which = empty.length > 0 ? `empty: ${empty.map((b) => b.name).join(", ")}` : "no bucket empty, so a secondary limit";
+  const shown = buckets.filter((b) => b.name === "core" || b.name === "graphql" || b.remaining === 0);
+  const rows = shown.map((b) => `${b.name} used=${b.used}/${b.limit} reset=${resetAt(b.reset)}`);
+  return `[rate-limit] refused: ${said} -- ${which} -- ${rows.join(", ")}`;
 }
 
 // src/domain/record/gh-calls.ts
@@ -91,18 +131,31 @@ function appendGhCallLine(line, env = process.env) {
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var exitHookRegistered = false;
-function countCall(args) {
+function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line === "")
-        return;
-      console.error(line);
-      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
+      if (line !== "")
+        console.error(line);
     });
   }
-  calls.record(args);
+  calls.record(args, requests);
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+}
+var refusalExplained = false;
+function explainRefusal(result, env) {
+  if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
+    return;
+  refusalExplained = true;
+  const limits = ["api", "rate_limit"];
+  countCall(limits);
+  const read = run([...ghCommand(), ...limits], env);
+  let buckets = [];
+  try {
+    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
+  } catch {}
+  console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -135,8 +188,21 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  countCall(args);
-  return run([...ghCommand(), ...args], env);
+  let result;
+  if (args.includes("--paginate")) {
+    result = runPaginated(args, env);
+  } else {
+    countCall(args);
+    result = run([...ghCommand(), ...args], env);
+  }
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  return result;
+}
+function runPaginated(args, env) {
+  const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
+  const { requests, stderr } = splitDebugStderr(result.stderr);
+  countCall(args, Math.max(1, requests));
+  return { ...result, stderr };
 }
 function ghRead(...args) {
   return retryRead(args, () => gh(...args));
@@ -183,6 +249,182 @@ function readPullRequest(repo, number, fields) {
 }
 var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+
+// src/domain/delivery/workflow-contexts.ts
+var JOB_PRE_RUNNER = ["github", "needs", "strategy", "matrix", "vars", "inputs"];
+var WORKFLOW_KEY_CONTEXTS = {
+  "run-name": ["github", "inputs", "vars"],
+  env: ["github", "secrets", "inputs", "vars"],
+  concurrency: ["github", "inputs", "vars"]
+};
+var JOB_KEY_CONTEXTS = {
+  if: ["github", "needs", "vars", "inputs"],
+  "runs-on": JOB_PRE_RUNNER,
+  env: [...JOB_PRE_RUNNER, "secrets"],
+  container: [...JOB_PRE_RUNNER, "secrets"],
+  environment: JOB_PRE_RUNNER,
+  concurrency: JOB_PRE_RUNNER,
+  "timeout-minutes": JOB_PRE_RUNNER,
+  "continue-on-error": JOB_PRE_RUNNER,
+  strategy: ["github", "needs", "vars", "inputs"],
+  name: JOB_PRE_RUNNER,
+  with: ["github", "needs", "strategy", "matrix", "inputs", "vars"]
+};
+var CONTEXT_REFERENCE = /(?<![\w.-])(github|needs|strategy|matrix|vars|secrets|inputs|runner|env|job|steps)\s*[.[]/g;
+function contextsUsed(value) {
+  const used = new Set;
+  const text = JSON.stringify(value) ?? "";
+  for (const [, body] of text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+    const bare = (body ?? "").replace(/'(?:[^']|'')*'/g, "''");
+    for (const m of bare.matchAll(CONTEXT_REFERENCE))
+      used.add(m[1]);
+  }
+  return used;
+}
+function check(where, key, value, allowed) {
+  return [...contextsUsed(value)].filter((context) => !allowed.includes(context)).map((context) => `${where}: \`${key}\` reads the \`${context}\` context, which GitHub does not offer there (allowed: ${allowed.join(", ")})`);
+}
+function workflowContextProblems(where, workflow) {
+  const doc = workflow ?? {};
+  const problems = [];
+  for (const [key, allowed] of Object.entries(WORKFLOW_KEY_CONTEXTS)) {
+    if (key in doc)
+      problems.push(...check(where, key, doc[key], allowed));
+  }
+  for (const [id, job] of Object.entries(doc.jobs ?? {})) {
+    for (const [key, allowed] of Object.entries(JOB_KEY_CONTEXTS)) {
+      if (key in job)
+        problems.push(...check(`${where} jobs.${id}`, key, job[key], allowed));
+    }
+  }
+  return problems;
+}
+
+// src/domain/delivery/workflow-expressions.ts
+var EXPRESSION = /\$\{\{([\s\S]*?)\}\}/g;
+var PAIRS = new Set(["==", "!=", "<=", ">=", "&&", "||"]);
+var SOLO = new Set(["(", ")", "[", "]", ".", ",", "!", "<", ">"]);
+var WORKFLOW_PATH = /^\.github\/workflows\/[^/]+\.ya?ml$/;
+function workflowExpressionProblems(where, text) {
+  const problems = [];
+  let counted = 0;
+  let line = 1;
+  for (const match of text.matchAll(EXPRESSION)) {
+    const start = match.index ?? 0;
+    line += text.slice(counted, start).split(`
+`).length - 1;
+    counted = start;
+    const expression = match[1] ?? "";
+    for (const problem of expressionProblems(expression)) {
+      problems.push(`${where}:${line}: ${problem} in \`${expression.trim()}\``);
+    }
+  }
+  return problems;
+}
+function expressionProblems(expression) {
+  const problems = [];
+  let previous = "";
+  let i = 0;
+  while (i < expression.length) {
+    const char = expression[i];
+    const rest = expression.slice(i);
+    if (/\s/.test(char)) {
+      i += 1;
+      continue;
+    }
+    if (char === "'") {
+      const end = stringEnd(expression, i);
+      if (end === -1)
+        return [...problems, `the string literal at column ${i + 1} is never closed`];
+      i = end;
+      previous = "string";
+      continue;
+    }
+    const number = /^(0[xX][0-9a-fA-F]+|-?\d+(\.\d+)?([eE][+-]?\d+)?)/.exec(rest);
+    if (number) {
+      i += number[0].length;
+      previous = "number";
+      continue;
+    }
+    const identifier = /^[A-Za-z_][A-Za-z0-9_-]*/.exec(rest);
+    if (identifier) {
+      i += identifier[0].length;
+      previous = "identifier";
+      continue;
+    }
+    const pair = rest.slice(0, 2);
+    if (PAIRS.has(pair)) {
+      i += 2;
+      previous = "operator";
+      continue;
+    }
+    if (SOLO.has(char)) {
+      i += 1;
+      previous = char;
+      continue;
+    }
+    if (char === "*" && previous === ".") {
+      i += 1;
+      previous = "filter";
+      continue;
+    }
+    problems.push(`\`${char}\` at column ${i + 1} is not a GitHub Actions operator`);
+    i += 1;
+  }
+  return problems;
+}
+function stringEnd(text, start) {
+  for (let i = start + 1;i < text.length; i += 1) {
+    if (text[i] !== "'")
+      continue;
+    if (text[i + 1] === "'") {
+      i += 1;
+      continue;
+    }
+    return i + 1;
+  }
+  return -1;
+}
+
+// src/domain/delivery/workflow-load.ts
+function workflowLoadProblems(files) {
+  return files.filter(({ path }) => WORKFLOW_PATH.test(path)).flatMap(({ path, content }) => problemsIn(path, content));
+}
+function problemsIn(path, content) {
+  let workflow;
+  try {
+    workflow = Bun.YAML.parse(content);
+  } catch (error) {
+    return [`${path}: not valid YAML: ${error.message}`];
+  }
+  const jobs = isMapping(workflow) ? workflow.jobs : undefined;
+  if (!isMapping(jobs) || !Object.values(jobs).every(isMapping)) {
+    return [`${path}: not a workflow: \`jobs\` must be a mapping of job ids to mappings`];
+  }
+  return [...workflowContextProblems(path, workflow), ...workflowExpressionProblems(path, content)];
+}
+function isMapping(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+// src/domain/work/addressee.ts
+var resolvedAgainstRoster = Symbol("atomaton.addressee");
+
+// src/domain/work/agent-name.ts
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
+var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+
+// src/domain/work/comment-command.ts
+var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+
+// src/domain/work/patrol-restart.ts
+var PATROL_STALL_MS = 6 * 3600000;
+
+// src/domain/work/pr-validation.ts
+var PASSING = new Set(["success", "skipped", "neutral"]);
+var REFUSED_WORKFLOW = "'s release ships a workflow GitHub would refuse: ";
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -603,6 +845,10 @@ function verifyOverwrite(input) {
   }
   if (differing.length > 0)
     return refused(differing);
+  const unloadable = workflowLoadProblems(shipped);
+  if (unloadable.length > 0) {
+    return refused(unloadable.map((problem) => `${tag}${REFUSED_WORKFLOW}${problem}`));
+  }
   return { kind: "exempted", tag, commit, paths: listed.length };
 }
 function writeReport(path, lines) {

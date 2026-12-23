@@ -48,9 +48,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -94,6 +94,9 @@ function usageByRun(records) {
     const { start, end } = r.coreUsed ?? {};
     if (start !== undefined && end !== undefined)
       run.coreUsedDelta = (run.coreUsedDelta ?? 0) + (end - start);
+    const g = r.graphqlUsed ?? {};
+    if (g.start !== undefined && g.end !== undefined)
+      run.graphqlUsedDelta = (run.graphqlUsedDelta ?? 0) + (g.end - g.start);
   }
   return [...runs.values()];
 }
@@ -184,13 +187,13 @@ function renderGhCalls(records, now) {
   const runs = usageByRun(oldestFirst).slice(-RUNS_SHOWN);
   const rows = [];
   for (const run of runs) {
-    rows.push([`**${run.runId}#${run.attempt}**`, "", "", run.total, run.coreUsedDelta ?? ""]);
+    rows.push([`**${run.runId}#${run.attempt}**`, "", "", run.total, run.coreUsedDelta ?? "", run.graphqlUsedDelta ?? ""]);
     for (const [stage, counts] of Object.entries(run.byStage)) {
       for (const [key, n] of sortedRows(counts))
-        rows.push([run.runId, stage, `\`${key}\``, n, ""]);
+        rows.push([run.runId, stage, `\`${key}\``, n, "", ""]);
     }
   }
-  out.push(...table(["run", "workflow / job", "endpoint", "calls", "core.used \u0394"], rows));
+  out.push(...table(["run", "workflow / job", "endpoint", "calls", "core.used \u0394", "graphql.used \u0394"], rows));
   out.push("");
   return out;
 }
@@ -460,6 +463,7 @@ var AGENT_ENV_NAMES = [
   "TYPE",
   "ATOMATON_RELOAD_COUNT",
   "ATOMATON_OPS_LOG",
+  "ATOMATON_GH_CALLS_FILE",
   "ATOMATON_RUN_DIR",
   "ATOMATON_RUN_URL",
   "ATOMATON_DISPATCHED_BY",
@@ -1180,7 +1184,7 @@ function parseCallRecord(key, text) {
   const v = jsonObject(text);
   if (!id || !v)
     return;
-  const { workflow, job, at, counts, coreUsed } = v;
+  const { workflow, job, at, counts, coreUsed, graphqlUsed } = v;
   if (typeof workflow !== "string" || typeof job !== "string" || typeof at !== "string")
     return;
   if (!isObject(counts) || !Object.values(counts).every(isCount))
@@ -1189,6 +1193,10 @@ function parseCallRecord(key, text) {
   if (isObject(coreUsed)) {
     const { start, end } = coreUsed;
     record.coreUsed = { ...isCount(start) ? { start } : {}, ...isCount(end) ? { end } : {} };
+  }
+  if (isObject(graphqlUsed)) {
+    const { start, end } = graphqlUsed;
+    record.graphqlUsed = { ...isCount(start) ? { start } : {}, ...isCount(end) ? { end } : {} };
   }
   return record;
 }

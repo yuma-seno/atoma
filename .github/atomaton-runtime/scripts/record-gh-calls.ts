@@ -12,6 +12,7 @@ var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function buildGhCallRecord(lines, env, at) {
   const counts = {};
   const coreUsed = {};
+  const graphqlUsed = {};
   for (const text of lines) {
     if (text.trim() === "")
       continue;
@@ -27,6 +28,10 @@ function buildGhCallRecord(lines, env, at) {
       coreUsed.start = line.coreUsed.start;
     if (line.coreUsed?.end !== undefined)
       coreUsed.end = line.coreUsed.end;
+    if (line.graphqlUsed?.start !== undefined)
+      graphqlUsed.start = line.graphqlUsed.start;
+    if (line.graphqlUsed?.end !== undefined)
+      graphqlUsed.end = line.graphqlUsed.end;
   }
   return {
     runId: env.GITHUB_RUN_ID ?? "",
@@ -35,7 +40,8 @@ function buildGhCallRecord(lines, env, at) {
     job: env.GITHUB_JOB ?? "",
     at,
     counts,
-    ...Object.keys(coreUsed).length > 0 ? { coreUsed } : {}
+    ...Object.keys(coreUsed).length > 0 ? { coreUsed } : {},
+    ...Object.keys(graphqlUsed).length > 0 ? { graphqlUsed } : {}
   };
 }
 function ghCallTotal(record) {
@@ -124,9 +130,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);

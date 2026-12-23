@@ -45,9 +45,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -66,16 +66,63 @@ class CallCounter {
   }
 }
 function parseCoreRateLimit(response) {
-  const core = response?.resources?.core;
-  if (core === undefined)
+  return parseBucket(response, "core");
+}
+function parseGraphqlRateLimit(response) {
+  return parseBucket(response, "graphql");
+}
+function parseBucket(response, name) {
+  const bucket = response?.resources?.[name];
+  if (bucket === undefined || bucket === null)
     return null;
-  const { limit, used, remaining, reset } = core;
+  const { limit, used, remaining, reset } = bucket;
   if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
     return null;
   return { limit, used, remaining, reset };
 }
-function rateLimitLine(phase, core, resetAt) {
-  return `[rate-limit] ${phase} core.limit=${core.limit} core.used=${core.used} core.remaining=${core.remaining} core.reset=${resetAt}`;
+function rateLimitLine(phase, core, resetAt, graphql = null) {
+  const part = (name, b) => `${name}.limit=${b.limit} ${name}.used=${b.used} ${name}.remaining=${b.remaining} ${name}.reset=${resetAt(b.reset)}`;
+  return `[rate-limit] ${phase} ${part("core", core)}${graphql === null ? "" : ` ${part("graphql", graphql)}`}`;
+}
+var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
+var REQUEST_LINE = /^\* Request to /;
+function splitDebugStderr(stderr) {
+  let requests = 0;
+  const kept = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    if (REQUEST_LINE.test(line))
+      requests++;
+    if (!DEBUG_LINE.test(line))
+      kept.push(line);
+  }
+  return { requests, stderr: kept.join(`
+`).trim() };
+}
+function looksRateLimited(text) {
+  return /rate limit|HTTP 429/i.test(text);
+}
+function parseRateBuckets(response) {
+  const resources = response?.resources;
+  if (resources === null || typeof resources !== "object")
+    return [];
+  const buckets = [];
+  for (const [name, value] of Object.entries(resources)) {
+    const { limit, used, remaining, reset } = value ?? {};
+    if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+      continue;
+    buckets.push({ name, limit, used, remaining, reset });
+  }
+  return buckets;
+}
+function refusalLine(error, buckets, resetAt) {
+  const said = error.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+  if (buckets.length === 0)
+    return `[rate-limit] refused: ${said} -- buckets unknown`;
+  const empty = buckets.filter((b) => b.remaining === 0);
+  const which = empty.length > 0 ? `empty: ${empty.map((b) => b.name).join(", ")}` : "no bucket empty, so a secondary limit";
+  const shown = buckets.filter((b) => b.name === "core" || b.name === "graphql" || b.remaining === 0);
+  const rows = shown.map((b) => `${b.name} used=${b.used}/${b.limit} reset=${resetAt(b.reset)}`);
+  return `[rate-limit] refused: ${said} -- ${which} -- ${rows.join(", ")}`;
 }
 
 // src/domain/record/gh-calls.ts
@@ -99,18 +146,31 @@ function appendGhCallLine(line, env = process.env) {
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var exitHookRegistered = false;
-function countCall(args) {
+function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line === "")
-        return;
-      console.error(line);
-      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
+      if (line !== "")
+        console.error(line);
     });
   }
-  calls.record(args);
+  calls.record(args, requests);
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+}
+var refusalExplained = false;
+function explainRefusal(result, env) {
+  if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
+    return;
+  refusalExplained = true;
+  const limits = ["api", "rate_limit"];
+  countCall(limits);
+  const read = run([...ghCommand(), ...limits], env);
+  let buckets = [];
+  try {
+    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
+  } catch {}
+  console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -143,8 +203,21 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  countCall(args);
-  return run([...ghCommand(), ...args], env);
+  let result;
+  if (args.includes("--paginate")) {
+    result = runPaginated(args, env);
+  } else {
+    countCall(args);
+    result = run([...ghCommand(), ...args], env);
+  }
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  return result;
+}
+function runPaginated(args, env) {
+  const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
+  const { requests, stderr } = splitDebugStderr(result.stderr);
+  countCall(args, Math.max(1, requests));
+  return { ...result, stderr };
 }
 function ghJson(...args) {
   const { code, stdout, stderr } = gh(...args);
@@ -190,10 +263,17 @@ function main() {
   const { values } = parseArgs({ args: Bun.argv.slice(2), options: { phase: { type: "string" } } });
   const phase = values.phase ?? "start";
   try {
-    const core = parseCoreRateLimit(ghJson("api", "rate_limit"));
-    if (core !== null)
-      appendGhCallLine(ghCallLine({ coreUsed: { [phase === "end" ? "end" : "start"]: core.used } }));
-    console.log(core === null ? `[rate-limit] ${phase} core is missing from the response` : rateLimitLine(phase, core, new Date(core.reset * 1000).toISOString()));
+    const response = ghJson("api", "rate_limit");
+    const core = parseCoreRateLimit(response);
+    const graphql = parseGraphqlRateLimit(response);
+    const side = phase === "end" ? "end" : "start";
+    if (core !== null || graphql !== null) {
+      appendGhCallLine(ghCallLine({
+        ...core !== null ? { coreUsed: { [side]: core.used } } : {},
+        ...graphql !== null ? { graphqlUsed: { [side]: graphql.used } } : {}
+      }));
+    }
+    console.log(core === null ? `[rate-limit] ${phase} core is missing from the response` : rateLimitLine(phase, core, (seconds) => new Date(seconds * 1000).toISOString(), graphql));
   } catch (error) {
     console.log(`[rate-limit] ${phase} could not be read: ${error.message.split(`
 `)[0]}`);

@@ -19,9 +19,6 @@ name: Atomaton Run Watch
       - Atomaton Manual Comment
     types:
       - completed
-concurrency:
-  group: atomaton-run-watch-${{ github.event_name }}-${{ github.event.workflow_run.display_title }}
-  cancel-in-progress: false
 permissions:
   actions: write
   issues: write
@@ -30,8 +27,12 @@ permissions:
   checks: read
 jobs:
   watch:
+    concurrency:
+      group: atomaton-run-watch-${{ github.event_name }}-${{ github.event.workflow_run.display_title }}
+      cancel-in-progress: false
     runs-on: ${{ fromJSON(github.event.repository.private && (vars.ATOMATON_RUNS_ON_WATCH || vars.ATOMATON_RUNS_ON) || '["ubuntu-latest"]') }}
     timeout-minutes: 5
+    if: (github.event.workflow_run.conclusion != 'success') || (github.event.workflow_run.run_attempt > 1)
     steps:
       - name: Name the file this job's gh calls are counted in
         shell: bash
