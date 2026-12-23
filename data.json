@@ -1,10 +1,56 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T15:07:18.466Z",
-  "runNumber": "402",
+  "generatedAt": "2026-12-23T15:09:15.718Z",
   "truncated": [],
   "issues": [
+    {
+      "number": 318,
+      "title": "ACP の provider で圧縮すると、要約が新しいセッションに届かない",
+      "url": "https://github.com/yuma-seno/atoma/issues/318",
+      "state": "needs",
+      "subtreeState": "needs",
+      "labels": [
+        "atomaton/waiting-for-person"
+      ],
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "agent": "atomaton",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-23T15:08:49Z",
+      "prs": [
+        {
+          "number": 319,
+          "title": "fix(acp): send the compacted session to the fresh ACP session after a budget compaction",
+          "url": "https://github.com/yuma-seno/atoma/pull/319",
+          "state": "MERGED",
+          "turnState": "done",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-23T15:09:10Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "agent": "reviewer",
+          "issues": [
+            318
+          ]
+        }
+      ]
+    },
     {
       "number": 297,
       "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
@@ -106,53 +152,6 @@
           "agent": "reviewer",
           "issues": [
             309
-          ]
-        }
-      ]
-    },
-    {
-      "number": 318,
-      "title": "ACP の provider で圧縮すると、要約が新しいセッションに届かない",
-      "url": "https://github.com/yuma-seno/atoma/issues/318",
-      "state": "running",
-      "subtreeState": "running",
-      "labels": [
-        "atomaton/in-progress"
-      ],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "agent": "atomaton",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-23T14:48:17Z",
-      "prs": [
-        {
-          "number": 319,
-          "title": "fix(acp): send the compacted session to the fresh ACP session after a budget compaction",
-          "url": "https://github.com/yuma-seno/atoma/pull/319",
-          "state": "OPEN",
-          "turnState": "running",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [
-            "atomaton/in-progress"
-          ],
-          "updatedAt": "2026-12-23T15:07:14Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "agent": "atomaton",
-          "issues": [
-            318
           ]
         }
       ]
