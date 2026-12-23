@@ -889,9 +889,9 @@ async fn drive_acp_turns(
                     host.reset_after_compaction();
                     restart_session(acp_agent, agent, system_prompt, host, session, handle_slot)
                         .await?;
-                    next_prompt = vec![AcpPromptBlock::Text(
-                        "Continue from the compacted summary above.".to_string(),
-                    )];
+                    // The fresh session holds no history: the prompt must carry the summary
+                    // and the kept turns, as on the refusal path below.
+                    next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
                 }
                 // Below the window a refused compaction does not end the run, as in
                 // `execution::inference_loop`: the turn goes ahead, and the turns after it
@@ -1091,9 +1091,7 @@ async fn drive_acp_turns(
                             handle_slot,
                         )
                         .await?;
-                        next_prompt = vec![AcpPromptBlock::Text(
-                            "Continue from the compacted summary above.".to_string(),
-                        )];
+                        next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
                         continue;
                     }
                     Err(_) if exceeded.prompt_tokens < exceeded.context_limit => {
