@@ -1147,7 +1147,8 @@ function renderGhCalls(records, now) {
   ])));
   out.push("");
   out.push(`### By run (latest ${RUNS_SHOWN})`, "");
-  const runs = usageByRun(records).slice(-RUNS_SHOWN);
+  const oldestFirst = [...records].sort((a, b) => a.at.localeCompare(b.at));
+  const runs = usageByRun(oldestFirst).slice(-RUNS_SHOWN);
   const rows = [];
   for (const run of runs) {
     rows.push([`**${run.runId}#${run.attempt}**`, "", "", run.total, run.coreUsedDelta ?? ""]);
@@ -1245,6 +1246,20 @@ function zipRawEntries(path) {
 // src/entrypoints/machinery/lib/gh-call-records.ts
 var GH_CALLS_ARTIFACT_PREFIX = "gh-calls-";
 var PER_PAGE = 100;
+var MAX_DOWNLOADS = 150;
+var MAX_LIST_PAGES = 10;
+function ghCallCacheFrom(rows) {
+  try {
+    const parsed = JSON.parse(rows);
+    const records = (parsed.ghCalls ?? []).filter((r) => typeof r?.artifactId === "number");
+    return { records, backlog: records.length === 0 || parsed.ghCallsBacklog !== false, missingBefore: parsed.ghCallsMissingBefore };
+  } catch {
+    return { records: [], backlog: true };
+  }
+}
+function ghCallRows(cache) {
+  return { ghCalls: cache.records, ghCallsBacklog: cache.backlog, ghCallsMissingBefore: cache.missingBefore };
+}
 var ghArtifacts = {
   async list(page) {
     return ghJson("api", `repos/{owner}/{repo}/actions/artifacts?per_page=${PER_PAGE}&page=${page}`, "--jq", "[.artifacts[] | select(.expired | not) | {id, name, created_at}]") ?? [];
@@ -1254,15 +1269,28 @@ var ghArtifacts = {
     return code === 0 ? bytes : null;
   }
 };
-async function listGhCallRecords(source = ghArtifacts, now = new Date) {
+async function listGhCallRecords(cache = { records: [], backlog: true }, source = ghArtifacts, now = new Date) {
   const since = now.getTime() - GH_CALLS_HOURS_SHOWN * 3600000;
-  const records = [];
+  const records = cache.records.filter((r) => Date.parse(r.at) >= since);
+  let missingBefore = cache.missingBefore !== undefined && Date.parse(cache.missingBefore) > since ? cache.missingBefore : undefined;
+  const notices = [];
+  let listed;
+  try {
+    listed = await unreadArtifacts(source, since, new Set(records.map((r) => r.artifactId)), !cache.backlog);
+  } catch (error) {
+    notices.push(`The artifacts could not be listed, so the newest records may be missing: ${error.message}`);
+    return { records, backlog: true, missingBefore, notices };
+  }
+  missingBefore = listed.missingBefore ?? missingBefore;
+  let unread = Math.max(0, listed.artifacts.length - MAX_DOWNLOADS);
   const dir = mkdtempSync2(join2(tmpdir2(), "gh-calls-"));
   try {
-    for (const artifact of await recentArtifacts(source, since)) {
+    for (const artifact of listed.artifacts.slice(0, MAX_DOWNLOADS)) {
       const bytes = await source.download(artifact.id);
-      if (bytes === null)
+      if (bytes === null) {
+        unread++;
         continue;
+      }
       const zip = join2(dir, `${artifact.id}.zip`);
       writeFileSync2(zip, bytes);
       const read = zipRawEntries(zip);
@@ -1272,28 +1300,41 @@ async function listGhCallRecords(source = ghArtifacts, now = new Date) {
         if (!name.endsWith(".json"))
           continue;
         try {
-          records.push(JSON.parse(new TextDecoder().decode(content)));
+          records.push({ ...JSON.parse(new TextDecoder().decode(content)), artifactId: artifact.id });
         } catch {}
       }
     }
   } finally {
     rmSync2(dir, { recursive: true, force: true });
   }
-  return records;
+  if (unread > 0)
+    notices.push(`${unread} artifacts in the window are not read yet; later reports read them.`);
+  if (missingBefore !== undefined)
+    notices.push(`Records before ${missingBefore} may be missing: there were more artifacts than one report lists.`);
+  return { records, backlog: unread > 0, missingBefore, notices };
 }
-async function recentArtifacts(source, since) {
-  const found = [];
-  for (let page = 1;; page++) {
+async function unreadArtifacts(source, since, cached, stopAtCached) {
+  const found = new Map;
+  const done = (missingBefore) => ({ artifacts: [...found.values()], missingBefore });
+  let oldest;
+  for (let page = 1;page <= MAX_LIST_PAGES; page++) {
     const artifacts = await source.list(page);
+    let sawCached = false;
     for (const a of artifacts) {
       if (Date.parse(a.created_at) < since)
-        return found;
-      if (a.name.startsWith(GH_CALLS_ARTIFACT_PREFIX))
-        found.push(a);
+        return done();
+      oldest = a.created_at;
+      if (!a.name.startsWith(GH_CALLS_ARTIFACT_PREFIX))
+        continue;
+      if (cached.has(a.id))
+        sawCached = true;
+      else
+        found.set(a.id, a);
     }
-    if (artifacts.length < PER_PAGE)
-      return found;
+    if (artifacts.length < PER_PAGE || stopAtCached && sawCached)
+      return done();
   }
+  return done(oldest);
 }
 
 // src/domain/record/token-line.ts
@@ -1482,11 +1523,16 @@ function sessionDates(paths) {
   return out;
 }
 async function ghCallRecords() {
+  const previous = gitRun("show", `origin/${BRANCH}:${ROWS_PATH}`);
+  const cache = ghCallCacheFrom(previous.code === 0 ? previous.stdout : "");
   try {
-    return await listGhCallRecords();
+    const read = await listGhCallRecords(cache);
+    for (const notice of read.notices)
+      log(notice);
+    return read;
   } catch (error) {
     log(`could not read the gh call records: ${error.message}`);
-    return [];
+    return { ...cache, notices: ["The gh call records could not be read; this section may be incomplete."] };
   }
 }
 async function main() {
@@ -1525,15 +1571,17 @@ async function main() {
   const forWindow = (window) => metricsOf(sessions.filter((s) => within(sessionEndedAt(s.runs), window, now)), tools, skills, tokens.filter((t) => within(t.at, window, now)));
   const ghCalls = await ghCallRecords();
   const report = renderReport(metricsOf(sessions, tools, skills, tokens), forWindow, now) + `
-${renderGhCalls(ghCalls, now).join(`
-`)}`;
+${renderGhCalls(ghCalls.records, now).join(`
+`)}` + ghCalls.notices.map((notice) => `
+> ${notice}
+`).join("");
   const runs = sessions.flatMap((s) => s.runs);
   log(`${sessions.length} sessions, ${runs.length} recorded runs, ${tokens.length} reporting tokens`);
   if (values.stdout) {
     console.log(report);
     return;
   }
-  const rowsWhy = saveSession(ROWS_PATH, `${JSON.stringify({ sessions: rowsOf(sessions), ghCalls }, null, 2)}
+  const rowsWhy = saveSession(ROWS_PATH, `${JSON.stringify({ sessions: rowsOf(sessions), ...ghCallRows(ghCalls) }, null, 2)}
 `, `atomaton: metric rows from ${sessions.length} sessions`);
   if (rowsWhy !== undefined) {
     log(`could not write the rows; the report is unaffected: ${rowsWhy}`);
