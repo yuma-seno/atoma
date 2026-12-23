@@ -167,9 +167,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -186,6 +186,46 @@ class CallCounter {
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
     return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
+}
+var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
+var REQUEST_LINE = /^\* Request to /;
+function splitDebugStderr(stderr) {
+  let requests = 0;
+  const kept = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    if (REQUEST_LINE.test(line))
+      requests++;
+    if (!DEBUG_LINE.test(line))
+      kept.push(line);
+  }
+  return { requests, stderr: kept.join(`
+`).trim() };
+}
+function looksRateLimited(text) {
+  return /rate limit|HTTP 429/i.test(text);
+}
+function parseRateBuckets(response) {
+  const resources = response?.resources;
+  if (resources === null || typeof resources !== "object")
+    return [];
+  const buckets = [];
+  for (const [name, value] of Object.entries(resources)) {
+    const { limit, used, remaining, reset } = value ?? {};
+    if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+      continue;
+    buckets.push({ name, limit, used, remaining, reset });
+  }
+  return buckets;
+}
+function refusalLine(error, buckets, resetAt) {
+  const said = error.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+  if (buckets.length === 0)
+    return `[rate-limit] refused: ${said} -- buckets unknown`;
+  const empty = buckets.filter((b) => b.remaining === 0);
+  const which = empty.length > 0 ? `empty: ${empty.map((b) => b.name).join(", ")}` : "no bucket empty, so a secondary limit";
+  const shown = buckets.filter((b) => b.name === "core" || b.name === "graphql" || b.remaining === 0);
+  const rows = shown.map((b) => `${b.name} used=${b.used}/${b.limit} reset=${resetAt(b.reset)}`);
+  return `[rate-limit] refused: ${said} -- ${which} -- ${rows.join(", ")}`;
 }
 
 // src/domain/record/gh-calls.ts
@@ -209,18 +249,31 @@ function appendGhCallLine(line, env = process.env) {
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var exitHookRegistered = false;
-function countCall(args) {
+function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line === "")
-        return;
-      console.error(line);
-      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
+      if (line !== "")
+        console.error(line);
     });
   }
-  calls.record(args);
+  calls.record(args, requests);
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+}
+var refusalExplained = false;
+function explainRefusal(result, env) {
+  if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
+    return;
+  refusalExplained = true;
+  const limits = ["api", "rate_limit"];
+  countCall(limits);
+  const read = run([...ghCommand(), ...limits], env);
+  let buckets = [];
+  try {
+    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
+  } catch {}
+  console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -253,12 +306,27 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  countCall(args);
-  return run([...ghCommand(), ...args], env);
+  let result;
+  if (args.includes("--paginate")) {
+    result = runPaginated(args, env);
+  } else {
+    countCall(args);
+    result = run([...ghCommand(), ...args], env);
+  }
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  return result;
+}
+function runPaginated(args, env) {
+  const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
+  const { requests, stderr } = splitDebugStderr(result.stderr);
+  countCall(args, Math.max(1, requests));
+  return { ...result, stderr };
 }
 function runDispatch(argv) {
   countCall(argv);
-  return run([...ghCommand(), ...argv]);
+  const result = run([...ghCommand(), ...argv]);
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout });
+  return result;
 }
 function ghRead(...args) {
   return retryRead(args, () => gh(...args));
@@ -785,6 +853,7 @@ function contextsPassed(verdict) {
 function handTo(request) {
   return request === undefined ? {} : { next: { agent: request.agent, claim: request.claim } };
 }
+var REFUSED_WORKFLOW = "'s release ships a workflow GitHub would refuse: ";
 function askFor(engineerAgent) {
   return engineerAgent === undefined ? "" : ` Comment /${addresseeName(engineerAgent)} on this pull request to ask for it.`;
 }
@@ -834,12 +903,14 @@ function decideValidationOutcome(input) {
   }
   const machineryProblems = input.machineryProblems ?? [];
   if (machineryProblems.length > 0) {
-    const count = `${machineryProblems.length} difference${machineryProblems.length === 1 ? "" : "s"}`;
-    const headline = `the machinery this pull request would deploy is not the release it overwrote from's ` + `(${count}), so CI was not run.`;
+    const unloadable = machineryProblems.every((problem) => problem.includes(REFUSED_WORKFLOW));
+    const count = `${machineryProblems.length} ${unloadable ? "problem" : "difference"}${machineryProblems.length === 1 ? "" : "s"}`;
+    const headline = unloadable ? `the release this pull request takes ships workflows GitHub would not load (${count}), so CI was not run. ` + `Editing this pull request cannot fix that: it needs a fixed release.` : `the machinery this pull request would deploy is not the release it overwrote from's ` + `(${count}), so CI was not run.`;
+    const ask = unloadable ? "" : askFor(engineerAgent);
     return {
       verdict: "machinery-mismatch",
       ...redNext,
-      summary: redHandedOn ? headline : `${headline}${repeatClause && ` ${repeatClause}`}${askFor(engineerAgent)}`
+      summary: redHandedOn ? headline : `${headline}${repeatClause && ` ${repeatClause}`}${ask}`
     };
   }
   const deliverableProblems = input.deliverableProblems ?? [];
@@ -993,6 +1064,7 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -1838,6 +1910,7 @@ var AGENT_ENV_NAMES = [
   "TYPE",
   "ATOMATON_RELOAD_COUNT",
   "ATOMATON_OPS_LOG",
+  "ATOMATON_GH_CALLS_FILE",
   "ATOMATON_RUN_DIR",
   "ATOMATON_RUN_URL",
   "ATOMATON_DISPATCHED_BY",
@@ -3068,14 +3141,12 @@ function readAskState(repo, number, probeId) {
   }));
   return {
     probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
-    comments: shapedThread(entries, readers).comments
+    comments: healedThread(repo, number, entries, shapedThread(entries, readers)).comments
   };
 }
 function requestRead(repo, number, forAgent) {
   const { body, entries, shaped } = readThread(repo, number);
-  const hold = holdHealed(repo, number, shaped);
-  const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
-  const comments = released ? entries : shaped.comments;
+  const { hold, released, comments } = healedThread(repo, number, entries, shaped);
   const newest = latestRequest(body, comments, forAgent, released);
   const heldFrom = heldHandOffAuthor(comments, newest);
   return { newest, hold, ...heldFrom === undefined ? {} : { heldFrom } };
@@ -3109,6 +3180,11 @@ function latestRequestOn(repo, number, resolve) {
     hold: read.hold,
     ...heldFrom === undefined ? {} : { heldFrom }
   };
+}
+function healedThread(repo, number, entries, shaped) {
+  const hold = holdHealed(repo, number, shaped);
+  const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
+  return { hold, released, comments: released ? entries : shaped.comments };
 }
 function holdHealed(repo, number, shaped) {
   const hold = threadHold(shaped.events, shaped.openClaim);
@@ -3710,13 +3786,65 @@ function listCiRuns(repo, workflow) {
   const { workflow_runs = [] } = JSON.parse(listed || "{}");
   return workflow_runs;
 }
+function readCiRun(repo, id) {
+  const read = ghRead("api", `repos/${repo}/actions/runs/${id}`);
+  if (read.code)
+    return;
+  try {
+    return JSON.parse(read.stdout);
+  } catch {
+    return;
+  }
+}
+function readVerdictJob(repo, id) {
+  const read = ghRead("api", "--paginate", `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, "--jq", `.jobs[] | select(.name == "${CHECK_JOB_NAME}") | {status, conclusion}`);
+  const line = read.code ? "" : read.stdout.trim().split(`
+`)[0] ?? "";
+  if (!line)
+    return;
+  try {
+    const job = JSON.parse(line);
+    return job.status === "completed" ? { conclusion: job.conclusion ?? "" } : undefined;
+  } catch {
+    return;
+  }
+}
+
+// src/domain/delivery/ci-wait.ts
+var PREFIX = "atomaton-ci-wait ";
+function ciWaitSummary(record) {
+  return `${PREFIX}${JSON.stringify(record)}`;
+}
+function readCiWaitSummary(summary) {
+  if (!summary?.startsWith(PREFIX))
+    return;
+  try {
+    const record = JSON.parse(summary.slice(PREFIX.length));
+    return Number.isInteger(record.pr) && record.pr > 0 && typeof record.branch === "string" && record.branch !== "" ? record : undefined;
+  } catch {
+    return;
+  }
+}
+function pendingCiWait(runs) {
+  for (const run of runs) {
+    if (run.name !== CHECK_JOB_NAME || !isMirrorCheckRun({ external_id: run.external_id ?? null }))
+      continue;
+    const record = readCiWaitSummary(run.output?.summary);
+    if (record)
+      return record;
+  }
+  return;
+}
+function ciWaitExpired(record, timeoutSeconds, nowMs) {
+  return nowMs - Date.parse(record.since) >= timeoutSeconds * 1000;
+}
 
 // src/adapters/github/branch-rules.ts
 var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
 function readBranchRules(repo, baseRef) {
   if (!baseRef)
     return { known: false, why: "no base branch was given" };
-  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/rules/branches/${baseRef}`);
   if (code) {
     if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
       return {
@@ -3727,7 +3855,8 @@ function readBranchRules(repo, baseRef) {
         why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
       };
     }
-    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
+    const error = (stderr || stdout || `gh exited ${code}`).trim();
+    return { known: false, why: `the branch rules for ${baseRef} could not be read: ${error}` };
   }
   try {
     const rules = JSON.parse(stdout || "[]");
@@ -4836,6 +4965,18 @@ function mirrorCheckRunBody(name, headSha, status, conclusion, ciConclusion) {
     ...mirrorCheckRunOutput(ciConclusion)
   };
 }
+function pendingMirrorBody(name, headSha, summary) {
+  return {
+    name,
+    head_sha: headSha,
+    status: "in_progress",
+    external_id: MIRROR_EXTERNAL_ID,
+    ...pendingMirrorOutput(mirrorCiTitle("waiting"), summary)
+  };
+}
+function pendingMirrorOutput(title, summary) {
+  return { "output[title]": title, "output[summary]": summary };
+}
 
 // src/entrypoints/machinery/validate-pull-request.ts
 var ref = defineScript(import.meta.url);
@@ -5010,7 +5151,7 @@ function writeCheckRun(repo, headSha, name, conclusion, ciConclusion) {
   const listed = listCheckRuns(repo, headSha, name);
   const mirrors = listed === null ? [] : mirrorCheckRuns(listed);
   const recorded = mirrorCheckRunOutput(ciConclusion);
-  const stale = mirrors.filter((run) => run.status !== "completed" || run.conclusion !== conclusion || run.output?.title !== recorded["output[title]"]);
+  const stale = mirrors.filter((run) => run.status !== "completed" || run.conclusion !== conclusion || run.output?.title !== recorded["output[title]"] || readCiWaitSummary(run.output?.summary) !== undefined);
   if (stale.length > 0) {
     const landed = stale.map((run) => sendCheckRun(repo, headSha, name, conclusion, "PATCH", `repos/${repo}/check-runs/${run.id}`, {
       conclusion,
@@ -5023,6 +5164,13 @@ function writeCheckRun(repo, headSha, name, conclusion, ciConclusion) {
     return true;
   }
   return sendCheckRun(repo, headSha, name, conclusion, "POST", `repos/${repo}/check-runs`, mirrorCheckRunBody(name, headSha, "completed", conclusion, ciConclusion));
+}
+function recordCiWait(repo, headSha, summary) {
+  const mirrors = mirrorCheckRuns(listCheckRuns(repo, headSha, CHECK_JOB_NAME) ?? []);
+  if (mirrors.length === 0) {
+    return sendCheckRun(repo, headSha, CHECK_JOB_NAME, "pending", "POST", `repos/${repo}/check-runs`, pendingMirrorBody(CHECK_JOB_NAME, headSha, summary));
+  }
+  return mirrors.map((run) => sendCheckRun(repo, headSha, CHECK_JOB_NAME, "pending", "PATCH", `repos/${repo}/check-runs/${run.id}`, pendingMirrorOutput(run.output?.title || "CI: waiting", summary))).every(Boolean);
 }
 function notifyCiWaiting(repo, number, askedByPerson, runUrl) {
   if (!askedByPerson)
@@ -5040,7 +5188,12 @@ function runStatusLabel(conclusion, runStatus) {
     return "Run finished without a conclusion";
   return `Run still ${status.replace(/_/g, " ")}`;
 }
-function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, askedByPerson) {
+var OWN_CI_POLL_SECONDS = 60;
+function ownCiPollSeconds() {
+  return Number(process.env.ATOMATON_CI_POLL_SECONDS) || OWN_CI_POLL_SECONDS;
+}
+var LATE_CONCLUSION_POLL_SECONDS = 10;
+function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, askedByPerson, ask, ciRunId) {
   const runUrlFor = (id) => `https://github.com/${repo}/actions/runs/${id}`;
   const found = (run, conclusion) => ({
     conclusion: conclusion ?? "",
@@ -5050,12 +5203,72 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     refused: ""
   });
   const listRuns = () => listCiRuns(repo, workflow);
+  const signalled = workflow === DEFAULT_CI_WORKFLOW;
+  const headRuns = signalled ? listCheckRuns(repo, headSha, CHECK_JOB_NAME) : null;
+  const waiting = pendingCiWait(headRuns ?? []);
+  const answerOf = (run) => {
+    const job = readVerdictJob(repo, run.id);
+    if (job)
+      return found({ id: run.id, status: "completed" }, job.conclusion);
+    return run.status === "completed" ? found(run, run.conclusion) : undefined;
+  };
+  const park = (since, run) => {
+    const summary = ciWaitSummary({
+      pr: Number(number),
+      branch,
+      ask,
+      askedByPerson,
+      since,
+      ...run === undefined ? {} : { run }
+    });
+    if (!recordCiWait(repo, headSha, summary)) {
+      process.exit(1);
+    }
+    return { conclusion: "", runId: run ?? 0, runStatus: "in_progress", runUrl: "", refused: "", parked: true };
+  };
+  const waitFor = (run) => {
+    const since = waiting?.since ?? new Date().toISOString();
+    if (ciWaitExpired({ since }, timeoutSeconds, Date.now())) {
+      return answerOf(run) ?? {
+        conclusion: "",
+        runId: run.id,
+        runStatus: run.status,
+        runUrl: runUrlFor(run.id),
+        refused: ""
+      };
+    }
+    const parked = park(since, run.id);
+    return answerOf(run) ?? parked;
+  };
+  if (signalled && ciRunId > 0) {
+    const named = readCiRun(repo, ciRunId);
+    if (named === undefined) {
+      log8(`::error::CI run ${ciRunId} could not be read, so no verdict was reached`);
+      process.exit(2);
+    }
+    if (named.event === "workflow_dispatch" && named.path.endsWith(`/${workflow}`) && aboutHead(named, headSha)) {
+      const answer = answerOf(named);
+      if (answer) {
+        log8(`CI run ${named.id} concluded ${answer.conclusion}`);
+        return answer;
+      }
+      return waitFor(named);
+    }
+    log8(`run ${ciRunId} is not ${workflow} on ${headSha.slice(0, 7)}, so it is not adopted`);
+  }
   const existing = findReusableCiRun(listRuns(), workflow, headSha);
   if (existing?.status === "completed") {
     log8(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
     return found(existing, existing.conclusion);
   }
   const alreadyRunning = existing !== undefined && existing.status !== "completed";
+  if (signalled && alreadyRunning) {
+    log8(`CI run ${existing.id} is already ${existing.status} for ${headSha.slice(0, 7)}`);
+    const waited = waitFor(existing);
+    if (waited.parked && !waiting)
+      notifyCiWaiting(repo, number, askedByPerson, runUrlFor(existing.id));
+    return waited;
+  }
   const since = new Date().toISOString();
   let notified = alreadyRunning;
   if (alreadyRunning) {
@@ -5070,16 +5283,22 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
       }
       return { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: dispatch.reason };
     }
+    const parked = signalled ? park(since) : undefined;
     const started = dispatchWorkflowRetrying(`validate-pull-request: CI for ${branch}`, workflow, dispatch.args, { log: log8 });
     if (!started.started) {
       log8(`::error::CI was not started for ${branch} after ${started.attempts} attempt(s): ${started.cause}`);
       process.exit(1);
     }
+    if (parked) {
+      notifyCiWaiting(repo, number, askedByPerson, `https://github.com/${repo}/actions/workflows/${workflow}`);
+      return parked;
+    }
   }
   const deadline = Date.now() + timeoutSeconds * 1000;
   let lateConclusionReads = 0;
   while (Date.now() < deadline) {
-    Bun.sleepSync(1e4);
+    const interval = lateConclusionReads > 0 ? LATE_CONCLUSION_POLL_SECONDS : ownCiPollSeconds();
+    Bun.sleepSync(Math.max(0, Math.min(interval * 1000, deadline - Date.now())));
     const run = alreadyRunning ? listRuns().find((candidate) => candidate.id === existing.id) : pickDispatchedRun(listRuns(), headSha, since);
     if (!run)
       continue;
@@ -5170,6 +5389,7 @@ function main() {
       "definitions-report": { type: "string" },
       "asked-by-person": { type: "string" },
       ask: { type: "string" },
+      "ci-run": { type: "string" },
       "timeout-seconds": { type: "string" }
     }
   });
@@ -5193,7 +5413,7 @@ function main() {
   }
   const machineryProblems = readFileSync7(updateReportPath, "utf8").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   if (machineryProblems.length > 0) {
-    log8(`the machinery this pull request would deploy is not the release's ` + `(${machineryProblems.length} difference(s)); CI will not be dispatched`);
+    log8(`the update overwrite check refused this pull request's machinery ` + `(${machineryProblems.length} problem(s)); CI will not be dispatched`);
   }
   const updateExemptPath = values["update-exempt"] ?? "";
   if (!updateExemptPath) {
@@ -5282,7 +5502,12 @@ function main() {
   } else if (requiredContexts.length === 0) {
     log8(`::warning::${baseRef} requires no status checks, so CI results gate nothing here. ` + "Import .github/atomaton/rulesets/main.json if that was not intended.");
   }
-  const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]));
+  const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]), (values.ask ?? "").trim(), Number((values["ci-run"] ?? "").trim()) || 0);
+  if (ci.parked) {
+    log8(`waiting for CI on ${headSha.slice(0, 7)}; its last job starts the validation again`);
+    writeStepOutput({ parked: true, next_agent: "", conclusion: "", hand_to_person: false, auto_merge: false });
+    return;
+  }
   const { conclusion, runId, runStatus, runUrl } = ci;
   const runLabel = runStatusLabel(conclusion, runStatus);
   let hold;
@@ -5376,7 +5601,8 @@ function main() {
     auto_merge: autoMerge,
     park_record: parkRecord,
     summary: outcome.summary,
-    cannot_check: cannotCheck !== ""
+    cannot_check: cannotCheck !== "",
+    parked: false
   });
   if (!mirrorsLanded)
     process.exitCode = 1;
@@ -5384,6 +5610,8 @@ function main() {
 if (import.meta.main)
   main();
 export {
+  LATE_CONCLUSION_POLL_SECONDS,
+  OWN_CI_POLL_SECONDS,
   checksPassedRecord,
   findReusableCiRun,
   mirrorNames,

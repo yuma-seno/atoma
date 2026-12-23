@@ -286,9 +286,9 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
-  record(args) {
+  record(args, requests = 1) {
     const key = endpointKey(args);
-    this.counts.set(key, (this.counts.get(key) ?? 0) + 1);
+    this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -307,16 +307,59 @@ class CallCounter {
   }
 }
 function parseCoreRateLimit(response) {
-  const core = response?.resources?.core;
-  if (core === undefined)
+  return parseBucket(response, "core");
+}
+function parseBucket(response, name) {
+  const bucket = response?.resources?.[name];
+  if (bucket === undefined || bucket === null)
     return null;
-  const { limit, used, remaining, reset } = core;
+  const { limit, used, remaining, reset } = bucket;
   if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
     return null;
   return { limit, used, remaining, reset };
 }
 function quotaLow(core, threshold) {
   return core.remaining < threshold;
+}
+var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
+var REQUEST_LINE = /^\* Request to /;
+function splitDebugStderr(stderr) {
+  let requests = 0;
+  const kept = [];
+  for (const line of stderr.split(/\r?\n/)) {
+    if (REQUEST_LINE.test(line))
+      requests++;
+    if (!DEBUG_LINE.test(line))
+      kept.push(line);
+  }
+  return { requests, stderr: kept.join(`
+`).trim() };
+}
+function looksRateLimited(text) {
+  return /rate limit|HTTP 429/i.test(text);
+}
+function parseRateBuckets(response) {
+  const resources = response?.resources;
+  if (resources === null || typeof resources !== "object")
+    return [];
+  const buckets = [];
+  for (const [name, value] of Object.entries(resources)) {
+    const { limit, used, remaining, reset } = value ?? {};
+    if ([limit, used, remaining, reset].some((v) => typeof v !== "number"))
+      continue;
+    buckets.push({ name, limit, used, remaining, reset });
+  }
+  return buckets;
+}
+function refusalLine(error, buckets, resetAt) {
+  const said = error.split(/\r?\n/).find((line) => line.trim() !== "")?.trim() ?? "";
+  if (buckets.length === 0)
+    return `[rate-limit] refused: ${said} -- buckets unknown`;
+  const empty = buckets.filter((b) => b.remaining === 0);
+  const which = empty.length > 0 ? `empty: ${empty.map((b) => b.name).join(", ")}` : "no bucket empty, so a secondary limit";
+  const shown = buckets.filter((b) => b.name === "core" || b.name === "graphql" || b.remaining === 0);
+  const rows = shown.map((b) => `${b.name} used=${b.used}/${b.limit} reset=${resetAt(b.reset)}`);
+  return `[rate-limit] refused: ${said} -- ${which} -- ${rows.join(", ")}`;
 }
 
 // src/domain/record/gh-calls.ts
@@ -340,18 +383,31 @@ function appendGhCallLine(line, env = process.env) {
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var exitHookRegistered = false;
-function countCall(args) {
+function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
     exitHookRegistered = true;
     process.on("exit", () => {
       const line = calls.summary();
-      if (line === "")
-        return;
-      console.error(line);
-      appendGhCallLine(ghCallLine({ counts: calls.snapshot() }));
+      if (line !== "")
+        console.error(line);
     });
   }
-  calls.record(args);
+  calls.record(args, requests);
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+}
+var refusalExplained = false;
+function explainRefusal(result, env) {
+  if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
+    return;
+  refusalExplained = true;
+  const limits = ["api", "rate_limit"];
+  countCall(limits);
+  const read = run([...ghCommand(), ...limits], env);
+  let buckets = [];
+  try {
+    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
+  } catch {}
+  console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 function run(cmd, env) {
   const proc = Bun.spawnSync({
@@ -384,12 +440,27 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  countCall(args);
-  return run([...ghCommand(), ...args], env);
+  let result;
+  if (args.includes("--paginate")) {
+    result = runPaginated(args, env);
+  } else {
+    countCall(args);
+    result = run([...ghCommand(), ...args], env);
+  }
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  return result;
+}
+function runPaginated(args, env) {
+  const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
+  const { requests, stderr } = splitDebugStderr(result.stderr);
+  countCall(args, Math.max(1, requests));
+  return { ...result, stderr };
 }
 function runDispatch(argv) {
   countCall(argv);
-  return run([...ghCommand(), ...argv]);
+  const result = run([...ghCommand(), ...argv]);
+  explainRefusal({ code: result.code, text: result.stderr || result.stdout });
+  return result;
 }
 function ghRead(...args) {
   return retryRead(args, () => gh(...args));
@@ -625,6 +696,7 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
@@ -1160,6 +1232,7 @@ var AGENT_ENV_NAMES = [
   "TYPE",
   "ATOMATON_RELOAD_COUNT",
   "ATOMATON_OPS_LOG",
+  "ATOMATON_GH_CALLS_FILE",
   "ATOMATON_RUN_DIR",
   "ATOMATON_RUN_URL",
   "ATOMATON_DISPATCHED_BY",
@@ -3129,7 +3202,7 @@ function readAskState(repo, number, probeId) {
   }));
   return {
     probeVisible: probe === undefined ? undefined : comments.some((comment) => String(comment.id) === probe),
-    comments: shapedThread(entries, readers).comments
+    comments: healedThread(repo, number, entries, shapedThread(entries, readers)).comments
   };
 }
 function isAskSuperseded(repo, number, args) {
@@ -3144,9 +3217,7 @@ function readThreadRequest(repo, number) {
 }
 function requestRead(repo, number, forAgent) {
   const { body, entries, shaped } = readThread(repo, number);
-  const hold = holdHealed(repo, number, shaped);
-  const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
-  const comments = released ? entries : shaped.comments;
+  const { hold, released, comments } = healedThread(repo, number, entries, shaped);
   const newest = latestRequest(body, comments, forAgent, released);
   const heldFrom = heldHandOffAuthor(comments, newest);
   return { newest, hold, ...heldFrom === undefined ? {} : { heldFrom } };
@@ -3161,6 +3232,11 @@ function heldHandOffAuthor(comments, newest) {
   if (ENDED_TAG.readProse(entry.body)?.verb !== "waiting")
     return;
   return AGENT_TAG.readProse(entry.body);
+}
+function healedThread(repo, number, entries, shaped) {
+  const hold = holdHealed(repo, number, shaped);
+  const released = hold.kind === "free" && threadHold(shaped.events, shaped.openClaim).kind !== "free";
+  return { hold, released, comments: released ? entries : shaped.comments };
 }
 function holdHealed(repo, number, shaped) {
   const hold = threadHold(shaped.events, shaped.openClaim);
@@ -3198,7 +3274,7 @@ function standingAskOn(repo, number, presence, excludeCommentId) {
     human: ask.isHuman,
     at: ask.createdAt,
     claimed: status === "claimed",
-    answered: status === "answered",
+    answered: comments.some((comment) => comment.quoted !== true && readers.answeredAsk(comment.body) === ask.id),
     settled: handoverOf(bodies, endingWalkReaders, ask.id).state === "wrapped-up",
     run: presence
   };
@@ -3277,14 +3353,6 @@ function commentOn(repo, number, body) {
 function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
   return { ...result, ok: result.code === 0 };
-}
-function commentOnWithId(repo, number, body) {
-  return commentOnWithIdDetailed(repo, number, body).id;
-}
-function commentOnWithIdDetailed(repo, number, body) {
-  const result = gh("api", `repos/${repo}/issues/${number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
-  const id = result.code === 0 ? result.stdout.trim() || null : null;
-  return { ...result, ok: result.code === 0, id };
 }
 
 // src/adapters/github/parent-issue.ts
@@ -3949,14 +4017,30 @@ function refusalEndingLines(d) {
   ];
 }
 function refuseClosedTarget(d, state, blocker, commandedByPerson) {
+  if (!state.known)
+    d.onUnreadable?.(state.why);
+  const outcome = state.known ? "refused-closed" : "refused-unreadable";
+  const what = state.known ? "not open" : "state not readable";
   const log = d.log ?? ((message) => console.error(message));
+  if (!state.known && d.directive !== undefined && d.markerCommentId !== undefined) {
+    const notice = dispatchRefusedNotice({
+      agent: d.agent,
+      number: Number(d.number),
+      context: d.context,
+      state,
+      notify: d.notify ?? ""
+    });
+    rewriteRefusedDirective(d, d.markerCommentId, d.directive, notice);
+    log(`${d.context}: refused to dispatch onto #${d.number} (${describeBlock(blocker, state)})`);
+    return outcome;
+  }
   if (!commandedByPerson && d.refusalEnding === undefined) {
     log(`${d.context}: refused to dispatch onto #${d.number} (${describeBlock(blocker, state)}); no notice posted`);
     closeAskOf(d, {
       kind: "never-run",
-      reason: "Nothing is started while the issue, or an issue above it, is closed or stopped, so this command was never going to run."
+      reason: state.known ? "Nothing is started while the issue, or an issue above it, is closed or stopped, so this command was never going to run." : "The state of the issue could not be read, so this command was not run. Ask again to run it."
     });
-    return "refused-closed";
+    return outcome;
   }
   if (state.known && state.kind === "pr" && (blocker === undefined || blocker.node === Number(d.number))) {
     log(`${d.context}: refused to dispatch onto #${d.number} (pull request, not open); no notice posted`);
@@ -3975,21 +4059,35 @@ function refuseClosedTarget(d, state, blocker, commandedByPerson) {
 `);
     const { code, stdout, stderr } = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
     if (code !== 0) {
-      log(`${d.context}: refused to dispatch onto #${d.number} (not open), and could not post the notice: ${stderr || stdout}`);
+      log(`${d.context}: refused to dispatch onto #${d.number} (${what}), and could not post the notice: ${stderr || stdout}`);
     } else {
-      log(`${d.context}: refused to dispatch onto #${d.number} (not open); notice posted`);
+      log(`${d.context}: refused to dispatch onto #${d.number} (${what}); notice posted`);
     }
   }
   closeAskOf(d, {
     kind: "never-run",
-    reason: "Nothing is started on a closed issue or pull request, so this command was never going to run."
+    reason: state.known ? "Nothing is started on a closed issue or pull request, so this command was never going to run." : "The state of the issue or pull request could not be read, so this command was not run. Ask again to run it."
   });
-  return "refused-closed";
+  return outcome;
 }
 function describeBlock(blocker, state) {
   if (blocker !== undefined)
     return `#${blocker.node} is ${blocker.reason}`;
   return state.known ? "not open" : `state not readable: ${state.why}`;
+}
+function rewriteRefusedDirective(d, markerId, directive, notice) {
+  const log = d.log ?? ((message) => console.error(message));
+  const body = withLLMContext("include", `${notice}
+
+---
+
+The request that was not run:
+
+${withoutTags(directive)}`);
+  const path = `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`;
+  const patched = gh("api", path, "--method", "PATCH", "-f", `body=${body}`);
+  if (patched.code !== 0)
+    log(`${d.context}: could not rewrite the request on #${d.number}: ${patched.stderr || patched.stdout}`);
 }
 function refuseBusyTarget(d, under, commandedByPerson) {
   const log = d.log ?? ((message) => console.error(message));
@@ -4004,17 +4102,7 @@ function refuseBusyTarget(d, under, commandedByPerson) {
     notify: d.notify ?? ""
   });
   if (d.directive !== undefined && d.markerCommentId !== undefined) {
-    const body = withLLMContext("include", `${notice}
-
----
-
-The request that was not run:
-
-${withoutTags(d.directive)}`);
-    const path = `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`;
-    const patched = gh("api", path, "--method", "PATCH", "-f", `body=${body}`);
-    if (patched.code !== 0)
-      log(`${d.context}: could not rewrite the request on #${d.number}: ${patched.stderr || patched.stdout}`);
+    rewriteRefusedDirective(d, d.markerCommentId, d.directive, notice);
   } else if (commandedByPerson || d.refusalEnding !== undefined) {
     const body = [...refusalEndingLines(d), notice].join(`
 `);
@@ -4752,7 +4840,8 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     "-f",
     `asked_by_person=${options.askedByPerson === true ? "true" : "false"}`,
     "-f",
-    `ask=${options.ask ?? ""}`
+    `ask=${options.ask ?? ""}`,
+    ...options.ciRun === undefined ? [] : ["-f", `ci_run=${options.ciRun}`]
   ];
   const startRun = () => dispatchWorkflowRetrying(context, PR_VALIDATION_WORKFLOW, dispatchArgs, {
     log: log4,
@@ -4992,7 +5081,10 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
     dispatchedBy
   });
   if (outcome === "refused-closed") {
-    throw new Error(`${name} was not started on #${issue}: the issue or an issue above it is closed or has a stop requested ` + "(or its state could not be read). Check the parent's thread for a stop receipt; the reason is in the run log.");
+    throw new Error(`${name} was not started on #${issue}: the issue or an issue above it is closed or has a stop requested. ` + "Check the parent's thread for a stop receipt; the reason is in the run log.");
+  }
+  if (outcome === "refused-unreadable") {
+    throw new Error(`${name} was not started on #${issue}: its state could not be read, so whether it is open is unknown. ` + "Try the launch again after a while; the reason is in the run log.");
   }
   if (outcome === "refused-outstanding") {
     throw new Error(`#${issue} already has an agent asked for on it, so ${name} was not started. ` + "Wait for that run, or comment on the issue yourself.");
@@ -5342,7 +5434,7 @@ var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
 function readBranchRules(repo, baseRef) {
   if (!baseRef)
     return { known: false, why: "no base branch was given" };
-  const { code, stdout, stderr } = gh("api", `repos/${repo}/rules/branches/${baseRef}`);
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/rules/branches/${baseRef}`);
   if (code) {
     if (FEATURE_UNAVAILABLE.test(`${stderr} ${stdout}`)) {
       return {
@@ -5353,7 +5445,8 @@ function readBranchRules(repo, baseRef) {
         why: "branch rules are not available on this repository (they are a paid feature on a " + "private one), so GitHub cannot require a status check or refuse a merge here"
       };
     }
-    return { known: false, why: `the branch rules for ${baseRef} could not be read` };
+    const error = (stderr || stdout || `gh exited ${code}`).trim();
+    return { known: false, why: `the branch rules for ${baseRef} could not be read: ${error}` };
   }
   try {
     const rules = JSON.parse(stdout || "[]");
@@ -5644,6 +5737,45 @@ ${stdout}`))
   return can;
 }
 
+// src/domain/delivery/ci-wait.ts
+var PREFIX = "atomaton-ci-wait ";
+function readCiWaitSummary(summary) {
+  if (!summary?.startsWith(PREFIX))
+    return;
+  try {
+    const record = JSON.parse(summary.slice(PREFIX.length));
+    return Number.isInteger(record.pr) && record.pr > 0 && typeof record.branch === "string" && record.branch !== "" ? record : undefined;
+  } catch {
+    return;
+  }
+}
+function pendingCiWait(runs) {
+  for (const run of runs) {
+    if (run.name !== CHECK_JOB_NAME || !isMirrorCheckRun({ external_id: run.external_id ?? null }))
+      continue;
+    const record = readCiWaitSummary(run.output?.summary);
+    if (record)
+      return record;
+  }
+  return;
+}
+function ciWaitExpired(record, timeoutSeconds, nowMs) {
+  return nowMs - Date.parse(record.since) >= timeoutSeconds * 1000;
+}
+
+// src/adapters/github/ci-wait-read.ts
+function readCiWaitOn(repo, sha) {
+  const read = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?check_name=${CHECK_JOB_NAME}&filter=all&per_page=100`);
+  if (read.code)
+    return { known: false, why: read.stderr || read.stdout };
+  try {
+    const { check_runs = [] } = JSON.parse(read.stdout || "{}");
+    return { known: true, record: pendingCiWait(check_runs) };
+  } catch (error) {
+    return { known: false, why: error.message };
+  }
+}
+
 // src/adapters/github/quota-gate.ts
 function deferReason(what) {
   const threshold = getDeferBelow();
@@ -5658,46 +5790,6 @@ function deferReason(what) {
   if (core === null || !quotaLow(core, threshold))
     return;
   return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
-}
-
-// src/adapters/github/base-sync-hold.ts
-var HOLD = new RegExp(String.raw`<!--\s*atomaton:base-sync-hold on=#(\d+) agent=(${AGENT_NAME_PATTERN}) by=(${AGENT_NAME_PATTERN})?(?:\s+pr=(\d+))?\s*-->`, "g");
-function readBaseSyncHolds(body) {
-  return [...proseOnly(body).matchAll(HOLD)].map((match) => ({
-    on: Number(match[1]),
-    agent: match[2],
-    by: match[3] ?? "",
-    pr: Number(match[4] ?? 0)
-  }));
-}
-
-// src/entrypoints/machinery/lib/base-sync-gate.ts
-var RESOLVER_AGENT = "engineer";
-
-// src/entrypoints/machinery/lib/request-resolution.ts
-function requestResolution(repo, ancestor, child, log) {
-  const request = withLLMContext("include", [
-    DISPATCH_TAG.write(RESOLVER_AGENT),
-    `Atomaton: #${child} cannot start because the base branch conflicts with this issue's branch.`,
-    "Call `merge_base_into_branch` to bring the base into the branch, resolve the conflicts and push.",
-    "Do not open a pull request, and end without calling anyone."
-  ].join(`
-`));
-  const id = commentOnWithId(repo, ancestor, request);
-  if (id === null) {
-    log(`WARN could not post the resolution request on #${ancestor}`);
-    return;
-  }
-  const outcome = dispatchRunner({
-    context: `resolving the base conflict on #${ancestor} for #${child}`,
-    agent: RESOLVER_AGENT,
-    type: "issue",
-    number: ancestor,
-    repo,
-    markerCommentId: id
-  });
-  log(`resolution request to ${RESOLVER_AGENT} on #${ancestor}: ${outcome}`);
-  return outcome;
 }
 
 // src/domain/machinery/data-layout.ts
@@ -6183,11 +6275,10 @@ function triedSentence(args, what) {
 }
 function escalationBody(args) {
   const what = args.type === "pr" ? "pull request" : "issue";
-  const tried = args.heldOn !== undefined && args.reason === undefined ? `Atomaton: this issue is held on #${args.heldOn}, whose branch would not take the base. The patrol asked ` + `\`${args.agent}\` to resolve it ${args.attempts} time${args.attempts === 1 ? "" : "s"} and no run is working on it.` : triedSentence(args, what);
   return withLLMContext("exclude", [
     PATROL_TAG.write(PATROL_ESCALATED),
     "",
-    tried,
+    triedSentence(args, what),
     ...args.lastRefusal === undefined ? args.recordFailed === true ? [] : ["", args.agent === "validation" ? NO_CI_STARTED : NO_REFUSAL_TEXT] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
     ...entryFailureLines(args.entryFailure),
     "",
@@ -6226,8 +6317,7 @@ function escalate(args) {
     entryFailure: args.entryFailure,
     strandedHold: args.strandedHold,
     reason: args.reason,
-    runnerFailure: args.runnerFailure,
-    heldOn: args.heldOn
+    runnerFailure: args.runnerFailure
   }));
   if (!posted)
     return false;
@@ -6235,6 +6325,9 @@ function escalate(args) {
   return true;
 }
 function patrolUnvalidatedHead(repo, node, standing, runs) {
+  const parked = patrolParkedValidation(repo, node, standing, runs);
+  if (parked !== undefined)
+    return parked;
   const number = node.number;
   const heldAt = newestValidationHoldAt(listComments(repo, number));
   if (heldAt !== undefined && standing.holder !== "machine")
@@ -6268,10 +6361,46 @@ function patrolUnvalidatedHead(repo, node, standing, runs) {
     if (!validationHoldStale(pushedAt, Date.now()) && !validationStranded(repo, number, pushedAt))
       return;
   }
+  return restartValidation(repo, number, standing, refs.headRefName, { head: refs.headRefOid });
+}
+function patrolParkedValidation(repo, node, standing, runs) {
+  const number = node.number;
+  const read = readPullRequest(repo, number, ["headRefOid", "state"]);
+  const head = read.known ? read.value.headRefOid ?? "" : "";
+  if (!head || read.known && read.value.state !== "OPEN")
+    return;
+  const found = readCiWaitOn(repo, head);
+  if (!found.known) {
+    log8(`#${number}: the head's checks did not answer (${found.why}), so nothing is restarted`);
+    return "skipped";
+  }
+  const wait = found.record;
+  if (!wait)
+    return;
+  const live = liveRunForNode(repo, number, undefined, runs());
+  if (!live.read || live.live)
+    return "skipped";
+  const since = Math.floor(Date.parse(wait.since) / 1000) * 1000;
+  const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
+  const run = listCiRuns(repo, workflow).filter((candidate) => candidate.event === "workflow_dispatch" && aboutHead(candidate, head)).filter((candidate) => candidate.id === wait.run || Date.parse(candidate.created_at) >= since).sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  const overdue = ciWaitExpired(wait, checksWaitMinutes() * 60, Date.now());
+  if (run && run.status !== "completed" && !overdue)
+    return "skipped";
+  if (!run && !validationHoldStale(since, Date.now()))
+    return "skipped";
+  log8(`#${number}: a validation is waiting on CI and ${run ? `run ${run.id} is ${run.status}` : "no run was found"}`);
+  return restartValidation(repo, number, standing, wait.branch, {
+    head,
+    ask: wait.ask,
+    askedByPerson: wait.askedByPerson,
+    ...run === undefined ? {} : { ciRun: run.id }
+  });
+}
+function restartValidation(repo, number, standing, branch, options) {
   const records = patrolRecords(standing.comments);
   if (records.escalated)
     return;
-  const entryFailure = startupFailedEntryRun(repo, refs.headRefName);
+  const entryFailure = startupFailedEntryRun(repo, branch);
   const hold = standing.comments.findLast((entry) => !entry.isHuman && HOLD_TAG.hasProse(entry.body));
   const refused = standing.comments.findLast((entry) => !entry.isHuman && VALIDATION_REFUSED_TAG.hasProse(entry.body));
   const anchor = hold?.id ?? refused?.id ?? standing.comments.at(-1)?.id ?? number;
@@ -6291,8 +6420,8 @@ function patrolUnvalidatedHead(repo, node, standing, runs) {
     return told ? "escalated" : "skipped";
   }
   let refusal;
-  const started = dispatchPrValidation(repo, number, refs.headRefName, {
-    head: refs.headRefOid,
+  const started = dispatchPrValidation(repo, number, branch, {
+    ...options,
     onRefused: (cause) => {
       refusal = cause;
     }
@@ -6354,101 +6483,23 @@ function patrolStrandedIssueHold(repo, node, standing, runs) {
 }
 function restartFacts(repo, node, standing, ask, records, runs) {
   const number = node.number;
-  const askIndex = standing.comments.findIndex((comment) => comment.id === ask);
-  const since = standing.comments.slice(askIndex + 1);
   const raw = listComments(repo, number);
-  const rawAskIndex = raw.findIndex((comment) => comment.id === ask);
-  const askedAt = Date.parse(raw[rawAskIndex]?.created_at ?? "");
+  const askIndex = raw.findIndex((comment) => comment.id === ask);
+  const since = raw.slice(askIndex + 1).map(shapeComment);
+  const askedAt = Date.parse(raw[askIndex]?.created_at ?? "");
   return {
     nodeClosed: node.state === "closed",
     stopRequested: since.some((comment) => STOP_TAG.hasProse(comment.body)),
     endedStopped: since.some((comment) => comment.quoted !== true && ENDED_TAG.readProse(comment.body)?.verb === "stopped"),
-    humanSpokeSince: raw.slice(rawAskIndex + 1).some((comment) => comment.user?.type !== "Bot" && !readers.requestedAgent(comment.body ?? "")),
+    humanSpokeSince: raw.slice(askIndex + 1).some((comment) => comment.user?.type !== "Bot" && !readers.requestedAgent(comment.body ?? "")),
     runOutcome: Number.isFinite(askedAt) ? runOutcomeFor(runs(), number, askedAt) : undefined,
     attempts: records.attempts,
     askAgeMs: Number.isFinite(askedAt) ? Date.now() - askedAt : 0
   };
 }
-function holdWakeRecordBody(on, attempt, refusal) {
-  return withLLMContext("exclude", [
-    PATROL_TAG.write(PATROL_REDISPATCHED),
-    "",
-    `Atomaton: this issue is held on #${on} and no run was working on it, so the patrol asked ` + `\`${RESOLVER_AGENT}\` there to resolve the base conflict (attempt ${attempt} of ${PATROL_ATTEMPT_LIMIT}).`,
-    ...refusal === undefined ? [] : ["", "GitHub refused this attempt:", "", "```text", refusal.replaceAll("```", "'''"), "```"]
-  ].join(`
-`));
-}
-function patrolBaseSyncHold(repo, node, standing, runs) {
-  const number = node.number;
-  if (!standing.comments.some((entry) => !entry.isHuman && entry.quoted !== true && readBaseSyncHolds(entry.body).length > 0)) {
-    return;
-  }
-  let hold;
-  let lastAttemptAt = 0;
-  for (const comment of listComments(repo, number)) {
-    if (actorOfUserType(comment.user?.type) === "person")
-      continue;
-    const written = Date.parse(comment.created_at ?? "");
-    const holds = readBaseSyncHolds(comment.body ?? "");
-    if (holds.length > 0)
-      hold = { on: holds.at(-1).on, id: comment.id, at: written };
-    if (PATROL_TAG.readProse(comment.body ?? "") === PATROL_REDISPATCHED)
-      lastAttemptAt = written;
-  }
-  if (hold === undefined || !Number.isFinite(hold.at))
-    return;
-  const since = Math.max(hold.at, lastAttemptAt);
-  if (Date.now() - since < ASK_RUN_GRACE_MINUTES * 60000)
-    return;
-  const live = liveRunForNode(repo, hold.on, undefined, runs());
-  if (!live.read) {
-    log8(`#${number}: the run listing did not answer (${live.why}), so #${hold.on} is not asked to resolve`);
-    return "skipped";
-  }
-  if (live.live)
-    return "skipped";
-  const records = patrolRecords(standing.comments);
-  if (records.escalated)
-    return "skipped";
-  const heldRun = runOutcomeFor(runs(), hold.on, hold.at);
-  const failedStart = heldRun?.kind === "startup-failure";
-  const spent = records.attempts >= PATROL_ATTEMPT_LIMIT;
-  const stalled = Date.now() - hold.at >= PATROL_STALL_MS;
-  if (failedStart || spent || stalled) {
-    const reason = failedStart ? "startup-failure" : spent ? undefined : "stalled";
-    const told = escalate({
-      repo,
-      number,
-      type: "issue",
-      agent: RESOLVER_AGENT,
-      attempts: records.attempts,
-      ask: hold.id,
-      lastRefusal: records.lastRefusal,
-      heldOn: hold.on,
-      reason,
-      runnerFailure: failedStart ? heldRun.url : undefined
-    });
-    log8(`#${number}: held on #${hold.on}, ${reason ?? `${records.attempts} resolution requests`} and no run, so ${told ? "a person was told" : "nothing was written"}`);
-    return told ? "escalated" : "skipped";
-  }
-  const outcome = requestResolution(repo, hold.on, number, log8);
-  if (outcome === "superseded" || outcome === "refused-outstanding" || outcome === "refused-closed" || outcome === "refused-busy") {
-    log8(`#${number}: the request to resolve #${hold.on} was not started \u2014 ${outcome}`);
-    return "refused";
-  }
-  const attempt = records.attempts + 1;
-  return recordAttempt({
-    repo,
-    number,
-    type: "issue",
-    agent: RESOLVER_AGENT,
-    ask: hold.id,
-    attempt,
-    started: outcome === "dispatched",
-    body: holdWakeRecordBody(hold.on, attempt),
-    done: `held on #${hold.on}, which was asked to resolve the base conflict`,
-    heldOn: hold.on
-  });
+function commentEntry(repo, number, id) {
+  const comment = listComments(repo, number).find((entry) => entry.id === id);
+  return comment === undefined ? undefined : shapeComment(comment);
 }
 function strandedAsk(repo, node, standing, runs) {
   const number = node.number;
@@ -6456,7 +6507,7 @@ function strandedAsk(repo, node, standing, runs) {
   if (judgement.standing === undefined || judgement.verdict !== "release")
     return "skipped";
   const ask = judgement.standing.ask;
-  const entry = standing.comments.find((comment) => comment.id === ask);
+  const entry = commentEntry(repo, number, ask);
   if (entry === undefined)
     return "skipped";
   const agent = readers.requestedAgent(entry.body);
@@ -6492,9 +6543,6 @@ function patrolNode(repo, node, runs) {
     const released = patrolStrandedIssueHold(repo, node, standing, runs);
     if (released !== undefined)
       return released;
-    const woken = patrolBaseSyncHold(repo, node, standing, runs);
-    if (woken !== undefined)
-      return woken;
   }
   if (standing.holder === "person" && !settledPast)
     return "skipped";
@@ -6543,7 +6591,7 @@ function patrolNode(repo, node, runs) {
     fulfils: ask,
     restart: { ask, attempt: records.attempts + 1, limit: PATROL_ATTEMPT_LIMIT }
   });
-  if (outcome === "superseded" || outcome === "refused-outstanding" || outcome === "refused-closed" || outcome === "refused-busy") {
+  if (outcome === "superseded" || outcome === "refused-outstanding" || outcome === "refused-closed" || outcome === "refused-unreadable" || outcome === "refused-busy") {
     log8(`#${number}: ${agent} was not started \u2014 ${outcome}`);
     return "refused";
   }
@@ -6588,8 +6636,7 @@ function recordAttempt(args) {
       attempts: attempt,
       ask,
       recordFailed: true,
-      lastRefusal: args.lastRefusal,
-      heldOn: args.heldOn
+      lastRefusal: args.lastRefusal
     });
     if (told) {
       log8(`#${number}: ${agent} was attempted and the attempt could not be recorded, so a person was told instead`);
@@ -6613,7 +6660,7 @@ function strandedRetryFacts(repo, node, standing, runs) {
 function restartFactsForAsk(repo, number, standing, ask, cancelled = false) {
   if (ask <= 0 || standing.nodeClosed || getPatrolMode() === PATROL_OFF)
     return;
-  const entry = standing.comments.find((comment) => comment.id === ask);
+  const entry = commentEntry(repo, number, ask);
   if (entry === undefined || !readers.requestedAgent(entry.body))
     return;
   if (entry.isHuman && !authorCanWrite(repo, entry.authorLogin))
@@ -6719,7 +6766,6 @@ if (import.meta.main)
 export {
   PATROL_ATTEMPT_LIMIT,
   escalationBody,
-  holdWakeRecordBody,
   patrolRecords,
   redispatchRecordBody,
   ref2 as ref,
