@@ -11,7 +11,7 @@
 use crate::domain::ports::{
     separate_model_round, AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec,
     AcpToolHost, AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice,
-    LlmResponse, LlmUsage,
+    LlmResponse, LlmUsage, PromptTooLong,
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::cli_env::{self, IsolatedHome};
@@ -887,6 +887,18 @@ fn track_tool_call_server(
     }
 }
 
+/// A failed `session/prompt` as an error. `codex-acp` names an exceeded context
+/// window in the error's `data`; the other adapters name nothing that does.
+fn prompt_error(error: agent_client_protocol::Error) -> anyhow::Error {
+    let report = format!("ACP prompt failed: {error}");
+    let info = error.data.as_ref().and_then(|d| d.get("codexErrorInfo"));
+    if info.and_then(serde_json::Value::as_str) == Some("contextWindowExceeded") {
+        PromptTooLong(report).into()
+    } else {
+        anyhow::anyhow!(report)
+    }
+}
+
 async fn execute_prompt_turn(
     cx: &ConnectionTo<Agent>,
     session: &mut ActiveSession<'_, Agent>,
@@ -1011,7 +1023,7 @@ async fn execute_prompt_turn(
             SessionMessage::PromptResponse(res) => {
                 let PromptResponse {
                     stop_reason, usage, ..
-                } = res.map_err(|e| anyhow::anyhow!("ACP prompt failed: {e}"))?;
+                } = res.map_err(prompt_error)?;
 
                 let llm_usage = usage
                     .map(|u| normalize_usage(&u, turn_ctx.usage_reporting, turn_ctx.cum_baseline));
@@ -1515,6 +1527,15 @@ mod tests {
     /// Runs one prompt against a mock agent that streams `updates` in order, then ends the turn
     /// with `EndTurn` and usage. Returns the turn outcome and what the observer saw.
     async fn run_prompt_on_mock(updates: Vec<SessionUpdate>) -> (AcpTurnOutcome, StubObserver) {
+        let (outcome, observer) = run_prompt_answered(updates, None).await;
+        (outcome.unwrap(), observer)
+    }
+
+    /// `refusal` makes the agent answer the prompt with that JSON-RPC error.
+    async fn run_prompt_answered(
+        updates: Vec<SessionUpdate>,
+        refusal: Option<agent_client_protocol::Error>,
+    ) -> (Result<AcpTurnOutcome>, StubObserver) {
         let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
         let (c_read, c_write) = tokio::io::split(client_io);
         let (a_read, a_write) = tokio::io::split(agent_io);
@@ -1550,6 +1571,9 @@ mod tests {
                                 req.session_id.clone(),
                                 update,
                             ));
+                        }
+                        if let Some(error) = refusal.clone() {
+                            return responder.respond_with_error(error);
                         }
                         let usage = AcpUsage::new(42, 40, 2);
                         let mut resp = PromptResponse::new(StopReason::EndTurn);
@@ -1605,12 +1629,37 @@ mod tests {
                 &mut observer,
                 cancel_rx,
             )
-            .await
-            .unwrap();
+            .await;
 
         let _ = handle.shutdown(1).await;
         let _ = agent_task.await;
         (outcome, observer)
+    }
+
+    fn refused_with(data: serde_json::Value) -> agent_client_protocol::Error {
+        agent_client_protocol::Error::internal_error().data(data)
+    }
+
+    async fn is_too_long(error: agent_client_protocol::Error) -> bool {
+        let (outcome, _) = run_prompt_answered(vec![], Some(error)).await;
+        outcome
+            .expect_err("the agent refused")
+            .downcast_ref::<crate::domain::ports::PromptTooLong>()
+            .is_some()
+    }
+
+    /// `codex-acp` names the reason in the error's `data`.
+    #[tokio::test]
+    async fn a_prompt_error_naming_an_exceeded_context_window_is_recognised() {
+        let data = serde_json::json!({"codexErrorInfo": "contextWindowExceeded"});
+        assert!(is_too_long(refused_with(data)).await);
+    }
+
+    #[tokio::test]
+    async fn a_prompt_error_that_only_says_too_long_is_an_ordinary_failure() {
+        let data = serde_json::json!({"errorKind": "invalid_request",
+                                      "details": "Prompt is too long"});
+        assert!(!is_too_long(refused_with(data)).await);
     }
 
     fn text_chunk(text: &str) -> SessionUpdate {

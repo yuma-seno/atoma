@@ -100,6 +100,22 @@ pub struct LlmUsage {
 /// caused the refusal, which is the one that matters.
 pub type DeltaHandler<'a> = dyn FnMut(&str) -> Result<()> + Send + 'a;
 
+/// The provider refused a request because the prompt does not fit its model.
+///
+/// An adapter returns this only when the refusal says so in its structure (a status, an
+/// error code). The text is the provider's own report, kept for the log; nothing reads it
+/// to decide anything.
+#[derive(Debug)]
+pub struct PromptTooLong(pub String);
+
+impl std::fmt::Display for PromptTooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "the provider refused the prompt as too long: {}", self.0)
+    }
+}
+
+impl std::error::Error for PromptTooLong {}
+
 /// Port for LLM chat completion.
 ///
 /// Each infra provider (`OpenAIClient`, `CopilotClient`, `AnthropicClient`)

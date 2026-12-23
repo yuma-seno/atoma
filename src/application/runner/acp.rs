@@ -19,7 +19,7 @@ use crate::domain::context_budget;
 use crate::domain::ports::{
     separate_model_round, AcpAgentPort, AcpExposedServer, AcpExposedTool, AcpPromptBlock,
     AcpSessionHandle, AcpSessionSpec, AcpToolHost, AcpTurnObserver, AcpTurnOutcome,
-    BridgedToolResult, FinishReason, LlmPort, ToolPort,
+    BridgedToolResult, FinishReason, LlmPort, PromptTooLong, ToolPort,
 };
 use crate::domain::repetition::RepetitionDetector;
 use crate::domain::session::{Message, Session, ToolCall, ToolCallFunction};
@@ -772,6 +772,39 @@ pub async fn run_acp_loop(
     result
 }
 
+/// Replace the provider's session with a fresh one, after the session was compacted:
+/// the old one still holds the history the summary replaced.
+async fn restart_session(
+    acp_agent: &dyn AcpAgentPort,
+    agent: &AgentDef,
+    system_prompt: &str,
+    host: &Arc<AcpPolicyHost>,
+    session: &mut Session,
+    handle_slot: &mut Option<Box<dyn AcpSessionHandle>>,
+) -> Result<()> {
+    let covered = session
+        .messages
+        .iter()
+        .filter(|m| m.role != "system")
+        .count();
+    if let Some(old) = handle_slot.take() {
+        let _ = old.shutdown(covered).await;
+    }
+    session.provider_session = None;
+    let fresh = acp_agent
+        .start_session(
+            AcpSessionSpec {
+                model: agent.model.clone(),
+                system_prompt: system_prompt.to_string(),
+                resume_state: None,
+            },
+            host.clone(),
+        )
+        .await?;
+    *handle_slot = Some(fresh);
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn drive_acp_turns(
     agent: &AgentDef,
@@ -798,6 +831,8 @@ async fn drive_acp_turns(
     let mut consecutive_empty: u8 = 0;
     let mut consecutive_intros: u8 = 0;
     let mut compacted_without_progress = false;
+    // Set once a prompt refused as too long has been compacted, until a turn gets through.
+    let mut compacted_for_refusal = false;
     // Set when a compaction below the window was refused. The turns that follow are not
     // cut for the budget again until the prompt reaches the window itself: each cut would
     // ask for the same summary again, and a cut turn is one the model has not finished.
@@ -852,26 +887,8 @@ async fn drive_acp_turns(
                 Ok(()) => {
                     compaction_refused = false;
                     host.reset_after_compaction();
-                    let covered_before = session
-                        .messages
-                        .iter()
-                        .filter(|m| m.role != "system")
-                        .count();
-                    if let Some(old) = handle_slot.take() {
-                        let _ = old.shutdown(covered_before).await;
-                    }
-                    session.provider_session = None;
-                    let fresh = acp_agent
-                        .start_session(
-                            AcpSessionSpec {
-                                model: agent.model.clone(),
-                                system_prompt: system_prompt.to_string(),
-                                resume_state: None,
-                            },
-                            host.clone(),
-                        )
+                    restart_session(acp_agent, agent, system_prompt, host, session, handle_slot)
                         .await?;
-                    *handle_slot = Some(fresh);
                     next_prompt = vec![AcpPromptBlock::Text(
                         "Continue from the compacted summary above.".to_string(),
                     )];
@@ -906,7 +923,50 @@ async fn drive_acp_turns(
             .as_mut()
             .expect("handle open")
             .run_prompt(next_prompt.clone(), &mut observer, cancel_rx.clone())
-            .await?;
+            .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(e) if e.downcast_ref::<PromptTooLong>().is_some() => {
+                // What the turn did before the refusal is part of what gets compacted.
+                host.drain_into_session_and_facts(session, facts);
+                host.flush_partial_text(session);
+                if host.session_ended() {
+                    return Ok(InferenceResult::SessionEnded);
+                }
+                if compacted_for_refusal {
+                    return Err(e);
+                }
+                tracing::warn!("{:#}", e);
+                let refused =
+                    context_budget::refused_prompt(agent.context_limit, &session.messages);
+                if compact_session(
+                    session,
+                    session_path,
+                    llm_for_summary,
+                    &agent.model,
+                    extra_empty_body,
+                    &agent.name,
+                    compaction_hooks,
+                    refused,
+                    host.current_iteration(),
+                    facts,
+                )
+                .await
+                .is_err()
+                {
+                    return Err(e);
+                }
+                compacted_for_refusal = true;
+                host.reset_after_compaction();
+                restart_session(acp_agent, agent, system_prompt, host, session, handle_slot)
+                    .await?;
+                // A fresh session holds no history, so the prompt carries the whole of it.
+                next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        compacted_for_refusal = false;
 
         let saw_context_usage = observer.saw_context_usage;
         let last_context_usage = observer.last_context_usage;
@@ -1022,26 +1082,15 @@ async fn drive_acp_turns(
                     Ok(()) => {
                         compaction_refused = false;
                         host.reset_after_compaction();
-                        let covered_before = session
-                            .messages
-                            .iter()
-                            .filter(|m| m.role != "system")
-                            .count();
-                        if let Some(old) = handle_slot.take() {
-                            let _ = old.shutdown(covered_before).await;
-                        }
-                        session.provider_session = None;
-                        let fresh = acp_agent
-                            .start_session(
-                                AcpSessionSpec {
-                                    model: agent.model.clone(),
-                                    system_prompt: system_prompt.to_string(),
-                                    resume_state: None,
-                                },
-                                host.clone(),
-                            )
-                            .await?;
-                        *handle_slot = Some(fresh);
+                        restart_session(
+                            acp_agent,
+                            agent,
+                            system_prompt,
+                            host,
+                            session,
+                            handle_slot,
+                        )
+                        .await?;
                         next_prompt = vec![AcpPromptBlock::Text(
                             "Continue from the compacted summary above.".to_string(),
                         )];

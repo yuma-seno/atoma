@@ -56,7 +56,7 @@ Answer briefly. Quote the file and line you relied on.
 | `model` | string | yes | — | The model identifier, passed to the provider as written. |
 | `provider` | string | no | none | Provider override. When absent the provider comes from `ATOMA_PROVIDER` or is detected from the credential that is set. See [providers.md](providers.md). |
 | `vision` | bool | no | `false` | Whether the model can read images. When `false`, a tool that returns an image gives the model a text result naming this setting instead of the image. |
-| `context_limit` | integer | no | none | The model's real context window, in tokens. When set, atoma compacts once the prompt has grown past it; when absent there is no compaction. |
+| `context_limit` | integer | no | none | The model's real context window, in tokens. When set, atoma compacts once the prompt has grown past it; when absent there is no compaction, except after the provider refuses a prompt as too long ([runtime.md](runtime.md#context-limit)). |
 | `knows_about` | list of strings | no | `[]` | Colleagues this agent can see and delegate to. See [Colleagues](#colleagues-and-validation). |
 | `mcp_servers` | list of strings | no | `[]` | Tool servers this agent uses. Each name must be a server in the tools file. See [tools.md](tools.md). |
 | `extra_body` | map | no | `{}` | Keys merged into the LLM request body. See [below](#extra_body). |

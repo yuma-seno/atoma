@@ -10,13 +10,14 @@ mod common;
 
 use anyhow::Result;
 use async_trait::async_trait;
-use atoma::application::runner::{run, RunDeps, RunFacts, RunOutcome, RunSettings};
+use atoma::application::runner::{is_soft_stop, run, RunDeps, RunFacts, RunOutcome, RunSettings};
 use atoma::domain::agent::{AgentDef, ParsedAgentDef};
 use atoma::domain::ports::{
-    AgentDefPort, DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage,
-    McpFactory, SessionPort, ToolDefPort, ToolPort,
+    AcpAgentPort, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec, AcpToolHost, AcpTurnObserver,
+    AcpTurnOutcome, AgentDefPort, DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse,
+    LlmUsage, McpFactory, PromptTooLong, SessionPort, ToolDefPort, ToolPort,
 };
-use atoma::domain::session::Message;
+use atoma::domain::session::{Message, ProviderSession};
 use atoma::domain::tool::ToolDef;
 use common::mock_mcp::MockMcpRegistry;
 use std::collections::HashMap;
@@ -1008,5 +1009,278 @@ async fn a_compaction_keeps_what_fits_the_window_as_the_provider_measures_it() {
     assert!(
         projected < LIMIT,
         "the compacted session is about {projected} tokens as the provider measures it"
+    );
+}
+
+// ── #297: the provider refuses the prompt as too long ────────────────────────
+
+/// Refuses the run's own turn as too long `refusals` times, then answers. A summary
+/// request is always answered.
+struct TooLongLlm {
+    refusals: u32,
+    turns: Mutex<u32>,
+}
+
+impl TooLongLlm {
+    fn refusing(refusals: u32) -> Self {
+        Self {
+            refusals,
+            turns: Mutex::new(0),
+        }
+    }
+}
+
+#[async_trait]
+impl LlmPort for TooLongLlm {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        unreachable!("the streaming path is the only one the runner takes")
+    }
+
+    async fn chat_completion_streaming(
+        &self,
+        _model: &str,
+        messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+        _on_delta: &mut DeltaHandler<'_>,
+    ) -> Result<LlmResponse> {
+        let asks_summary = messages
+            .last()
+            .and_then(|m| m.content.as_ref())
+            .and_then(|c| c.as_str())
+            .is_some_and(|text| text.contains("about to be compacted"));
+        if !asks_summary {
+            let mut turns = self.turns.lock().unwrap();
+            *turns += 1;
+            if *turns <= self.refusals {
+                return Err(PromptTooLong("context_length_exceeded".into()).into());
+            }
+        }
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("done"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+}
+
+/// No `context_limit` is declared: the refusal alone is what asks for the compaction.
+#[tokio::test]
+async fn a_prompt_refused_as_too_long_is_compacted_and_asked_again() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = TooLongLlm::refusing(1);
+    let session = SeededSessionPort::default();
+    let mut facts = RunFacts::default();
+    let outcome = run_over_without_limit(&llm, &session, &dir, &mut facts)
+        .await
+        .expect("the compacted session is accepted");
+
+    assert!(matches!(outcome, RunOutcome::Completed { .. }));
+    assert_eq!(facts.compactions, 1);
+    assert_eq!(*llm.turns.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn a_prompt_still_refused_after_compaction_is_the_context_limit_stop() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = TooLongLlm::refusing(u32::MAX);
+    let session = SeededSessionPort::default();
+    let mut facts = RunFacts::default();
+    let error = run_over_without_limit(&llm, &session, &dir, &mut facts)
+        .await
+        .expect_err("the provider never accepts");
+
+    assert!(is_soft_stop(&error), "exit 2, not a failure: {error:#}");
+    assert_eq!(facts.compactions, 1);
+    assert_eq!(*llm.turns.lock().unwrap(), 2, "asked again exactly once");
+    let saved = session.saved.lock().unwrap();
+    let last = saved.last().expect("the session is saved for a resume");
+    assert!(
+        !format!("{last:?}").contains("turn 0:"),
+        "the compacted session is what was saved"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_prompt_with_nothing_to_compact_is_the_context_limit_stop() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = TooLongLlm::refusing(u32::MAX);
+    let session = FixedSessionPort(vec![Message::user("the only message")]);
+    let mut facts = RunFacts::default();
+    let error = run_over_without_limit(&llm, &session, &dir, &mut facts)
+        .await
+        .expect_err("the provider never accepts");
+
+    assert!(is_soft_stop(&error), "{error:#}");
+    assert_eq!(facts.compactions, 0);
+    assert_eq!(*llm.turns.lock().unwrap(), 1);
+}
+
+async fn run_over_without_limit(
+    llm: &dyn LlmPort,
+    session: &dyn SessionPort,
+    dir: &::tempfile::TempDir,
+    facts: &mut RunFacts,
+) -> Result<RunOutcome> {
+    run(
+        settings(dir, Some(dir.path().join("refused.json"))),
+        RunDeps {
+            llm,
+            agent_def: &StubAgentDefPort {
+                agent_def: agent_with_limit(None),
+            },
+            session,
+            tool_def: &StubToolDefPort,
+            skill: &atoma::infra::persistence::skill::FileSkillAdapter,
+            template: &atoma::infra::template::FileTemplateAdapter,
+            mcp_factory: &StubMcpFactory,
+        },
+        facts,
+    )
+    .await
+}
+
+// The same on a CLI provider, where a turn is an ACP prompt.
+
+/// Refuses the first `refusals` prompts as too long, then answers, recording each prompt.
+#[derive(Clone)]
+struct TooLongAcp {
+    refusals: usize,
+    prompts: Arc<Mutex<Vec<String>>>,
+}
+
+impl TooLongAcp {
+    fn refusing(refusals: usize) -> Self {
+        Self {
+            refusals,
+            prompts: Arc::default(),
+        }
+    }
+}
+
+struct TooLongAcpSession(TooLongAcp);
+
+#[async_trait]
+impl AcpSessionHandle for TooLongAcpSession {
+    fn did_resume(&self) -> bool {
+        false
+    }
+
+    async fn run_prompt(
+        &mut self,
+        prompt: Vec<AcpPromptBlock>,
+        _observer: &mut dyn AcpTurnObserver,
+        _cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome> {
+        let mut prompts = self.0.prompts.lock().unwrap();
+        prompts.push(format!("{prompt:?}"));
+        if prompts.len() <= self.0.refusals {
+            return Err(PromptTooLong("contextWindowExceeded".into()).into());
+        }
+        Ok(AcpTurnOutcome::Completed {
+            text: "done".to_string(),
+            finish_reason: FinishReason::Stop,
+            usage: None,
+        })
+    }
+
+    async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
+        None
+    }
+}
+
+#[async_trait]
+impl AcpAgentPort for TooLongAcp {
+    fn provider_name(&self) -> &'static str {
+        "too-long"
+    }
+
+    async fn start_session(
+        &self,
+        _spec: AcpSessionSpec,
+        _host: Arc<dyn AcpToolHost>,
+    ) -> Result<Box<dyn AcpSessionHandle>> {
+        Ok(Box::new(TooLongAcpSession(self.clone())))
+    }
+
+    async fn summarize_compaction(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+    ) -> Result<LlmResponse> {
+        unreachable!("the runner summarizes through the LLM port")
+    }
+}
+
+#[async_trait]
+impl LlmPort for TooLongAcp {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("THE-SUMMARY"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+
+    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
+        Some(self)
+    }
+}
+
+#[tokio::test]
+async fn an_acp_prompt_refused_as_too_long_is_asked_again_with_the_compacted_session() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = TooLongAcp::refusing(1);
+    let mut facts = RunFacts::default();
+    let outcome = run_over_without_limit(&llm, &SeededSessionPort::default(), &dir, &mut facts)
+        .await
+        .expect("the compacted session is accepted");
+
+    assert!(matches!(outcome, RunOutcome::Completed { .. }));
+    assert_eq!(facts.compactions, 1);
+    let prompts = llm.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2);
+    assert!(
+        prompts[1].contains("THE-SUMMARY"),
+        "the fresh session is told what the summary says: {}",
+        prompts[1]
+    );
+}
+
+#[tokio::test]
+async fn an_acp_prompt_still_refused_after_compaction_is_the_context_limit_stop() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = TooLongAcp::refusing(usize::MAX);
+    let mut facts = RunFacts::default();
+    let error = run_over_without_limit(&llm, &SeededSessionPort::default(), &dir, &mut facts)
+        .await
+        .expect_err("the provider never accepts");
+
+    assert!(is_soft_stop(&error), "exit 2, not a failure: {error:#}");
+    assert_eq!(facts.compactions, 1);
+    assert_eq!(
+        llm.prompts.lock().unwrap().len(),
+        2,
+        "asked again exactly once"
     );
 }

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::domain::context_budget;
-use crate::domain::ports::{FinishReason, LlmPort, ToolCallResult, ToolPort};
+use crate::domain::ports::{FinishReason, LlmPort, PromptTooLong, ToolCallResult, ToolPort};
 use crate::domain::repetition::{Repetition, RepetitionDetector};
 use crate::domain::session::{Message, Session, ToolCall};
 use crate::domain::tool_loop::{CallOutcome, LoopTracker, LoopVerdict};
@@ -210,7 +210,10 @@ pub(crate) fn soft_stop_ending(error: &anyhow::Error) -> Option<&'static str> {
         Some("stopped")
     } else if error.downcast_ref::<Repetition>().is_some() {
         Some("loop")
-    } else if error.downcast_ref::<ContextBudgetExceeded>().is_some() {
+    } else if error.downcast_ref::<ContextBudgetExceeded>().is_some()
+        // Both loops compact and ask again once before letting this one out.
+        || error.downcast_ref::<PromptTooLong>().is_some()
+    {
         Some("context_limit")
     } else {
         None
@@ -985,6 +988,8 @@ pub async fn inference_loop(
         // this a `--loop-retries` run against such a model would spin forever, past the
         // clock and past a stop file, which is the opposite of what either is for.
         let mut attempt: u32 = 0;
+        // Once per turn: a prompt still refused after its compaction ends the run.
+        let mut compacted_for_refusal = false;
         let response = loop {
             if let Some(path) = stop_file {
                 if path.exists() {
@@ -1071,6 +1076,35 @@ pub async fn inference_loop(
                              and finish the same request; do not repeat what you already \
                              wrote.",
                         ));
+                        continue;
+                    }
+
+                    if e.downcast_ref::<PromptTooLong>().is_some() {
+                        if compacted_for_refusal {
+                            return Err(e);
+                        }
+                        tracing::warn!("{:#}", e);
+                        let refused =
+                            context_budget::refused_prompt(context_limit, &session.messages);
+                        if compact_session(
+                            session,
+                            out_session_path,
+                            llm_client,
+                            model,
+                            extra_body,
+                            agent_name,
+                            compaction_hooks,
+                            refused,
+                            iteration,
+                            facts,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return Err(e);
+                        }
+                        compacted_for_refusal = true;
+                        loop_tracker.reset_after_compaction();
                         continue;
                     }
 

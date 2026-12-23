@@ -21,7 +21,12 @@ flowchart TD
     D -- "could not compact" --> S
     D -- ok --> E
     C -- no --> E["Send session messages<br/>to the provider (streamed)"]
-    E --> F{"Vocabulary collapsed<br/>(repetition)?"}
+    E --> T{"Refused as<br/>too long?"}
+    T -- "yes, first time this turn" --> D2["Compact the session"]
+    D2 -- ok --> E
+    D2 -- "could not compact" --> S
+    T -- "yes, again" --> S
+    T -- no --> F{"Vocabulary collapsed<br/>(repetition)?"}
     F -- "yes, no --loop-retries" --> S
     F -- "yes, --loop-retries" --> E
     F -- no --> G{"Completion has<br/>tool_calls?"}
@@ -150,6 +155,25 @@ the result would still not fit, or the summarizing inference failed — and the 
 the limit itself, the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:
 "context_limit"`, exit 2).
+
+A provider can also refuse a prompt as too long before any measurement has reached the
+trigger, for example after one very large tool result. Atoma then compacts the session,
+with or without `context_limit`, and asks the same turn again, once. If the session
+cannot be compacted, or the provider refuses again, the run stops with `the provider
+refused the prompt as too long: ...` (`ended_because: "context_limit"`, exit 2). The
+newest exchange is kept verbatim, so a single result that is itself too large for the
+model ends the run this way.
+
+The refusal is recognised from the error's structure, never from its wording:
+
+| Provider path | What marks the refusal |
+| --- | --- |
+| HTTP | status 413, `error.code` `context_length_exceeded` or `model_max_prompt_tokens_exceeded`, or `error.metadata.error_type` with either word |
+| Responses API failed reply | `error.code` or `error_type` with either word |
+| `codex` | ACP error `data.codexErrorInfo` `contextWindowExceeded` |
+
+`claude-code` and `antigravity` report nothing Atoma can tell apart, and the Anthropic
+API's 400 is a plain `invalid_request_error`. Those refusals end the run as `failed`.
 
 ### The loop guard
 
@@ -324,7 +348,7 @@ value) prints no envelope.
 | `runtime` | `--max-runtime-secs` was reached. | `2` |
 | `stopped` | The path given to `--stop-file` existed. | `2` |
 | `loop` | The streamed answer's vocabulary collapsed and `--loop-retries` was not set. | `2` |
-| `context_limit` | The session exceeded `context_limit` and could not be compacted. | `2` |
+| `context_limit` | The session exceeded `context_limit`, or the provider refused the prompt as too long, and compaction did not solve it. | `2` |
 | `failed` | Anything else: the provider, a tool-call loop-guard verdict, a provider that kept returning contentless completions, a setup error. | `1` |
 
 (`src/application/runner/execution.rs` `soft_stop_ending`, and `src/main.rs`, where a soft

@@ -6,7 +6,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::domain::ports::{DeltaHandler, FinishReason, LlmChoice, LlmResponse, LlmUsage};
+use crate::domain::ports::{
+    DeltaHandler, FinishReason, LlmChoice, LlmResponse, LlmUsage, PromptTooLong,
+};
 use crate::domain::session::{Message, ToolCall, ToolCallFunction};
 use crate::infra::machine_line::field;
 
@@ -457,6 +459,45 @@ fn provider_request_id(headers: &reqwest::header::HeaderMap) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The error codes providers use for a prompt that does not fit the model:
+/// OpenAI's `context_length_exceeded` (OpenRouter sends the same word as its
+/// `error_type`) and Copilot's `model_max_prompt_tokens_exceeded`.
+pub(crate) fn is_too_long_code(code: &str) -> bool {
+    matches!(
+        code,
+        "context_length_exceeded" | "model_max_prompt_tokens_exceeded"
+    )
+}
+
+/// A provider's refusal as an error: [`PromptTooLong`] when its structure says the
+/// prompt did not fit, an ordinary one otherwise. The message text is never read.
+fn provider_refusal(
+    report: String,
+    status: Option<reqwest::StatusCode>,
+    error_obj: Option<&Value>,
+) -> anyhow::Error {
+    let codes = error_obj
+        .into_iter()
+        .flat_map(|error| [error.get("code"), error.pointer("/metadata/error_type")]);
+    if status == Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE)
+        || codes
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(is_too_long_code)
+    {
+        PromptTooLong(report).into()
+    } else {
+        anyhow::anyhow!(report)
+    }
+}
+
+/// [`provider_refusal`] for a non-2xx reply, whose `error` object is in the body.
+fn refused_status(report: String, status: reqwest::StatusCode, body: &str) -> anyhow::Error {
+    let parsed = serde_json::from_str::<Value>(body).ok();
+    let error_obj = parsed.as_ref().and_then(|v| v.get("error"));
+    provider_refusal(report, Some(status), error_obj)
+}
+
 /// POST a request and deserialize its JSON body, retrying transport-level
 /// failures.
 ///
@@ -519,13 +560,8 @@ pub(crate) async fn send_json_with_retry<T: DeserializeOwned>(
             let attribution = request_id
                 .as_deref()
                 .map_or_else(String::new, |id| format!(" [request {id}]"));
-            anyhow::bail!(
-                "{} API error ({}){}: {}",
-                label,
-                status,
-                attribution,
-                error_text
-            );
+            let report = format!("{label} API error ({status}){attribution}: {error_text}");
+            return Err(refused_status(report, status, &error_text));
         }
 
         let body = match response.text().await {
@@ -554,7 +590,8 @@ pub(crate) async fn send_json_with_retry<T: DeserializeOwned>(
                     "LLM provider error delivered under HTTP 200{}: {msg}",
                     failure.summary()
                 );
-                anyhow::bail!("LLM provider error{}: {}", failure.summary(), msg);
+                let report = format!("LLM provider error{}: {}", failure.summary(), msg);
+                return Err(provider_refusal(report, None, Some(error_obj)));
             }
         }
 
@@ -886,13 +923,8 @@ pub(crate) async fn send_sse_with_retry(
             let attribution = request_id
                 .as_deref()
                 .map_or_else(String::new, |id| format!(" [request {id}]"));
-            anyhow::bail!(
-                "{} API error ({}){}: {}",
-                label,
-                status,
-                attribution,
-                error_text
-            );
+            let report = format!("{label} API error ({status}){attribution}: {error_text}");
+            return Err(refused_status(report, status, &error_text));
         }
 
         // The abort error is kept apart from the transport's, because the two mean
@@ -956,7 +988,8 @@ pub(crate) async fn send_streaming_with_retry(
                 "LLM provider error delivered mid-stream{}: {msg}",
                 failure.summary()
             );
-            anyhow::bail!("LLM provider error{}: {}", failure.summary(), msg);
+            let report = format!("LLM provider error{}: {}", failure.summary(), msg);
+            return Err(provider_refusal(report, None, Some(error_obj)));
         }
 
         let added = accumulator.absorb(&chunk);
@@ -2443,6 +2476,93 @@ mod streaming_tests {
             format!("{error:#}").contains("stop right there"),
             "the caller's own error must survive the abort: {error:#}"
         );
+    }
+
+    async fn spawn_status_server(status: &'static str, body: String) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 8192];
+                let _ = stream.read(&mut buffer).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    fn is_too_long(error: &anyhow::Error) -> bool {
+        error
+            .downcast_ref::<crate::domain::ports::PromptTooLong>()
+            .is_some()
+    }
+
+    /// Each row is a refusal as one provider documents or sends it.
+    #[tokio::test]
+    async fn a_structured_too_long_refusal_is_recognised_on_both_paths() {
+        let refusals = [
+            (
+                "400 Bad Request",
+                json!({"error":{"code":"context_length_exceeded"}}),
+            ),
+            (
+                "400 Bad Request",
+                json!({"error":{"code":"model_max_prompt_tokens_exceeded"}}),
+            ),
+            (
+                "400 Bad Request",
+                json!({"error":{"code":400,"metadata":{"error_type":"context_length_exceeded"}}}),
+            ),
+            (
+                "413 Payload Too Large",
+                json!({"type":"error","error":{"type":"request_too_large"}}),
+            ),
+        ];
+        for (status, body) in refusals {
+            let address = spawn_status_server(status, body.to_string()).await;
+            let url = format!("http://{address}");
+            let client = reqwest::Client::new();
+
+            let plain = send_json_with_retry::<Value>("LLM", || client.post(&url))
+                .await
+                .map(|_| ())
+                .expect_err("refused");
+            assert!(is_too_long(&plain), "{body}: {plain:#}");
+
+            let mut on_delta = |_: &str| Ok(());
+            let streamed = stream_from(address, &mut on_delta).await.unwrap_err();
+            assert!(is_too_long(&streamed), "{body}: {streamed:#}");
+        }
+    }
+
+    /// The sentence alone is not evidence, and neither is a plain `invalid_request_error`.
+    #[tokio::test]
+    async fn a_refusal_that_only_says_too_long_in_its_text_is_an_ordinary_failure() {
+        let body = json!({"type":"error","error":{
+            "type":"invalid_request_error",
+            "message":"prompt is too long: context_length_exceeded"
+        }});
+        let address = spawn_status_server("400 Bad Request", body.to_string()).await;
+
+        let mut on_delta = |_: &str| Ok(());
+        let error = stream_from(address, &mut on_delta).await.unwrap_err();
+
+        assert!(!is_too_long(&error), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_too_long_refusal_delivered_mid_stream_is_recognised() {
+        let body = sse_body(&[json!({"error":{"code":"context_length_exceeded"}})]);
+        let (address, _) = spawn_sse_server(body).await;
+
+        let mut on_delta = |_: &str| Ok(());
+        let error = stream_from(address, &mut on_delta).await.unwrap_err();
+
+        assert!(is_too_long(&error), "{error:#}");
     }
 
     /// A provider error delivered mid-stream is surfaced rather than parsed as a
