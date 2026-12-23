@@ -13395,6 +13395,43 @@
       ]
     },
     {
+      "path": "sessions/issue-318/reviewer.json",
+      "agent": "reviewer",
+      "messages": 33,
+      "calls": 13,
+      "failed": 1,
+      "refused": 0,
+      "skills": [
+        "testing",
+        "japanese"
+      ],
+      "reported": true,
+      "tools": {
+        "load_skill": 2,
+        "grep": 5,
+        "read": 6
+      },
+      "acts": {},
+      "runs": [
+        {
+          "started": "2026-12-23T14:55:07Z",
+          "ended": "2026-12-23T14:55:38Z",
+          "seconds": 31,
+          "ended_because": "completed",
+          "messages": 33,
+          "compactions": 0,
+          "iterations": 12,
+          "server_calls": {
+            "files_readonly": {
+              "grep": 5,
+              "read": 6
+            }
+          },
+          "loop_recoveries": 0
+        }
+      ]
+    },
+    {
       "path": "sessions/issue-35/engineer.json",
       "agent": "engineer",
       "messages": 195,
