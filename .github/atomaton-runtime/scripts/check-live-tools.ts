@@ -8,7 +8,6 @@ import { tmpdir } from "os";
 import { join as join2 } from "path";
 
 // src/domain/machinery/effective-tools.ts
-var CORE_TOOL_PREFIX = "atoma_builtin__";
 var CORE_TOOLS = ["load_skill"];
 var EXACT_TOOL_SETS = [
   {
@@ -23,7 +22,7 @@ var EXACT_TOOL_SETS = [
   }
 ];
 function serverContributed(advertised) {
-  return advertised.filter((name) => !name.startsWith(CORE_TOOL_PREFIX) && !CORE_TOOLS.includes(name));
+  return advertised.filter((name) => !CORE_TOOLS.includes(name));
 }
 function compareToolSet(expected, advertised) {
   const seen = new Set(serverContributed(advertised));

@@ -126,6 +126,10 @@ tools:
         GH_TOKEN: "${GH_TOKEN}"
       hooks:
         {}
+      # A merge or a push with its dispatches can outlast the 60-second default, and
+      # a call cut off there still runs to the end: the caller reads a failure for
+      # work that was done.
+      request_timeout_secs: 600
     # Somebody ELSE's repository, read and never written. A second entry rather than two
     # more tools on `github` because that server's subject is this repository: `REPO` is
     # resolved once for every tool on it, most of them mutate, and a slug argument would

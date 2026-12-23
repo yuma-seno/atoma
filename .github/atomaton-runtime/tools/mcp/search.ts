@@ -18032,6 +18032,33 @@ function rankIssues(chunks, scores, limit) {
   return [...best.values()].sort((a, b) => b.score - a.score).slice(0, limit);
 }
 
+// src/entrypoints/tools/lib/shared-load.ts
+var RERANKER_DEADLINE_MS = 240000;
+function sharedLoad(load) {
+  let loading;
+  function start() {
+    if (loading)
+      return loading;
+    loading = load();
+    loading.catch(() => {
+      loading = undefined;
+    });
+    return loading;
+  }
+  async function until(deadline) {
+    let timer;
+    const expired = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error("the reranker was not ready before this call's deadline")), Math.max(0, deadline - Date.now()));
+    });
+    try {
+      return await Promise.race([start(), expired]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return { start, until };
+}
+
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
@@ -18241,6 +18268,8 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_DISPATCHED_BY",
   "ATOMATON_ASK_ID",
   "GITHUB_RUN_ID",
+  "MCP_TOOL_TIMEOUT",
+  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
   "XDG_CACHE_HOME",
   "XDG_CONFIG_HOME",
   "XDG_DATA_HOME",
@@ -19953,31 +19982,10 @@ function loadIndex() {
   }
   return index;
 }
-var loading;
-function loadReranker() {
-  if (loading)
-    return loading;
-  loading = loadRerankerOnce();
-  loading.catch(() => {
-    loading = undefined;
-  });
-  return loading;
-}
+var reranking = sharedLoad(loadRerankerOnce);
 function cacheDirectory() {
   const base = process.env.XDG_CACHE_HOME?.trim() || "/tmp";
   return `${base}/${MODEL_CACHE_DIR}`;
-}
-var RERANKER_WAIT_MS = 45000;
-async function rerankerWithinBudget() {
-  let timer;
-  const expired = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`the reranker was not ready after ${RERANKER_WAIT_MS / 1000}s`)), RERANKER_WAIT_MS);
-  });
-  try {
-    return await Promise.race([loadReranker(), expired]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 async function loadRerankerOnce() {
   const model = getRerankerModel();
@@ -20016,6 +20024,7 @@ ${passage}`.slice(0, DOCUMENT_BUDGET2);
 ${issue.body.slice(0, remaining)}` : head;
 }
 async function searchIssues(a) {
+  const deadline = Date.now() + RERANKER_DEADLINE_MS;
   if (!REPO) {
     throw new Error("GITHUB_REPOSITORY is not set, so this server was started without a repository and nothing was searched. That is this run's environment, not a finding about the issues: read them with the github tools (`list_issues`, `get_issue`) instead.");
   }
@@ -20032,7 +20041,7 @@ async function searchIssues(a) {
   const documents = candidates.map((match) => documentFor2(byNumber.get(match.issue), chunks[match.chunk]?.text ?? ""));
   let ordered = candidates;
   try {
-    const reranker = await rerankerWithinBudget();
+    const reranker = await reranking.until(deadline);
     const scores = reranker ? await reranker.score(a.query, documents) : undefined;
     if (scores)
       ordered = candidates.map((match, i) => [match, scores[i] ?? 0]).sort((x, y) => y[1] - x[1]).map(([match]) => match);
@@ -20099,6 +20108,7 @@ function codePassages() {
   return passages;
 }
 async function searchCode(a) {
+  const deadline = Date.now() + RERANKER_DEADLINE_MS;
   const passages = codePassages();
   if (passages.length === 0) {
     throw new Error("search_code found nothing to index: `git ls-files` listed the tracked paths and the index kept none of " + "them, so nothing was searched \u2014 binary, generated, dependency and lock files are left out by design. " + "That is not evidence the answer is absent: `grep` through the shell finds a string you already know, and a path you already know is worth opening directly.");
@@ -20117,7 +20127,7 @@ async function searchCode(a) {
   let ordered = candidates;
   try {
     const documents = candidates.map((match) => documentFor(passages[match.passage]));
-    const reranker = await rerankerWithinBudget();
+    const reranker = await reranking.until(deadline);
     const scores = reranker ? await reranker.score(a.query, documents) : undefined;
     if (scores)
       ordered = candidates.map((match, i) => [match, scores[i] ?? 0]).sort((x, y) => y[1] - x[1]).map(([match]) => match);
@@ -20150,7 +20160,7 @@ var { tools, dispatch: rawDispatch } = buildMcpTools([
 ]);
 var dispatch = withoutBookkeeping(rawDispatch, ["search_issues"]);
 function preloadReranker() {
-  loadReranker().catch((error) => {
+  reranking.start().catch((error) => {
     report("warning", `could not preload the reranker (${error.message}); the first search will try again`);
   });
 }
