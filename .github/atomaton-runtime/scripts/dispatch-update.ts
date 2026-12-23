@@ -156,9 +156,13 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
+  notModified = 0;
   record(args, requests = 1) {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
+  }
+  recordNotModified() {
+    this.notModified++;
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -173,7 +177,8 @@ class CallCounter {
     if (this.total === 0)
       return "";
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+    const free = this.notModified > 0 ? ` not-modified=${this.notModified}` : "";
+    return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
 function looksRateLimited(text) {
@@ -220,6 +225,9 @@ function appendGhCallLine(line, env = process.env) {
 `);
   } catch {}
 }
+
+// src/adapters/github/gh-conditional.ts
+var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -574,7 +582,6 @@ var DEFAULT_CHECK_TIMEOUT_MINUTES = 30;
 var DEFAULT_DEPLOY_TIMEOUT_MINUTES = 60;
 var WAVE_QUEUE_MINUTES = 15;
 var DEFAULT_CHECK_WAIT_MINUTES = DEFAULT_CHECK_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
-var DEFAULT_DEPLOY_WAIT_MINUTES = DEFAULT_DEPLOY_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
 
 // src/domain/delivery/declared-jobs.ts
 var DECLARED_JOB_KEYS = [
@@ -610,6 +617,7 @@ var CHECKS = {
   where: "checks.jobs",
   secrets: CHECK_JOB_RESERVED,
   defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+  waitedFor: true,
   extra: {
     keys: ["extras"],
     read: (entry, where, problems) => {

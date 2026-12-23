@@ -3,7 +3,7 @@
 
 // src/entrypoints/machinery/write-issue-tree-dashboard.ts
 import { parseArgs } from "util";
-import { mkdtempSync, readFileSync as readFileSync2, rmSync, writeFileSync } from "fs";
+import { mkdtempSync, readFileSync as readFileSync3, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
 
 // src/domain/work/actor.ts
@@ -168,9 +168,13 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
+  notModified = 0;
   record(args, requests = 1) {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
+  }
+  recordNotModified() {
+    this.notModified++;
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -185,7 +189,8 @@ class CallCounter {
     if (this.total === 0)
       return "";
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+    const free = this.notModified > 0 ? ` not-modified=${this.notModified}` : "";
+    return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
 var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
@@ -245,6 +250,204 @@ function appendGhCallLine(line, env = process.env) {
     appendFileSync(file, `${line}
 `);
   } catch {}
+}
+
+// src/adapters/github/gh-conditional.ts
+import { createHash, randomBytes } from "crypto";
+import { existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+var GH_ETAG_DIR_ENV = "ATOMATON_GH_ETAG_DIR";
+var PAGE_SIZE = 100;
+var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
+function planRead(args, store, identity) {
+  if (store === null || args[0] !== "api")
+    return { kind: "plain" };
+  let path;
+  let paginate = false;
+  let jq = false;
+  const kept = [];
+  for (let i = 1;i < args.length; i++) {
+    const arg = args[i];
+    if (arg === "--paginate") {
+      paginate = true;
+      continue;
+    }
+    if (VALUE_FLAGS2.has(arg)) {
+      const value = args[i + 1];
+      if (value === undefined)
+        return { kind: "plain" };
+      if ((arg === "-H" || arg === "--header") && /^\s*if-(none-match|modified-since)\s*:/i.test(value)) {
+        return { kind: "plain" };
+      }
+      if (arg === "--jq" || arg === "-q")
+        jq = true;
+      kept.push(arg, value);
+      i++;
+      continue;
+    }
+    if (arg.startsWith("-"))
+      return { kind: "plain" };
+    if (path !== undefined)
+      return { kind: "plain" };
+    path = arg;
+  }
+  if (path === undefined)
+    return { kind: "plain" };
+  const bare = path.replace(/^\//, "").split(/[?#]/)[0];
+  if (bare === "graphql" || bare === "rate_limit")
+    return { kind: "plain" };
+  if (paginate && jq)
+    return { kind: "plain" };
+  if (paginate && !asksPageSizeOrNone(path))
+    return { kind: "plain" };
+  const key = createHash("sha256").update(JSON.stringify([args, identity.repo, identity.token])).digest("hex");
+  if (paginate && store.isPlain(key))
+    return { kind: "plain" };
+  const askedPath = paginate ? withPageSize(path) : path;
+  const read = store.get(key);
+  const argv = ["api", askedPath, ...kept, "-i"];
+  if (read !== null)
+    argv.push("-H", `If-None-Match: ${read.etag}`);
+  return { kind: "conditional", key, argv, kept: read, paginate };
+}
+function withPageSize(path) {
+  const [base, query = ""] = splitQuery(path);
+  if (pageSizes(query).length > 0)
+    return path;
+  return `${base}?${query === "" ? "" : `${query}&`}per_page=${PAGE_SIZE}`;
+}
+function asksPageSizeOrNone(path) {
+  return pageSizes(splitQuery(path)[1] ?? "").every((size) => size === String(PAGE_SIZE));
+}
+function pageSizes(query) {
+  return query === "" ? [] : query.split("&").filter((part) => part.startsWith("per_page=")).map((part) => part.slice("per_page=".length));
+}
+function splitQuery(path) {
+  const at = path.indexOf("?");
+  return at === -1 ? [path] : [path.slice(0, at), path.slice(at + 1)];
+}
+function splitIncluded(stdout) {
+  const status = /^HTTP\/[0-9.]+ ([0-9]{3})\b/.exec(stdout);
+  if (status === null)
+    return null;
+  const end = /\r?\n\r?\n/.exec(stdout);
+  const head = end === null ? stdout : stdout.slice(0, end.index);
+  const body = end === null ? "" : stdout.slice(end.index + end[0].length);
+  const headers = new Map;
+  for (const line of head.split(/\r?\n/).slice(1)) {
+    const colon = line.indexOf(":");
+    if (colon <= 0)
+      continue;
+    headers.set(line.slice(0, colon).trim().toLowerCase(), line.slice(colon + 1).trim());
+  }
+  return { status: Number(status[1]), headers, body: body.trim() };
+}
+function hasNextPage(link) {
+  return link !== undefined && /rel="next"/.test(link);
+}
+function settleRead(plan, result, store) {
+  const included = splitIncluded(result.stdout) ?? (/\bHTTP 304\b/.test(result.stderr) ? notModified() : null);
+  if (included === null) {
+    if (plan.paginate && result.code === 0) {
+      store.markPlain(plan.key);
+      return { kind: "reread" };
+    }
+    return { kind: "done", result };
+  }
+  if (included.status === 304) {
+    if (plan.kept === null)
+      return { kind: "reread" };
+    return { kind: "done", result: { code: 0, stdout: plan.kept.stdout, stderr: "" }, notModified: true };
+  }
+  const answered = { code: result.code, stdout: included.body, stderr: result.stderr };
+  if (included.status !== 200)
+    return { kind: "done", result: answered };
+  if (result.code !== 0) {
+    if (!plan.paginate)
+      return { kind: "done", result: answered };
+    store.markPlain(plan.key);
+    return { kind: "reread" };
+  }
+  if (plan.paginate && !isShortPage(included)) {
+    store.markPlain(plan.key);
+    store.drop(plan.key);
+    return { kind: "reread" };
+  }
+  const etag = included.headers.get("etag");
+  if (etag === undefined || etag === "")
+    store.drop(plan.key);
+  else
+    store.put(plan.key, { etag, stdout: included.body });
+  return { kind: "done", result: answered };
+}
+function notModified() {
+  return { status: 304, headers: new Map, body: "" };
+}
+function isShortPage(included) {
+  if (hasNextPage(included.headers.get("link")))
+    return false;
+  let parsed;
+  try {
+    parsed = JSON.parse(included.body === "" ? "null" : included.body);
+  } catch {
+    return false;
+  }
+  return Array.isArray(parsed) && parsed.length < PAGE_SIZE;
+}
+function openStore(env = process.env, uid = process.getuid?.() ?? null) {
+  const dir = (env[GH_ETAG_DIR_ENV] ?? "").trim();
+  if (dir === "")
+    return null;
+  try {
+    const stat = lstatSync(dir);
+    if (stat.isSymbolicLink() || !stat.isDirectory())
+      return null;
+    if (stat.uid !== uid)
+      return null;
+    if ((stat.mode & 511) !== 448)
+      return null;
+  } catch {
+    return null;
+  }
+  return fileStore(dir);
+}
+function fileStore(dir) {
+  const file = (key) => join(dir, `${key}.json`);
+  const plain = (key) => join(dir, `${key}.plain`);
+  return {
+    get(key) {
+      try {
+        const read = JSON.parse(readFileSync2(file(key), "utf8"));
+        return typeof read.etag === "string" && typeof read.stdout === "string" ? { etag: read.etag, stdout: read.stdout } : null;
+      } catch {
+        return null;
+      }
+    },
+    put(key, read) {
+      const aside = join(dir, `${key}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`);
+      try {
+        writeFileSync(aside, JSON.stringify(read), { mode: 384 });
+        renameSync(aside, file(key));
+      } catch {
+        try {
+          rmSync(aside, { force: true });
+        } catch {}
+      }
+    },
+    drop(key) {
+      try {
+        rmSync(file(key), { force: true });
+      } catch {}
+    },
+    isPlain(key) {
+      return existsSync2(plain(key));
+    },
+    markPlain(key) {
+      try {
+        writeFileSync(plain(key), "", { mode: 384 });
+      } catch {}
+    }
+  };
 }
 
 // src/adapters/github/gh.ts
@@ -307,15 +510,41 @@ function refuseDispatch(args) {
 }
 function runGh(args, env) {
   refuseDispatch(args);
-  let result;
-  if (args.includes("--paginate")) {
-    result = runPaginated(args, env);
-  } else {
-    countCall(args);
-    result = run([...ghCommand(), ...args], env);
-  }
+  const result = runCounted(args, env);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
   return result;
+}
+function runCounted(args, env) {
+  const plan = env === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
+  if (plan.kind === "plain")
+    return runPlain(args, env);
+  countCall(args);
+  const settled = settleRead(plan, run([...ghCommand(), ...plan.argv]), readStore());
+  if (settled.kind === "done") {
+    if (settled.notModified)
+      countNotModified();
+    return settled.result;
+  }
+  return runPlain(args);
+}
+function runPlain(args, env) {
+  if (args.includes("--paginate"))
+    return runPaginated(args, env);
+  countCall(args);
+  return run([...ghCommand(), ...args], env);
+}
+function countNotModified() {
+  calls.recordNotModified();
+  appendGhCallLine(ghCallLine({ notModified: 1 }));
+}
+var store;
+function readStore() {
+  if (store === undefined)
+    store = openStore();
+  return store;
+}
+function ambientIdentity() {
+  return { repo: `cwd:${process.cwd()}`, token: process.env.GH_TOKEN ?? "" };
 }
 function runPaginated(args, env) {
   const result = run([...ghCommand(), ...args], { ...env ?? process.env, GH_DEBUG: "1" });
@@ -737,6 +966,69 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
+// src/domain/record/issue-tree-dashboard.ts
+var STATE_ORDER = ["done", "open", "running", "needs"];
+var IN_PROGRESS_LABEL = "atomaton/in-progress";
+var WAITING_LABEL = "atomaton/waiting-for-person";
+function classifyState(issue) {
+  if (issue.state === "CLOSED")
+    return "done";
+  if (issue.labels.includes(WAITING_LABEL))
+    return "needs";
+  if (issue.labels.includes(IN_PROGRESS_LABEL))
+    return "running";
+  return "open";
+}
+function classifyPr(pr) {
+  if (pr.state !== "OPEN")
+    return "done";
+  if (pr.labels.includes(WAITING_LABEL))
+    return "needs";
+  if (pr.labels.includes(IN_PROGRESS_LABEL))
+    return "running";
+  return "open";
+}
+function strongestState(states) {
+  let best = "done";
+  for (const s of states)
+    if (STATE_ORDER.indexOf(s) > STATE_ORDER.indexOf(best))
+      best = s;
+  return best;
+}
+function issueUrl(repo, number) {
+  return `https://github.com/${repo}/issues/${number}`;
+}
+function prUrl(repo, number) {
+  return `https://github.com/${repo}/pull/${number}`;
+}
+function buildForest(issues) {
+  const nodes = new Map(issues.map((i) => [i.number, toNode(i)]));
+  const roots = [];
+  for (const node of nodes.values()) {
+    const parent = node.issue.parentNumber !== undefined ? nodes.get(node.issue.parentNumber) : undefined;
+    if (parent)
+      parent.children.push(node);
+    else
+      roots.push(node);
+  }
+  for (const node of roots)
+    recomputeDominant(node);
+  const sort = (a, b) => STATE_ORDER.indexOf(b.dominant) - STATE_ORDER.indexOf(a.dominant) || Date.parse(b.issue.updatedAt) - Date.parse(a.issue.updatedAt);
+  for (const node of nodes.values())
+    node.children.sort(sort);
+  roots.sort(sort);
+  return roots;
+}
+function toNode(issue) {
+  const state = classifyState(issue);
+  const turns = issue.prs.map(classifyPr).filter((s) => s === "needs" || s === "running");
+  return { issue, state, dominant: strongestState([state, ...turns]), children: [] };
+}
+function recomputeDominant(node) {
+  node.dominant = strongestState([node.dominant, ...node.children.map(recomputeDominant)]);
+  return node.dominant;
+}
+
 // src/domain/record/issue-tree-dashboard-script.ts
 var DASHBOARD_SCRIPT = String.raw`
 (() => {
@@ -750,8 +1042,10 @@ var DASHBOARD_SCRIPT = String.raw`
     folds: "atomaton-dash.folds",
   };
   const SHOWS = ["needs", "running", "open", "done", "all"];
+  const STATES = ["done", "open", "running", "needs"];
   const SORT_WORD = { needs: "Needs you first", newest: "Newest first", oldest: "Oldest first", title: "Title A-Z" };
-  const RANK = { needs: 3, running: 2, open: 1, done: 0 };
+  // the schema of data.json this page draws
+  const SCHEMA = 2;
 
   // localStorage throws on a file:// page and can hold junk left by anything. Both are
   // the same answer here: nothing is remembered.
@@ -777,9 +1071,9 @@ var DASHBOARD_SCRIPT = String.raw`
     folds: json(read(KEY.folds), {}),
   };
   let totals = { issues: 0, prs: 0 };
-  let visible = { issues: 0, prs: 0 };
+  let visible = { issues: 0, prs: new Set() };
 
-  const board = () => document.querySelector('[data-live="board"]');
+  const board = () => document.getElementById("trees");
   const issueRows = () => [...document.querySelectorAll('.row[data-kind="issue"]')];
   // The row a tree or a group is keyed by: a fold's summary, or a pull-request
   // group's first row. A <section class="tree"> is only a wrapper around one of them.
@@ -800,7 +1094,7 @@ var DASHBOARD_SCRIPT = String.raw`
   };
   const rankOf = (el) => {
     const row = keyRow(el);
-    return row ? RANK[row.dataset.state] || 0 : 0;
+    return row ? STATES.indexOf(row.dataset.state) : 0;
   };
 
   /* ---------- what a row has to pass ---------- */
@@ -816,63 +1110,75 @@ var DASHBOARD_SCRIPT = String.raw`
     return true;
   }
 
+  const filtering = () => state.show !== "all" || state.search.trim() !== "";
+
   /**
-   * Walk the tree bottom-up and say whether it holds a match, itself included. Nothing
+   * Walk the tree bottom-up and say how many matches it holds, itself included. Nothing
    * is hidden inside a tree that has one: rows that did not match are drawn as context,
    * and what is open follows the matches ("want", applied by applyFolds).
    */
   function visitNode(el) {
     const row = el.matches("details.node") ? el.querySelector(":scope > summary.row") : el;
     const self = matches(row, false);
-    let below = false;
+    let below = 0;
     const box = el.querySelector(":scope > .children");
     if (box) {
       for (const child of [...box.children]) {
-        if (child.matches("details.prfold") ? visitPrGroup(child) : visitNode(child)) below = true;
+        below += child.matches("details.prfold") ? visitPrGroup(child, false) : visitNode(child);
       }
     }
-    if (el.matches("details.node")) el.dataset.want = below ? "1" : "0";
+    if (el.matches("details.node")) {
+      el.dataset.want = below ? "1" : "0";
+      const inside = row.querySelector(".inside");
+      if (inside) inside.textContent = below && filtering() ? " \u00B7 " + below + " match inside" : "";
+    }
     row.classList.toggle("context", !self);
     if (self) visible.issues += 1;
-    return self || below;
+    return (self ? 1 : 0) + below;
   }
 
-  /** A group with a match shows only its matches; one without folds with all of them in its count. */
-  function visitPrGroup(el) {
+  function visitPrGroup(el, onlyMatches) {
     const rows = [...el.querySelectorAll(":scope > .row.prrow")];
-    const hits = rows.filter((row) => matches(row, false));
+    let hits = 0;
     for (const row of rows) {
-      const ok = hits.includes(row);
-      row.hidden = hits.length > 0 && !ok;
+      const ok = matches(row, false);
+      if (ok) {
+        hits += 1;
+        visible.prs.add(row.dataset.num);
+      }
+      row.hidden = onlyMatches && !ok;
       row.classList.toggle("context", !ok);
     }
-    el.dataset.want = hits.length > 0 ? "1" : "0";
+    el.dataset.want = hits > 0 ? "1" : "0";
     const label = el.querySelector(".prsum b");
-    if (label) label.textContent = String(hits.length > 0 ? hits.length : rows.length);
-    visible.prs += hits.length;
-    return hits.length > 0;
+    if (label) label.textContent = onlyMatches && hits < rows.length ? hits + " of " + rows.length : String(rows.length);
+    return hits;
   }
 
   function applyFilter() {
-    visible = { issues: 0, prs: 0 };
+    visible = { issues: 0, prs: new Set() };
     for (const tree of document.querySelectorAll("section.tree")) {
-      tree.hidden = !visitNode(tree.firstElementChild);
+      const first = tree.firstElementChild;
+      tree.hidden = !(tree.classList.contains("unlinked") ? visitPrGroup(first, true) : visitNode(first));
     }
     drawCounts();
   }
 
   function countTotals() {
-    totals = { issues: issueRows().length, prs: document.querySelectorAll(".row.prrow").length };
+    totals = {
+      issues: issueRows().length,
+      prs: new Set([...document.querySelectorAll(".row.prrow")].map((row) => row.dataset.num)).size,
+    };
   }
 
   function drawCounts() {
-    const line = document.querySelector('[data-live="counts"]');
+    const line = document.getElementById("counts");
     if (line) {
       line.innerHTML = "<b>" + visible.issues + "</b> of " + totals.issues + " issues \u00B7 <b>" +
-        visible.prs + "</b> of " + totals.prs + " pull requests";
+        visible.prs.size + "</b> of " + totals.prs + " pull requests";
     }
     // The chips' own numbers follow the search, so they say what the
-    // Show filter is about to show rather than what the page was generated with.
+    // Show filter is about to show rather than what the data holds.
     for (const item of document.querySelectorAll("#show .mitem")) {
       const want = item.dataset.show;
       let count = 0;
@@ -885,7 +1191,16 @@ var DASHBOARD_SCRIPT = String.raw`
       if (badge) badge.textContent = String(count);
     }
     const empty = document.getElementById("empty");
-    if (empty) empty.hidden = visible.issues + visible.prs > 0;
+    if (empty) empty.hidden = !totals.issues && !totals.prs ? true : visible.issues + visible.prs.size > 0;
+  }
+
+  /** Forget the closed folds that would keep a match out of sight. */
+  function revealMatches() {
+    for (const details of document.querySelectorAll("details.node, details.prfold")) {
+      const key = foldKey(details);
+      if (details.dataset.want === "1" && state.folds[key] === false) delete state.folds[key];
+    }
+    rememberFolds();
   }
 
   /* ---------- order ---------- */
@@ -896,25 +1211,26 @@ var DASHBOARD_SCRIPT = String.raw`
     title: (a, b) => (titleOf(a) < titleOf(b) ? -1 : titleOf(a) > titleOf(b) ? 1 : 0),
   };
 
-  function sortChildren(parent, compare, roots) {
-    const kids = [...parent.children].filter((child) =>
-      roots ? child.matches("section.tree") : child.matches("details.node, details.prfold, .row"));
+  // The sorted rows go before the anchor; what is not sorted (the footer under the trees,
+  // an issue's pull request group above its children) stays where it is.
+  function sortChildren(parent, selector, compare, anchor) {
+    const kids = [...parent.children].filter((child) => child.matches(selector));
     const sorted = kids.slice().sort(compare);
     if (sorted.every((kid, i) => kid === kids[i])) return;
-    // Whatever is not being sorted -- the footer, the empty notice -- stays last.
-    const anchor = [...parent.children].find((child) => !kids.includes(child)) || null;
     for (const kid of sorted) parent.insertBefore(kid, anchor);
   }
 
   function applySort() {
     const compare = COMPARE[state.sort] || COMPARE.needs;
     const main = board();
-    if (main) sortChildren(main, compare, true);
-    for (const box of document.querySelectorAll(".children")) sortChildren(box, compare, false);
+    const anchor = main.querySelector(":scope > section.unlinked, :scope > footer");
+    sortChildren(main, "section.tree:not(.unlinked)", compare, anchor);
+    for (const box of document.querySelectorAll(".children")) sortChildren(box, "details.node, .row", compare, null);
   }
 
   /* ---------- folds ---------- */
   const foldKey = (details) => {
+    if (details.parentElement.classList.contains("unlinked")) return "unlinked";
     const head = details.querySelector(":scope > summary .num") || details.querySelector(".num");
     return (details.classList.contains("prfold") ? "p:" : "n:") + (head ? head.textContent.replace("#", "") : "");
   };
@@ -972,6 +1288,7 @@ var DASHBOARD_SCRIPT = String.raw`
       state.search = search.value;
       write(KEY.search, state.search);
       applyFilter();
+      revealMatches();
       applyFolds();
     });
   }
@@ -1004,6 +1321,10 @@ var DASHBOARD_SCRIPT = String.raw`
     }
     closeMenus();
     applyAll();
+    if (!control.dataset.sort) {
+      revealMatches();
+      applyFolds();
+    }
   });
 
   // The slash key is the search key, the way the hint on the field says.
@@ -1046,7 +1367,7 @@ var DASHBOARD_SCRIPT = String.raw`
     draw();
   })();
 
-  /* ---------- one pass, and one after every swap ---------- */
+  /* ---------- one pass over whatever is drawn ---------- */
   function applyAll() {
     countTotals();
     applySort();
@@ -1055,63 +1376,76 @@ var DASHBOARD_SCRIPT = String.raw`
     applyFolds();
   }
 
-  applyAll();
+  drawControls();
 
-  /* ---------- keeping the page current without a reload ----------
-     Every 10s, and the moment the tab comes back, fetch this same URL and compare the
-     build stamp on <body>. When it moved, replace the regions the generator owns and
-     run the pass above over the new DOM, so the search, the sort and the folds the
-     person chose survive the new data. */
+  /* ---------- the data: load it, and keep it current without a reload ----------
+     Every 10s, and the moment the tab comes back, fetch data.json. When it was
+     generated anew, redraw and run the pass above over the new rows, so the search,
+     the sort and the folds the person chose survive the new data. */
   (function keepCurrent() {
     const POLL = 10000;
     const MAX = 300000;
-    const REGIONS = ["meta", "counts", "board"];
     let timer;
     let fails = 0;
-    let swaps = 0;
-    window.__atomatonSwaps = 0;
+    let drawn = "";
 
-    const stamp = (root) => {
-      const body = (root || document).body;
-      return body ? body.dataset.build || "" : "";
-    };
+    function problem(text) {
+      const box = document.getElementById("problem");
+      box.textContent = text;
+      box.hidden = !text;
+    }
+
+    function why(error) {
+      if (location.protocol === "file:") {
+        return "A browser does not let a page opened from a file read data.json. " +
+          "Serve the folder over HTTP (for example: python3 -m http.server) or open it on GitHub Pages.";
+      }
+      return "Could not read data.json: " + error.message + ". The page needs it beside index.html, " +
+        "on the same server (GitHub Pages serving the atomaton-dashboard branch).";
+    }
+
+    function draw(data) {
+      if (data.schemaVersion !== SCHEMA) {
+        throw new Error("it has schemaVersion " + data.schemaVersion + " and this page draws " + SCHEMA + " (reload the page)");
+      }
+      const y = window.scrollY;
+      // a menu open in the old rows has nowhere to be in the new ones
+      closeMenus();
+      document.title = data.repo + " \u2014 issue trees";
+      document.getElementById("meta").innerHTML = view.header(data);
+      board().innerHTML = view.board(data, Date.parse(data.generatedAt));
+      applyAll();
+      window.scrollTo(0, y);
+    }
 
     async function tick() {
       clearTimeout(timer);
-      if (!document.hidden) {
+      // The first load happens in a hidden tab too; only the polling waits.
+      if (!document.hidden || !drawn) {
         try {
-          // 'no-cache' revalidates rather than trusting the cache: an unchanged page
-          // answers 304 and costs a few hundred bytes, not the whole board.
-          const response = await fetch(location.href, { cache: "no-cache" });
-          if (!response.ok) throw new Error(String(response.status));
-          const next = new DOMParser().parseFromString(await response.text(), "text/html");
-          if (stamp(next) !== stamp()) swap(next);
+          // 'no-cache' revalidates rather than trusting the cache: unchanged data
+          // answers 304 and costs a few hundred bytes.
+          const response = await fetch("data.json", { cache: "no-cache" });
+          if (!response.ok) throw new Error("HTTP " + response.status);
+          const data = await response.json();
+          if (data.generatedAt !== drawn) {
+            draw(data);
+            const dot = document.getElementById("live-dot");
+            if (drawn && dot) {
+              dot.classList.add("swap");
+              setTimeout(() => dot.classList.remove("swap"), 900);
+            }
+            drawn = data.generatedAt;
+          }
           fails = 0;
+          problem("");
         } catch (error) {
           fails += 1;
+          problem(why(error));
+          if (!drawn) board().innerHTML = "";
         }
       }
       timer = setTimeout(tick, Math.min(POLL * Math.pow(2, fails), MAX));
-    }
-
-    function swap(next) {
-      const y = window.scrollY;
-      // a menu open in the old DOM has nowhere to be in the new one
-      closeMenus();
-      for (const name of REGIONS) {
-        const here = document.querySelector('[data-live="' + name + '"]');
-        const theirs = next.querySelector('[data-live="' + name + '"]');
-        if (here && theirs) here.replaceWith(document.importNode(theirs, true));
-      }
-      document.body.dataset.build = stamp(next);
-      applyAll();
-      window.scrollTo(0, y);
-      window.__atomatonSwaps = ++swaps;
-      const dot = document.getElementById("live-dot");
-      if (dot) {
-        dot.classList.add("swap");
-        setTimeout(() => dot.classList.remove("swap"), 900);
-      }
     }
 
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
@@ -1120,247 +1454,187 @@ var DASHBOARD_SCRIPT = String.raw`
 })();
 `;
 
-// src/domain/record/issue-tree-dashboard.ts
-var STATE_ORDER = ["done", "open", "running", "needs"];
-var IN_PROGRESS_LABEL = "atomaton/in-progress";
-var WAITING_LABEL = "atomaton/waiting-for-person";
-var STATE_WORD = {
-  needs: "needs you",
-  running: "running",
-  open: "open",
-  done: "done"
-};
-var STATE_VAR = {
-  needs: "--need",
-  running: "--run",
-  open: "--open",
-  done: "--done"
-};
-function classifyState(issue) {
-  if (issue.state === "CLOSED")
-    return "done";
-  if (issue.labels.includes(WAITING_LABEL))
-    return "needs";
-  if (issue.labels.includes(IN_PROGRESS_LABEL))
-    return "running";
-  return "open";
-}
-function classifyPr(pr) {
-  if (pr.state !== "OPEN")
-    return "done";
-  if (pr.labels.includes(WAITING_LABEL))
-    return "needs";
-  if (pr.labels.includes(IN_PROGRESS_LABEL))
-    return "running";
-  return "open";
-}
-function strongestState(states) {
-  let best = "done";
-  for (const s of states)
-    if (STATE_ORDER.indexOf(s) > STATE_ORDER.indexOf(best))
-      best = s;
-  return best;
-}
-function ageOf(updatedAt, now) {
-  const minutes = Math.max(1, Math.round((now - Date.parse(updatedAt)) / 60000));
-  if (minutes < 60)
-    return `${minutes}m`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24)
-    return `${hours}h`;
-  return `${Math.round(hours / 24)}d`;
-}
-function escapeHtml(s) {
-  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
-}
-function issueUrl(repo, number) {
-  return `https://github.com/${repo}/issues/${number}`;
-}
-function prUrl(repo, number) {
-  return `https://github.com/${repo}/pull/${number}`;
-}
-function buildForest(issues) {
-  const nodes = new Map(issues.map((i) => [i.number, toNode(i)]));
-  const roots = [];
-  for (const node of nodes.values()) {
-    const parent = node.issue.parentNumber !== undefined ? nodes.get(node.issue.parentNumber) : undefined;
-    if (parent)
-      parent.children.push(node);
-    else
-      roots.push(node);
-  }
-  for (const node of roots)
-    recomputeDominant(node);
-  const sort = (a, b) => STATE_ORDER.indexOf(b.dominant) - STATE_ORDER.indexOf(a.dominant) || Date.parse(b.issue.updatedAt) - Date.parse(a.issue.updatedAt);
-  for (const node of nodes.values())
-    node.children.sort(sort);
-  roots.sort(sort);
-  return roots;
-}
-function toNode(issue) {
-  const state = classifyState(issue);
-  const turns = issue.prs.map(classifyPr).filter((s) => s === "needs" || s === "running");
-  return { issue, state, dominant: strongestState([state, ...turns]), children: [] };
-}
-function recomputeDominant(node) {
-  node.dominant = strongestState([node.dominant, ...node.children.map(recomputeDominant)]);
-  return node.dominant;
-}
-function rowAttributes(kind, row) {
-  return [
-    `data-kind="${kind}"`,
-    `data-num="${row.number}"`,
-    `data-state="${row.state}"`,
-    `data-updated="${Date.parse(row.updatedAt)}"`,
-    `data-author="${escapeHtml(row.author?.login ?? "")}"`,
-    `data-agent="${escapeHtml(row.agent ?? "")}"`
-  ].join(" ");
-}
-function stateChip(state) {
-  const color = STATE_VAR[state];
-  return `<span class="state ${state}"><span class="pip" style="background:var(${color})"></span>${STATE_WORD[state]}</span>`;
-}
-function agentCell(agent, labels) {
-  const live = labels.includes(IN_PROGRESS_LABEL);
-  if (!agent)
-    return `<span class="agent none">\u2014</span>`;
-  const title = live ? `${agent} is on it now` : `no run is on it. Last run: ${agent}`;
-  return `<span class="agent${live ? " live" : ""}" title="${escapeHtml(title)}"><span class="dot"></span>${escapeHtml(agent)}</span>`;
-}
-function ciChip(pr) {
-  if (pr.state === "MERGED")
-    return `<span class="ci ci-merged"><span class="mark">\u2713</span>merged</span>`;
-  if (pr.state === "CLOSED")
-    return `<span class="ci ci-draft"><span class="mark">\u2715</span>closed</span>`;
-  if (pr.draft)
-    return `<span class="ci ci-draft"><span class="mark">\u25CC</span>draft</span>`;
-  if (pr.checks === "FAILURE")
-    return `<span class="ci ci-fail"><span class="mark">\u2717</span>CI failing</span>`;
-  if (pr.checks === "SUCCESS")
-    return `<span class="ci ci-green"><span class="mark">\u2713</span>CI green</span>`;
-  if (pr.checks === "NONE")
-    return `<span class="ci ci-draft"><span class="mark">\u2013</span>no CI</span>`;
-  return `<span class="ci ci-run"><span class="mark">\u25F7</span>CI running</span>`;
-}
-function avatar(person, small, what) {
-  const cls = `av${small === " full" ? "" : small}`;
-  const href = `https://github.com/${escapeHtml(person.login)}`;
-  const title = `${what} @${person.login}`;
-  const url = person.avatarUrl ?? "";
-  const inner = url.startsWith("https://") ? `<img src="${escapeHtml(url)}" alt="" loading="lazy">` : escapeHtml(person.login.slice(0, 1).toUpperCase());
-  return `<a class="${cls}" href="${href}" title="${escapeHtml(title)}">${inner}</a>`;
-}
-function whoCell(author, commenters) {
-  const people = [
-    author ? avatar(author, " full", "opened by") : "",
-    ...commenters.filter((c) => c.login !== author?.login).slice(0, 2).map((c) => avatar(c, " sm", "comment by"))
-  ].filter((s) => s !== "");
-  return `<span class="who">${people.join("")}</span>`;
-}
-function meter(children) {
-  if (children.length === 0)
-    return "";
-  const perState = new Map;
-  for (const child of children)
-    perState.set(child.state, (perState.get(child.state) ?? 0) + 1);
-  const segments = STATE_ORDER.slice().reverse().map((state) => {
-    const count = perState.get(state);
-    if (!count)
+// src/domain/record/issue-tree-dashboard-view.ts
+function dashboardView(rules) {
+  const WORD = { needs: "needs you", running: "running", open: "open", done: "done" };
+  const COLOR = { needs: "need", running: "run", open: "open", done: "done" };
+  const rank = (state) => rules.stateOrder.indexOf(state);
+  const escapeHtml = (s) => String(s).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+  const ageOf = (updatedAt, now) => {
+    const minutes = Math.max(1, Math.round((now - Date.parse(updatedAt)) / 60000));
+    if (minutes < 60)
+      return `${minutes}m`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24)
+      return `${hours}h`;
+    return `${Math.round(hours / 24)}d`;
+  };
+  const stateChip = (state) => `<span class="state ${state}"><span class="pip" style="background:var(--${COLOR[state]})"></span>${WORD[state]}</span>`;
+  const agentCell = (agent, labels) => {
+    const live = labels.includes(rules.inProgressLabel);
+    if (!agent)
+      return `<span class="agent none">\u2014</span>`;
+    const title = live ? `${agent} is on it now` : `no run is on it. Last run: ${agent}`;
+    return `<span class="agent${live ? " live" : ""}" title="${escapeHtml(title)}"><span class="dot"></span>${escapeHtml(agent)}</span>`;
+  };
+  const ciChip = (pr) => {
+    const chip = (cls, mark, word) => `<span class="ci ci-${cls}"><span class="mark">${mark}</span>${word}</span>`;
+    if (pr.state === "MERGED")
+      return chip("merged", "\u2713", "merged");
+    if (pr.state === "CLOSED")
+      return chip("draft", "\u2715", "closed");
+    if (pr.draft)
+      return chip("draft", "\u25CC", "draft");
+    if (pr.checks === "FAILURE")
+      return chip("fail", "\u2717", "CI failing");
+    if (pr.checks === "SUCCESS")
+      return chip("green", "\u2713", "CI green");
+    if (pr.checks === "NONE")
+      return chip("draft", "\u2013", "no CI");
+    return chip("run", "\u25F7", "CI running");
+  };
+  const avatar = (person, small, what) => {
+    const url = person.avatarUrl ?? "";
+    const inner = url.startsWith("https://") ? `<img src="${escapeHtml(url)}" alt="" loading="lazy">` : escapeHtml(person.login.slice(0, 1).toUpperCase());
+    return `<a class="av${small ? " sm" : ""}" href="https://github.com/${escapeHtml(person.login)}" title="${escapeHtml(`${what} @${person.login}`)}">${inner}</a>`;
+  };
+  const whoCell = (author, commenters) => {
+    const others = commenters.filter((c) => c.login !== author?.login).slice(0, 2);
+    const people = [...author ? [avatar(author, false, "opened by")] : [], ...others.map((c) => avatar(c, true, "comment by"))];
+    return `<span class="who">${people.join("")}</span>`;
+  };
+  const meter = (issue) => {
+    if (issue.progress.total === 0)
       return "";
-    const cssVar = { needs: "need-bar", running: "run-bar", open: "open-bar", done: "done-bar" }[state];
-    return `<i style="flex:${count};background:var(--${cssVar})"></i>`;
-  }).join("");
-  const done = perState.get("done") ?? 0;
-  return `<span class="meter">${segments}</span><span class="t">${done}/${children.length}</span>`;
-}
-function foldSummary(node) {
-  const parts = [
-    node.children.length > 0 ? `${node.children.length} ${node.children.length === 1 ? "child" : "children"}` : "",
-    node.issue.prs.length > 0 ? `${node.issue.prs.length} PR` : ""
-  ].filter((p) => p !== "");
-  return parts.length > 0 ? `<span class="foldsum">${parts.join(" \xB7 ")}</span>` : "";
-}
-function hasBody(node) {
-  return node.children.length > 0 || node.issue.prs.length > 0;
-}
-function issueNode(node, page, isRoot) {
-  const { issue, dominant } = node;
-  const classes = `row${isRoot ? " root" : ""} ${dominant}`;
-  const attrs = rowAttributes("issue", {
-    number: issue.number,
-    state: dominant,
-    author: issue.author,
-    agent: issue.agent,
-    updatedAt: issue.updatedAt
-  });
-  const cells = [
-    `<span class="caret"></span>`,
-    `<span class="id"><a class="num" href="${issueUrl(page.repo, issue.number)}">#${issue.number}</a></span>`,
-    stateChip(dominant),
-    `<span class="issue"><a class="ttl" href="${issueUrl(page.repo, issue.number)}">${escapeHtml(issue.title)}</a>${foldSummary(node)}</span>`,
-    `<span class="on">${agentCell(issue.agent, issue.labels)}</span>`,
-    `<span class="prog">${meter(node.children)}</span>`,
-    whoCell(issue.author, issue.commenters),
-    `<span class="age">${ageOf(issue.updatedAt, page.now)}</span>`
-  ].join(`
+    const segments = rules.stateOrder.slice().reverse().map((state) => {
+      const count = issue.children.filter((child) => child.state === state).length;
+      return count ? `<i style="flex:${count};background:var(--${COLOR[state]}-bar)"></i>` : "";
+    }).join("");
+    return `<span class="meter">${segments}</span><span class="t">${issue.progress.done}/${issue.progress.total}</span>`;
+  };
+  const rowAttributes = (kind, row, state) => `data-kind="${kind}" data-num="${Number(row.number)}" data-state="${state}" data-updated="${Date.parse(row.updatedAt)}" ` + `data-author="${escapeHtml(row.author?.login ?? "")}" data-agent="${escapeHtml(row.agent ?? "")}"`;
+  const prRow = (pr, now) => {
+    const url = escapeHtml(pr.url);
+    const title = escapeHtml(pr.title);
+    const state = pr.turnState;
+    return [
+      `<div class="row prrow${state === "done" ? " done" : ""}" ${rowAttributes("pr", pr, state)}>`,
+      `<span class="caret"></span>`,
+      `<span class="id"><a class="plabel" href="${url}" title="${title}">PR</a><a class="num" href="${url}">#${Number(pr.number)}</a></span>`,
+      stateChip(state),
+      `<span class="issue"><a class="ttl" href="${url}" title="${title}">${title}</a></span>`,
+      `<span class="on">${agentCell(pr.agent, pr.labels)}${ciChip(pr)}</span>`,
+      `<span class="prog"></span>`,
+      whoCell(pr.author, pr.commenters),
+      `<span class="age">${ageOf(pr.updatedAt, now)}</span>`,
+      `</div>`
+    ].join(`
 `);
-  if (!hasBody(node))
-    return `<div class="${classes}" ${attrs}>
+  };
+  const prGroup = (prs, now, heading) => {
+    const ordered = prs.slice().sort((a, b) => rank(b.turnState) - rank(a.turnState) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.number - a.number);
+    return [
+      `<details class="prfold" open>`,
+      `<summary class="prsum"><span class="tri"></span>${heading} \xB7 <b>${ordered.length}</b></summary>`,
+      ...ordered.map((pr) => prRow(pr, now)),
+      `</details>`
+    ].join(`
+`);
+  };
+  const issueNode = (issue, now, isRoot) => {
+    const state = issue.subtreeState;
+    const classes = `row${isRoot ? " root" : ""} ${state}`;
+    const url = escapeHtml(issue.url);
+    const under = [
+      issue.children.length > 0 ? `${issue.children.length} ${issue.children.length === 1 ? "child" : "children"}` : "",
+      issue.prs.length > 0 ? `${issue.prs.length} PR` : ""
+    ].filter((p) => p !== "").join(" \xB7 ");
+    const cells = [
+      `<span class="caret"></span>`,
+      `<span class="id"><a class="num" href="${url}">#${Number(issue.number)}</a></span>`,
+      stateChip(state),
+      `<span class="issue"><a class="ttl" href="${url}">${escapeHtml(issue.title)}</a>` + `${under ? `<span class="foldsum">${under}<b class="inside"></b></span>` : ""}</span>`,
+      `<span class="on">${agentCell(issue.agent, issue.labels)}</span>`,
+      `<span class="prog">${meter(issue)}</span>`,
+      whoCell(issue.author, issue.commenters),
+      `<span class="age">${ageOf(issue.updatedAt, now)}</span>`
+    ].join(`
+`);
+    const attrs = rowAttributes("issue", issue, state);
+    if (!under)
+      return `<div class="${classes}" ${attrs}>
 ${cells}
 </div>`;
-  const body = [
-    issue.prs.length > 0 ? prGroup(issue.prs, page) : "",
-    ...node.children.map((child) => issueNode(child, page, false))
-  ].filter((s) => s !== "").join(`
+    return [
+      `<details class="node" open>`,
+      `<summary class="${classes}" ${attrs}>`,
+      cells,
+      `</summary>`,
+      `<div class="children">`,
+      ...issue.prs.length > 0 ? [prGroup(issue.prs, now, "Pull requests")] : [],
+      ...issue.children.map((child) => issueNode(child, now, false)),
+      `</div>`,
+      `</details>`
+    ].join(`
 `);
-  return [
-    `<details class="node" open>`,
-    `<summary class="${classes}" ${attrs}>`,
-    cells,
-    `</summary>`,
-    `<div class="children">`,
-    body,
-    `</div>`,
-    `</details>`
-  ].join(`
+  };
+  const flatten = (issues) => issues.flatMap((issue) => [issue, ...flatten(issue.children)]);
+  const clock = (iso) => iso.slice(0, 16).replace("T", " ");
+  const header = (data) => {
+    const issues = flatten(data.issues);
+    const prs = [...issues.flatMap((i) => i.prs), ...data.unlinkedPrs];
+    const distinct = new Set(prs.map((pr) => pr.number)).size;
+    const repeated = prs.length - distinct;
+    const needs = issues.filter((i) => i.subtreeState === "needs").length;
+    const loose = data.unlinkedPrs.filter((pr) => pr.turnState === "needs").length;
+    const [owner, name] = data.repo.split("/");
+    const repoUrl = `https://github.com/${escapeHtml(data.repo)}`;
+    const run = data.runNumber === undefined ? "" : ` \xB7 run #${escapeHtml(data.runNumber)}`;
+    return [
+      `<div>`,
+      `<a class="repo" href="${repoUrl}">${escapeHtml(owner ?? "")} / ${escapeHtml(name ?? "")}</a>`,
+      `<div class="headline"><h1>Issue trees</h1>`,
+      `<a class="needpill" href="#" data-show="needs"><span class="pip"></span>${needs}${loose ? ` + ${loose} PR` : ""} need you</a></div>`,
+      `</div>`,
+      `<div class="head-right">`,
+      `<a class="btn-new" href="${repoUrl}/issues/new">`,
+      `<svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><path d="M6.5 1v11M1 6.5h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
+      `New issue</a>`,
+      `<div class="bar-meta">Updated ${clock(data.generatedAt)} UTC${run} \xB7 <span class="live" id="live-dot"><span class="pulse"></span>auto</span><br>`,
+      `${data.issues.length} trees \xB7 ${issues.length} issues \xB7 ${distinct} pull requests${repeated ? ` (${repeated} listed twice)` : ""}</div>`,
+      `</div>`
+    ].join(`
 `);
+  };
+  const board = (data, now) => {
+    const trees = data.issues.map((issue) => `<section class="tree">
+${issueNode(issue, now, true)}
+</section>`);
+    if (data.unlinkedPrs.length > 0) {
+      trees.push(`<section class="tree unlinked">
+${prGroup(data.unlinkedPrs, now, "Pull requests linked to no issue")}
+</section>`);
+    }
+    return [
+      data.truncated.length > 0 ? `<p class="notice">Incomplete: reading the ${escapeHtml(data.truncated.join(" and "))} stopped at its limit, so some are missing.</p>` : "",
+      trees.length > 0 ? trees.join(`
+`) : `<p class="lede">No issues yet.</p>`,
+      `<footer>`,
+      `<div class="legend">`,
+      ...rules.stateOrder.slice().reverse().map((state) => `<span><i style="background:var(--${state === "done" ? "done-bar" : COLOR[state]})"></i>${WORD[state]}</span>`),
+      `<span><span class="prlbl">PR</span>pull request</span>`,
+      `</div>`,
+      `<span>Click a row to fold it \xB7 the bar counts that issue's own sub-issues</span>`,
+      `<span style="margin-left:auto">Generated by Atomaton \xB7 as of ${clock(data.generatedAt)} UTC</span>`,
+      `</footer>`,
+      `<div class="empty" id="empty" hidden><p>Nothing matches this search and filter.</p><a class="ctl" href="#" id="clearall">Clear the filters</a></div>`
+    ].join(`
+`);
+  };
+  return { header, board, ageOf, agentCell, ciChip };
 }
-function prGroup(prs, page) {
-  const ordered = prs.slice().sort((a, b) => STATE_ORDER.indexOf(classifyPr(b)) - STATE_ORDER.indexOf(classifyPr(a)) || Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.number - a.number);
-  return [
-    `<details class="prfold" open>`,
-    `<summary class="prsum"><span class="tri"></span>Pull requests \xB7 <b>${ordered.length}</b></summary>`,
-    ...ordered.map((pr) => prRow(pr, page)),
-    `</details>`
-  ].join(`
-`);
-}
-function prRow(pr, page) {
-  const state = classifyPr(pr);
-  const url = prUrl(page.repo, pr.number);
-  const classes = `row prrow${state === "done" ? " done" : ""}`;
-  const attrs = rowAttributes("pr", {
-    number: pr.number,
-    state,
-    author: pr.author,
-    agent: pr.agent,
-    updatedAt: pr.updatedAt
-  });
-  const cells = [
-    `<span class="caret"></span>`,
-    `<span class="id"><a class="plabel" href="${url}" title="${escapeHtml(pr.title)}">PR</a><a class="num" href="${url}">#${pr.number}</a></span>`,
-    stateChip(state),
-    `<span class="issue"><a class="ttl" href="${url}" title="${escapeHtml(pr.title)}">${escapeHtml(pr.title)}</a></span>`,
-    `<span class="on">${agentCell(pr.agent, pr.labels)}${ciChip(pr)}</span>`,
-    `<span class="prog"></span>`,
-    whoCell(pr.author, pr.commenters),
-    `<span class="age">${ageOf(pr.updatedAt, page.now)}</span>`
-  ].join(`
-`);
-  return `<div class="${classes}" ${attrs}>
-${cells}
-</div>`;
-}
+
+// src/domain/record/issue-tree-dashboard-page.ts
 var SHOW_ITEMS = [
   { id: "needs", word: "Needs you", pip: "var(--need)" },
   { id: "running", word: "Running", pip: "var(--run)" },
@@ -1374,75 +1648,36 @@ var SORT_ITEMS = [
   { id: "oldest", word: "Oldest first" },
   { id: "title", word: "Title A\u2013Z" }
 ];
-function menuItem(item, count, on, attr) {
+function menuItem(item, counted, on, attr) {
   const pip = item.pip ? `<span class="pip" style="background:${item.pip}"></span>` : "";
-  const badge = count === undefined ? "" : `<span class="n">${count}</span>`;
+  const badge = counted ? `<span class="n"></span>` : "";
   return `<a class="mitem${on ? " on" : ""}" href="#" ${attr}="${item.id}">${pip}<span class="mname">${item.word}</span>${badge}</a>`;
 }
-function renderDashboard(issues, meta, now) {
-  const forest = buildForest(issues);
-  const page = { repo: meta.repo, now };
-  const byState = { needs: 0, running: 0, open: 0, done: 0 };
-  let prTotal = 0;
-  const tally = (node) => {
-    byState[node.dominant] += 1;
-    prTotal += node.issue.prs.length;
-    node.children.forEach(tally);
-  };
-  forest.forEach(tally);
-  const showCount = (id) => id === "all" ? issues.length : byState[id];
-  const repoUrl = `https://github.com/${meta.repo}`;
-  const [owner, name] = meta.repo.split("/");
-  const runNumber = meta.runNumber === undefined ? "" : escapeHtml(meta.runNumber);
-  const runUrl = meta.runNumber !== undefined && /^\d+$/.test(meta.runNumber) ? `${repoUrl}/actions/runs/${meta.runNumber}` : "";
-  const runLabel = runNumber === "" ? "" : ` \xB7 ${runUrl ? `<a href="${runUrl}">run #${runNumber}</a>` : `run #${runNumber}`}`;
-  const generated = escapeHtml(meta.generatedAtUtc);
-  const trees = forest.length === 0 ? `  <p class="lede">No issues yet.</p>` : forest.map((node) => `  <section class="tree">
-${issueNode(node, page, true)}
-  </section>`).join(`
-`);
+function renderDashboardPage(logoSvg) {
+  const rules = { stateOrder: STATE_ORDER, inProgressLabel: IN_PROGRESS_LABEL };
   return `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escapeHtml(meta.repo)} \u2014 issue trees</title>
-${faviconLink(meta.logoSvg)}
+<title>Issue trees</title>
+${faviconLink(logoSvg)}
 <style>${CSS}</style>
 </head>
-<body data-build="${runNumber}-${now}">
+<body>
 
 <header class="bar">
-  <div class="wrap bar-inner" data-live="meta">
-    <div>
-      <a class="repo" href="${repoUrl}">${escapeHtml(owner ?? "")} / ${escapeHtml(name ?? "")}</a>
-      <div class="headline">
-        <h1>Issue trees</h1>
-        <a class="needpill" href="#" data-show="needs"><span class="pip"></span>${byState.needs} need you</a>
-      </div>
-    </div>
-    <div class="head-right">
-      <a class="btn-new" href="${repoUrl}/issues/new">
-        <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><path d="M6.5 1v11M1 6.5h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        New issue
-      </a>
-      <div class="bar-meta">
-        Updated ${generated} UTC${runLabel}
-        \xB7 <span class="live" id="live-dot"><span class="pulse"></span>auto</span><br>
-        ${forest.length} trees \xB7 ${issues.length} issues \xB7 ${prTotal} pull requests
-      </div>
-    </div>
-  </div>
+  <div class="wrap bar-inner" id="meta"><h1>Issue trees</h1></div>
 </header>
 
 <div class="filters">
   <div class="wrap" style="position:relative">
     <div class="fbar">
       <div class="chips" id="show">
-${SHOW_ITEMS.map((item) => `        ${menuItem(item, showCount(item.id), item.id === "needs", "data-show")}`).join(`
+${SHOW_ITEMS.map((item) => `        ${menuItem(item, true, item.id === "needs", "data-show")}`).join(`
 `)}
       </div>
-      <span class="result" data-live="counts"><b>${issues.length}</b> of ${issues.length} issues \xB7 <b>${prTotal}</b> of ${prTotal} pull requests</span>
+      <span class="result" id="counts"></span>
     </div>
     <div class="fbar">
       <label class="search">
@@ -1453,7 +1688,7 @@ ${SHOW_ITEMS.map((item) => `        ${menuItem(item, showCount(item.id), item.id
       <details class="scope" id="sort" style="margin-left:auto">
         <summary class="ctl"><span class="pre">Sort: </span><span class="val">Needs you first</span> <span class="caret-d"></span></summary>
         <div class="menu">
-${SORT_ITEMS.map((item) => `          ${menuItem(item, undefined, item.id === "needs", "data-sort")}`).join(`
+${SORT_ITEMS.map((item) => `          ${menuItem(item, false, item.id === "needs", "data-sort")}`).join(`
 `)}
         </div>
       </details>
@@ -1470,27 +1705,15 @@ ${SORT_ITEMS.map((item) => `          ${menuItem(item, undefined, item.id === "n
   </div>
 </div>
 
-<main class="wrap" data-live="board">
-${trees}
-
-  <footer>
-    <div class="legend">
-      <span><i style="background:var(--need)"></i>needs you</span>
-      <span><i style="background:var(--run)"></i>running</span>
-      <span><i style="background:var(--open)"></i>open</span>
-      <span><i style="background:#A2AAB6"></i>done</span>
-      <span><span class="prlbl">PR</span>pull request</span>
-    </div>
-    <span>Click a row to fold it \xB7 the bar counts that issue's own sub-issues</span>
-    <span style="margin-left:auto">Generated by Atomaton \xB7 as of ${generated} UTC</span>
-  </footer>
-  <div class="empty" id="empty" hidden>
-    <p>Nothing matches this search and filter.</p>
-    <a class="ctl" href="#" id="clearall">Clear the filters</a>
-  </div>
+<main class="wrap" id="board">
+  <p class="notice" id="problem" role="alert" hidden></p>
+  <div id="trees"><p class="lede">Loading\u2026 If this stays, reload the page.</p></div>
 </main>
 
-<script>${DASHBOARD_SCRIPT}</script>
+<noscript><p class="notice">This page draws data.json with JavaScript, which is off.</p></noscript>
+<script>
+const view = (${dashboardView.toString()})(${JSON.stringify(rules)});
+${DASHBOARD_SCRIPT}</script>
 </body>
 </html>
 `;
@@ -1765,15 +1988,15 @@ var CSS = String.raw`
     .search{width:100%;order:-1;height:36px}
     .scope .menu{width:min(260px,calc(100vw - 28px))}
     main.wrap{padding-top:10px}
-    .row{grid-template-columns:14px auto minmax(0,1fr);align-items:start;gap:4px 8px;padding:9px 12px 9px 8px}
+    .row{grid-template-columns:14px auto minmax(0,1fr) auto;align-items:start;gap:4px 8px;padding:9px 12px 9px 8px}
     .row > .caret{grid-column:1;grid-row:1;padding-top:7px}
     .row > .state{grid-column:2;grid-row:1}
     .row > .id{grid-column:2;grid-row:2;padding-left:2px}
     .row > .issue{grid-column:3;grid-row:1 / 3}
     .row > .on{grid-column:2 / 4;grid-row:3;margin-top:4px}
     .row > .prog{grid-column:2;grid-row:4;margin-top:2px}
-    .row > .who{grid-column:2 / 4;grid-row:4;justify-self:end}
-    .row > .age{grid-column:3;grid-row:2;justify-self:end;font-size:11px}
+    .row > .who{grid-column:4;grid-row:3;justify-self:end}
+    .row > .age{grid-column:4;grid-row:1;padding-top:3px;justify-self:end;font-size:11px}
     .issue .ttl{white-space:normal}
     .children{margin-left:14px}
     .children .row{padding-left:8px}
@@ -1809,10 +2032,10 @@ var CSS = String.raw`
     .children .children{margin-left:5px}
     .prsum{padding:9px 12px 9px 10px;font-size:12px}
     .agent.none{display:none}
-    /* no agent and no CI: the row does not need its third band */
-    .row:not(:has(.agent:not(.none))) > .on{display:none}
-    .row:not(:has(.agent:not(.none))) > .who{grid-area:1 / 3;justify-self:end;margin:0}
-    .row:not(:has(.agent:not(.none))) > .age{grid-area:1 / 4}
+    /* no agent and no CI: the row does not need its third band. A pull request's CI is in it. */
+    .row:not(:has(.agent:not(.none), .ci)) > .on{display:none}
+    .row:not(:has(.agent:not(.none), .ci)) > .who{grid-area:1 / 3;justify-self:end;margin:0}
+    .row:not(:has(.agent:not(.none), .ci)) > .age{grid-area:1 / 4}
     .row{gap:5px 8px}
     .legend span:has(.prlbl) em{display:none}
     footer .legend{font-size:11px}
@@ -1827,6 +2050,11 @@ var CSS = String.raw`
   .av img{width:100%;height:100%;border-radius:50%;object-fit:cover;display:block}
   /* The PR label went from a word to a link: the underline is the title's job. */
   a.plabel{text-decoration:none}
+  /* what a closed row holds that the filter is looking for */
+  .foldsum .inside{color:var(--need);font-weight:600}
+  .unlinked > details > .prsum{border-top:none}
+  /* why the page shows less than it should */
+  .notice{margin:0 0 10px;padding:10px 14px;border:1px solid var(--need-bar);border-radius:8px;background:var(--need-bg);color:var(--need)}
 `;
 
 // src/domain/record/issue-tree-dashboard-data.ts
@@ -2257,9 +2485,6 @@ function readAround(coords, node, state, readAt, read = ghGraphqlReadLookups) {
   }
   return { readAt, issues, prs, parents };
 }
-function utcClock(now) {
-  return new Date(now).toISOString().slice(11, 16);
-}
 function log(message) {
   console.error(`[dashboard] ${message}`);
 }
@@ -2290,7 +2515,7 @@ function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math
     inTree("config", "user.name", "GitHub Actions");
     const published = (path) => {
       try {
-        return readFileSync2(`${worktreeDir}/${path}`, "utf8");
+        return readFileSync3(`${worktreeDir}/${path}`, "utf8");
       } catch {
         return;
       }
@@ -2309,7 +2534,7 @@ function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math
         return;
       const { files, message } = built;
       for (const [path, content] of Object.entries(files))
-        writeFileSync(`${worktreeDir}/${path}`, content);
+        writeFileSync2(`${worktreeDir}/${path}`, content);
       inTree("add", ...Object.keys(files));
       if (inTree("diff", "--cached", "--quiet").code === 0)
         return;
@@ -2322,20 +2547,16 @@ function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math
     }
     return `could not push to ${BRANCH} in ${PUSH_ATTEMPTS} attempts: ${refused}`;
   } finally {
-    rmSync(worktreeDir, { recursive: true, force: true });
+    rmSync2(worktreeDir, { recursive: true, force: true });
     inRepo("worktree", "prune");
   }
 }
-function renderFiles(snapshot, repo, runNumber, now) {
-  const meta = { repo, logoSvg: logo_default, generatedAtUtc: utcClock(now), runNumber };
+function renderData(snapshot, repo, runNumber, now) {
   if (snapshot.truncated.length > 0) {
     console.log(`::warning::Issue tree dashboard is incomplete: the ${snapshot.truncated.join(" and ")} walk hit its page bound`);
   }
-  return {
-    html: renderDashboard(assembleSnapshot(snapshot).issues, meta, now),
-    data: `${JSON.stringify(renderDashboardData(snapshot, meta, new Date(now).toISOString()), null, 2)}
-`
-  };
+  return `${JSON.stringify(renderDashboardData(snapshot, { repo, runNumber }, new Date(now).toISOString()), null, 2)}
+`;
 }
 function writeDashboard(options) {
   const { repo, runNumber, node, rebuildIfStale = false, read = ghGraphqlReadLookups, clock = Date.now } = options;
@@ -2366,10 +2587,10 @@ function writeDashboard(options) {
     const next = applyReading(state ?? emptyState(repo), reading);
     const snapshot = snapshotOf(next);
     count = snapshot.issues.length;
-    const { html, data } = renderFiles(snapshot, repo, runNumber, Date.parse(reading.readAt));
+    const data = renderData(snapshot, repo, runNumber, Date.parse(reading.readAt));
     const message = runNumber === undefined ? `dashboard: between runs (${count} issues)` : `dashboard: after run ${runNumber} (${count} issues)`;
     return {
-      files: { [PAGE_PATH]: html, [DATA_PATH]: data, [STATE_PATH]: `${JSON.stringify(next, null, 2)}
+      files: { [PAGE_PATH]: renderDashboardPage(logo_default), [DATA_PATH]: data, [STATE_PATH]: `${JSON.stringify(next, null, 2)}
 ` },
       message
     };
@@ -2395,8 +2616,7 @@ async function main() {
     throw new Error("no --repo and no GITHUB_REPOSITORY: nowhere to read the issues from");
   const runNumber = values["run-number"];
   if (values.stdout) {
-    const { html, data } = renderFiles(collectAll(repoCoordinates(repo)), repo, runNumber, Date.now());
-    console.log(values.json ? data : html);
+    console.log(values.json ? renderData(collectAll(repoCoordinates(repo)), repo, runNumber, Date.now()) : renderDashboardPage(logo_default));
     return;
   }
   const node = values.node === undefined || values.node === "" ? undefined : Number(values.node);

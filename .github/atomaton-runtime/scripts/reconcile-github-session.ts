@@ -116,9 +116,13 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
+  notModified = 0;
   record(args, requests = 1) {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
+  }
+  recordNotModified() {
+    this.notModified++;
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -133,7 +137,8 @@ class CallCounter {
     if (this.total === 0)
       return "";
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+    const free = this.notModified > 0 ? ` not-modified=${this.notModified}` : "";
+    return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
 function looksRateLimited(text) {
@@ -180,6 +185,9 @@ function appendGhCallLine(line, env = process.env) {
 `);
   } catch {}
 }
+
+// src/adapters/github/gh-conditional.ts
+var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;

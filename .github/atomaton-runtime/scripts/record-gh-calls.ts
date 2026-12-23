@@ -13,6 +13,7 @@ function buildGhCallRecord(lines, env, at) {
   const counts = {};
   const coreUsed = {};
   const graphqlUsed = {};
+  let notModified = 0;
   for (const text of lines) {
     if (text.trim() === "")
       continue;
@@ -24,6 +25,8 @@ function buildGhCallRecord(lines, env, at) {
     }
     for (const [key, n] of Object.entries(line.counts ?? {}))
       counts[key] = (counts[key] ?? 0) + n;
+    if (typeof line.notModified === "number")
+      notModified += line.notModified;
     if (line.coreUsed?.start !== undefined)
       coreUsed.start = line.coreUsed.start;
     if (line.coreUsed?.end !== undefined)
@@ -41,6 +44,7 @@ function buildGhCallRecord(lines, env, at) {
     at,
     counts,
     ...Object.keys(coreUsed).length > 0 ? { coreUsed } : {},
+    ...notModified > 0 ? { notModified } : {},
     ...Object.keys(graphqlUsed).length > 0 ? { graphqlUsed } : {}
   };
 }
@@ -48,7 +52,10 @@ function ghCallTotal(record) {
   return Object.values(record.counts).reduce((a, b) => a + b, 0);
 }
 function ghCallRecordLine(record) {
-  return `[gh-calls] workflow=${record.workflow} job=${record.job} total=${ghCallTotal(record)}`;
+  const free = record.notModified ? ` not-modified=${record.notModified}` : "";
+  const { start, end } = record.graphqlUsed ?? {};
+  const graphql = start !== undefined && end !== undefined ? ` graphql=${end - start}` : "";
+  return `[gh-calls] workflow=${record.workflow} job=${record.job} total=${ghCallTotal(record)}${free}${graphql}`;
 }
 
 // src/adapters/github/gh-call-file.ts
@@ -130,9 +137,13 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
+  notModified = 0;
   record(args, requests = 1) {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
+  }
+  recordNotModified() {
+    this.notModified++;
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -147,9 +158,13 @@ class CallCounter {
     if (this.total === 0)
       return "";
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+    const free = this.notModified > 0 ? ` not-modified=${this.notModified}` : "";
+    return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
+
+// src/adapters/github/gh-conditional.ts
+var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;

@@ -48,9 +48,13 @@ function endpointKey(args) {
 
 class CallCounter {
   counts = new Map;
+  notModified = 0;
   record(args, requests = 1) {
     const key = endpointKey(args);
     this.counts.set(key, (this.counts.get(key) ?? 0) + requests);
+  }
+  recordNotModified() {
+    this.notModified++;
   }
   snapshot() {
     return Object.fromEntries(this.counts);
@@ -65,7 +69,8 @@ class CallCounter {
     if (this.total === 0)
       return "";
     const rows = [...this.counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-    return `[gh-calls] total=${this.total} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
+    const free = this.notModified > 0 ? ` not-modified=${this.notModified}` : "";
+    return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
 
@@ -86,7 +91,7 @@ function usageByRun(records) {
     const key = `${r.runId}#${r.attempt}`;
     let run = runs.get(key);
     if (!run) {
-      run = { runId: r.runId, attempt: r.attempt, total: 0, byStage: {} };
+      run = { runId: r.runId, attempt: r.attempt, total: 0, byStage: {}, notModified: 0 };
       runs.set(key, run);
     }
     run.total += total(r.counts);
@@ -94,9 +99,10 @@ function usageByRun(records) {
     const { start, end } = r.coreUsed ?? {};
     if (start !== undefined && end !== undefined)
       run.coreUsedDelta = (run.coreUsedDelta ?? 0) + (end - start);
-    const g = r.graphqlUsed ?? {};
-    if (g.start !== undefined && g.end !== undefined)
-      run.graphqlUsedDelta = (run.graphqlUsedDelta ?? 0) + (g.end - g.start);
+    const graphql = r.graphqlUsed ?? {};
+    if (graphql.start !== undefined && graphql.end !== undefined)
+      run.graphqlUsedDelta = (run.graphqlUsedDelta ?? 0) + (graphql.end - graphql.start);
+    run.notModified += r.notModified ?? 0;
   }
   return [...runs.values()];
 }
@@ -109,10 +115,11 @@ function usageByHour(records) {
     const start = Math.floor(at / HOUR_MS) * HOUR_MS;
     let h = hours.get(start);
     if (!h) {
-      h = { usage: { hour: start, total: 0, byWorkflow: {}, runs: 0 }, runs: new Set };
+      h = { usage: { hour: start, total: 0, byWorkflow: {}, runs: 0, notModified: 0 }, runs: new Set };
       hours.set(start, h);
     }
     h.usage.total += total(r.counts);
+    h.usage.notModified += r.notModified ?? 0;
     h.runs.add(`${r.runId}#${r.attempt}`);
     add(h.usage.byWorkflow[r.workflow] ??= {}, r.counts);
   }
@@ -175,10 +182,11 @@ function renderGhCalls(records, now) {
   }
   out.push("### By hour", "");
   const hours = usageByHour(records).filter((h) => h.hour >= now.getTime() - GH_CALLS_HOURS_SHOWN * HOUR_MS);
-  out.push(...table(["hour (UTC)", "runs", "calls", "by workflow"], hours.map((h) => [
+  out.push(...table(["hour (UTC)", "runs", "calls", "304", "by workflow"], hours.map((h) => [
     hourLabel(h.hour),
     h.runs,
     h.total,
+    h.notModified,
     Object.entries(h.byWorkflow).map(([wf, c]) => `${wf}: ${total(c)}`).join(", ")
   ])));
   out.push("");
@@ -187,16 +195,19 @@ function renderGhCalls(records, now) {
   const runs = usageByRun(oldestFirst).slice(-RUNS_SHOWN);
   const rows = [];
   for (const run of runs) {
-    rows.push([`**${run.runId}#${run.attempt}**`, "", "", run.total, run.coreUsedDelta ?? "", run.graphqlUsedDelta ?? ""]);
+    rows.push([`**${run.runId}#${run.attempt}**`, "", "", run.total, run.notModified, run.coreUsedDelta ?? "", run.graphqlUsedDelta ?? ""]);
     for (const [stage, counts] of Object.entries(run.byStage)) {
       for (const [key, n] of sortedRows(counts))
-        rows.push([run.runId, stage, `\`${key}\``, n, "", ""]);
+        rows.push([run.runId, stage, `\`${key}\``, n, "", "", ""]);
     }
   }
-  out.push(...table(["run", "workflow / job", "endpoint", "calls", "core.used \u0394", "graphql.used \u0394"], rows));
+  out.push(...table(["run", "workflow / job", "endpoint", "calls", "304", "core.used \u0394", "graphql.used \u0394"], rows));
   out.push("");
   return out;
 }
+
+// src/adapters/github/gh-conditional.ts
+var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
@@ -516,7 +527,6 @@ var DEFAULT_CHECK_TIMEOUT_MINUTES = 30;
 var DEFAULT_DEPLOY_TIMEOUT_MINUTES = 60;
 var WAVE_QUEUE_MINUTES = 15;
 var DEFAULT_CHECK_WAIT_MINUTES = DEFAULT_CHECK_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
-var DEFAULT_DEPLOY_WAIT_MINUTES = DEFAULT_DEPLOY_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
 
 // src/domain/delivery/declared-jobs.ts
 var DECLARED_JOB_KEYS = [
@@ -552,6 +562,7 @@ var CHECKS = {
   where: "checks.jobs",
   secrets: CHECK_JOB_RESERVED,
   defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+  waitedFor: true,
   extra: {
     keys: ["extras"],
     read: (entry, where, problems) => {
@@ -1184,21 +1195,22 @@ function parseCallRecord(key, text) {
   const v = jsonObject(text);
   if (!id || !v)
     return;
-  const { workflow, job, at, counts, coreUsed, graphqlUsed } = v;
+  const { workflow, job, at, counts, coreUsed, notModified, graphqlUsed } = v;
   if (typeof workflow !== "string" || typeof job !== "string" || typeof at !== "string")
     return;
   if (!isObject(counts) || !Object.values(counts).every(isCount))
     return;
   const record = { runId: id.runId, attempt: id.attempt, workflow, job, at, counts };
-  if (isObject(coreUsed)) {
-    const { start, end } = coreUsed;
-    record.coreUsed = { ...isCount(start) ? { start } : {}, ...isCount(end) ? { end } : {} };
-  }
-  if (isObject(graphqlUsed)) {
-    const { start, end } = graphqlUsed;
-    record.graphqlUsed = { ...isCount(start) ? { start } : {}, ...isCount(end) ? { end } : {} };
-  }
+  if (isObject(coreUsed))
+    record.coreUsed = startEnd(coreUsed);
+  if (isCount(notModified) && notModified > 0)
+    record.notModified = notModified;
+  if (isObject(graphqlUsed))
+    record.graphqlUsed = startEnd(graphqlUsed);
   return record;
+}
+function startEnd({ start, end }) {
+  return { ...isCount(start) ? { start } : {}, ...isCount(end) ? { end } : {} };
 }
 function parseLedger(text) {
   const v = jsonObject(text);
