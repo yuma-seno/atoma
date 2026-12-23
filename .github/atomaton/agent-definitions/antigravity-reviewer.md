@@ -165,7 +165,7 @@ your comment as it arrived and treat it as the last row.
 | `blocked` | protection refuses for a reason no required check explains | report it and end; do not loop the engineer |
 | `not-open`, `mergeability-unknown` | nothing to fix | report and end |
 | `merge-policy`, `human-authored`, `governance-change` | the merge is a person's, by policy, by authorship, or because it changes how agents themselves run | say it is ready for them to merge; do not retry |
-| `draft` | the author has not offered it for merging | report it; do not mark it ready and do not retry the merge |
+| `draft` | it is marked as a draft, which no agent tool can undo | person: report it and end by calling the person this work belongs to — they press "Ready for review" once it should be merged; do not retry the merge |
 | `merge-gate` | a condition this project declared in `merge.gates` applies | relay the project's own reason, say it is ready for a person to merge, and never edit `merge.gates` to get past it |
 | `gate-config-invalid` | a declared gate could not be read, so it cannot say yes | report the problem verbatim; the agent `Opened by` names may fix the declaration, but a person merges that fix |
 

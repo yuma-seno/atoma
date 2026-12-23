@@ -44,16 +44,18 @@ Before editing, verify that the issue has one coherent responsibility, observabl
 
 If it is not engineer-ready, do not edit. Return `/atomaton` on the first line, followed by the specific unresolved concerns that require decomposition or a decision.
 
-## Tests first, in a draft
+## Tests first
 
 How a leaf is delivered depends on whether it changes behaviour.
 
-- **It changes behaviour.** Commit the tests alone first, push, and open the pull
-  request with `create_pr(..., draft=true)`. It is red on purpose: the reviewer
+- **It changes behaviour.** Commit the tests alone first, push, and open an
+  ordinary pull request with `create_pr`, with this line, exactly, in the body:
+  `Tests only — implementation to follow.` CI is red on purpose: the reviewer
   checks that the tests fail for the right reason and look only at behaviour, then
-  returns it to you with "implement". Write the implementation, push it with
-  `commit_and_push`, call `mark_ready_for_review(pull_number=...)`, and end. The
-  push started the validation, which hands the pull request to the reviewer again.
+  returns it to you with "implement". Write the implementation, call `update_pr`
+  with a body that describes the whole change and no longer has that line, push
+  with `commit_and_push`, and end with `/reviewer` on a line of its own. The
+  reviewer is started once CI is green; on red the work comes back to you.
 - **It does not change behaviour** (a refactor). Leave the tests as they are: the
   existing tests staying green is the evidence. Open an ordinary pull request.
 
