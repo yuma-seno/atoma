@@ -19229,6 +19229,8 @@ function parseCoreRateLimit(response) {
 function quotaLow(core, threshold) {
   return core.remaining < threshold;
 }
+
+// src/domain/record/gh-calls.ts
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -19568,7 +19570,9 @@ function safeEnd(text, count) {
 // src/adapters/github/issue-index.ts
 var INDEX_BRANCH = "atomaton-index";
 var INDEX_PATH = "issue-index.json";
-var INDEX_VERSION = 4;
+var SHARD_SPAN = 1000;
+var shardPath = (shard) => `issue-index-${shard}.json`;
+var INDEX_VERSION = 5;
 function log(message) {
   console.error(`[atomaton-search] ${message}`);
 }
@@ -19698,6 +19702,54 @@ function newestTimestamp(issues, fallback) {
       newest = issue.updatedAt;
   return newest;
 }
+function indexFiles(index) {
+  const shards = new Map;
+  for (const issue of index.issues) {
+    const shard = Math.floor(issue.number / SHARD_SPAN);
+    const held = shards.get(shard);
+    if (held)
+      held.push(issue);
+    else
+      shards.set(shard, [issue]);
+  }
+  const { version, updatedThrough, lastSweep } = index;
+  const files = new Map([[INDEX_PATH, JSON.stringify({ version, updatedThrough, lastSweep, shards: [...shards.keys()] })]]);
+  for (const [shard, issues] of shards)
+    files.set(shardPath(shard), JSON.stringify({ issues }));
+  return files;
+}
+function readIndexFiles(read) {
+  const parse = (path) => {
+    const text = read(path);
+    if (text === undefined)
+      throw new Error(`${path} could not be read`);
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error(`${path} was not valid JSON`);
+    }
+  };
+  try {
+    const meta = parse(INDEX_PATH);
+    if (meta.version !== INDEX_VERSION)
+      return { unusable: `index format ${meta.version} is not ${INDEX_VERSION}` };
+    const issues = meta.shards.flatMap((shard) => {
+      const path = shardPath(shard);
+      const held = parse(path).issues;
+      if (!Array.isArray(held))
+        throw new Error(`${path} holds no issue list`);
+      return held;
+    });
+    return {
+      version: INDEX_VERSION,
+      updatedThrough: meta.updatedThrough,
+      ...meta.lastSweep ? { lastSweep: meta.lastSweep } : {},
+      issues: issues.sort((a, b) => b.number - a.number)
+    };
+  } catch (error) {
+    return { unusable: error.message };
+  }
+}
 function withDerived(index) {
   const chunks = chunksFor(index.issues);
   const titles = new Map(index.issues.map((issue) => [issue.number, issue.title]));
@@ -19707,6 +19759,7 @@ ${chunk.text}`);
 }
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
+var DATA_BRANCH = "atomaton-data";
 function gitPipe(input, ...args) {
   const proc = Bun.spawnSync({ cmd: ["git", ...args], stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe" });
   return {
@@ -19715,27 +19768,34 @@ function gitPipe(input, ...args) {
     stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
   };
 }
-function restoreFromBranch(branch, targetPath) {
+function restoreFromBranch(branch) {
   const fetched = gitRun("fetch", "origin", branch, "--depth=1");
   if (fetched.code !== 0) {
     console.error(`[atomaton-index] no stored index: git fetch ${branch} failed: ${fetched.stderr || fetched.stdout || "(no output)"}`);
     return;
   }
-  if (gitRun("cat-file", "-e", `origin/${branch}:${targetPath}`).code !== 0)
+  const tip = gitRun("rev-parse", "--verify", `origin/${branch}^{commit}`);
+  if (tip.code !== 0)
     return;
-  const shown = gitRun("show", `origin/${branch}:${targetPath}`);
-  return shown.code === 0 ? shown.stdout : undefined;
+  return (path) => {
+    const shown = gitRun("show", `${tip.stdout}:${path}`);
+    return shown.code === 0 ? shown.stdout : undefined;
+  };
 }
-function saveAsOnlyCommit(branch, targetPath, content, commitMessage) {
+function saveAsOnlyCommit(branch, files, commitMessage) {
   gitRun("config", "user.email", "action@github.com");
   gitRun("config", "user.name", "GitHub Actions");
-  const blob = gitPipe(content, "hash-object", "-w", "--stdin");
-  if (blob.code !== 0)
-    return `could not hash-object the index: ${blob.stderr || blob.stdout || "(no output)"}`;
-  const tree = gitPipe(`100644 blob ${blob.stdout}	${targetPath}
-`, "mktree");
+  let entries = "";
+  for (const [path, content] of files) {
+    const blob = gitPipe(content, "hash-object", "-w", "--stdin");
+    if (blob.code !== 0)
+      return `could not hash-object ${path}: ${blob.stderr || blob.stdout || "(no output)"}`;
+    entries += `100644 blob ${blob.stdout}	${path}
+`;
+  }
+  const tree = gitPipe(entries, "mktree");
   if (tree.code !== 0)
-    return `could not mktree for ${targetPath}: ${tree.stderr || tree.stdout || "(no output)"}`;
+    return `could not mktree for ${[...files.keys()].join(", ")}: ${tree.stderr || tree.stdout || "(no output)"}`;
   const commit = gitPipe(commitMessage, "commit-tree", tree.stdout);
   if (commit.code !== 0)
     return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
@@ -19745,6 +19805,7 @@ function saveAsOnlyCommit(branch, targetPath, content, commitMessage) {
   }
   return;
 }
+var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
 // src/entrypoints/tools/lib/harden.ts
 import { statSync as statSync2 } from "fs";
@@ -19852,18 +19913,14 @@ function currentIssue() {
   return nodeNumber();
 }
 function loadIndex() {
-  const stored = restoreFromBranch(INDEX_BRANCH, INDEX_PATH);
+  const read = restoreFromBranch(INDEX_BRANCH);
   let previous;
-  if (stored) {
-    try {
-      const parsed = JSON.parse(stored);
-      if (parsed.version === INDEX_VERSION)
-        previous = parsed;
-      else
-        log2(`index format ${parsed.version} is not ${INDEX_VERSION}; rebuilding it`);
-    } catch {
-      log2("the stored index was not valid JSON; rebuilding it");
-    }
+  if (read) {
+    const stored = readIndexFiles(read);
+    if ("unusable" in stored)
+      log2(`${stored.unusable}; rebuilding the index`);
+    else
+      previous = stored;
   }
   const now = new Date;
   const plan = planIndexLoad(previous, now, deferReason);
@@ -19880,7 +19937,7 @@ function loadIndex() {
     log2(`sweep: ${swept.length} issues after listing every one`);
   if (previous && fresh.length === 0 && !sweep) {
     log2(`index current: ${previous.issues.length} issues, nothing changed since ${since}`);
-    return previous.bm25 && previous.chunks ? previous : withDerived(previous);
+    return withDerived(previous);
   }
   const issues = mergeIssues(swept ?? previous?.issues ?? [], fresh);
   log2(`index: ${issues.length} issues (${fresh.length} fetched${since ? ` since ${since}` : " \u2014 full build"})`);
@@ -19890,7 +19947,7 @@ function loadIndex() {
     ...sweep ? { lastSweep: now.toISOString() } : previous?.lastSweep ? { lastSweep: previous.lastSweep } : {},
     issues
   });
-  const reason = saveAsOnlyCommit(INDEX_BRANCH, INDEX_PATH, JSON.stringify(index), `atomaton: issue search index (${issues.length} issues)`);
+  const reason = saveAsOnlyCommit(INDEX_BRANCH, indexFiles(index), `atomaton: issue search index (${issues.length} issues)`);
   if (reason) {
     report("warning", `could not save the search index; every search from here rebuilds it (${reason})`);
   }
@@ -19965,7 +20022,7 @@ async function searchIssues(a) {
   const index = loadIndex();
   const chunks = index.chunks;
   const bm25 = index.bm25;
-  if (!chunks?.length || !bm25) {
+  if (!chunks.length) {
     throw new Error("The issue index holds no issues, so nothing was searched. An index that never filled looks exactly like a repository with no issues, and this cannot tell them apart: `list_issues` answers directly, and `get_issue` reads one whose number you already have.");
   }
   const candidates = rankIssues(chunks, score(bm25, a.query), CANDIDATES2).filter((match) => match.issue !== currentIssue());
