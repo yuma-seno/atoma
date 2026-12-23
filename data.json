@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-23T15:41:16.006Z",
+  "generatedAt": "2026-12-23T16:11:05.523Z",
   "truncated": [],
   "issues": [
     {
@@ -4976,6 +4976,23 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 320,
+      "title": "release: declare 0.12.7",
+      "url": "https://github.com/yuma-seno/atoma/pull/320",
+      "state": "MERGED",
+      "turnState": "done",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-23T16:10:34Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "issues": []
+    },
     {
       "number": 317,
       "title": "Take Atomaton v0.45.27 onto this tree",
