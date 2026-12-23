@@ -142,7 +142,7 @@ ATOMA_CONFIG_FINDING: kind=duplicate_tool severity=error tool=read servers=files
 ## Names, prefixes and reserved namespaces
 
 - A tool's callable name is `server__tool`, or `tool` when its server sets `unprefixed: true`.
-- `atoma_builtin__` is reserved for built-ins. An external tool whose name starts with it fails startup with "External tool uses reserved Atoma namespace".
+- `builtin__` is reserved for built-ins. An external tool whose name starts with it fails startup with "External tool uses reserved Atoma namespace". This also means no external server can be named `builtin` with tools under it. The built-in server is advertised as `builtin` (falling back to `builtin_skills` when a server already has that name).
 - `load_skill` is the built-in tool's name, and no `server__` prefix is added to it.
 
 `tool_allowlist` and `tool_denylist` are written with the names the **server** advertises (`read`, `create_pr`), never with the `server__` prefix, whatever `unprefixed` says. A pattern written with the prefix matches nothing and is reported as `dead_guard`. An allowlist whose patterns all miss refuses every tool on that server, so the run starts and nothing it offers can be called. Hook payloads, by contrast, carry the prefixed name.

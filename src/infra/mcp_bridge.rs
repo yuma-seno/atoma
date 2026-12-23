@@ -196,14 +196,17 @@ impl Drop for McpHttpBridge {
     }
 }
 
+/// The display name the built-in server is advertised under. It avoids the `atoma` stem
+/// on purpose: the model copies this name into its tool calls, and the `atoma`/`atomaton`
+/// names it sees elsewhere were measured being mixed up with it.
 fn unique_builtin_display_name(taken: &HashSet<String>) -> String {
-    if !taken.contains("atoma_builtin") {
-        return "atoma_builtin".to_string();
+    if !taken.contains("builtin") {
+        return "builtin".to_string();
     }
-    let mut candidate = "atoma_skills".to_string();
+    let mut candidate = "builtin_skills".to_string();
     let mut suffix = 2usize;
     while taken.contains(&candidate) {
-        candidate = format!("atoma_skills_{suffix}");
+        candidate = format!("builtin_skills_{suffix}");
         suffix += 1;
     }
     candidate
@@ -897,5 +900,17 @@ mod tests {
         assert_eq!(*host.flushed_calls.lock().unwrap(), vec![0]);
 
         bridge.shutdown().await;
+    }
+
+    #[test]
+    fn builtin_display_name_is_builtin_and_falls_back_past_taken_names() {
+        let none: HashSet<String> = HashSet::new();
+        assert_eq!(unique_builtin_display_name(&none), "builtin");
+
+        let taken = HashSet::from(["builtin".to_string()]);
+        assert_eq!(unique_builtin_display_name(&taken), "builtin_skills");
+
+        let taken = HashSet::from(["builtin".to_string(), "builtin_skills".to_string()]);
+        assert_eq!(unique_builtin_display_name(&taken), "builtin_skills_2");
     }
 }
