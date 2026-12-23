@@ -1032,6 +1032,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_failed_reply_for_an_over_long_prompt_is_recognised() {
+        for reply in [
+            json!({"status": "failed", "error": {"code": "context_length_exceeded"}}),
+            json!({"status": "failed", "error": {"code": "invalid_prompt"},
+                   "error_type": "context_length_exceeded"}),
+        ] {
+            let raw: ResponsesReply = serde_json::from_value(reply.clone()).unwrap();
+            let error = reply_to_llm_response(raw, None).expect_err("a failed reply");
+            assert!(
+                error
+                    .downcast_ref::<crate::domain::ports::PromptTooLong>()
+                    .is_some(),
+                "{reply}: {error:#}"
+            );
+        }
+    }
+
     /// A failed reply is a failure, not an empty answer.
     ///
     /// Measured: a router answered HTTP 200 with

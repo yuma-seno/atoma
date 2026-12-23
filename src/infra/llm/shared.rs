@@ -2445,6 +2445,93 @@ mod streaming_tests {
         );
     }
 
+    async fn spawn_status_server(status: &'static str, body: String) -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = [0u8; 8192];
+                let _ = stream.read(&mut buffer).await;
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes()).await;
+            }
+        });
+        address
+    }
+
+    fn is_too_long(error: &anyhow::Error) -> bool {
+        error
+            .downcast_ref::<crate::domain::ports::PromptTooLong>()
+            .is_some()
+    }
+
+    /// Each row is a refusal as one provider documents or sends it.
+    #[tokio::test]
+    async fn a_structured_too_long_refusal_is_recognised_on_both_paths() {
+        let refusals = [
+            (
+                "400 Bad Request",
+                json!({"error":{"code":"context_length_exceeded"}}),
+            ),
+            (
+                "400 Bad Request",
+                json!({"error":{"code":"model_max_prompt_tokens_exceeded"}}),
+            ),
+            (
+                "400 Bad Request",
+                json!({"error":{"code":400,"metadata":{"error_type":"context_length_exceeded"}}}),
+            ),
+            (
+                "413 Payload Too Large",
+                json!({"type":"error","error":{"type":"request_too_large"}}),
+            ),
+        ];
+        for (status, body) in refusals {
+            let address = spawn_status_server(status, body.to_string()).await;
+            let url = format!("http://{address}");
+            let client = reqwest::Client::new();
+
+            let plain = send_json_with_retry::<Value>("LLM", || client.post(&url))
+                .await
+                .err()
+                .expect("refused");
+            assert!(is_too_long(&plain), "{body}: {plain:#}");
+
+            let mut on_delta = |_: &str| Ok(());
+            let streamed = stream_from(address, &mut on_delta).await.unwrap_err();
+            assert!(is_too_long(&streamed), "{body}: {streamed:#}");
+        }
+    }
+
+    /// The sentence alone is not evidence, and neither is a plain `invalid_request_error`.
+    #[tokio::test]
+    async fn a_refusal_that_only_says_too_long_in_its_text_is_an_ordinary_failure() {
+        let body = json!({"type":"error","error":{
+            "type":"invalid_request_error",
+            "message":"prompt is too long: context_length_exceeded"
+        }});
+        let address = spawn_status_server("400 Bad Request", body.to_string()).await;
+
+        let mut on_delta = |_: &str| Ok(());
+        let error = stream_from(address, &mut on_delta).await.unwrap_err();
+
+        assert!(!is_too_long(&error), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn a_too_long_refusal_delivered_mid_stream_is_recognised() {
+        let body = sse_body(&[json!({"error":{"code":"context_length_exceeded"}})]);
+        let (address, _) = spawn_sse_server(body).await;
+
+        let mut on_delta = |_: &str| Ok(());
+        let error = stream_from(address, &mut on_delta).await.unwrap_err();
+
+        assert!(is_too_long(&error), "{error:#}");
+    }
+
     /// A provider error delivered mid-stream is surfaced rather than parsed as a
     /// chunk with no choices.
     #[tokio::test]
