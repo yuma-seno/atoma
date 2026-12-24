@@ -688,6 +688,157 @@ function commentOnDetailed(repo, number, body) {
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
 
+// src/adapters/github/tags.ts
+var TAG_PREFIX = `atomaton:`;
+var EVERY_TAG_PATTERN = [];
+function makeTag(key, valuePattern, parse, render) {
+  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
+  EVERY_TAG_PATTERN.push(pattern);
+  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(${valuePattern})\\s*-->`);
+  const read = (text) => {
+    const m = re.exec(text);
+    return m ? parse(m[1]) : undefined;
+  };
+  return {
+    marker: `${TAG_PREFIX}${key}`,
+    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
+    read,
+    readProse: (text) => read(proseOnly(text)),
+    has: (text) => re.test(text),
+    hasProse: (text) => re.test(proseOnly(text)),
+    search: (value) => `${TAG_PREFIX}${key}=${render(value)}`
+  };
+}
+function numericTag(key) {
+  return makeTag(key, "\\d+", Number, String);
+}
+function stringTag(key, valuePattern) {
+  return makeTag(key, valuePattern, (raw) => raw, (value) => value);
+}
+function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
+  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
+  EVERY_TAG_PATTERN.push(pattern);
+  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`);
+  const read = (text) => {
+    const m = re.exec(text);
+    return m ? parse(m) : undefined;
+  };
+  return {
+    marker: `${TAG_PREFIX}${key}`,
+    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
+    read,
+    readProse: (text) => read(proseOnly(text)),
+    has: (text) => re.test(text),
+    hasProse: (text) => re.test(proseOnly(text)),
+    search: searchValue
+  };
+}
+var STOP_TAG = stringTag("stop", "requested");
+var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+  const verb = match[1];
+  const answers = match[2];
+  const run = match[3];
+  if (verb === undefined || answers === undefined || run === undefined)
+    return;
+  return { verb, answers: Number(answers), run: Number(run) };
+}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
+  const ask = match[1];
+  const run = match[2];
+  if (ask === undefined || run === undefined)
+    return;
+  const head = match[3];
+  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
+}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+  const state = match[1];
+  const ask = match[2];
+  const run = match[3];
+  if (state !== "wrapped-up" || ask === undefined || run === undefined)
+    return;
+  return { state, ask: Number(ask), run: Number(run) };
+}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
+var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) run=(\d+))?`, (match) => {
+  const supersede = match[1];
+  if (supersede === undefined)
+    return;
+  const by = match[2];
+  const run = match[3];
+  return by === undefined || run === undefined ? { supersede: Number(supersede) } : { supersede: Number(supersede), by: Number(by), run: Number(run) };
+}, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
+var PARENT_ISSUE_TAG = numericTag("parent-issue");
+var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var AWAITS_TAG = numericTag("awaits");
+var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
+var RESUMED_BY_TAG = numericTag("resumed-by");
+var UNFIXED_TAG = numericTag("unfixed");
+var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
+var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
+var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
+var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
+var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
+var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
+var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
+var CHANGED_TAG = stringTag("changed", "yes|no");
+var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
+var AGGREGATED_TAG = numericTag("aggregated");
+var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
+var SUB_RESULT_TAG = numericTag("sub-result");
+var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
+  const head = match[1];
+  const ask = match[2];
+  const run = match[3];
+  return {
+    ...head !== undefined ? { head } : {},
+    ...ask !== undefined ? { ask: Number(ask) } : {},
+    ...run !== undefined ? { run: Number(run) } : {}
+  };
+}, (hold) => [
+  "validation",
+  hold.head !== undefined ? `head=${hold.head}` : "",
+  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
+].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
+var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
+  id: m[1],
+  sha: m[2],
+  by: m[3],
+  reds: Number(m[4]),
+  tasks: m[5].split(",").map((pair) => {
+    const [issue, agent] = pair.split(":");
+    return { issue: Number(issue), agent };
+  })
+}), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
+var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
+var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
+var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
+var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
+var QUOTES_TAG = numericTag("quotes");
+function isQuotation(body) {
+  return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
+}
+function withLLMContext(value, body) {
+  return `${LLM_CONTEXT_TAG.write(value)}
+${body}`;
+}
+function withoutTags(text) {
+  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
+}
+function stripTags(text) {
+  const tags = EVERY_TAG_PATTERN.join("|");
+  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
+  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
+}
+function proseOnly(text) {
+  return fenceSegments(text).map((segment) => segment.code ? `
+` : segment.text).join("");
+}
+
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
@@ -968,152 +1119,17 @@ function actorOfIsBot(isBot) {
   return actorFrom(isBot);
 }
 
-// src/adapters/github/tags.ts
-var TAG_PREFIX = `atomaton:`;
-var EVERY_TAG_PATTERN = [];
-function makeTag(key, valuePattern, parse, render) {
-  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
-  EVERY_TAG_PATTERN.push(pattern);
-  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(${valuePattern})\\s*-->`);
-  const read = (text) => {
-    const m = re.exec(text);
-    return m ? parse(m[1]) : undefined;
-  };
-  return {
-    marker: `${TAG_PREFIX}${key}`,
-    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
-    read,
-    readProse: (text) => read(proseOnly(text)),
-    has: (text) => re.test(text),
-    hasProse: (text) => re.test(proseOnly(text)),
-    search: (value) => `${TAG_PREFIX}${key}=${render(value)}`
-  };
-}
-function numericTag(key) {
-  return makeTag(key, "\\d+", Number, String);
-}
-function stringTag(key, valuePattern) {
-  return makeTag(key, valuePattern, (raw) => raw, (value) => value);
-}
-function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
-  const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
-  EVERY_TAG_PATTERN.push(pattern);
-  const re = new RegExp(`<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`);
-  const read = (text) => {
-    const m = re.exec(text);
-    return m ? parse(m) : undefined;
-  };
-  return {
-    marker: `${TAG_PREFIX}${key}`,
-    write: (value) => `<!-- ${TAG_PREFIX}${key}=${render(value)} -->`,
-    read,
-    readProse: (text) => read(proseOnly(text)),
-    has: (text) => re.test(text),
-    hasProse: (text) => re.test(proseOnly(text)),
-    search: searchValue
-  };
-}
-var STOP_TAG = stringTag("stop", "requested");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
-  const verb = match[1];
-  const answers = match[2];
-  const run = match[3];
-  if (verb === undefined || answers === undefined || run === undefined)
-    return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
-  const ask = match[1];
-  const run = match[2];
-  if (ask === undefined || run === undefined)
-    return;
-  const head = match[3];
-  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
-}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
-var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
-  const state = match[1];
-  const ask = match[2];
-  const run = match[3];
-  if (state !== "wrapped-up" || ask === undefined || run === undefined)
-    return;
-  return { state, ask: Number(ask), run: Number(run) };
-}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
-var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) run=(\d+))?`, (match) => {
-  const supersede = match[1];
-  if (supersede === undefined)
-    return;
-  const by = match[2];
-  const run = match[3];
-  return by === undefined || run === undefined ? { supersede: Number(supersede) } : { supersede: Number(supersede), by: Number(by), run: Number(run) };
-}, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
-var PARENT_ISSUE_TAG = numericTag("parent-issue");
-var WAITING_ISSUE_TAG = numericTag("waiting-issue");
-var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
-var RESUMED_BY_TAG = numericTag("resumed-by");
-var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
-var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
-var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
-var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
-var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
-var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
-var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
-var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
-var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
-var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
-var CHANGED_TAG = stringTag("changed", "yes|no");
-var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
-var AGGREGATED_TAG = numericTag("aggregated");
-var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
-var SUB_RESULT_TAG = numericTag("sub-result");
-var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
-  const head = match[1];
-  const ask = match[2];
-  const run = match[3];
-  return {
-    ...head !== undefined ? { head } : {},
-    ...ask !== undefined ? { ask: Number(ask) } : {},
-    ...run !== undefined ? { run: Number(run) } : {}
-  };
-}, (hold) => [
-  "validation",
-  hold.head !== undefined ? `head=${hold.head}` : "",
-  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
-].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
-var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
-  id: m[1],
-  sha: m[2],
-  by: m[3],
-  reds: Number(m[4]),
-  tasks: m[5].split(",").map((pair) => {
-    const [issue, agent] = pair.split(":");
-    return { issue: Number(issue), agent };
-  })
-}), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
-var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
-var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
-var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
-var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
-var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
-var QUOTES_TAG = numericTag("quotes");
-function isQuotation(body) {
-  return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
-}
-function withLLMContext(value, body) {
-  return `${LLM_CONTEXT_TAG.write(value)}
-${body}`;
-}
-function withoutTags(text) {
-  return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
-}
-function stripTags(text) {
-  const tags = EVERY_TAG_PATTERN.join("|");
-  const lineEnd = String.raw`(?:\r?\n|(?:\\r)?\\n)?`;
-  return text.replace(new RegExp(String.raw`(?:^[ \t]*)?(?:${tags})[ \t]*${lineEnd}`, "gm"), "");
-}
-function proseOnly(text) {
-  return fenceSegments(text).map((segment) => segment.code ? `
-` : segment.text).join("");
+// src/adapters/github/comment-list.ts
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
 }
 
 // src/domain/delivery/runner-health.ts
@@ -1282,6 +1298,45 @@ function liveRunsFor(workflows, repo, number, ownRunId, listing) {
   if (!listed.read)
     return listed;
   return { read: true, runs: listed.runs.filter((run) => run.number === number && (run.id === undefined || run.id !== ownRunId)) };
+}
+
+// src/adapters/github/outcome.ts
+function issueOutcome(reason) {
+  const said = (reason ?? "").toLowerCase();
+  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
+}
+function pullRequestOutcome(merged) {
+  return merged ? "done" : "abandoned";
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
 
 // src/domain/work/effective-parent.ts
@@ -1475,15 +1530,6 @@ function replayLinks(repo, number, currentChildren, read = ghGraphqlRead) {
 }
 function replayedParent(repo, number, read = ghGraphqlRead) {
   return replayLinks(repo, number, undefined, read).parent ?? 0;
-}
-
-// src/adapters/github/outcome.ts
-function issueOutcome(reason) {
-  const said = (reason ?? "").toLowerCase();
-  return said === "not_planned" || said === "duplicate" ? "abandoned" : "done";
-}
-function pullRequestOutcome(merged) {
-  return merged ? "done" : "abandoned";
 }
 
 // src/adapters/runner/config.ts
@@ -2939,17 +2985,6 @@ function threadOrUnreadable(repo, number) {
     return;
   }
 }
-function listComments(repo, number) {
-  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  mustSucceed(listed, `read comments on #${number}`);
-  const pages = splitConcatenatedJson(listed.stdout);
-  const flat = [];
-  for (const page of pages) {
-    if (Array.isArray(page))
-      flat.push(...page);
-  }
-  return flat;
-}
 
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
@@ -3129,6 +3164,7 @@ var STATUS_MAP = {
   changed: "modified"
 };
 var NOT_A_CHANGE = new Set(["unchanged"]);
+var MERGE_STATE_RETRY_DELAY_MS = [2000, 4000, 8000];
 var MERGE_VERDICTS = {
   CLEAN: "clear",
   UNSTABLE: "unrequired-failure",
@@ -3298,7 +3334,14 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   if (!pr.known)
     return throwOnFailure(pr.why);
   const view = pr.value;
-  const mergeState = readPullRequest(repo, num, "mergeStateStatus");
+  const readMergeState = () => readPullRequest(repo, num, "mergeStateStatus");
+  let mergeState = readMergeState();
+  for (const delay of MERGE_STATE_RETRY_DELAY_MS) {
+    if (view.state !== "OPEN" || !mergeState.known || mergeState.value.mergeStateStatus !== "UNKNOWN")
+      break;
+    Bun.sleepSync(delay);
+    mergeState = readMergeState();
+  }
   if (!mergeState.known)
     log2(`WARN ${mergeState.why}`);
   const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
@@ -3394,36 +3437,6 @@ function validationRefusalLines(head, sentence, cause) {
     cause.replaceAll("```", "'''"),
     "```"
   ];
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
 
 // src/adapters/github/sub-issue-report.ts
@@ -3660,10 +3673,6 @@ function deployDispatch(trigger, ref, options) {
 // src/domain/delivery/auto-merge.ts
 var PROVENANCE_CONTEXT = "atomaton/auto-merge";
 var PROVENANCE_CREATOR = "github-actions[bot]";
-var MARKER = /<!--\s*atomaton:auto-merge=([A-Za-z0-9_-]+)\s*-->/;
-function autoMergeMarkerKind(body) {
-  return MARKER.exec(body)?.[1];
-}
 var AUTO_MERGE_KINDS = {
   release: "workflow",
   update: "update"
@@ -3673,7 +3682,7 @@ function autoMergeEligibility(facts) {
     ok: false,
     detail: `the machinery merges only a pull request marked for auto-merge and proven by its own job: ${why}`
   });
-  const kindName = autoMergeMarkerKind(facts.body);
+  const kindName = facts.markerKind;
   if (kindName === undefined)
     return refuse("the body carries no `atomaton:auto-merge=<kind>` marker");
   const token = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
@@ -3752,7 +3761,7 @@ function machineryMayMerge(signals, refs, provenance, mergingAs) {
     };
   }
   const eligibility = autoMergeEligibility({
-    body: refs.body,
+    markerKind: AUTO_MERGE_TAG.readProse(refs.body),
     authoredByBot: signals.authoredByAgent,
     headSha: refs.headRefOid,
     statuses: provenance
@@ -4050,7 +4059,7 @@ function main() {
     handBack(repo, number, `the pull request could not be read (${read.why})`);
     process.exit(1);
   }
-  const kindName = autoMergeMarkerKind(read.value.body ?? "");
+  const kindName = AUTO_MERGE_TAG.readProse(read.value.body ?? "");
   const kindToken = kindName !== undefined && Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
   let token;
   if (kindToken === "update") {

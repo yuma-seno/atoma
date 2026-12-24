@@ -17703,6 +17703,7 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
   };
 }
 var STOP_TAG = stringTag("stop", "requested");
+var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
 var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
   const verb = match[1];
   const answers = match[2];
@@ -17737,8 +17738,10 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var AWAITS_TAG = numericTag("awaits");
 var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
+var UNFIXED_TAG = numericTag("unfixed");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
@@ -19022,7 +19025,7 @@ var ROOT_ISSUE_ARGS_SCHEMA = ISSUE_ARGS_SCHEMA.extend({
     source: stringType().min(1).describe("Where the defect showed. The MCP server's name when a tool call showed it (`shell`, `github`, ...); " + `otherwise one of ${NON_SERVER_SOURCES.map((s) => `\`${s}\``).join(", ")}.`),
     kind: enumType(DEFECT_KINDS).describe("`no_answer`: no result came back (timed out, hung, crashed, stopped responding). " + "`error`: a result came back saying it failed or was refused. " + "`wrong_result`: it reported success, but the answer was wrong or degraded. " + "`missing`: a feature, tool or dependency the work needs is not there.")
   }).nullable().describe("The key of a defect report: an open issue filed with the same key gets this report as a comment " + "instead of a second issue. `null` when this is not a defect report, such as a decision to be made " + "or a `security-finding:`."),
-  waiting_issue: numberType().int().positive().optional().describe("Number of an issue that is waiting for this one. When this issue is closed as completed, the " + "machinery comments on that issue and starts an agent on it again; closed as not planned, " + "nothing is started. Omit it when nothing waits.")
+  waiting_issue: numberType().int().positive().optional().describe("This run's own issue (on a pull request run, the issue it delivers), when it cannot go on until the " + "new one is fixed. It starts waiting as it would for a child and THIS SESSION ENDS, so " + "commit_and_push anything worth keeping first. Closed as completed, an agent is started on it " + "again; closed any other way, it is handed to a person. Omit it when nothing waits.")
 });
 var LIST_ISSUES_SCHEMA = objectType({
   state: enumType(["open", "closed", "all"]).optional().describe("Issue state filter. Defaults to 'open'."),
@@ -20818,6 +20821,19 @@ function resolveNotify(repo, number) {
   return owner;
 }
 
+// src/adapters/github/comment-list.ts
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
+}
+
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
   const said = (reason ?? "").toLowerCase();
@@ -20828,6 +20844,77 @@ function pullRequestOutcome(merged) {
 }
 function saysOpen(state) {
   return (state ?? "").toLowerCase() === "open";
+}
+
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/adapters/github/awaited-issues.ts
+function readWaits(repo, number) {
+  const awaited = new Set;
+  let claimed = false;
+  let unfixed = false;
+  for (const { body = "", user } of listComments(repo, number)) {
+    if (actorOfUserType(user?.type) === "person" || isQuotation(body))
+      continue;
+    if (TOOK_TAG.readProse(body) !== undefined) {
+      unfixed = false;
+      claimed = true;
+    }
+    if (UNFIXED_TAG.readProse(body) !== undefined)
+      unfixed = true;
+    const on = AWAITS_TAG.readProse(body);
+    const verb = ENDED_TAG.readProse(body)?.verb;
+    if (on !== undefined || verb === "waiting")
+      claimed = false;
+    if (on !== undefined)
+      awaited.add(on);
+    else if (!["waiting", "refused"].includes(verb ?? "waiting"))
+      awaited.clear();
+  }
+  return { awaited, claimed, unfixed };
+}
+function stillOpen(repo, awaited) {
+  return [...awaited].filter((issue) => {
+    const state = readTargetState(issue, repo);
+    if (!state.known)
+      throw new Error(`could not read awaited issue #${issue}: ${state.why}`);
+    return state.state === "open";
+  });
+}
+function awaitedOpenOn(repo, number) {
+  return stillOpen(repo, readWaits(repo, number).awaited);
+}
+function heldFromAutoWake(repo, number) {
+  const { awaited, unfixed } = readWaits(repo, number);
+  return unfixed || stillOpen(repo, awaited).length > 0;
 }
 
 // src/domain/work/issue-links.ts
@@ -20871,7 +20958,12 @@ function openUnderOf(repo, number) {
   if (links.unavailable !== undefined)
     return;
   const open = (nodes) => nodes.filter((node) => node.state === "open").length;
-  return open(links.children) + open(links.pullRequests);
+  try {
+    return open(links.children) + open(links.pullRequests) + awaitedOpenOn(repo, Number(number)).length;
+  } catch (error) {
+    console.error(`could not read what #${number} waits for: ${error.message}`);
+    return;
+  }
 }
 var LINK_LIMIT = 50;
 var QUERY = `
@@ -21836,17 +21928,6 @@ function threadOrUnreadable(repo, number) {
     return;
   }
 }
-function listComments(repo, number) {
-  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  mustSucceed(listed, `read comments on #${number}`);
-  const pages = splitConcatenatedJson(listed.stdout);
-  const flat = [];
-  for (const page of pages) {
-    if (Array.isArray(page))
-      flat.push(...page);
-  }
-  return flat;
-}
 function readComments(repo, number, excludeCommentId) {
   return shapedThread(listEntries(repo, number, excludeCommentId), readers);
 }
@@ -22385,36 +22466,6 @@ function unreadableSiblings(why) {
   return { source: "issue-tree", read: false, why };
 }
 
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
 // src/adapters/github/start-chain.ts
 function readStartChain(repo, number, ownRun) {
   const chain = [];
@@ -22918,6 +22969,8 @@ function refuseBusyTarget(d, under, commandedByPerson) {
   return "refused-busy";
 }
 function personCommandAt(d) {
+  if (d.commandedAt !== undefined)
+    return d.commandedAt;
   const id = askIdOf(d) ?? d.fulfils;
   if (id === undefined)
     return;
@@ -23450,6 +23503,8 @@ function describeGateResult(result, closedNum, parent) {
       return `Did not aggregate #${closedNum}: ${result.why}. Nothing was dispatched, and nothing will retry.`;
     case "parent-stopped":
       return `All sub-tasks of ${which} complete, but a person stopped ${which} and nothing has taken the turn ` + `since, so no agent was started. Nothing will start it on its own: comment \`!resume\` on ${which} ` + `to run the aggregation. The reason is on the thread.`;
+    case "parent-held":
+      return `All sub-tasks of ${which} complete, but ${which} is waiting for an environment issue, or one it ` + `waited for closed unfixed, so no agent was started.`;
   }
 }
 async function dispatchOrchestratorIfReady(opts) {
@@ -23511,6 +23566,14 @@ ${line}`));
   }
   if (standing.standingStop !== undefined) {
     return stoppedParentNotice(opts, standing.standingStop.id);
+  }
+  try {
+    if (heldFromAutoWake(opts.repo, opts.parent))
+      return { kind: "parent-held" };
+  } catch (error) {
+    const why = `could not read what #${opts.parent} waits for: ${error.message}`;
+    console.error(why);
+    return withNotice(opts, { kind: "undetermined", why });
   }
   const agent = parentAgent(opts.repo, opts.parent);
   const markerLines = [
@@ -23846,6 +23909,48 @@ function turnCommentBody(h) {
 `);
 }
 
+// src/adapters/github/ending-comment.ts
+import { existsSync as existsSync4, readFileSync as readFileSync4, writeFileSync as writeFileSync2 } from "fs";
+function endingCommentPath() {
+  const dir = (process.env.ATOMATON_RUN_DIR ?? "").trim();
+  return dir ? `${dir}/ending-comment.json` : undefined;
+}
+function commentIdFromUrl(stdout) {
+  const match = /#issuecomment-(\d+)\s*$/.exec(stdout.trim());
+  return match?.[1];
+}
+function recordEndingComment(commentId, node) {
+  if (!commentId)
+    return;
+  const path = endingCommentPath();
+  if (!path)
+    return;
+  try {
+    writeFileSync2(path, JSON.stringify({ commentId, node }));
+  } catch (e) {
+    console.error(`could not record the ending comment: ${e.message}`);
+  }
+}
+function postTurnComment(args) {
+  return postTurnCommentDetailed(args).commentId;
+}
+function postTurnCommentDetailed(args) {
+  const cmd = ["issue", "comment", args.number];
+  if (args.repo)
+    cmd.push("--repo", args.repo);
+  cmd.push("--body", args.body);
+  const { code, stdout, stderr } = gh(...cmd);
+  if (code !== 0) {
+    const error = (stderr || stdout).trim();
+    console.error(`could not comment on issue ${args.number}: ${error}`);
+    return { commentId: undefined, ok: false, error };
+  }
+  const commentId = commentIdFromUrl(stdout);
+  if (args.sessionEnds)
+    recordEndingComment(commentId, args.number);
+  return { commentId, ok: true, error: "" };
+}
+
 // src/entrypoints/tools/lib/turn-identity.ts
 function endingIdentity() {
   const ask = Number(process.env.ATOMATON_ASK_ID ?? "");
@@ -23854,6 +23959,74 @@ function endingIdentity() {
     ...Number.isFinite(ask) && ask > 0 ? { answers: ask } : {},
     ...Number.isFinite(run) && run > 0 ? { run } : {}
   };
+}
+function runAgent() {
+  return (process.env.AGENT ?? "").trim();
+}
+
+// src/adapters/github/pull-request.ts
+function viewArgs(repo, number, fields) {
+  const json = typeof fields === "string" ? fields : fields.join(",");
+  return ["pr", "view", String(number), "--repo", repo, "--json", json];
+}
+function whyNot(what, result) {
+  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
+}
+function readPullRequest(repo, number, fields) {
+  const what = `gh pr view ${number} --repo ${repo}`;
+  const result = ghRead(...viewArgs(repo, number, fields));
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
+function readPullRequestOrThrow(repo, number, fields) {
+  const read = readPullRequest(repo, number, fields);
+  if (!read.known)
+    throw new Error(read.why);
+  return read.value;
+}
+var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+function diffFromFiles(stdout) {
+  const sections = [];
+  for (const line of stdout.split(`
+`)) {
+    if (!line.trim())
+      continue;
+    let file;
+    try {
+      file = JSON.parse(line);
+    } catch {
+      sections.push(UNREADABLE_ENTRY);
+      continue;
+    }
+    const header = `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
+    sections.push(`${header}
+${file.patch ?? NO_PATCH}`);
+  }
+  return sections.join(`
+`);
+}
+function readPullRequestDiff(repo, number) {
+  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
+  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
+  if (result.code === 0)
+    return { known: true, diff: result.stdout };
+  const refusal = `${result.stderr} ${result.stdout}`;
+  if (!/HTTP 406|exceeded the maximum number of lines/i.test(refusal)) {
+    return { known: false, why: whyNot(what, result) };
+  }
+  const filesWhat = `gh api repos/${repo}/pulls/${number}/files`;
+  const files = ghRead("api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | @json");
+  if (files.code !== 0)
+    return { known: false, why: whyNot(filesWhat, files) };
+  return { known: true, diff: diffFromFiles(files.stdout) };
 }
 
 // src/shared/tool-output.ts
@@ -24563,6 +24736,14 @@ function holdAnnouncing(repo, prNumber, head) {
   return;
 }
 function dispatchPostMergeAgent(repo, subIssueNum, agent, notify) {
+  try {
+    if (heldFromAutoWake(repo, subIssueNum))
+      return "refused-busy";
+  } catch (error) {
+    console.error(`could not read what #${subIssueNum} waits for: ${error.message}`);
+    if (readTargetState(subIssueNum, repo).known)
+      return "refused-busy";
+  }
   const recipient = notify ?? resolveNotify(repo, subIssueNum);
   const outcome = dispatchDirective(repo, subIssueNum, agent, {
     context: `the pull request for #${subIssueNum} was merged, so ${agent} was to judge whether it satisfies the issue`,
@@ -24691,7 +24872,7 @@ ${request.directive}`);
 }
 
 // src/entrypoints/tools/mcp/lib/github/issues.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
 import { posix } from "path";
 
 // src/domain/machinery/machinery-code.ts
@@ -24795,71 +24976,6 @@ function standingVerdicts(runs, ci) {
 }
 function standingVerdict(runs, name, ci) {
   return runs.some((run) => run.name === name) ? verdictFor(runs, name, ci) : { name, standing: "absent", stale: false };
-}
-
-// src/adapters/github/pull-request.ts
-function viewArgs(repo, number, fields) {
-  const json = typeof fields === "string" ? fields : fields.join(",");
-  return ["pr", "view", String(number), "--repo", repo, "--json", json];
-}
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequest(repo, number, fields) {
-  const what = `gh pr view ${number} --repo ${repo}`;
-  const result = ghRead(...viewArgs(repo, number, fields));
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-function readPullRequestOrThrow(repo, number, fields) {
-  const read = readPullRequest(repo, number, fields);
-  if (!read.known)
-    throw new Error(read.why);
-  return read.value;
-}
-var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
-var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
-function diffFromFiles(stdout) {
-  const sections = [];
-  for (const line of stdout.split(`
-`)) {
-    if (!line.trim())
-      continue;
-    let file;
-    try {
-      file = JSON.parse(line);
-    } catch {
-      sections.push(UNREADABLE_ENTRY);
-      continue;
-    }
-    const header = `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
-    sections.push(`${header}
-${file.patch ?? NO_PATCH}`);
-  }
-  return sections.join(`
-`);
-}
-function readPullRequestDiff(repo, number) {
-  const what = `gh api repos/${repo}/pulls/${number} (diff)`;
-  const result = ghRead("api", `repos/${repo}/pulls/${number}`, "-H", "Accept: application/vnd.github.v3.diff");
-  if (result.code === 0)
-    return { known: true, diff: result.stdout };
-  const refusal = `${result.stderr} ${result.stdout}`;
-  if (!/HTTP 406|exceeded the maximum number of lines/i.test(refusal)) {
-    return { known: false, why: whyNot(what, result) };
-  }
-  const filesWhat = `gh api repos/${repo}/pulls/${number}/files`;
-  const files = ghRead("api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | @json");
-  if (files.code !== 0)
-    return { known: false, why: whyNot(filesWhat, files) };
-  return { known: true, diff: diffFromFiles(files.stdout) };
 }
 
 // src/entrypoints/machinery/lib/pr-head-branch.ts
@@ -25072,7 +25188,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
 }
 
 // src/domain/machinery/shipped-servers.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 import { dirname, join as join2 } from "path";
 import { fileURLToPath } from "url";
 function defaultPath() {
@@ -25082,7 +25198,7 @@ var cached2;
 function toolDefaults(path = defaultPath()) {
   if (cached2)
     return cached2;
-  const parsed = Bun.YAML.parse(readFileSync4(path, "utf8"));
+  const parsed = Bun.YAML.parse(readFileSync5(path, "utf8"));
   cached2 = { watch: parsed.tools?.watch ?? {}, servers: parsed.tools?.servers ?? {} };
   return cached2;
 }
@@ -25299,28 +25415,35 @@ async function createRootIssue(a) {
     mcpFail(`create_root_issue creates an issue with no parent, so \`${subIssueLabel}\` -- the label a ` + "parent's aggregation counts its children by -- may not be applied to it. Call " + "create_sub_issue to file a child under this run's issue, or drop the label.");
   }
   refuseTurnLabels(labels, "A root issue");
+  const waiting = a.waiting_issue;
+  if (waiting !== undefined)
+    refuseForeignWaiter(waiting);
   const defectKey = a.defect === null ? undefined : checkedDefectKey(a.defect);
   if (a.path !== null)
     refuseDeliveredCopy(a.path, title, a.body ?? "");
   const sameDefect = defectKey === undefined ? 0 : findOpenIssueWithDefect(REPO, defectKey);
   if (sameDefect !== null && sameDefect > 0) {
+    if (sameDefect === waiting)
+      mcpFail(`#${waiting} already carries this defect key, so it would be waiting for itself. Nothing was done.`);
     return linkToExisting(sameDefect, title, body, {
       filedBy: "create_root_issue",
       start: false,
       defectKey,
-      waiting: a.waiting_issue
+      waiting
     });
   }
   const duplicate = findOpenIssueWithTitle(REPO, title);
   if (duplicate !== null && duplicate > 0) {
-    return linkToExisting(duplicate, title, body, { filedBy: "create_root_issue", start: true, waiting: a.waiting_issue });
+    if (duplicate === waiting)
+      mcpFail(`#${waiting} already carries this title, so it would be waiting for itself. Nothing was done.`);
+    return linkToExisting(duplicate, title, body, { filedBy: "create_root_issue", start: true, waiting });
   }
   const unchecked = duplicate === null || sameDefect === null;
   const keyedBody = defectKey === undefined ? body : `${DEFECT_TAG.write(defectKey)}
 ${body}`;
-  const filedBody = a.waiting_issue === undefined ? keyedBody : `${keyedBody}
+  const filedBody = waiting === undefined ? keyedBody : `${keyedBody}
 
-${WAITING_ISSUE_TAG.write(a.waiting_issue)}`;
+${WAITING_ISSUE_TAG.write(waiting)}`;
   const cmd = ["issue", "create", "--repo", REPO, "--title", title, "--body", filedBody];
   for (const l of labels)
     cmd.push("--label", l);
@@ -25330,6 +25453,7 @@ ${WAITING_ISSUE_TAG.write(a.waiting_issue)}`;
   const num = Number(stdout.trim().split("/").pop());
   if (!Number.isFinite(num))
     mcpFail(`gh issue create: unexpected output: ${stdout.slice(0, 300)}`);
+  const wait = waiting === undefined ? undefined : enterWait(waiting, num);
   const autoStart = startAgentOn(num);
   logOp("create_root_issue", {
     number: num,
@@ -25337,7 +25461,7 @@ ${WAITING_ISSUE_TAG.write(a.waiting_issue)}`;
     duplicate_check: unchecked ? "unreadable" : "clear",
     ...autoStart === undefined ? {} : { auto_started: autoStart }
   });
-  return JSON.stringify({
+  return filedResult({
     number: num,
     url: stdout.trim(),
     parent: null,
@@ -25345,7 +25469,61 @@ ${WAITING_ISSUE_TAG.write(a.waiting_issue)}`;
     ...unchecked ? { duplicate_check: "unreadable" } : {},
     ...autoStart === undefined ? {} : { auto_start: autoStart },
     note: "Created as a root issue: it has no parent, by design rather than because a link failed."
+  }, waiting, wait);
+}
+function runIssue(node) {
+  if (!isPrRun())
+    return node;
+  const read = readPullRequest(REPO, node, "body");
+  return read.known ? PARENT_ISSUE_TAG.readProse(read.value.body ?? "") : undefined;
+}
+function refuseForeignWaiter(waiting) {
+  const node = nodeNumber();
+  const own = node === undefined ? undefined : runIssue(node);
+  if (waiting !== own) {
+    mcpFail(`waiting_issue must be this run's own issue${own === undefined ? ", which could not be found" : ` (#${own})`}, ` + `not #${waiting}: the call ends this run and parks that issue. Nothing was filed.`);
+  }
+}
+function enterWait(waiting, on) {
+  const text = `Atomaton: waiting for #${on}. This issue is resumed when that one is closed as completed, ` + "and handed to a person when it is closed any other way.";
+  const pr = isPrRun() ? nodeNumber() : undefined;
+  const posted = postTurnCommentDetailed({
+    number: String(waiting),
+    repo: REPO,
+    body: `${turnCommentBody({
+      ended: "waiting",
+      audience: "model",
+      agent: runAgent(),
+      ...pr === undefined ? endingIdentity() : {},
+      body: text
+    })}
+${AWAITS_TAG.write(on)}`,
+    sessionEnds: pr === undefined
   });
+  if (!posted.ok)
+    return { entered: false, error: posted.error };
+  if (pr !== undefined) {
+    postTurnComment({
+      number: String(pr),
+      repo: REPO,
+      body: turnCommentBody({
+        ended: "done",
+        audience: "model",
+        agent: runAgent(),
+        ...endingIdentity(),
+        body: `Atomaton: the issue this pull request delivers (#${waiting}) is waiting for #${on}.`
+      }),
+      sessionEnds: true
+    });
+    applyTurnLabels("running", REPO, String(waiting));
+  }
+  return { entered: true };
+}
+function filedResult(result, waiting, wait) {
+  if (waiting === undefined || wait === undefined)
+    return JSON.stringify(result);
+  const note = wait.entered ? `${result.note} #${waiting} now waits for #${result.number}: this session ends here.` : `${result.note} But #${waiting} is NOT waiting: the comment that parks it could not be posted (${wait.error}). ` + "Call this again with the same arguments; the issue is not filed twice.";
+  return { text: JSON.stringify({ ...result, waiting: wait.entered, note }), ...wait.entered ? { meta: { session_ends: true } } : {} };
 }
 function refuseDeliveredCopy(given, title, body) {
   if (REPO === UPSTREAM_REPOSITORY)
@@ -25360,7 +25538,7 @@ function refuseDeliveredCopy(given, title, body) {
     return;
   let manifest;
   try {
-    manifest = JSON.parse(readFileSync5(machineryPath(RELEASE_MANIFEST), "utf8"));
+    manifest = JSON.parse(readFileSync6(machineryPath(RELEASE_MANIFEST), "utf8"));
   } catch (error) {
     mcpFail(`Nothing was filed: ${RELEASE_MANIFEST} could not be read, so whether \`${path}\` is a delivered copy is unknown (${error.message}).`);
   }
@@ -25448,6 +25626,7 @@ function linkToExisting(number, title, body, found) {
   if (!posted.ok) {
     logOp(`${found.filedBy}_duplicate_link_failed`, { number, title });
   }
+  const wait = waiting !== undefined && posted.ok ? enterWait(waiting, number) : undefined;
   const autoStart = found.start ? startAgentOn(number) : undefined;
   logOp(found.filedBy, {
     number,
@@ -25455,7 +25634,7 @@ function linkToExisting(number, title, body, found) {
     duplicate_of: number,
     ...autoStart === undefined ? {} : { auto_started: autoStart }
   });
-  return JSON.stringify({
+  return filedResult({
     number,
     url: `https://github.com/${REPO}/issues/${number}`,
     created: false,
@@ -25463,7 +25642,7 @@ function linkToExisting(number, title, body, found) {
     linked: posted.ok,
     ...autoStart === undefined ? {} : { auto_start: autoStart },
     note: posted.ok ? `#${number} already carries ${same} and is still open, so nothing new was filed: the ` + "report was put on that issue as a comment. Do not file it again." : `#${number} already carries ${same} and is still open, so nothing new was filed \u2014 but the ` + `report could NOT be posted on it as a comment (${(posted.stderr || posted.stdout).trim().slice(0, 300) || "gh exited non-zero and said nothing"}), ` + "so it reached nobody. Call this again with the same title and body to retry the comment; the " + "issue is not filed twice."
-  });
+  }, waiting, wait);
 }
 function startAgentOn(number) {
   const setting = getAgentIssueLauncher();
@@ -25670,48 +25849,6 @@ async function closeParentAndReport(parentIssue, extra = {}) {
       note: `The pull request merged, but issue #${parentIssue} could not be closed: ${why}. It is still open and nothing will retry. Close it with request_close_issue, or report it.`
     });
   }
-}
-
-// src/adapters/github/ending-comment.ts
-import { existsSync as existsSync4, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "fs";
-function endingCommentPath() {
-  const dir = (process.env.ATOMATON_RUN_DIR ?? "").trim();
-  return dir ? `${dir}/ending-comment.json` : undefined;
-}
-function commentIdFromUrl(stdout) {
-  const match = /#issuecomment-(\d+)\s*$/.exec(stdout.trim());
-  return match?.[1];
-}
-function recordEndingComment(commentId, node) {
-  if (!commentId)
-    return;
-  const path = endingCommentPath();
-  if (!path)
-    return;
-  try {
-    writeFileSync2(path, JSON.stringify({ commentId, node }));
-  } catch (e) {
-    console.error(`could not record the ending comment: ${e.message}`);
-  }
-}
-function postTurnComment(args) {
-  return postTurnCommentDetailed(args).commentId;
-}
-function postTurnCommentDetailed(args) {
-  const cmd = ["issue", "comment", args.number];
-  if (args.repo)
-    cmd.push("--repo", args.repo);
-  cmd.push("--body", args.body);
-  const { code, stdout, stderr } = gh(...cmd);
-  if (code !== 0) {
-    const error = (stderr || stdout).trim();
-    console.error(`could not comment on issue ${args.number}: ${error}`);
-    return { commentId: undefined, ok: false, error };
-  }
-  const commentId = commentIdFromUrl(stdout);
-  if (args.sessionEnds)
-    recordEndingComment(commentId, args.number);
-  return { commentId, ok: true, error: "" };
 }
 
 // src/domain/work/close-readiness.ts
@@ -26852,6 +26989,7 @@ var STATUS_MAP = {
   changed: "modified"
 };
 var NOT_A_CHANGE = new Set(["unchanged"]);
+var MERGE_STATE_RETRY_DELAY_MS = [2000, 4000, 8000];
 var MERGE_VERDICTS = {
   CLEAN: "clear",
   UNSTABLE: "unrequired-failure",
@@ -27021,7 +27159,14 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   if (!pr.known)
     return throwOnFailure(pr.why);
   const view = pr.value;
-  const mergeState = readPullRequest(repo, num, "mergeStateStatus");
+  const readMergeState = () => readPullRequest(repo, num, "mergeStateStatus");
+  let mergeState = readMergeState();
+  for (const delay of MERGE_STATE_RETRY_DELAY_MS) {
+    if (view.state !== "OPEN" || !mergeState.known || mergeState.value.mergeStateStatus !== "UNKNOWN")
+      break;
+    Bun.sleepSync(delay);
+    mergeState = readMergeState();
+  }
   if (!mergeState.known)
     log10(`WARN ${mergeState.why}`);
   const mergeStateStatus = mergeState.known ? mergeState.value.mergeStateStatus ?? "UNKNOWN" : "UNKNOWN";
@@ -27394,10 +27539,6 @@ function decidePostMergeHandoff(signals) {
 // src/domain/delivery/auto-merge.ts
 var PROVENANCE_CONTEXT = "atomaton/auto-merge";
 var PROVENANCE_CREATOR = "github-actions[bot]";
-var MARKER = /<!--\s*atomaton:auto-merge=([A-Za-z0-9_-]+)\s*-->/;
-function autoMergeMarkerKind(body) {
-  return MARKER.exec(body)?.[1];
-}
 var AUTO_MERGE_KINDS = {
   release: "workflow",
   update: "update"
@@ -27407,7 +27548,7 @@ function autoMergeEligibility(facts) {
     ok: false,
     detail: `the machinery merges only a pull request marked for auto-merge and proven by its own job: ${why}`
   });
-  const kindName = autoMergeMarkerKind(facts.body);
+  const kindName = facts.markerKind;
   if (kindName === undefined)
     return refuse("the body carries no `atomaton:auto-merge=<kind>` marker");
   const token = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
@@ -27486,7 +27627,7 @@ function machineryMayMerge(signals, refs, provenance, mergingAs) {
     };
   }
   const eligibility = autoMergeEligibility({
-    body: refs.body,
+    markerKind: AUTO_MERGE_TAG.readProse(refs.body),
     authoredByBot: signals.authoredByAgent,
     headSha: refs.headRefOid,
     statuses: provenance
@@ -27608,7 +27749,7 @@ ${formatBlockers(readiness.blockers)}`
           ...stackedMerge
         });
       }
-      const [parentOutcome, why] = outcome === "refused-busy" ? ["busy", "work under it is running, or could not be read. The reason is on its thread."] : outcome === "refused-unreadable" ? ["unreadable", "its state could not be read. How to start it is on its thread, unless that write failed too."] : ["not-started", `the start answered \`${outcome}\`. Say so in your report, because the write to its thread may have failed too.`];
+      const [parentOutcome, why] = outcome === "refused-busy" ? ["busy", "work under it is running, it is waiting for an environment issue, or one of those could not be read. The reason is on its thread."] : outcome === "refused-unreadable" ? ["unreadable", "its state could not be read. How to start it is on its thread, unless that write failed too."] : ["not-started", `the start answered \`${outcome}\`. Say so in your report, because the write to its thread may have failed too.`];
       log(`mergePr: ${addresseeName(handoff.agent)} was not started on #${handoff.parentIssue} (${outcome}), so it was left open`);
       return JSON.stringify({
         merged: true,
@@ -27653,7 +27794,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "create_root_issue",
-    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. NOT for a defect in the code of the work tree this run is in (a run on a `atomaton/issue-*` branch or on an issue that has a parent): report that on your own issue or pull request and leave the turn with a person. Pass `path` (the file the defect is in, or `null`): outside yuma-seno/atomaton, a file a release delivered is refused, and the tool posts the text for yuma-seno/atomaton on this run's issue or pull request, marks it waiting for a person, and returns an error. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. For a defect report pass `defect: {source, kind}`, and pass `defect: null` for anything else. An open issue filed with the same `defect` key, however differently it is worded, or one that already carries the same title, is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself \u2014 and `linked` says whether that comment landed: when it is false the report reached nobody, `note` carries the reason GitHub gave, and calling the tool again retries the comment without filing a second issue. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away (not on one matched by its `defect` key, which has had its own) \u2014 the machinery's own filing produces no event any workflow would react to. When this run's own issue cannot go on until the new one is fixed, pass `waiting_issue` (that issue's number): once the new issue is closed as completed the machinery comments on the waiting issue and starts an agent on it again, and a close as not planned starts nothing. No agent is started on an issue while its sub-issues are still working, here or for a duplicate filed onto it. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the key or the title.",
+    description: "Create a GitHub issue that is nobody's child: no parent is linked, no sub-issue label is applied, and no aggregation will ever pick it up. NOT for a defect in the code of the work tree this run is in (a run on a `atomaton/issue-*` branch or on an issue that has a parent): report that on your own issue or pull request and leave the turn with a person. Pass `path` (the file the defect is in, or `null`): outside yuma-seno/atomaton, a file a release delivered is refused, and the tool posts the text for yuma-seno/atomaton on this run's issue or pull request, marks it waiting for a person, and returns an error. Use this to report a defect in the tools or the environment, and to raise a decision that has to be made before there is any work to decompose. Unlike create_sub_issue it may be called on a pull request run, which is where such a report most often originates. Two things happen around the filing. For a defect report pass `defect: {source, kind}`, and pass `defect: null` for anything else. An open issue filed with the same `defect` key, however differently it is worded, or one that already carries the same title, is not filed again: the report goes onto that issue as a comment and the result says `created: false, duplicate_of: <n>`, so do not file it again yourself \u2014 and `linked` says whether that comment landed: when it is false the report reached nobody, `note` carries the reason GitHub gave, and calling the tool again retries the comment without filing a second issue. And unless the repository sets `agents.on_agent_issue: off`, an agent is started on the issue right away (not on one matched by its `defect` key, which has had its own) \u2014 the machinery's own filing produces no event any workflow would react to. When this run's own issue cannot go on until the new one is fixed, pass `waiting_issue` (that issue's number; no other is accepted). THAT CALL ENDS THE SESSION: the issue starts waiting as it would for a child, so `commit_and_push` anything worth keeping first and do not plan further work after it. Closed as completed, the machinery comments on the waiting issue and starts an agent on it again; closed any other way, it is handed to a person. No agent is started on an issue while its sub-issues are still working, here or for a duplicate filed onto it. The result says which agent and what happened in `auto_start`. The two turn labels (`atomaton/in-progress`, `atomaton/waiting-for-person`) are moved by the machinery alone and a newly created issue carries neither, so never pass one in `labels`. A call with no body -- omitted, empty, or whitespace only -- creates nothing and is refused: the body is what the person triaging it reads and what an agent started on it is given. Returns {number, url, parent: null, root: true} when it filed one and {number, url, created: false, duplicate_of} when it did not, and mutates GitHub either way: a new issue, or a comment on the one that already carried the key or the title.",
     schema: ROOT_ISSUE_ARGS_SCHEMA,
     handler: createRootIssue,
     guidance: (args) => ("defect" in args) ? undefined : "create_root_issue needs `defect`: `{source, kind}` for a defect report, so that a second " + "report of it lands on the same issue, or `null` for anything else. Call it again with one of those."

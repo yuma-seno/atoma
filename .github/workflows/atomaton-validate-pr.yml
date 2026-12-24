@@ -317,6 +317,7 @@ jobs:
       pull-requests: write
       contents: write
       checks: write
+      statuses: read
     outputs:
       auto_merge: ${{ steps.validate.outputs.auto_merge }}
     if: always()
@@ -563,7 +564,7 @@ jobs:
     concurrency:
       group: atomaton-auto-merge-${{ inputs.number }}
       cancel-in-progress: false
-    if: needs.validate.outputs.auto_merge == 'true'
+    if: ((!cancelled()) && (needs.validate.result == 'success')) && (needs.validate.outputs.auto_merge == 'true')
     needs:
       - validate
     steps:

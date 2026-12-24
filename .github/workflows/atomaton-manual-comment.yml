@@ -170,14 +170,17 @@ jobs:
           bun run "./.github/atomaton-runtime/scripts/resolve-resume-agent.ts" --number "${NUMBER}"
         if: steps.command.outputs.control == 'resume'
       - name: Resume the work this issue was stopped with
+        id: resume-subtree
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           NUMBER: ${{ github.event.issue.number }}
           NOTIFY: ${{ github.event.comment.user.login }}
+          ASK: ${{ github.event.comment.id }}
+          ASKED_AT: ${{ github.event.comment.created_at }}
         run: |
-          bun run "./.github/atomaton-runtime/scripts/resume-subtree.ts" --number "${NUMBER}" --notify "${NOTIFY}"
+          bun run "./.github/atomaton-runtime/scripts/resume-subtree.ts" --number "${NUMBER}" --ask "${ASK}" --asked-at "${ASKED_AT}" --notify "${NOTIFY}"
         if: steps.command.outputs.control == 'resume' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
       - name: Decide what to dispatch
         id: dispatch
@@ -185,10 +188,13 @@ jobs:
         env:
           FROM_COMMAND: ${{ steps.command.outputs.agent }}
           FROM_RESUME: ${{ steps.resume.outputs.agent }}
+          HOLD_RESUME: ${{ steps.resume-subtree.outputs.hold }}
           BLOCKED: ${{ steps.guard.outputs.blocked }}
           CLOSED: ${{ steps.closed-guard.outputs.blocked }}
         run: |
           if [ "$BLOCKED" = "true" ] || [ "$CLOSED" = "true" ]; then
+            AGENT=""
+          elif [ "$HOLD_RESUME" = "true" ]; then
             AGENT=""
           else
             AGENT="${FROM_COMMAND:-${FROM_RESUME}}"

@@ -667,6 +667,7 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
   };
 }
 var STOP_TAG = stringTag("stop", "requested");
+var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
 var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
   const verb = match[1];
   const answers = match[2];
@@ -701,8 +702,10 @@ var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) ru
 }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
 var PARENT_ISSUE_TAG = numericTag("parent-issue");
 var WAITING_ISSUE_TAG = numericTag("waiting-issue");
+var AWAITS_TAG = numericTag("awaits");
 var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
+var UNFIXED_TAG = numericTag("unfixed");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
@@ -1048,7 +1051,7 @@ var DASHBOARD_SCRIPT = String.raw`
   const SHOWS = ["needs", "running", "open", "done", "all"];
   const STATES = ["done", "open", "running", "needs"];
   const SORT_WORD = { needs: "Needs you first", newest: "Newest first", oldest: "Oldest first", title: "Title A-Z" };
-  // the schema of data.json this page draws
+  // the schema of the data this page draws
   const SCHEMA = 2;
 
   // localStorage throws on a file:// page and can hold junk left by anything. Both are
@@ -1382,8 +1385,8 @@ var DASHBOARD_SCRIPT = String.raw`
 
   drawControls();
 
-  /* ---------- the data: load it, and keep it current without a reload ----------
-     Every 10s, and the moment the tab comes back, fetch data.json. When it was
+  /* ---------- the data: draw what the page carries, then keep it current ----------
+     Over HTTP, every 10s and the moment the tab comes back, fetch data.json. When it was
      generated anew, redraw and run the pass above over the new rows, so the search,
      the sort and the folds the person chose survive the new data. */
   (function keepCurrent() {
@@ -1391,21 +1394,14 @@ var DASHBOARD_SCRIPT = String.raw`
     const MAX = 300000;
     let timer;
     let fails = 0;
+    // written with the page, so it is there before any request and without one
+    const embedded = JSON.parse(document.getElementById("data").textContent);
     let drawn = "";
 
     function problem(text) {
       const box = document.getElementById("problem");
       box.textContent = text;
       box.hidden = !text;
-    }
-
-    function why(error) {
-      if (location.protocol === "file:") {
-        return "A browser does not let a page opened from a file read data.json. " +
-          "Serve the folder over HTTP (for example: python3 -m http.server) or open it on GitHub Pages.";
-      }
-      return "Could not read data.json: " + error.message + ". The page needs it beside index.html, " +
-        "on the same server (GitHub Pages serving the atomaton-dashboard branch).";
     }
 
     function draw(data) {
@@ -1424,18 +1420,18 @@ var DASHBOARD_SCRIPT = String.raw`
 
     async function tick() {
       clearTimeout(timer);
-      // The first load happens in a hidden tab too; only the polling waits.
-      if (!document.hidden || !drawn) {
+      if (!document.hidden) {
         try {
           // 'no-cache' revalidates rather than trusting the cache: unchanged data
           // answers 304 and costs a few hundred bytes.
           const response = await fetch("data.json", { cache: "no-cache" });
           if (!response.ok) throw new Error("HTTP " + response.status);
           const data = await response.json();
-          if (data.generatedAt !== drawn) {
+          // A cache can answer with a data.json older than the page itself.
+          if (data.generatedAt !== drawn && data.generatedAt >= embedded.generatedAt) {
             draw(data);
             const dot = document.getElementById("live-dot");
-            if (drawn && dot) {
+            if (dot) {
               dot.classList.add("swap");
               setTimeout(() => dot.classList.remove("swap"), 900);
             }
@@ -1445,13 +1441,21 @@ var DASHBOARD_SCRIPT = String.raw`
           problem("");
         } catch (error) {
           fails += 1;
-          problem(why(error));
-          if (!drawn) board().innerHTML = "";
+          problem("Could not read data.json: " + error.message + ". The page shows the data it was written with.");
         }
       }
       timer = setTimeout(tick, Math.min(POLL * Math.pow(2, fails), MAX));
     }
 
+    draw(embedded);
+    drawn = embedded.generatedAt;
+    // A browser does not let a page opened from a file read data.json: what is drawn
+    // stays, and the header says when it was generated.
+    if (location.protocol === "file:") {
+      const live = document.getElementById("live");
+      if (live) live.remove();
+      return;
+    }
     document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
     tick();
   })();
@@ -1604,7 +1608,7 @@ ${cells}
       `<a class="btn-new" href="${repoUrl}/issues/new">`,
       `<svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true"><path d="M6.5 1v11M1 6.5h11" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>`,
       `New issue</a>`,
-      `<div class="bar-meta">Updated ${clock(data.generatedAt)} UTC${run} \xB7 <span class="live" id="live-dot"><span class="pulse"></span>auto</span><br>`,
+      `<div class="bar-meta">Updated ${clock(data.generatedAt)} UTC${run}<span id="live"> \xB7 <span class="live" id="live-dot"><span class="pulse"></span>auto</span></span><br>`,
       `${data.issues.length} trees \xB7 ${issues.length} issues \xB7 ${distinct} pull requests${repeated ? ` (${repeated} listed twice)` : ""}</div>`,
       `</div>`
     ].join(`
@@ -1657,8 +1661,9 @@ function menuItem(item, counted, on, attr) {
   const badge = counted ? `<span class="n"></span>` : "";
   return `<a class="mitem${on ? " on" : ""}" href="#" ${attr}="${item.id}">${pip}<span class="mname">${item.word}</span>${badge}</a>`;
 }
-function renderDashboardPage(logoSvg) {
+function renderDashboardPage(logoSvg, data) {
   const rules = { stateOrder: STATE_ORDER, inProgressLabel: IN_PROGRESS_LABEL };
+  const embedded = JSON.stringify(data).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -1714,7 +1719,8 @@ ${SORT_ITEMS.map((item) => `          ${menuItem(item, false, item.id === "needs
   <div id="trees"><p class="lede">Loading\u2026 If this stays, reload the page.</p></div>
 </main>
 
-<noscript><p class="notice">This page draws data.json with JavaScript, which is off.</p></noscript>
+<noscript><p class="notice">This page draws its data with JavaScript, which is off.</p></noscript>
+<script type="application/json" id="data">${embedded}</script>
 <script>
 const view = (${dashboardView.toString()})(${JSON.stringify(rules)});
 ${DASHBOARD_SCRIPT}</script>
@@ -2560,7 +2566,10 @@ function renderData(snapshot, repo, runNumber, now, fullReadAt) {
   if (snapshot.truncated.length > 0) {
     console.log(`::warning::Issue tree dashboard is incomplete: the ${snapshot.truncated.join(" and ")} walk hit its page bound`);
   }
-  return `${JSON.stringify(renderDashboardData(snapshot, { repo, runNumber }, new Date(now).toISOString(), fullReadAt), null, 2)}
+  return renderDashboardData(snapshot, { repo, runNumber }, new Date(now).toISOString(), fullReadAt);
+}
+function dataFile(data) {
+  return `${JSON.stringify(data, null, 2)}
 `;
 }
 function writeDashboard(options) {
@@ -2595,7 +2604,7 @@ function writeDashboard(options) {
     const data = renderData(snapshot, repo, runNumber, Date.parse(reading.readAt), next.fullReadAt);
     const message = runNumber === undefined ? `dashboard: between runs (${count} issues)` : `dashboard: after run ${runNumber} (${count} issues)`;
     return {
-      files: { [PAGE_PATH]: renderDashboardPage(logo_default), [DASHBOARD_DATA_PATH]: data, [STATE_PATH]: `${JSON.stringify(next, null, 2)}
+      files: { [PAGE_PATH]: renderDashboardPage(logo_default, data), [DASHBOARD_DATA_PATH]: dataFile(data), [STATE_PATH]: `${JSON.stringify(next, null, 2)}
 ` },
       message
     };
@@ -2621,12 +2630,9 @@ async function main() {
     throw new Error("no --repo and no GITHUB_REPOSITORY: nowhere to read the issues from");
   const runNumber = values["run-number"];
   if (values.stdout) {
-    if (!values.json) {
-      console.log(renderDashboardPage(logo_default));
-      return;
-    }
     const now = Date.now();
-    console.log(renderData(collectAll(repoCoordinates(repo)), repo, runNumber, now, new Date(now).toISOString()));
+    const data = renderData(collectAll(repoCoordinates(repo)), repo, runNumber, now, new Date(now).toISOString());
+    console.log(values.json ? dataFile(data) : renderDashboardPage(logo_default, data));
     return;
   }
   const node = values.node === undefined || values.node === "" ? undefined : Number(values.node);
