@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T04:52:16.071Z",
+  "generatedAt": "2026-12-24T04:56:22.821Z",
   "fullReadAt": "2026-12-24T04:11:01.166Z",
   "runNumber": "183",
   "truncated": [],
@@ -25,14 +25,35 @@
           "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
         }
       ],
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-24T04:52:13Z",
-      "prs": []
+      "updatedAt": "2026-12-24T04:56:01Z",
+      "prs": [
+        {
+          "number": 329,
+          "title": "ACP: 同じターンで予算を超え直したら、もう一度圧縮する (#327)",
+          "url": "https://github.com/yuma-seno/atoma/pull/329",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "NONE",
+          "labels": [],
+          "updatedAt": "2026-12-24T04:55:59Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "issues": [
+            327
+          ]
+        }
+      ]
     },
     {
       "number": 328,
@@ -52,7 +73,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-24T04:16:31Z",
+      "updatedAt": "2026-12-24T04:56:08Z",
       "prs": []
     },
     {
