@@ -1,7 +1,8 @@
 //! Claude Code (`claude-agent-acp` / `claude`) CLI provider routed exclusively through ACP.
 
 use crate::domain::ports::{
-    AcpAgentPort, AcpSessionHandle, AcpSessionSpec, AcpToolHost, DeltaHandler, LlmPort, LlmResponse,
+    AcpAgentPort, AcpExposedServer, AcpSessionHandle, AcpSessionSpec, AcpToolHost, DeltaHandler,
+    LlmPort, LlmResponse,
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::acp::{
@@ -13,7 +14,7 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,7 @@ const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 const CREDENTIALS_FILE: &str = ".credentials.json";
 const SESSION_ID_KEY: &str = "session_id";
 const COVERS_KEY: &str = "covers";
+const TOOLS_HASH_KEY: &str = "tools_hash";
 const TRANSCRIPT_KEY: &str = "transcript";
 const TRANSCRIPT_PATH_KEY: &str = "transcript_path";
 
@@ -108,6 +110,7 @@ impl ClaudeCodeClient {
         &self,
         model: &str,
         resume_state: Option<&ProviderSession>,
+        tools_hash: String,
     ) -> Result<AcpLaunchConfig> {
         let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
         let home = IsolatedHome::new()?;
@@ -170,7 +173,14 @@ impl ClaudeCodeClient {
         }
 
         let mut resume_session_id = None;
-        if let Some(ps) = resume_state.filter(|ps| ps.provider == NAME) {
+        // A resumed CLI session keeps showing the model the tool definitions it was
+        // created with, whatever the bridge serves now, so only a session created
+        // with these ones is resumed.
+        let resumable = resume_state.filter(|ps| {
+            ps.provider == NAME
+                && ps.state.get(TOOLS_HASH_KEY).and_then(Value::as_str) == Some(&tools_hash)
+        });
+        if let Some(ps) = resumable {
             if let (Some(sid), Some(rel_raw), Some(contents)) = (
                 ps.state.get(SESSION_ID_KEY).and_then(Value::as_str),
                 ps.state.get(TRANSCRIPT_PATH_KEY).and_then(Value::as_str),
@@ -191,6 +201,7 @@ impl ClaudeCodeClient {
                 state: json!({
                     SESSION_ID_KEY: session_id,
                     COVERS_KEY: covered,
+                    TOOLS_HASH_KEY: tools_hash,
                     TRANSCRIPT_PATH_KEY: found.as_ref().map(|t| t.rel_path.clone()),
                     TRANSCRIPT_KEY: found.as_ref().map(|t| t.contents.clone()),
                 }),
@@ -217,6 +228,39 @@ impl ClaudeCodeClient {
             resume_session_id,
             state_sync: Some(state_sync),
         })
+    }
+}
+
+/// A digest of what the tool bridge advertises. The order of tools and of schema
+/// keys is left out, so a server that lists them differently does not cost a session.
+fn hash_tool_definitions(servers: &[AcpExposedServer]) -> String {
+    let definitions: BTreeMap<_, _> = servers
+        .iter()
+        .flat_map(|server| {
+            server.tools.iter().map(|tool| {
+                (
+                    (&server.server_name, &tool.advertised_name),
+                    (&tool.description, sort_keys(&tool.input_schema)),
+                )
+            })
+        })
+        .collect();
+    let bytes = json!(definitions.into_iter().collect::<Vec<_>>()).to_string();
+    ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sort_keys(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<_, _> = map.iter().map(|(k, v)| (k, sort_keys(v))).collect();
+            json!(sorted)
+        }
+        Value::Array(items) => items.iter().map(sort_keys).collect(),
+        other => other.clone(),
     }
 }
 
@@ -252,12 +296,17 @@ impl AcpAgentPort for ClaudeCodeClient {
         spec: AcpSessionSpec,
         host: Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>> {
-        let cfg = self.build_launch_config(&spec.model, spec.resume_state.as_ref())?;
+        let cfg = self.build_launch_config(
+            &spec.model,
+            spec.resume_state.as_ref(),
+            hash_tool_definitions(&host.servers()),
+        )?;
         acp::start_subprocess_session(cfg, spec, host).await
     }
 
     async fn summarize_compaction(&self, model: &str, messages: &[Message]) -> Result<LlmResponse> {
-        let mut cfg = self.build_launch_config(model, None)?;
+        // A summary offers no tools and its session is not saved.
+        let mut cfg = self.build_launch_config(model, None, String::new())?;
         cfg.system_prompt_wiring = SystemPromptWiring::None;
         acp::summarize_outside_session(cfg, model, messages).await
     }
@@ -323,7 +372,7 @@ mod tests {
             Some((OAUTH_VAR, "tok".to_string())),
             Duration::from_secs(1),
         );
-        let cfg = client.build_launch_config("", None).unwrap();
+        let cfg = client.build_launch_config("", None, String::new()).unwrap();
         assert_eq!(
             cfg.extra_config_options,
             vec![("mode".to_string(), "bypassPermissions".to_string())]
@@ -332,6 +381,138 @@ mod tests {
             cfg.extra_env.get("IS_SANDBOX").map(String::as_str),
             Some("1")
         );
+    }
+
+    #[cfg(unix)]
+    mod resuming {
+        use super::*;
+        use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
+        use std::sync::Mutex;
+
+        struct Tools(Mutex<Vec<AcpExposedServer>>);
+
+        #[async_trait]
+        impl AcpToolHost for Tools {
+            fn servers(&self) -> Vec<AcpExposedServer> {
+                self.0.lock().unwrap().clone()
+            }
+            async fn call_tool(&self, _name: &str, _args: &Value) -> BridgedToolResult {
+                unreachable!("no prompt is sent")
+            }
+            fn on_response_flushed(&self, _remaining: usize) {}
+        }
+
+        fn definitions(required: &[&str]) -> Vec<AcpExposedServer> {
+            vec![AcpExposedServer {
+                server_name: Some("github".to_string()),
+                tools: vec![AcpExposedTool {
+                    advertised_name: "create_root_issue".to_string(),
+                    canonical_name: "github__create_root_issue".to_string(),
+                    description: "File an issue.".to_string(),
+                    input_schema: json!({"type": "object", "required": required}),
+                }],
+            }]
+        }
+
+        fn tools(required: &[&str]) -> Arc<Tools> {
+            Arc::new(Tools(Mutex::new(definitions(required))))
+        }
+
+        /// Open a session, then save it. Returns whether it was resumed and the record.
+        async fn run(
+            host: Arc<Tools>,
+            saved: Option<ProviderSession>,
+            during: impl FnOnce(),
+        ) -> (bool, ProviderSession) {
+            let mut client = ClaudeCodeClient::new(
+                DEFAULT_BINARY.to_string(),
+                Some((OAUTH_VAR, "tok".to_string())),
+                Duration::from_secs(1),
+            );
+            client.acp_binary = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/fake_claude_agent_acp.sh"
+            )
+            .to_string();
+            let spec = AcpSessionSpec {
+                model: String::new(),
+                system_prompt: String::new(),
+                resume_state: saved,
+            };
+            let handle = client.start_session(spec, host).await.unwrap();
+            let resumed = handle.did_resume();
+            during();
+            (resumed, handle.shutdown(1).await.unwrap())
+        }
+
+        #[tokio::test]
+        async fn unchanged_tool_definitions_resume_the_session() {
+            let (_, saved) = run(tools(&["title"]), None, || {}).await;
+            let (resumed, saved) = run(tools(&["title"]), Some(saved), || {}).await;
+            assert!(resumed);
+            let (resumed, _) = run(tools(&["title"]), Some(saved), || {}).await;
+            assert!(resumed);
+        }
+
+        #[tokio::test]
+        async fn changed_tool_definitions_start_a_new_session() {
+            let (_, saved) = run(tools(&["title"]), None, || {}).await;
+            let (resumed, saved) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
+            assert!(!resumed);
+            let (resumed, _) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
+            assert!(resumed);
+        }
+
+        #[tokio::test]
+        async fn the_order_of_tools_and_schema_keys_is_not_a_change() {
+            let listed = |names: [&str; 2], schema: &str| {
+                let mut servers = definitions(&[]);
+                let mut tool = servers[0].tools[0].clone();
+                tool.input_schema = serde_json::from_str(schema).unwrap();
+                servers[0].tools = names
+                    .map(|name| AcpExposedTool {
+                        advertised_name: name.to_string(),
+                        ..tool.clone()
+                    })
+                    .to_vec();
+                Arc::new(Tools(Mutex::new(servers)))
+            };
+            let one = listed(["create_root_issue", "get_issue"], r#"{"a":1,"b":2}"#);
+            let two = listed(["get_issue", "create_root_issue"], r#"{"b":2,"a":1}"#);
+            let (_, saved) = run(one, None, || {}).await;
+            let (resumed, _) = run(two, Some(saved), || {}).await;
+            assert!(resumed);
+        }
+
+        /// A record saved before definitions were tracked says nothing about what
+        /// the model was shown.
+        #[tokio::test]
+        async fn a_record_that_does_not_say_its_tool_definitions_is_not_resumed() {
+            let saved = ProviderSession {
+                provider: NAME.to_string(),
+                state: json!({
+                    SESSION_ID_KEY: "fake-session",
+                    COVERS_KEY: 1,
+                    TRANSCRIPT_PATH_KEY: "projects/p/fake-session.jsonl",
+                    TRANSCRIPT_KEY: "{}\n",
+                }),
+            };
+            let (resumed, _) = run(tools(&["title"]), Some(saved), || {}).await;
+            assert!(!resumed);
+        }
+
+        /// The record names what the session was opened with, not what the tools
+        /// had become by the time it was saved.
+        #[tokio::test]
+        async fn definitions_changed_during_a_run_take_effect_in_the_next_one() {
+            let host = tools(&["title"]);
+            let (_, saved) = run(host.clone(), None, || {
+                *host.0.lock().unwrap() = definitions(&["title", "defect"]);
+            })
+            .await;
+            let (resumed, _) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
+            assert!(!resumed);
+        }
     }
 
     #[test]
