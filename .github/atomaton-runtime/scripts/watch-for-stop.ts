@@ -792,24 +792,44 @@ function stopRequestedSince(repo, number, since, memory = {}) {
   const url = `repos/${repo}/issues/${number}/comments?per_page=100&since=${encodeURIComponent(since.toISOString())}`;
   try {
     const conditional = memory.etag === undefined ? [] : ["-H", `If-None-Match: ${memory.etag}`];
-    const { stdout } = gh("api", "-i", ...conditional, url);
+    const { stdout, stderr } = gh("api", "-i", ...conditional, url);
     const response = parseHttpResponse(stdout);
     if (response === null)
-      return false;
+      return unreadable(stderr.trim() || "no HTTP response");
     if (response.status === 304)
-      return false;
+      return { state: "none" };
     if (response.status !== 200)
-      return false;
+      return unreadable(`HTTP ${response.status}`);
     const page = JSON.parse(response.body);
     if (page.length >= 100) {
       delete memory.etag;
-      return stopRequested(ghPaginated("api", url), since);
+      return reading(stopRequested(ghPaginated("api", url), since));
     }
     if (response.etag !== undefined)
       memory.etag = response.etag;
-    return stopRequested(page, since);
-  } catch {
-    return false;
+    return reading(stopRequested(page, since));
+  } catch (error) {
+    return unreadable(error instanceof Error ? error.message : String(error));
+  }
+}
+var reading = (stop) => ({ state: stop ? "stop" : "none" });
+var unreadable = (reason) => ({ state: "unreadable", reason });
+async function pollUntilStopped(read, wait, log) {
+  let failures = 0;
+  for (;; ) {
+    await wait();
+    const answer = read();
+    if (answer.state === "unreadable") {
+      failures += 1;
+      if (failures >= 2)
+        log(`could not read the thread ${failures} times in a row: ${answer.reason}`);
+      continue;
+    }
+    if (failures >= 2)
+      log(`reading the thread again after ${failures} failures`);
+    failures = 0;
+    if (answer.state === "stop")
+      return;
   }
 }
 function parseHttpResponse(output) {
@@ -841,20 +861,16 @@ async function main() {
   const intervalMs = (Number(values["interval-seconds"]) || DEFAULT_INTERVAL_SECONDS) * 1000;
   console.error(`Watching #${values.number} for a stop request since ${since.toISOString()}`);
   const memory = {};
-  for (;; ) {
-    await Bun.sleep(intervalMs);
-    if (!stopRequestedSince(repo, String(values.number), since, memory))
-      continue;
-    writeFileSync2(values["stop-file"], `stop requested on #${values.number}
+  await pollUntilStopped(() => stopRequestedSince(repo, String(values.number), since, memory), () => Bun.sleep(intervalMs), (line) => console.error(line));
+  writeFileSync2(values["stop-file"], `stop requested on #${values.number}
 `);
-    console.error(`Stop request found; wrote ${values["stop-file"]}`);
-    return;
-  }
+  console.error(`Stop request found; wrote ${values["stop-file"]}`);
 }
 if (import.meta.main)
   await main();
 export {
   parseHttpResponse,
+  pollUntilStopped,
   ref,
   stopRequested,
   stopRequestedSince

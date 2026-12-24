@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.31",
+  "version": "v0.45.32",
   "schema": {
     "children": {
       "base_branch": null,
@@ -39,7 +39,6 @@
       },
       "chain": {
         "children": {
-          "after_runs_without_change": null,
           "labels": {
             "children": {
               "in_progress": null,
@@ -49,7 +48,8 @@
               "launched": null
             },
             "anyName": null
-          }
+          },
+          "after_runs_without_change": null
         }
       },
       "patrol": {
@@ -60,16 +60,6 @@
       "api_quota": {
         "children": {
           "defer_below": null
-        }
-      },
-      "release": {
-        "children": {
-          "bump": {
-            "children": {
-              "command": null,
-              "paths": null
-            }
-          }
         }
       },
       "agents": {

@@ -863,7 +863,8 @@ function readRunState(repo, runId) {
     return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read returned no status" };
   const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
   const createdAt = typeof body.created_at === "string" ? body.created_at.trim() : "";
-  return { read: true, status, conclusion, createdAt, why: "" };
+  const startedAt = typeof body.run_started_at === "string" ? body.run_started_at.trim() : undefined;
+  return { read: true, status, conclusion, createdAt, startedAt, why: "" };
 }
 function readRunStatus(repo, runId) {
   const state = readRunState(repo, runId);
@@ -2111,13 +2112,11 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
     patrol: { children: { mode: null } },
     api_quota: { children: { defer_below: null } },
-    release: { children: { bump: { children: { command: null, paths: null } } } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -2129,6 +2128,22 @@ var CONFIG_SCHEMA = {
     }
   }
 };
+var RETIRED_CONFIG_KEYS = ["chain.after_runs_without_change"];
+function publishedSchema() {
+  const schema = structuredClone(CONFIG_SCHEMA);
+  for (const path of RETIRED_CONFIG_KEYS) {
+    const names = path.split(".");
+    const leaf = names.pop();
+    let section = schema;
+    for (const name of names)
+      section = section.children[name];
+    section.children[leaf] = null;
+  }
+  return schema;
+}
+function configWarnings(config) {
+  return RETIRED_CONFIG_KEYS.filter((path) => isRecord5(config) && valueAt(config, path) !== undefined).map((path) => `\`${path}\` in config.yaml is a setting Atomaton no longer reads. The line can be deleted.`);
+}
 function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2188,7 +2203,7 @@ function configDeclaration(version) {
   ];
   return {
     ...version === undefined ? {} : { version },
-    schema: CONFIG_SCHEMA,
+    schema: publishedSchema(),
     values,
     requiredAgents: REQUIRED_AGENT_KEYS,
     alternatives: alternativeSections(CONFIG_SCHEMA),
@@ -2273,21 +2288,6 @@ function configProblems(facts) {
       const effective = configured || fallback;
       if (!present.has(effective)) {
         problems.push(`\`${section}.your_workflow\` resolves to '${effective}', which is not a file in .github/workflows/. ` + (configured ? "Check the name." : "The shipped default is missing from this repository."));
-      }
-    }
-  }
-  const release = isRecord5(config.release) ? config.release : {};
-  if (release.bump !== undefined) {
-    const bump = isRecord5(release.bump) ? release.bump : undefined;
-    if (bump === undefined) {
-      problems.push("`release.bump` must be a mapping with `command` and `paths`.");
-    } else {
-      if (typeof bump.command !== "string" || bump.command.trim() === "") {
-        problems.push("`release.bump.command` must be a non-empty command.");
-      }
-      const paths = bump.paths;
-      if (!Array.isArray(paths) || paths.length === 0 || paths.some((p) => typeof p !== "string" || p.trim() === "")) {
-        problems.push("`release.bump.paths` must be a non-empty list of file paths.");
       }
     }
   }
@@ -2376,8 +2376,8 @@ function loadConfig() {
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
     workflowFiles: workflowFilesIn(machineryPath(WORKFLOWS_DIR))
   });
-  for (const problem of problems)
-    console.error(`::warning::${read.path}: ${problem}`);
+  for (const line of [...problems, ...configWarnings(read.config)])
+    console.error(`::warning::${read.path}: ${line}`);
   found = problems;
   loaded = { config };
   return config;
@@ -3290,7 +3290,7 @@ function busyDescendants(repo, root, ownRunId = askingRunId()) {
         queue.push({ number: child.number, open: child.state === "open" });
         if (child.state !== "open" || reported.has(child.number))
           continue;
-        if (working(repo, child.number, ownRunId, runs) && !merged(repo, child.number))
+        if (working(repo, child.number, ownRunId, runs))
           busy.add(child.number);
       }
     }
@@ -3298,9 +3298,6 @@ function busyDescendants(repo, root, ownRunId = askingRunId()) {
   } catch (error) {
     return { kind: "unreadable", why: error.message };
   }
-}
-function merged(repo, number) {
-  return issueLinks(repo, number).pullRequests.some((pr) => pr.state === "done");
 }
 function working(repo, number, ownRunId, runs) {
   const standing = readThreadStanding({

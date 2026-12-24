@@ -24,7 +24,7 @@ permissions:
 jobs:
   parse:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       parent_issue: ${{ steps.parse-metadata.outputs.parent_number }}
     steps:
@@ -47,21 +47,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Parse the parent-issue tag from the PR body
         id: parse-metadata
         shell: bash
@@ -88,7 +97,7 @@ jobs:
         if: always()
   resolve-parent:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       parent_issue: ${{ steps.resolve.outputs.parent_issue }}
     if: needs.parse.outputs.parent_issue != ''
@@ -114,21 +123,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Resolve atomaton parent via GraphQL parent field
         id: resolve
         shell: bash
@@ -157,7 +175,7 @@ jobs:
         if: always()
   notify-parent:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     if: (github.event.pull_request.merged == true) && (needs.resolve-parent.outputs.parent_issue != '')
     needs:
       - resolve-parent
@@ -182,21 +200,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Comment on parent issue
         shell: bash
         env:
@@ -229,7 +256,7 @@ jobs:
         if: always()
   reinvoke-origin-agent:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       reinvoked: ${{ steps.reinvoke.outputs.reinvoked }}
     env:
@@ -255,21 +282,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Re-invoke the origin agent to judge the merge
         id: reinvoke
         shell: bash
@@ -298,7 +334,7 @@ jobs:
         if: always()
   aggregate-sub-issues:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     if: ((github.event.pull_request.merged == true) && (needs.resolve-parent.outputs.parent_issue != '')) && (needs.reinvoke-origin-agent.outputs.reinvoked != 'true')
@@ -326,21 +362,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Aggregate sub-issue results
         shell: bash
         env:
@@ -368,7 +413,7 @@ jobs:
         if: always()
   notify-rejected:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     if: (github.event.pull_request.merged == false) && (github.event.pull_request.head.repo.full_name == github.repository)
@@ -394,21 +439,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Tell a person the pull request was closed without merging
         id: rejected
         shell: bash
@@ -440,7 +494,7 @@ jobs:
         if: always()
   stop-run:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Name the file this job's gh calls are counted in
         shell: bash
@@ -461,21 +515,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Stop the run this close did not stop
         shell: bash
         env:
@@ -503,7 +566,7 @@ jobs:
         if: always()
   strip-turn-labels:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Name the file this job's gh calls are counted in
         shell: bash
@@ -524,21 +587,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Take the turn labels off the closed pull request
         shell: bash
         env:

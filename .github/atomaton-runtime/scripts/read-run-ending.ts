@@ -63,19 +63,6 @@ function endedBecauseFromSession(session) {
   return typeof last?.ended_because === "string" && last.ended_because !== "" ? last.ended_because : undefined;
 }
 
-// src/entrypoints/machinery/lib/post-result/ending.ts
-function reachedLimit(endedBecause) {
-  return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
-}
-function promptTooLong(log) {
-  return log.split(`
-`).some((line) => line.includes("ATOMA_LLM_ERROR") && /prompt is too long/i.test(line));
-}
-
-// src/entrypoints/machinery/lib/script-ref.ts
-import { basename } from "path";
-import { fileURLToPath } from "url";
-
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
 var RUNTIME_ROOT = ".github/atomaton-runtime";
@@ -97,7 +84,21 @@ var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
 var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
 var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
 
+// src/entrypoints/machinery/lib/atoma-launch.ts
+var STOPPED = 130;
+
+// src/entrypoints/machinery/lib/post-result/ending.ts
+function reachedLimit(endedBecause) {
+  return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
+}
+function promptTooLong(log) {
+  return log.split(`
+`).some((line) => line.includes("ATOMA_LLM_ERROR") && /prompt is too long/i.test(line));
+}
+
 // src/entrypoints/machinery/lib/script-ref.ts
+import { basename } from "path";
+import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
@@ -143,6 +144,11 @@ function main() {
     }
   });
   const exitCode = values["exit-code"] ?? "";
+  if (exitCode === String(STOPPED)) {
+    writeStepOutput({ ended_because: "stopped", reported: false, limit_reached: false });
+    console.error(`read-run-ending: ended_because=stopped (exit ${exitCode})`);
+    return;
+  }
   const sessionPath = values.session ?? "";
   const session = parseSession(existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : undefined);
   const recorded = endedBecauseFromSession(session);

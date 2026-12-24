@@ -2437,13 +2437,11 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
     patrol: { children: { mode: null } },
     api_quota: { children: { defer_below: null } },
-    release: { children: { bump: { children: { command: null, paths: null } } } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -2455,6 +2453,22 @@ var CONFIG_SCHEMA = {
     }
   }
 };
+var RETIRED_CONFIG_KEYS = ["chain.after_runs_without_change"];
+function publishedSchema() {
+  const schema = structuredClone(CONFIG_SCHEMA);
+  for (const path of RETIRED_CONFIG_KEYS) {
+    const names = path.split(".");
+    const leaf = names.pop();
+    let section = schema;
+    for (const name of names)
+      section = section.children[name];
+    section.children[leaf] = null;
+  }
+  return schema;
+}
+function configWarnings(config) {
+  return RETIRED_CONFIG_KEYS.filter((path) => isRecord5(config) && valueAt(config, path) !== undefined).map((path) => `\`${path}\` in config.yaml is a setting Atomaton no longer reads. The line can be deleted.`);
+}
 function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2514,7 +2528,7 @@ function configDeclaration(version) {
   ];
   return {
     ...version === undefined ? {} : { version },
-    schema: CONFIG_SCHEMA,
+    schema: publishedSchema(),
     values,
     requiredAgents: REQUIRED_AGENT_KEYS,
     alternatives: alternativeSections(CONFIG_SCHEMA),
@@ -2599,21 +2613,6 @@ function configProblems(facts) {
       const effective = configured || fallback;
       if (!present.has(effective)) {
         problems.push(`\`${section}.your_workflow\` resolves to '${effective}', which is not a file in .github/workflows/. ` + (configured ? "Check the name." : "The shipped default is missing from this repository."));
-      }
-    }
-  }
-  const release = isRecord5(config.release) ? config.release : {};
-  if (release.bump !== undefined) {
-    const bump = isRecord5(release.bump) ? release.bump : undefined;
-    if (bump === undefined) {
-      problems.push("`release.bump` must be a mapping with `command` and `paths`.");
-    } else {
-      if (typeof bump.command !== "string" || bump.command.trim() === "") {
-        problems.push("`release.bump.command` must be a non-empty command.");
-      }
-      const paths = bump.paths;
-      if (!Array.isArray(paths) || paths.length === 0 || paths.some((p) => typeof p !== "string" || p.trim() === "")) {
-        problems.push("`release.bump.paths` must be a non-empty list of file paths.");
       }
     }
   }
@@ -2702,8 +2701,8 @@ function loadConfig() {
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
     workflowFiles: workflowFilesIn(machineryPath(WORKFLOWS_DIR))
   });
-  for (const problem of problems)
-    console.error(`::warning::${read.path}: ${problem}`);
+  for (const line of [...problems, ...configWarnings(read.config)])
+    console.error(`::warning::${read.path}: ${line}`);
   found = problems;
   loaded = { config };
   return config;
@@ -3223,8 +3222,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefName: view.headRefName ?? "",
       baseRefName,
       headRefOid: sha,
-      body: view.body ?? "",
-      changedPaths: changed.problem ? undefined : changed.files.map((file) => file.path)
+      body: view.body ?? ""
     },
     headVerdictWritten
   };
@@ -3321,29 +3319,10 @@ function autoMergeMarkerKind(body) {
   return MARKER.exec(body)?.[1];
 }
 var AUTO_MERGE_KINDS = {
-  release: {
-    token: "workflow",
-    filesProblem: ({ changedPaths }, { releasePaths }) => {
-      if (changedPaths === undefined)
-        return "the changed files could not be read";
-      if (releasePaths.length === 0)
-        return "`release.bump.paths` is not set";
-      if (changedPaths.length === 0)
-        return "it changes no file";
-      const outside = changedPaths.filter((path) => !pathClaimedBy(path, releasePaths));
-      return outside.length === 0 ? "" : `it changes files outside \`release.bump.paths\`: ${outside.join(", ")}`;
-    }
-  },
-  update: {
-    token: "update",
-    filesProblem: (_facts, { update }) => {
-      if (update === undefined)
-        return "no final verdict was given for the update";
-      return update.merge ? "" : update.why;
-    }
-  }
+  release: "workflow",
+  update: "update"
 };
-function autoMergeEligibility(facts, params) {
+function autoMergeEligibility(facts) {
   const refuse = (why) => ({
     ok: false,
     detail: `the machinery merges only a pull request marked for auto-merge and proven by its own job: ${why}`
@@ -3351,8 +3330,8 @@ function autoMergeEligibility(facts, params) {
   const kindName = autoMergeMarkerKind(facts.body);
   if (kindName === undefined)
     return refuse("the body carries no `atomaton:auto-merge=<kind>` marker");
-  const kind = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
-  if (kind === undefined)
+  const token = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
+  if (token === undefined)
     return refuse(`the marker kind \`${kindName}\` is not one the machinery merges`);
   if (!facts.authoredByBot)
     return refuse("it was not opened by a bot");
@@ -3368,10 +3347,7 @@ function autoMergeEligibility(facts, params) {
   if (status.creator !== PROVENANCE_CREATOR) {
     return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
   }
-  const problem = kind.filesProblem(facts, params);
-  if (problem !== "")
-    return refuse(problem);
-  return { ok: true, kind: kindName, token: kind.token };
+  return { ok: true, kind: kindName, token };
 }
 
 // src/adapters/github/merge-execution.ts
@@ -3394,7 +3370,7 @@ function executeMerge(request) {
     return { standing, declared, refs, readiness, stage: "not-ready", detail: formatBlockers(readiness.blockers) };
   }
   if (actor === "machinery") {
-    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), request.autoMerge ?? { releasePaths: [] }, token === undefined ? "workflow" : "update");
+    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), token === undefined ? "workflow" : "update");
     if (!permission.ok) {
       log4(`refusing #${number} for the machinery: ${permission.detail}`);
       return { standing, declared, refs, readiness, stage: "refused", detail: permission.detail };
@@ -3422,7 +3398,7 @@ function executeMerge(request) {
     dispatchCd(refs.baseRefName);
   return { standing, declared, refs, readiness, stage: "merged", detail: "", ...branchRemains ? { branchRemains } : {} };
 }
-function machineryMayMerge(signals, refs, provenance, params, mergingAs) {
+function machineryMayMerge(signals, refs, provenance, mergingAs) {
   if (signals === undefined) {
     return {
       ok: false,
@@ -3432,10 +3408,9 @@ function machineryMayMerge(signals, refs, provenance, params, mergingAs) {
   const eligibility = autoMergeEligibility({
     body: refs.body,
     authoredByBot: signals.authoredByAgent,
-    changedPaths: refs.changedPaths,
     headSha: refs.headRefOid,
     statuses: provenance
-  }, params);
+  });
   if (!eligibility.ok)
     return eligibility;
   if (eligibility.token !== mergingAs) {
@@ -3507,7 +3482,6 @@ function main() {
     repo,
     number,
     actor: "machinery",
-    autoMerge: { releasePaths: loadConfig().release?.bump?.paths ?? [] },
     throwOnFailure: (message) => {
       console.error(`::error::#${number} could not be judged for merging: ${message}`);
       process.exit(1);

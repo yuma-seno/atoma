@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.31",
+  "version": "v0.45.32",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -70,7 +70,6 @@
     ".github/atomaton-runtime/scripts/record-gh-calls.ts",
     ".github/atomaton-runtime/scripts/record-run-metadata.ts",
     ".github/atomaton-runtime/scripts/redact-stream.ts",
-    ".github/atomaton-runtime/scripts/release-pr.ts",
     ".github/atomaton-runtime/scripts/release-verify-entry.ts",
     ".github/atomaton-runtime/scripts/reopen-if-branch-remains.ts",
     ".github/atomaton-runtime/scripts/report-cancelled-run.ts",
@@ -193,7 +192,6 @@
     ".github/workflows/atomaton-patrol.yml",
     ".github/workflows/atomaton-pr-closed.yml",
     ".github/workflows/atomaton-pr-entry.yml",
-    ".github/workflows/atomaton-release.yml",
     ".github/workflows/atomaton-run-watch.yml",
     ".github/workflows/atomaton-runner.yml",
     ".github/workflows/atomaton-sub-issue-closed.yml",
