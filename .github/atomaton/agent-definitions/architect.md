@@ -8,6 +8,7 @@ knows_about:
 mcp_servers:
   # Where things are, not what they say. A search returns a handful of lines and
   # a path; `files_readonly` returns a file.
+  - github_public
   - search
   # Reading, and this is the point of the whole entry. This is the most expensive
   # model in the tree and a prompt token is resent on every turn of the session,
