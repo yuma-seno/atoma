@@ -1,0 +1,205 @@
+diff --git a/src/application/runner/acp.rs b/src/application/runner/acp.rs
+index 14ba85cd..adb9401b 100644
+--- a/src/application/runner/acp.rs
++++ b/src/application/runner/acp.rs
+@@ -440,6 +440,8 @@ struct TurnObserver<'a> {
+     budget_suppressed: bool,
+     saw_context_usage: bool,
+     last_context_usage: Option<u64>,
++    /// A report of this turn was below the compaction trigger.
++    was_within_budget: bool,
+     max_iterations: Option<u32>,
+ }
+ 
+@@ -466,15 +468,17 @@ impl AcpTurnObserver for TurnObserver<'_> {
+     fn on_context_usage(&mut self, used_prompt_tokens: u64) {
+         self.saw_context_usage = true;
+         self.last_context_usage = Some(used_prompt_tokens);
+-        if let Some(exceeded) =
++        let Some(exceeded) =
+             context_budget::budget_exceeded(self.context_limit, Some(used_prompt_tokens))
+-        {
+-            if self.budget_suppressed && exceeded.prompt_tokens < exceeded.context_limit {
+-                return;
+-            }
+-            let mut state = self.host.state.lock().unwrap();
+-            AcpPolicyHost::set_stop_if_higher(&mut state, PendingStop::ContextBudget(exceeded));
++        else {
++            self.was_within_budget = true;
++            return;
++        };
++        if self.budget_suppressed && exceeded.prompt_tokens < exceeded.context_limit {
++            return;
+         }
++        let mut state = self.host.state.lock().unwrap();
++        AcpPolicyHost::set_stop_if_higher(&mut state, PendingStop::ContextBudget(exceeded));
+     }
+ 
+     fn on_model_round_started(&mut self) {
+@@ -916,6 +920,7 @@ async fn drive_acp_turns(
+             budget_suppressed: compaction_refused,
+             saw_context_usage: false,
+             last_context_usage: None,
++            was_within_budget: false,
+             max_iterations,
+         };
+ 
+@@ -970,6 +975,7 @@ async fn drive_acp_turns(
+ 
+         let saw_context_usage = observer.saw_context_usage;
+         let last_context_usage = observer.last_context_usage;
++        let was_within_budget = observer.was_within_budget;
+         let _ = observer;
+ 
+         host.drain_into_session_and_facts(session, facts);
+@@ -994,7 +1000,9 @@ async fn drive_acp_turns(
+             facts.last_prompt_tokens = Some(ctx_used);
+         }
+         let pending = host.take_pending_stop();
+-        if !matches!(pending, Some(PendingStop::ContextBudget(_))) {
++        // A compaction that brought the prompt under the trigger was progress, even when
++        // the same turn then grew past it again.
++        if was_within_budget || !matches!(pending, Some(PendingStop::ContextBudget(_))) {
+             compacted_without_progress = false;
+         }
+ 
+diff --git a/tests/context_budget_test.rs b/tests/context_budget_test.rs
+index 06ddb883..579c2fb7 100644
+--- a/tests/context_budget_test.rs
++++ b/tests/context_budget_test.rs
+@@ -1284,3 +1284,135 @@ async fn an_acp_prompt_still_refused_after_compaction_is_the_context_limit_stop(
+         "asked again exactly once"
+     );
+ }
++
++// ── #327: several reports inside one ACP turn ────────────────────────────────
++
++/// Plays one list of context-usage reports per prompt, then answers. A turn cut for
++/// the budget stops reporting where a real agent would be cancelled.
++#[derive(Clone)]
++struct ReportingAcp {
++    turns: Arc<Mutex<std::collections::VecDeque<Vec<u64>>>>,
++}
++
++impl ReportingAcp {
++    fn playing(turns: &[&[u64]]) -> Self {
++        Self {
++            turns: Arc::new(Mutex::new(turns.iter().map(|t| t.to_vec()).collect())),
++        }
++    }
++}
++
++#[async_trait]
++impl AcpSessionHandle for ReportingAcp {
++    fn did_resume(&self) -> bool {
++        false
++    }
++
++    async fn run_prompt(
++        &mut self,
++        _prompt: Vec<AcpPromptBlock>,
++        observer: &mut dyn AcpTurnObserver,
++        _cancel_rx: tokio::sync::watch::Receiver<bool>,
++    ) -> Result<AcpTurnOutcome> {
++        let reports = self.turns.lock().unwrap().pop_front().unwrap_or_default();
++        for used in reports {
++            observer.on_context_usage(used);
++        }
++        Ok(AcpTurnOutcome::Completed {
++            text: "done".to_string(),
++            finish_reason: FinishReason::Stop,
++            usage: None,
++        })
++    }
++
++    async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
++        None
++    }
++}
++
++#[async_trait]
++impl AcpAgentPort for ReportingAcp {
++    fn provider_name(&self) -> &'static str {
++        "reporting"
++    }
++
++    async fn start_session(
++        &self,
++        _spec: AcpSessionSpec,
++        _host: Arc<dyn AcpToolHost>,
++    ) -> Result<Box<dyn AcpSessionHandle>> {
++        Ok(Box::new(self.clone()))
++    }
++
++    async fn summarize_compaction(
++        &self,
++        _model: &str,
++        _messages: &[Message],
++    ) -> Result<LlmResponse> {
++        unreachable!("the runner summarizes through the LLM port")
++    }
++}
++
++#[async_trait]
++impl LlmPort for ReportingAcp {
++    async fn chat_completion(
++        &self,
++        _model: &str,
++        _messages: &[Message],
++        _tools: Option<&[serde_json::Value]>,
++        _extra_body: &HashMap<String, serde_json::Value>,
++    ) -> Result<LlmResponse> {
++        Ok(LlmResponse {
++            session_ended: false,
++            choices: vec![LlmChoice {
++                message: Message::assistant(Some("THE-SUMMARY"), None),
++                finish_reason: Some(FinishReason::Stop),
++            }],
++            usage: None,
++            request_id: None,
++        })
++    }
++
++    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
++        Some(self)
++    }
++}
++
++/// The limit is 40,000, so the trigger is 32,000: 33,000 is past it and 16,000 is not.
++#[tokio::test]
++async fn an_acp_turn_that_grows_past_the_trigger_again_is_compacted_again() {
++    let dir = ::tempfile::tempdir().unwrap();
++    let llm = ReportingAcp::playing(&[&[33_000], &[16_000, 33_000]]);
++    let mut facts = RunFacts::default();
++    let outcome = run_over(
++        &llm,
++        &SeededSessionPort::default(),
++        40_000,
++        &dir,
++        &mut facts,
++    )
++    .await
++    .expect("the first compaction made progress");
++
++    assert!(matches!(outcome, RunOutcome::Completed { .. }));
++    assert_eq!(facts.compactions, 2);
++}
++
++#[tokio::test]
++async fn an_acp_turn_that_stays_past_the_trigger_after_compaction_is_the_context_limit_stop() {
++    let dir = ::tempfile::tempdir().unwrap();
++    let llm = ReportingAcp::playing(&[&[33_000], &[33_000]]);
++    let mut facts = RunFacts::default();
++    let error = run_over(
++        &llm,
++        &SeededSessionPort::default(),
++        40_000,
++        &dir,
++        &mut facts,
++    )
++    .await
++    .expect_err("the compaction brought nothing under the trigger");
++
++    assert!(is_soft_stop(&error), "{error:#}");
++    assert_eq!(facts.compactions, 1);
++}
