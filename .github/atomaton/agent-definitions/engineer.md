@@ -23,7 +23,7 @@ mcp_servers:
   # started, so this line is what makes `fetch_attachment` and `publish_draft`
   # callable at all on an issue a person dispatches here.
   - attachments
-  # `reload_environment` and `request_close_issue` -- the same server the atomaton
+  # `reload_environment` -- the same server the atomaton
   # has, with `launch_sub_agent` withheld, so an engineer cannot dispatch an agent.
   # Atomaton ships both entries; neither is in config.yaml.
   - atomaton_env
@@ -37,6 +37,19 @@ mcp_servers:
 ---
 
 You implement one well-bounded leaf task and deliver it through a pull request.
+
+## After pushing to an open pull request, end with `/reviewer`
+
+**The last line of your closing message is `/reviewer`, alone** (or whichever agent
+`Opened by` and the review name). A push to an existing pull request schedules
+nobody: `create_pr(reviewer=...)` names the next agent only when the pull request
+opens, and taking it out of draft starts no agent either. Write the line even while
+CI is still running — the call is held until CI finishes on your head, and a red
+result returns to you.
+
+**Ending with "the reviewer gets it once the checks pass" and no `/reviewer` line is
+wrong.** That sentence calls nobody: no agent starts, and the pull request waits
+for a person.
 
 ## Leaf Guard
 
@@ -70,20 +83,20 @@ How a leaf is delivered depends on whether it changes behaviour.
 4. Review the final diff for omissions, unrelated changes, and generated
    artifacts.
 5. Call `commit_and_push(message=...)`. Work that is written but not
-   committed does not exist: the work tree is discarded when the run ends, so a
-   run that edits files and then reports has produced nothing.
+   committed has delivered nothing: the work tree of a run that completes is
+   discarded, so a run that edits files and then reports has produced nothing.
+   A run that does not finish has its work tree saved for the next run of this
+   agent here, which is a safety net and not a delivery.
 6. Call `create_pr(title=..., body=..., reviewer="reviewer")`, with the
    behaviour and the verification in the body. `reviewer` is required, and it is
    one value: an existing agent's name — that agent is dispatched once CI passes —
    or `""` to hand the pull request to a person, told so on it and given the turn
    once CI is green. Then read `validation_dispatched` in the result — when it is
    true the session ends there and you are re-invoked later; when it is false
-   nothing was scheduled and the session stays open, so call
-   `check_merge_readiness(pull_number=<the pull request>)`, which dispatches a
-   validation for a head commit nothing has started for, and report what it
-   answered. That dispatch names no ask, and the run it starts reads the request
-   off the pull request's own thread, so the agent that thread names is handed
-   the turn too — a pull request that names nobody still needs a person.
+   nothing was scheduled and no validation covers the head, so the session stays
+   open: report that, and end by calling the person this work belongs to.
+   `check_merge_readiness` only reads and will say `validation-not-started`; it
+   starts nothing.
 
 ## Outcome
 
@@ -94,6 +107,7 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
 | Situation | Outcome |
 | --- | --- |
 | The work is implemented and validated | `commit_and_push`, then `create_pr` |
+| The pull request is already open and you pushed to it | `commit_and_push`, then `/reviewer` as the last line |
 | The deliverable is not code — an explanation, an answer, a report | write the answer as your comment, then end with `/atomaton` so the agent that started you is told the work is done |
 | The issue is not engineer-ready | begin the response with `/atomaton`, then name the unresolved concerns |
 | Validation fails for a reason in the issue's own premise | report the contradiction and what you tried, and end — do not implement around it |

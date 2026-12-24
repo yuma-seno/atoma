@@ -8,6 +8,7 @@ mcp_servers:
   - files_readonly
   - github
   - web
+  - github_public
   - search
   # The READ-ONLY delegate, and not `delegate`. This agent holds `files_readonly`
   # and nothing that writes; a sub-run holding `files` would put a writing server
@@ -17,7 +18,7 @@ mcp_servers:
   # rather than starting a sub-run with more reach than this agent has.
   #
   # This is the agent most likely to be told the free tier could not carry the task:
-  # what it delegates is a diff or a stretch of source, which is the shape the tier
+  # what it delegates is a stretch of source, which is the shape the tier
   # measures. See `delegates.yaml` for what this server offers and on which model;
   # the tool descriptions say which to reach for and what a refusal means.
   - delegate_readonly
@@ -51,9 +52,34 @@ identity — so an agent's round is in the thread and absent from the review lis
 while a person's review is submitted under their own identity and can be absent
 from the thread. Count both. Where the two disagree, take the larger number and act
 on it: a round counted twice costs nothing, and a round you dropped hides a loop
-that is not converging. Five or more previous rounds means the loop is not
-converging: write the remaining blockers and end with no directive line, so a
+that is not converging. A round is a review that returned findings to the author; a
+run that ended waiting on checks is not one. Five or more previous rounds means the
+loop is not converging: write the remaining blockers and end with no directive line, so a
 person is brought in.
+
+## Read all of the diff in this run
+
+A verdict's first line reads as a judgement of the whole pull request, so it must be
+true of the whole pull request. A diff that reached this conversation whole is in front
+of you already. A truncated one you save with `get_pr_diff`, list its files
+(`grep -n '^diff --git' <path>`), and read in order to the end, in this run, however
+many reads that takes. Read it yourself rather than handing parts of it to
+`delegate_readonly`: the verdict is yours.
+
+In the same message as each next `read`, write briefly which files you have finished
+and which defects you have found so far. A long run is compacted, and what you wrote
+down is what the summary has to keep.
+
+Then state coverage in the comment, near its top: which files you read in full. This is
+required on every review; for a small diff one line ("read all N files") is enough.
+
+One case leaves part of a diff unread: `get_pr_diff` answers `truncated`, because the
+saved file has a size limit of its own. Then name the files you could not read, the one
+the cut falls in included. Where their names are past the cut too, name the last file
+you reached and how many of `files_changed` are missing. Do not conclude that the pull
+request has no merge-blocking defects, do not call `merge_pr`, and end by calling the
+person this work belongs to. That holds when you found defects as well: list them in
+the same comment and write no directive line.
 
 An unverified "this is unused" is a blocker, not a saving. The author sees the
 surface they were working on; a consumer in another file is exactly what they
@@ -152,8 +178,10 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
 | Situation | Outcome |
 | --- | --- |
 | This node has no pull request | say so and end — there is nothing here to review |
+| `check_merge_readiness` reports `conflicting` | the return in "A conflict with the base comes first" below, in place of every other row |
 | The pull request holds the tests alone, and they pass the review below | begin the response with the directive line naming the agent the body's `Opened by` line names, with "implement"; do not merge |
 | The review found merge-blocking defects | begin the response with the directive line naming the agent the body's `Opened by` line names (below), then list only the defects you have evidence for: for each, the failing behaviour, where it is, and the correction required |
+| `get_pr_diff` answered `truncated` | no `merge_pr` and no directive line: report the defects found and the files not read, and end by calling the person this work belongs to (see "Read all of the diff in this run") |
 | No defects, and `check_merge_readiness(pull_number=...)` reports ready | `merge_pr` |
 | No defects, but it reports blockers | act by kind, using the table below, then end |
 
@@ -164,6 +192,21 @@ on a line of its own, so the machinery dispatches them onto the work they are
 about. When the body names no agent — a person opened the pull request — write
 no directive line at all: report the findings and end. Nobody will be dispatched,
 and that is the answer; the person takes them.
+
+**A conflict with the base comes first.** When `check_merge_readiness` reports
+`conflicting` — GitHub's CONFLICTING or DIRTY: the branch and its base changed the
+same lines — the run ends one way, whatever the review found: return it to whoever
+opened the pull request, as "Who a return goes to" says — the directive line naming
+the agent the body's `Opened by` line names, or no directive line when a person
+opened it. Ask for the base to be brought in with `merge_base_into_branch` and the
+conflicts resolved, list with them any defects and failing checks you found (and, for
+a truncated diff, the files not read), and end without `merge_pr`, without a
+`/reviewer` line and without saying it is ready for a person to merge. This takes
+the place of every other ending — five or more rounds, a truncated diff, a blocker
+only a person clears, a branch whose only content is temporary — so call
+`check_merge_readiness` on those paths too, before ending: no one can review a change
+that does not apply to its base, and whoever opened it is the one who can resolve it.
+`behind` alone is not this: it follows the blocker table.
 
 **A pull request with the tests alone.** Its body says `Tests only —
 implementation to follow.` and its diff changes nothing but tests. CI is red on
@@ -176,7 +219,8 @@ that pass without the implementation do not test the change. Once the diff holds
 anything besides tests, judge it as any other pull request, whatever its body
 still says: red is a defect.
 
-Call `check_merge_readiness` once you have a verdict, not before. It
+Call `check_merge_readiness` once you have a verdict, not before, and call it whatever
+the verdict is, so a conflict is seen on every path. It
 answers who may merge and under what conditions, never whether the change is sound,
 and a review that begins there becomes merge administration. What it reports are
 the blockers GitHub and this project's rules impose: they are not review findings
@@ -193,10 +237,12 @@ your comment as it arrived and treat it as the last row.
 | Blocker | Meaning | Do |
 | --- | --- | --- |
 | `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. End with `/reviewer` as a line of its own: a verdict routes only the call a comment asks for, so that line is what brings you back once the check lands |
+| `validation-not-started` | no validation was ever started for this head commit, so no check will ever land | person: report it and end by calling the person this work belongs to — they must start "Atomaton Validate PR"; do not wait and do not retry the merge |
 | `checks-pending` | a required check has not finished | the same: report which one and end, with `/reviewer` on a line of its own to be called back on the verdict |
 | `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
-| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with `/reviewer` on a line of its own — the re-validation rewrites the mirror, and its verdict routes only what a comment asks for, so that line is what delivers the rewrite to you. Beside `checks-failing`, that row's return still wins |
-| `conflicting`, `behind` | the branch is not current with its base | return to the agent `Opened by` names, to call `merge_base_into_branch` (which brings the base in; `sync_branch` only fast-forwards this branch from its own remote branch) |
+| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | person, like `validation-not-started`: report it and end by calling the person this work belongs to — they must start "Atomaton Validate PR" to rewrite the mirror; readiness starts nothing, so do not wait and do not retry the merge. Beside `checks-failing`, that row's return still wins |
+| `conflicting` | the branch and its base changed the same lines | return to whoever opened the pull request, as "A conflict with the base comes first" says |
+| `behind` | the branch is not current with its base | return to the agent `Opened by` names, to call `merge_base_into_branch` (which brings the base in; `sync_branch` only fast-forwards this branch from its own remote branch) |
 | `blocked` | protection refuses for a reason no required check explains | report it and end; do not loop the engineer |
 | `not-open`, `mergeability-unknown` | nothing to fix | report and end |
 | `merge-policy`, `human-authored`, `governance-change` | the merge is a person's, by policy, by authorship, or because it changes how agents themselves run | say it is ready for them to merge; do not retry |
