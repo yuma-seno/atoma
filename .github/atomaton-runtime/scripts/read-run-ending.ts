@@ -54,6 +54,9 @@ var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
 
+// src/domain/work/ending-calls.ts
+var GLUED_CALL = new RegExp(`(?:(?:[^\\s./\\\\(\\[{"'\`=:]|[^\\s(\\[{=:]["'\`])\\.|[\u3002!?\uFF01\uFF1F])/(${AGENT_NAME_PATTERN})$`);
+
 // src/domain/work/run-record.ts
 function endedBecauseFromSession(session) {
   const runs = session?.atoma_runs;
@@ -90,10 +93,6 @@ var STOPPED = 130;
 // src/entrypoints/machinery/lib/post-result/ending.ts
 function reachedLimit(endedBecause) {
   return endedBecause === "runtime" || endedBecause === "iterations" || endedBecause === "loop" || endedBecause === "context_limit";
-}
-function promptTooLong(log) {
-  return log.split(`
-`).some((line) => line.includes("ATOMA_LLM_ERROR") && /prompt is too long/i.test(line));
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -139,8 +138,7 @@ function main() {
     options: {
       session: { type: "string" },
       "exit-code": { type: "string" },
-      "stop-file": { type: "string" },
-      "logs-file": { type: "string" }
+      "stop-file": { type: "string" }
     }
   });
   const exitCode = values["exit-code"] ?? "";
@@ -153,14 +151,10 @@ function main() {
   const session = parseSession(existsSync(sessionPath) ? readFileSync(sessionPath, "utf8") : undefined);
   const recorded = endedBecauseFromSession(session);
   const reported = leftClosingReport(session);
-  const logsFile = values["logs-file"] ?? "";
-  const tooLong = logsFile !== "" && existsSync(logsFile) && promptTooLong(readFileSync(logsFile, "utf8"));
-  if (!tooLong && exitCode !== "0" && exitCode !== SOFT_STOP)
+  if (exitCode !== "0" && exitCode !== SOFT_STOP)
     return;
   let ending;
-  if (tooLong) {
-    ending = "context_limit";
-  } else if (recorded !== undefined) {
+  if (recorded !== undefined) {
     ending = recorded;
   } else if (exitCode === SOFT_STOP) {
     const stopFile = values["stop-file"] ?? "";

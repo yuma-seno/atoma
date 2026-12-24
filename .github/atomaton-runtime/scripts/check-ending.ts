@@ -292,6 +292,8 @@ function mentionsIn(text) {
 }
 
 // src/domain/work/ending-calls.ts
+var GLUED_CALL = new RegExp(`(?:(?:[^\\s./\\\\(\\[{"'\`=:]|[^\\s(\\[{=:]["'\`])\\.|[\u3002!?\uFF01\uFF1F])/(${AGENT_NAME_PATTERN})$`);
+var URL_IN_PROSE = /https?:\/\/(?:(?![)>"`])[!-~])+/g;
 function endingCalls(output, callable) {
   const agents = [];
   const unreadable = [];
@@ -300,11 +302,16 @@ function endingCalls(output, callable) {
     if (written !== "" && !unreadable.includes(written))
       unreadable.push(written);
   };
+  const glued = [];
   for (const rawLine of output.split(`
 `)) {
     const line = callOnLine(rawLine);
-    if (line === undefined)
+    if (line === undefined) {
+      const name = GLUED_CALL.exec(rawLine.trim().replace(URL_IN_PROSE, "URL"))?.[1];
+      if (name && addresseeOf(callable.resolveAgent(name)))
+        glued.push(rawLine);
       continue;
+    }
     if (line.kind === "unreadable") {
       unreadableOnce(rawLine);
       continue;
@@ -314,9 +321,11 @@ function endingCalls(output, callable) {
       unreadableOnce(rawLine);
       continue;
     }
+    glued.length = 0;
     if (!agents.some((seen) => addresseeName(seen) === addresseeName(agent)))
       agents.push(agent);
   }
+  glued.forEach(unreadableOnce);
   return { agents, humans: calledHumans(output, callable.humans), unreadable };
 }
 function calledHumans(text, humans) {
