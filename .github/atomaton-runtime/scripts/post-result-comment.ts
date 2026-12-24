@@ -3779,6 +3779,8 @@ function buildFooter(args) {
   }
   if (args.spentOn !== undefined)
     lines.push(`_${args.spentOn}_`);
+  if (args.rescueNote !== undefined)
+    lines.push(args.rescueNote);
   return lines.join(`
 `);
 }
@@ -3795,7 +3797,8 @@ ${buildFooter({
     runUrl: args.runUrl,
     repo: args.repo,
     tokenLine: args.tokenLine,
-    toolTrouble: args.toolTrouble
+    toolTrouble: args.toolTrouble,
+    rescueNote: args.rescueNote
   })}`;
   const updated = gh("api", `repos/${args.repo}/issues/comments/${args.commentId}`, "--method", "PATCH", "-f", `body=${body}`);
   if (updated.code !== 0) {
@@ -3910,6 +3913,7 @@ function buildCommentBody(args) {
     repo: args.repo,
     tokenLine: args.tokenLine,
     toolTrouble: args.toolTrouble,
+    rescueNote: args.rescueNote,
     endedBecause: args.endedBecause,
     target: args.target,
     spentOn: args.spentOn
@@ -4530,9 +4534,6 @@ var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
 ${REPORT_FOLD_OPEN}
 
 **Sub-issue #`;
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/entrypoints/machinery/lib/handoff-validation.ts
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
 function log4(message) {
@@ -4660,6 +4661,7 @@ async function main() {
       session: { type: "string" },
       output: { type: "string" },
       "logs-file": { type: "string" },
+      "rescue-note": { type: "string" },
       "ending-comment": { type: "string" },
       "ending-invalid": { type: "string" },
       "ending-problem-file": { type: "string" },
@@ -4707,7 +4709,8 @@ async function main() {
         agent: values.agent,
         runUrl: values["run-url"],
         tokenLine: tokenUsageLine(values["logs-file"] ?? ""),
-        toolTrouble: toolTroubleLine(readSession(values.session), Number(values["messages-before"]))
+        toolTrouble: toolTroubleLine(readSession(values.session), Number(values["messages-before"])),
+        rescueNote: readTrimmed(values["rescue-note"])
       });
       writeStepOutput({ comment_id: ending.commentId });
       return;
@@ -4806,6 +4809,7 @@ async function main() {
     changed: isTrue(values.changed),
     toolTrouble: toolTroubleLine(readSession(values.session), Number(values["messages-before"])),
     tokenLine: tokenUsageLine(values["logs-file"] ?? ""),
+    rescueNote: readTrimmed(values["rescue-note"]),
     spentOn: reachedLimit(endedBecause) ? toolCallTally(readSession(values.session)) : undefined,
     excerpt: failed ? logExcerptFrom(values["logs-file"]) : undefined,
     cause,

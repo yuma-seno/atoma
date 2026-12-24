@@ -11244,9 +11244,6 @@ function listCiRuns(repo, workflow) {
   const { workflow_runs = [] } = JSON.parse(listed || "{}");
   return workflow_runs;
 }
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/adapters/actions/dispatch-targets.ts
 function log2(message) {
   console.error(`[atomaton-github] ${message}`);

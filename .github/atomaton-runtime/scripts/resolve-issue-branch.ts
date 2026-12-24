@@ -2122,7 +2122,6 @@ function readOriginBranch(branch) {
 function log4(message) {
   console.error(`[atomaton-github] ${message}`);
 }
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 function cutPlanOf(repo, issue, hops = 0) {
   const found = parentIssueOf(repo, issue);
   if (!found.known)

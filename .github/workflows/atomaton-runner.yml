@@ -946,6 +946,20 @@ jobs:
           # any server. Handed over rather than opened up: it holds every credential the run
           # supplies, and this step's own user keeps none of them afterwards.
           sudo chown atomaton-tools "$RUNNER_TEMP/atomaton-credentials/credentials.json"
+      - name: Restore the work an unfinished run left
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/rescue-work-tree.ts" --mode "restore" --dir "${RUNNER_TEMP}/atomaton-rescue" --worktree "$GITHUB_WORKSPACE" \
+            --number "${{ inputs.number }}" --agent "${{ inputs.agent }}" --run-id "${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json"
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
+      - name: Save the work tree periodically
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          setsid nohup bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/rescue-work-tree.ts" --mode "watch" --dir "${RUNNER_TEMP}/atomaton-rescue" > "${RUNNER_TEMP}/atomaton-rescue/watch.log" 2>&1 &
+          echo $! > "${RUNNER_TEMP}/atomaton-rescue/watch.pid"
+        if: (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Watch for a stop request
         shell: bash
         env:
@@ -1264,6 +1278,18 @@ jobs:
           fi
         continue-on-error: true
         if: always() && (steps.atoma.outcome == 'success' || steps.atoma.outcome == 'failure') && steps.reask.outcome != 'cancelled' && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
+      - name: Save or discard the unfinished work
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f "${RUNNER_TEMP}/atomaton-rescue/watch.pid" ]; then
+            kill -- "-$(cat "${RUNNER_TEMP}/atomaton-rescue/watch.pid")" 2>/dev/null || true
+            cat "${RUNNER_TEMP}/atomaton-rescue/watch.log" || true
+          fi
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/rescue-work-tree.ts" --mode "finish" --dir "${RUNNER_TEMP}/atomaton-rescue" \
+            --ended-because "${{ steps.finish.outputs.ended_because }}"
+        if: always()
       - name: Write token usage summary
         shell: bash
         run: |
@@ -1295,9 +1321,9 @@ jobs:
             --notify "${{ steps.notify.outputs.notify }}" --ended-because "${{ steps.finish.outputs.ended_because }}" --outcome "${{ steps.finish.outcome }}" --atoma-failed "${{ steps.finish.outputs.atoma_failed }}" \
             --reported "${{ steps.finish.outputs.reported }}" --messages-before "${{ steps.context.outputs.messages_before }}" --changed "${{ steps.finish.outputs.changed }}" \
             --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" --session "${RUNNER_TEMP}/atomaton-run/session.json" --output "${RUNNER_TEMP}/atomaton-run/atomaton_output.txt" \
-            --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" \
-            --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ending-problem-file "${RUNNER_TEMP}/atomaton-run/ending-problem.txt" --ending-route-file "${RUNNER_TEMP}/atomaton-run/ending-route.txt" \
-            --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
+            --logs-file "${RUNNER_TEMP}/atomaton-run/atomaton_logs.txt" --rescue-note "${RUNNER_TEMP}/atomaton-rescue/note.md" --ending-comment "${RUNNER_TEMP}/atomaton-run/ending-comment.json" \
+            --ending-invalid "${{ steps.finish.outputs.ending_invalid }}" --people-file "${RUNNER_TEMP}/atomaton-run/callees.json" --ending-problem-file "${RUNNER_TEMP}/atomaton-run/ending-problem.txt" \
+            --ending-route-file "${RUNNER_TEMP}/atomaton-run/ending-route.txt" --ask "${{ inputs.ask || steps.claim.outputs.ask }}" --run-id "${{ github.run_id }}"
         if: always() && (steps.finish.outcome == 'success' || steps.finish.outcome == 'failure') && (steps.context.outputs.new_event_count != '0' || inputs.reload_count != '0' || inputs.ask != '') && steps.claim.outputs.claimed == 'true'
       - name: Close the claim of a run that left no ending
         id: report-cancelled
@@ -1310,7 +1336,8 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           CANCELLED: ${{ steps.atoma.outcome == 'cancelled' || steps.reask.outcome == 'cancelled' || steps.finish.outcome == 'cancelled' }}
         run: |
-          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report-cancelled-run.ts" --number "${NUMBER}" --agent "${AGENT}" --ask "${ASK}" --run-id "${RUN_ID}" --cancelled "${CANCELLED}"
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/report-cancelled-run.ts" --number "${NUMBER}" --agent "${AGENT}" --ask "${ASK}" --run-id "${RUN_ID}" --cancelled "${CANCELLED}" \
+            --rescue-note "${RUNNER_TEMP}/atomaton-rescue/note.md"
         if: always() && steps.claim.outputs.claimed == 'true'
       - name: Record run metadata
         shell: bash

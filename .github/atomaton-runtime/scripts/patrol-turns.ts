@@ -5020,6 +5020,19 @@ function listCiRuns(repo, workflow) {
   return workflow_runs;
 }
 
+// src/adapters/github/validation-refusal.ts
+function validationRefusalLines(head, sentence, cause) {
+  return [
+    ...head ? [VALIDATION_REFUSED_TAG.write(head)] : [],
+    "",
+    sentence,
+    "",
+    "```text",
+    cause.replaceAll("```", "'''"),
+    "```"
+  ];
+}
+
 // src/adapters/actions/workflow-change-notice.ts
 function log3(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -5090,9 +5103,6 @@ function ordinalOfBranch(name, issue) {
   const match = OWNED_SUFFIX.exec(rest);
   return match ? Number(match[1]) : 0;
 }
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/adapters/actions/dispatch-targets.ts
 function log4(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -5141,15 +5151,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     result = startRun();
   }
   options.onRefused?.(result.cause);
-  const body = withLLMContext("exclude", [
-    ...options.head === undefined ? [] : [VALIDATION_REFUSED_TAG.write(options.head)],
-    "",
-    `Atomaton: GitHub refused to start CI for this pull request (${result.rejection}, ${result.attempts} attempt(s)). ` + `Started by: ${context}.`,
-    "",
-    "```text",
-    result.cause.replaceAll("```", "'''"),
-    "```"
-  ].join(`
+  const body = withLLMContext("exclude", validationRefusalLines(options.head, `Atomaton: GitHub refused to start CI for this pull request (${result.rejection}, ${result.attempts} attempt(s)). ` + `Started by: ${context}.`, result.cause).join(`
 `));
   if (!commentOn(repo, prNumber, body)) {
     log4(`${context}: WARN the refusal could not be recorded on the pull request`);
@@ -5985,91 +5987,6 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   };
 }
 
-// src/domain/work/author-membership.ts
-var WRITE_PERMISSIONS = ["admin", "write"];
-function permissionAllowsWrite(permission) {
-  if (typeof permission !== "string")
-    return false;
-  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
-}
-
-// src/adapters/github/author-can-write.ts
-var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
-var answered = new Map;
-function authorCanWrite(repo, login) {
-  if (!repo || !login || !LOGIN.test(login))
-    return false;
-  const key = `${repo}/${login.toLowerCase()}`;
-  const known = answered.get(key);
-  if (known !== undefined)
-    return known;
-  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
-  if (code !== 0) {
-    if (/HTTP 404/.test(`${stderr}
-${stdout}`))
-      answered.set(key, false);
-    return false;
-  }
-  const can = permissionAllowsWrite(stdout);
-  answered.set(key, can);
-  return can;
-}
-
-// src/domain/delivery/ci-wait.ts
-var PREFIX = "atomaton-ci-wait ";
-function readCiWaitSummary(summary) {
-  if (!summary?.startsWith(PREFIX))
-    return;
-  try {
-    const record = JSON.parse(summary.slice(PREFIX.length));
-    return Number.isInteger(record.pr) && record.pr > 0 && typeof record.branch === "string" && record.branch !== "" ? record : undefined;
-  } catch {
-    return;
-  }
-}
-function pendingCiWait(runs) {
-  for (const run of runs) {
-    if (run.name !== CHECK_JOB_NAME || !isMirrorCheckRun({ external_id: run.external_id ?? null }))
-      continue;
-    const record = readCiWaitSummary(run.output?.summary);
-    if (record)
-      return record;
-  }
-  return;
-}
-function ciWaitExpired(record, timeoutSeconds, nowMs) {
-  return nowMs - Date.parse(record.since) >= timeoutSeconds * 1000;
-}
-
-// src/adapters/github/ci-wait-read.ts
-function readCiWaitOn(repo, sha) {
-  const read = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?check_name=${CHECK_JOB_NAME}&filter=all&per_page=100`);
-  if (read.code)
-    return { known: false, why: read.stderr || read.stdout };
-  try {
-    const { check_runs = [] } = JSON.parse(read.stdout || "{}");
-    return { known: true, record: pendingCiWait(check_runs) };
-  } catch (error) {
-    return { known: false, why: error.message };
-  }
-}
-
-// src/adapters/github/quota-gate.ts
-function deferReason(what) {
-  const threshold = getDeferBelow();
-  if (threshold === 0)
-    return;
-  let core;
-  try {
-    core = parseCoreRateLimit(ghJson("api", "rate_limit"));
-  } catch {
-    return;
-  }
-  if (core === null || !quotaLow(core, threshold))
-    return;
-  return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
-}
-
 // src/adapters/github/turn-comment.ts
 function turnHeader(h) {
   const context = h.audience === "model" ? "include" : "exclude";
@@ -6081,19 +5998,77 @@ function turnHeader(h) {
   ];
 }
 
-// src/domain/work/patrol-sweep.ts
-var STEP = (Math.sqrt(5) - 1) / 2;
-function rotatedForRun(items, runNumber) {
-  const start = Math.floor(runNumber * STEP % 1 * items.length);
-  return [...items.slice(start), ...items.slice(0, start)];
-}
-function visitUntil(items, deadline, now, visit) {
-  for (const [index, item] of items.entries()) {
-    if (now() >= deadline)
-      return items.length - index;
-    visit(item);
+// src/domain/work/turn-labels.ts
+function projectTurnLabels(standing, act, retry) {
+  switch (act) {
+    case "closing":
+      return { write: true, phase: "closed", why: "the node closed, so neither turn label belongs on it" };
+    case "taking":
+      return { write: true, phase: "running", why: "a run took the turn" };
+    case "giving-back":
+      return handedToPerson(standing, "the caller is handing the turn to a person");
+    case "reconciling":
+      return reconciled(standing, retry);
   }
-  return 0;
+}
+function reconciled(standing, retry) {
+  if (standing === undefined) {
+    return { write: false, why: "no read of the thread stands behind this move" };
+  }
+  if (standing.nodeClosed) {
+    return { write: true, phase: "closed", why: "the node closed (#352), so neither turn label belongs on it" };
+  }
+  if (!standing.readable) {
+    return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
+  }
+  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
+    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
+  }
+  switch (standing.holder) {
+    case "person":
+      return handedToPerson(standing, "the thread's newest word leaves the turn with a person");
+    case "machine":
+      return stopped(standing, retry) ?? {
+        write: true,
+        phase: "running",
+        why: "a request stands that no run has claimed yet, so a run is on its way (#965)"
+      };
+    case "agent":
+      return claimed(standing, retry);
+  }
+}
+function claimed(standing, retry) {
+  const liveness = standing.runLiveness;
+  if (liveness === undefined) {
+    return { write: false, why: "the standing carries no word on the run holding the turn, so nothing can be decided" };
+  }
+  const claim = liveness.claim;
+  if (claim === undefined) {
+    return { write: false, why: "the thread holds a claim this read could not name a run for" };
+  }
+  if (!claim.read) {
+    return { write: false, why: `the run holding the turn could not be read (${claim.why})` };
+  }
+  if (!claim.finished) {
+    return { write: true, phase: "running", why: "the run that claimed the turn is still running" };
+  }
+  return stopped(standing, retry) ?? handedToPerson(standing, "the run that claimed the turn has finished, so nothing is working and the turn is a person's");
+}
+function stopped(standing, retry) {
+  if (retry === undefined)
+    return;
+  const decision = restartDecision(retry);
+  if (decision.action === "restart") {
+    return { write: true, phase: "waiting-for-retry", why: "the turn is stopped and the patrol will restart it" };
+  }
+  return handedToPerson(standing, decision.action === "person" ? `the patrol will not restart it (${decision.why}), so a person is asked` : `the patrol leaves it (${decision.why}), so the turn is a person's`);
+}
+function handedToPerson(standing, why) {
+  const siblings = standing?.readable === true ? standing.siblings : undefined;
+  if (siblings?.read === true && openUnder(siblings) > 0) {
+    return { write: true, phase: "running", why: "work is still open under this node, so the turn waits on it, not on a person (#1850, #2060)" };
+  }
+  return { write: true, phase: "with-person", why };
 }
 
 // src/domain/machinery/data-layout.ts
@@ -6410,6 +6385,112 @@ function applyTurnLabels(phase, repo, number, options = {}) {
   throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
 }
 
+// src/entrypoints/machinery/lib/validation-failure.ts
+function handedBackOnFailure(standing, head) {
+  const newest = newestEventEntry(standing.comments, readers);
+  return head !== "" && newest !== undefined && VALIDATION_REFUSED_TAG.readProse(newest.body) === head;
+}
+
+// src/domain/work/author-membership.ts
+var WRITE_PERMISSIONS = ["admin", "write"];
+function permissionAllowsWrite(permission) {
+  if (typeof permission !== "string")
+    return false;
+  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
+}
+
+// src/adapters/github/author-can-write.ts
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var answered = new Map;
+function authorCanWrite(repo, login) {
+  if (!repo || !login || !LOGIN.test(login))
+    return false;
+  const key = `${repo}/${login.toLowerCase()}`;
+  const known = answered.get(key);
+  if (known !== undefined)
+    return known;
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
+  if (code !== 0) {
+    if (/HTTP 404/.test(`${stderr}
+${stdout}`))
+      answered.set(key, false);
+    return false;
+  }
+  const can = permissionAllowsWrite(stdout);
+  answered.set(key, can);
+  return can;
+}
+
+// src/domain/delivery/ci-wait.ts
+var PREFIX = "atomaton-ci-wait ";
+function readCiWaitSummary(summary) {
+  if (!summary?.startsWith(PREFIX))
+    return;
+  try {
+    const record = JSON.parse(summary.slice(PREFIX.length));
+    return Number.isInteger(record.pr) && record.pr > 0 && typeof record.branch === "string" && record.branch !== "" ? record : undefined;
+  } catch {
+    return;
+  }
+}
+function pendingCiWait(runs) {
+  for (const run of runs) {
+    if (run.name !== CHECK_JOB_NAME || !isMirrorCheckRun({ external_id: run.external_id ?? null }))
+      continue;
+    const record = readCiWaitSummary(run.output?.summary);
+    if (record)
+      return record;
+  }
+  return;
+}
+function ciWaitExpired(record, timeoutSeconds, nowMs) {
+  return nowMs - Date.parse(record.since) >= timeoutSeconds * 1000;
+}
+
+// src/adapters/github/ci-wait-read.ts
+function readCiWaitOn(repo, sha) {
+  const read = ghRead("api", `repos/${repo}/commits/${sha}/check-runs?check_name=${CHECK_JOB_NAME}&filter=all&per_page=100`);
+  if (read.code)
+    return { known: false, why: read.stderr || read.stdout };
+  try {
+    const { check_runs = [] } = JSON.parse(read.stdout || "{}");
+    return { known: true, record: pendingCiWait(check_runs) };
+  } catch (error) {
+    return { known: false, why: error.message };
+  }
+}
+
+// src/adapters/github/quota-gate.ts
+function deferReason(what) {
+  const threshold = getDeferBelow();
+  if (threshold === 0)
+    return;
+  let core;
+  try {
+    core = parseCoreRateLimit(ghJson("api", "rate_limit"));
+  } catch {
+    return;
+  }
+  if (core === null || !quotaLow(core, threshold))
+    return;
+  return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
+}
+
+// src/domain/work/patrol-sweep.ts
+var STEP = (Math.sqrt(5) - 1) / 2;
+function rotatedForRun(items, runNumber) {
+  const start = Math.floor(runNumber * STEP % 1 * items.length);
+  return [...items.slice(start), ...items.slice(0, start)];
+}
+function visitUntil(items, deadline, now, visit) {
+  for (const [index, item] of items.entries()) {
+    if (now() >= deadline)
+      return items.length - index;
+    visit(item);
+  }
+  return 0;
+}
+
 // src/entrypoints/machinery/watch-for-stop.ts
 var ref2 = defineScript(import.meta.url);
 function writtenByPerson(comment) {
@@ -6427,79 +6508,6 @@ function stopRequested(comments, since) {
 }
 if (false)
   ;
-
-// src/domain/work/turn-labels.ts
-function projectTurnLabels(standing, act, retry) {
-  switch (act) {
-    case "closing":
-      return { write: true, phase: "closed", why: "the node closed, so neither turn label belongs on it" };
-    case "taking":
-      return { write: true, phase: "running", why: "a run took the turn" };
-    case "giving-back":
-      return handedToPerson(standing, "the caller is handing the turn to a person");
-    case "reconciling":
-      return reconciled(standing, retry);
-  }
-}
-function reconciled(standing, retry) {
-  if (standing === undefined) {
-    return { write: false, why: "no read of the thread stands behind this move" };
-  }
-  if (standing.nodeClosed) {
-    return { write: true, phase: "closed", why: "the node closed (#352), so neither turn label belongs on it" };
-  }
-  if (!standing.readable) {
-    return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
-  }
-  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
-    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
-  }
-  switch (standing.holder) {
-    case "person":
-      return handedToPerson(standing, "the thread's newest word leaves the turn with a person");
-    case "machine":
-      return stopped(standing, retry) ?? {
-        write: true,
-        phase: "running",
-        why: "a request stands that no run has claimed yet, so a run is on its way (#965)"
-      };
-    case "agent":
-      return claimed(standing, retry);
-  }
-}
-function claimed(standing, retry) {
-  const liveness = standing.runLiveness;
-  if (liveness === undefined) {
-    return { write: false, why: "the standing carries no word on the run holding the turn, so nothing can be decided" };
-  }
-  const claim = liveness.claim;
-  if (claim === undefined) {
-    return { write: false, why: "the thread holds a claim this read could not name a run for" };
-  }
-  if (!claim.read) {
-    return { write: false, why: `the run holding the turn could not be read (${claim.why})` };
-  }
-  if (!claim.finished) {
-    return { write: true, phase: "running", why: "the run that claimed the turn is still running" };
-  }
-  return stopped(standing, retry) ?? handedToPerson(standing, "the run that claimed the turn has finished, so nothing is working and the turn is a person's");
-}
-function stopped(standing, retry) {
-  if (retry === undefined)
-    return;
-  const decision = restartDecision(retry);
-  if (decision.action === "restart") {
-    return { write: true, phase: "waiting-for-retry", why: "the turn is stopped and the patrol will restart it" };
-  }
-  return handedToPerson(standing, decision.action === "person" ? `the patrol will not restart it (${decision.why}), so a person is asked` : `the patrol leaves it (${decision.why}), so the turn is a person's`);
-}
-function handedToPerson(standing, why) {
-  const siblings = standing?.readable === true ? standing.siblings : undefined;
-  if (siblings?.read === true && openUnder(siblings) > 0) {
-    return { write: true, phase: "running", why: "work is still open under this node, so the turn waits on it, not on a person (#1850, #2060)" };
-  }
-  return { write: true, phase: "with-person", why };
-}
 
 // src/entrypoints/machinery/patrol-turns.ts
 var ref3 = defineScript(import.meta.url);
@@ -6713,6 +6721,8 @@ function patrolUnvalidatedHead(repo, node, standing, runs) {
   const newestEvent = newestEventEntry(standing.comments, readers);
   const held = newestEvent !== undefined && readers.isMachineryHold(newestEvent.body);
   const mirrorBehind = pullRequest.checks.some((check) => check.stale);
+  if (handedBackOnFailure(standing, refs.headRefOid))
+    return;
   if (!pullRequest.isOpen || !held && headVerdictWritten && !mirrorBehind) {
     log8(`#${number}: the head already carries a validation's verdict or the pull request is closed, so no validation is restarted`);
     return;
@@ -6748,7 +6758,7 @@ function patrolParkedValidation(repo, node, standing, runs) {
     return "skipped";
   }
   const wait = found.record;
-  if (!wait)
+  if (!wait || handedBackOnFailure(standing, head))
     return;
   const live = liveRunForNode(repo, number, undefined, runs());
   if (!live.read || live.live)

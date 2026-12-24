@@ -3500,6 +3500,19 @@ function logOp(op, payload = {}) {
   }
 }
 
+// src/adapters/github/validation-refusal.ts
+function validationRefusalLines(head, sentence, cause) {
+  return [
+    ...head ? [VALIDATION_REFUSED_TAG.write(head)] : [],
+    "",
+    sentence,
+    "",
+    "```text",
+    cause.replaceAll("```", "'''"),
+    "```"
+  ];
+}
+
 // src/domain/work/thread-standing.ts
 function openUnder(siblings) {
   return [...siblings.children, ...siblings.pullRequests].filter((node) => node.state === "open").length;
@@ -3765,9 +3778,6 @@ function ordinalOfBranch(name, issue) {
   const match = OWNED_SUFFIX.exec(rest);
   return match ? Number(match[1]) : 0;
 }
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/adapters/actions/dispatch-targets.ts
 function log5(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -3816,15 +3826,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     result = startRun();
   }
   options.onRefused?.(result.cause);
-  const body = withLLMContext("exclude", [
-    ...options.head === undefined ? [] : [VALIDATION_REFUSED_TAG.write(options.head)],
-    "",
-    `Atomaton: GitHub refused to start CI for this pull request (${result.rejection}, ${result.attempts} attempt(s)). ` + `Started by: ${context}.`,
-    "",
-    "```text",
-    result.cause.replaceAll("```", "'''"),
-    "```"
-  ].join(`
+  const body = withLLMContext("exclude", validationRefusalLines(options.head, `Atomaton: GitHub refused to start CI for this pull request (${result.rejection}, ${result.attempts} attempt(s)). ` + `Started by: ${context}.`, result.cause).join(`
 `));
   if (!commentOn(repo, prNumber, body)) {
     log5(`${context}: WARN the refusal could not be recorded on the pull request`);
@@ -4527,8 +4529,78 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   };
 }
 
-// src/domain/work/patrol-sweep.ts
-var STEP = (Math.sqrt(5) - 1) / 2;
+// src/domain/work/turn-labels.ts
+function projectTurnLabels(standing, act, retry) {
+  switch (act) {
+    case "closing":
+      return { write: true, phase: "closed", why: "the node closed, so neither turn label belongs on it" };
+    case "taking":
+      return { write: true, phase: "running", why: "a run took the turn" };
+    case "giving-back":
+      return handedToPerson(standing, "the caller is handing the turn to a person");
+    case "reconciling":
+      return reconciled(standing, retry);
+  }
+}
+function reconciled(standing, retry) {
+  if (standing === undefined) {
+    return { write: false, why: "no read of the thread stands behind this move" };
+  }
+  if (standing.nodeClosed) {
+    return { write: true, phase: "closed", why: "the node closed (#352), so neither turn label belongs on it" };
+  }
+  if (!standing.readable) {
+    return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
+  }
+  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
+    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
+  }
+  switch (standing.holder) {
+    case "person":
+      return handedToPerson(standing, "the thread's newest word leaves the turn with a person");
+    case "machine":
+      return stopped(standing, retry) ?? {
+        write: true,
+        phase: "running",
+        why: "a request stands that no run has claimed yet, so a run is on its way (#965)"
+      };
+    case "agent":
+      return claimed(standing, retry);
+  }
+}
+function claimed(standing, retry) {
+  const liveness = standing.runLiveness;
+  if (liveness === undefined) {
+    return { write: false, why: "the standing carries no word on the run holding the turn, so nothing can be decided" };
+  }
+  const claim = liveness.claim;
+  if (claim === undefined) {
+    return { write: false, why: "the thread holds a claim this read could not name a run for" };
+  }
+  if (!claim.read) {
+    return { write: false, why: `the run holding the turn could not be read (${claim.why})` };
+  }
+  if (!claim.finished) {
+    return { write: true, phase: "running", why: "the run that claimed the turn is still running" };
+  }
+  return stopped(standing, retry) ?? handedToPerson(standing, "the run that claimed the turn has finished, so nothing is working and the turn is a person's");
+}
+function stopped(standing, retry) {
+  if (retry === undefined)
+    return;
+  const decision = restartDecision(retry);
+  if (decision.action === "restart") {
+    return { write: true, phase: "waiting-for-retry", why: "the turn is stopped and the patrol will restart it" };
+  }
+  return handedToPerson(standing, decision.action === "person" ? `the patrol will not restart it (${decision.why}), so a person is asked` : `the patrol leaves it (${decision.why}), so the turn is a person's`);
+}
+function handedToPerson(standing, why) {
+  const siblings = standing?.readable === true ? standing.siblings : undefined;
+  if (siblings?.read === true && openUnder(siblings) > 0) {
+    return { write: true, phase: "running", why: "work is still open under this node, so the turn waits on it, not on a person (#1850, #2060)" };
+  }
+  return { write: true, phase: "with-person", why };
+}
 
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
@@ -4626,83 +4698,13 @@ function siblingsOn(repo, parent) {
   };
 }
 
+// src/domain/work/patrol-sweep.ts
+var STEP = (Math.sqrt(5) - 1) / 2;
+
 // src/entrypoints/machinery/watch-for-stop.ts
 var ref2 = defineScript(import.meta.url);
 if (false)
   ;
-
-// src/domain/work/turn-labels.ts
-function projectTurnLabels(standing, act, retry) {
-  switch (act) {
-    case "closing":
-      return { write: true, phase: "closed", why: "the node closed, so neither turn label belongs on it" };
-    case "taking":
-      return { write: true, phase: "running", why: "a run took the turn" };
-    case "giving-back":
-      return handedToPerson(standing, "the caller is handing the turn to a person");
-    case "reconciling":
-      return reconciled(standing, retry);
-  }
-}
-function reconciled(standing, retry) {
-  if (standing === undefined) {
-    return { write: false, why: "no read of the thread stands behind this move" };
-  }
-  if (standing.nodeClosed) {
-    return { write: true, phase: "closed", why: "the node closed (#352), so neither turn label belongs on it" };
-  }
-  if (!standing.readable) {
-    return { write: false, why: "the thread could not be read, so nobody can say whose turn this is" };
-  }
-  if (standing.newestTurnEvent === undefined && standing.openClaim === undefined) {
-    return { write: true, phase: "untouched", why: "the thread holds no turn event, so Atomaton never started on this node" };
-  }
-  switch (standing.holder) {
-    case "person":
-      return handedToPerson(standing, "the thread's newest word leaves the turn with a person");
-    case "machine":
-      return stopped(standing, retry) ?? {
-        write: true,
-        phase: "running",
-        why: "a request stands that no run has claimed yet, so a run is on its way (#965)"
-      };
-    case "agent":
-      return claimed(standing, retry);
-  }
-}
-function claimed(standing, retry) {
-  const liveness = standing.runLiveness;
-  if (liveness === undefined) {
-    return { write: false, why: "the standing carries no word on the run holding the turn, so nothing can be decided" };
-  }
-  const claim = liveness.claim;
-  if (claim === undefined) {
-    return { write: false, why: "the thread holds a claim this read could not name a run for" };
-  }
-  if (!claim.read) {
-    return { write: false, why: `the run holding the turn could not be read (${claim.why})` };
-  }
-  if (!claim.finished) {
-    return { write: true, phase: "running", why: "the run that claimed the turn is still running" };
-  }
-  return stopped(standing, retry) ?? handedToPerson(standing, "the run that claimed the turn has finished, so nothing is working and the turn is a person's");
-}
-function stopped(standing, retry) {
-  if (retry === undefined)
-    return;
-  const decision = restartDecision(retry);
-  if (decision.action === "restart") {
-    return { write: true, phase: "waiting-for-retry", why: "the turn is stopped and the patrol will restart it" };
-  }
-  return handedToPerson(standing, decision.action === "person" ? `the patrol will not restart it (${decision.why}), so a person is asked` : `the patrol leaves it (${decision.why}), so the turn is a person's`);
-}
-function handedToPerson(standing, why) {
-  const siblings = standing?.readable === true ? standing.siblings : undefined;
-  if (siblings?.read === true && openUnder(siblings) > 0) {
-    return { write: true, phase: "running", why: "work is still open under this node, so the turn waits on it, not on a person (#1850, #2060)" };
-  }
-  return { write: true, phase: "with-person", why };
-}
 
 // src/entrypoints/machinery/patrol-turns.ts
 var ref3 = defineScript(import.meta.url);

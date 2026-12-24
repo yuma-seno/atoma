@@ -524,6 +524,16 @@ jobs:
         run: |
           bun run "./.github/atomaton-runtime/scripts/expire-checks-wait.ts" --repo "${REPO}" --number "${NUMBER}" --why "no-conclusion" --ask "${ASK}" --ci-run "${CI_RUN}"
         if: steps.validate.outputs.next_agent == '' && steps.validate.outputs.conclusion == '' && steps.validate.outputs.cannot_check != 'true' && steps.validate.outputs.parked != 'true' && inputs.asked_by_person != 'true'
+      - name: 'Hand the node back: the validation failed'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ inputs.number }}
+          ASK: ${{ inputs.ask }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/report-validation-failure.ts" --repo "${REPO}" --number "${NUMBER}" --ask "${ASK}"
+        if: always() && job.status == 'failure' && steps.validate.outputs.failure_reported != 'true' && steps.validate.outputs.parked != 'true'
       - name: Total this job's gh calls
         continue-on-error: true
         timeout-minutes: 2
