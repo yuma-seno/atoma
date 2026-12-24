@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T11:08:48.735Z",
-  "fullReadAt": "2026-12-24T11:08:48.735Z",
+  "generatedAt": "2026-12-24T12:12:24.169Z",
+  "fullReadAt": "2026-12-24T12:12:24.169Z",
   "truncated": [],
   "issues": [
     {
@@ -5405,6 +5405,23 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 338,
+      "title": "Take Atomaton v0.45.37 onto this tree",
+      "url": "https://github.com/yuma-seno/atoma/pull/338",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "PENDING",
+      "labels": [],
+      "updatedAt": "2026-12-24T12:10:34Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "issues": []
+    },
     {
       "number": 336,
       "title": "定義の複製を配布版 v0.45.36 にそろえる（6 ファイル）",
