@@ -23,7 +23,7 @@ permissions:
 jobs:
   plan-checks:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
     outputs:
@@ -58,21 +58,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Read `checks`
         id: plan
         shell: bash
@@ -203,21 +212,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -306,21 +324,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -449,21 +476,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -554,21 +590,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -697,21 +742,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -802,21 +856,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -945,21 +1008,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -1050,21 +1122,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -1193,21 +1274,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -1298,21 +1388,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -1433,21 +1532,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Plan the environment extras
         id: environment-extras
         shell: bash
@@ -1575,7 +1683,7 @@ jobs:
         if: always()
   atomaton-check:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       issues: read
@@ -1615,21 +1723,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Find the parent branch whose head this commit is
         id: launch_parent
         shell: bash
@@ -1729,21 +1846,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Launch the children this commit's CI was holding, or tell the parent why not
         shell: bash
         env:
@@ -1798,21 +1924,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Start the validation waiting on this commit's CI
         shell: bash
         env:

@@ -1135,7 +1135,8 @@ function readRunState(repo, runId) {
     return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read returned no status" };
   const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
   const createdAt = typeof body.created_at === "string" ? body.created_at.trim() : "";
-  return { read: true, status, conclusion, createdAt, why: "" };
+  const startedAt = typeof body.run_started_at === "string" ? body.run_started_at.trim() : undefined;
+  return { read: true, status, conclusion, createdAt, startedAt, why: "" };
 }
 function readRunStatus(repo, runId) {
   const state = readRunState(repo, runId);
@@ -2112,13 +2113,11 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
     patrol: { children: { mode: null } },
     api_quota: { children: { defer_below: null } },
-    release: { children: { bump: { children: { command: null, paths: null } } } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -2130,6 +2129,22 @@ var CONFIG_SCHEMA = {
     }
   }
 };
+var RETIRED_CONFIG_KEYS = ["chain.after_runs_without_change"];
+function publishedSchema() {
+  const schema = structuredClone(CONFIG_SCHEMA);
+  for (const path of RETIRED_CONFIG_KEYS) {
+    const names = path.split(".");
+    const leaf = names.pop();
+    let section = schema;
+    for (const name of names)
+      section = section.children[name];
+    section.children[leaf] = null;
+  }
+  return schema;
+}
+function configWarnings(config) {
+  return RETIRED_CONFIG_KEYS.filter((path) => isRecord5(config) && valueAt(config, path) !== undefined).map((path) => `\`${path}\` in config.yaml is a setting Atomaton no longer reads. The line can be deleted.`);
+}
 function isRecord5(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2189,7 +2204,7 @@ function configDeclaration(version) {
   ];
   return {
     ...version === undefined ? {} : { version },
-    schema: CONFIG_SCHEMA,
+    schema: publishedSchema(),
     values,
     requiredAgents: REQUIRED_AGENT_KEYS,
     alternatives: alternativeSections(CONFIG_SCHEMA),
@@ -2274,21 +2289,6 @@ function configProblems(facts) {
       const effective = configured || fallback;
       if (!present.has(effective)) {
         problems.push(`\`${section}.your_workflow\` resolves to '${effective}', which is not a file in .github/workflows/. ` + (configured ? "Check the name." : "The shipped default is missing from this repository."));
-      }
-    }
-  }
-  const release = isRecord5(config.release) ? config.release : {};
-  if (release.bump !== undefined) {
-    const bump = isRecord5(release.bump) ? release.bump : undefined;
-    if (bump === undefined) {
-      problems.push("`release.bump` must be a mapping with `command` and `paths`.");
-    } else {
-      if (typeof bump.command !== "string" || bump.command.trim() === "") {
-        problems.push("`release.bump.command` must be a non-empty command.");
-      }
-      const paths = bump.paths;
-      if (!Array.isArray(paths) || paths.length === 0 || paths.some((p) => typeof p !== "string" || p.trim() === "")) {
-        problems.push("`release.bump.paths` must be a non-empty list of file paths.");
       }
     }
   }
@@ -2377,8 +2377,8 @@ function loadConfig() {
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
     workflowFiles: workflowFilesIn(machineryPath(WORKFLOWS_DIR))
   });
-  for (const problem of problems)
-    console.error(`::warning::${read.path}: ${problem}`);
+  for (const line of [...problems, ...configWarnings(read.config)])
+    console.error(`::warning::${read.path}: ${line}`);
   found = problems;
   loaded = { config };
   return config;
@@ -2634,16 +2634,6 @@ function listComments(repo, number) {
       flat.push(...page);
   }
   return flat;
-}
-function readComments(repo, number, excludeCommentId) {
-  return shapedThread(listEntries(repo, number, excludeCommentId), readers);
-}
-function listEntries(repo, number, excludeCommentId) {
-  const excluded = String(excludeCommentId ?? "").trim();
-  return listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
-}
-function wasLaunchedByAgentOn(repo, number) {
-  return readComments(repo, number).comments.some((comment) => readers.isDispatchMarker(comment.body) && DISPATCHED_BY_TAG.readProse(comment.body) !== undefined);
 }
 
 // src/adapters/github/pull-request.ts
@@ -3138,33 +3128,45 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefName: view.headRefName ?? "",
       baseRefName,
       headRefOid: sha,
-      body: view.body ?? "",
-      changedPaths: changed.problem ? undefined : changed.files.map((file) => file.path)
+      body: view.body ?? ""
     },
     headVerdictWritten
   };
 }
-// src/adapters/github/sub-issue-report.ts
-var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
-var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
-${REPORT_FOLD_OPEN}
-
-**Sub-issue #`;
-function subIssueReportHeaderLines(child) {
-  return [`${REPORT_OPENING}${child}**`];
-}
-function findSubIssueReport(repo, parent, child) {
-  const header = subIssueReportHeaderLines(child).join(`
-`);
-  for (const comment of listComments(repo, parent)) {
-    const body = comment.body ?? "";
-    if (actorOfUserType(comment.user?.type) === "person")
-      continue;
-    if (!body.trimStart().startsWith(header))
-      continue;
-    return { id: String(comment.id), body };
+// src/adapters/github/target-state.ts
+function readTargetState(number, repo) {
+  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
+  const { code, stdout, stderr } = ghRead("api", path);
+  if (code !== 0) {
+    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
+`)[0] ?? "" };
   }
-  return;
+  let parsed;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return { known: false, why: "the response was not JSON" };
+  }
+  const isPr = parsed.pull_request !== undefined;
+  const kind = isPr ? "pr" : "issue";
+  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
+  if (parsed.state === "open")
+    return { known: true, kind, state: "open", labels };
+  if (parsed.state === "closed") {
+    return {
+      known: true,
+      kind,
+      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
+      labels
+    };
+  }
+  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/domain/machinery/data-layout.ts
+var SESSIONS_TREE = "sessions/";
+function sessionDir(type, number) {
+  return `${SESSIONS_TREE}${type}-${number}`;
 }
 
 // src/domain/work/thread-standing.ts
@@ -3295,50 +3297,6 @@ function unreadableSiblings(why) {
   return { source: "issue-tree", read: false, why };
 }
 
-// src/adapters/github/sibling-check.ts
-function mergedPullRequestOf(repo, child) {
-  const links = issueLinks(repo, child);
-  if (links.unavailable !== undefined)
-    return false;
-  return links.pullRequests.some((pr) => pr.state === "done");
-}
-
-// src/adapters/github/target-state.ts
-function readTargetState(number, repo) {
-  const path = repo ? `repos/${repo}/issues/${number}` : `repos/{owner}/{repo}/issues/${number}`;
-  const { code, stdout, stderr } = ghRead("api", path);
-  if (code !== 0) {
-    return { known: false, why: (stderr || stdout || `gh exited ${code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(stdout);
-  } catch {
-    return { known: false, why: "the response was not JSON" };
-  }
-  const isPr = parsed.pull_request !== undefined;
-  const kind = isPr ? "pr" : "issue";
-  const labels = (parsed.labels ?? []).map((label) => label.name ?? "").filter((name) => name !== "");
-  if (parsed.state === "open")
-    return { known: true, kind, state: "open", labels };
-  if (parsed.state === "closed") {
-    return {
-      known: true,
-      kind,
-      state: isPr ? pullRequestOutcome(Boolean(parsed.pull_request?.merged_at)) : issueOutcome(parsed.state_reason),
-      labels
-    };
-  }
-  return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
-}
-
-// src/domain/machinery/data-layout.ts
-var SESSIONS_TREE = "sessions/";
-function sessionDir(type, number) {
-  return `${SESSIONS_TREE}${type}-${number}`;
-}
-
 // src/entrypoints/machinery/lib/atomaton-data.ts
 var DATA_BRANCH = "atomaton-data";
 function listSessionRefs(dir) {
@@ -3422,6 +3380,13 @@ function commentOnVerified(repo, number, body) {
     readError
   };
 }
+
+// src/adapters/github/sub-issue-report.ts
+var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
+var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
+${REPORT_FOLD_OPEN}
+
+**Sub-issue #`;
 // src/adapters/github/branch-placement.ts
 var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
 
@@ -3515,13 +3480,7 @@ function siblingsOn(repo, parent) {
   return {
     source: "issue-tree",
     read: true,
-    children: links.children.map((child) => ({
-      number: child.number,
-      state: child.state,
-      launched: wasLaunchedByAgentOn(repo, child.number),
-      reported: findSubIssueReport(repo, parent, child.number) !== undefined,
-      merged: mergedPullRequestOf(repo, child.number)
-    })),
+    children: links.children.map((child) => ({ number: child.number, state: child.state })),
     pullRequests: links.pullRequests.map((pr) => ({ number: pr.number, state: pr.state }))
   };
 }

@@ -685,51 +685,6 @@ function readPullRequest(repo, number, fields) {
 var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 
-// src/domain/delivery/path-patterns.ts
-var NEGATION = "!";
-function pathPatternNegates(pattern) {
-  return pattern.startsWith(NEGATION);
-}
-function pathPatternTarget(pattern) {
-  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
-}
-function pathPatternListProblem(patterns) {
-  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
-    return "";
-  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
-}
-var GLOB_CHARACTERS = /[*?[\]{}]/;
-function pathPatternProblem(pattern) {
-  if (typeof pattern !== "string" || pattern.trim() === "") {
-    return "a path pattern must be a non-empty string";
-  }
-  if (pattern !== pattern.trim()) {
-    return `"${pattern}" has surrounding whitespace`;
-  }
-  if (pattern === NEGATION) {
-    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
-  }
-  if (pattern.startsWith(NEGATION + NEGATION)) {
-    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
-  }
-  const target = pathPatternTarget(pattern);
-  if (target !== target.trim()) {
-    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
-  }
-  if (target.endsWith("/")) {
-    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
-  }
-  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
-  if (body === "") {
-    return `"${pattern}" names no directory. Write the directory before the "/**".`;
-  }
-  const glob = GLOB_CHARACTERS.exec(body);
-  if (glob) {
-    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
-  }
-  return "";
-}
-
 // src/domain/delivery/auto-merge.ts
 var PROVENANCE_CONTEXT = "atomaton/auto-merge";
 
@@ -1102,6 +1057,51 @@ query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) 
     issue(number:$number) { comments(first: $limit, after: $after) { ${PAGE_INFO} ${COMMENT_NODES} } }
   }
 }`;
+
+// src/domain/delivery/path-patterns.ts
+var NEGATION = "!";
+function pathPatternNegates(pattern) {
+  return pattern.startsWith(NEGATION);
+}
+function pathPatternTarget(pattern) {
+  return pathPatternNegates(pattern) ? pattern.slice(NEGATION.length) : pattern;
+}
+function pathPatternListProblem(patterns) {
+  if (patterns.length === 0 || !patterns.every(pathPatternNegates))
+    return "";
+  return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
+}
+var GLOB_CHARACTERS = /[*?[\]{}]/;
+function pathPatternProblem(pattern) {
+  if (typeof pattern !== "string" || pattern.trim() === "") {
+    return "a path pattern must be a non-empty string";
+  }
+  if (pattern !== pattern.trim()) {
+    return `"${pattern}" has surrounding whitespace`;
+  }
+  if (pattern === NEGATION) {
+    return `"${pattern}" is a bare "!", which negates no pattern. Write "!<pattern>" naming what to exclude.`;
+  }
+  if (pattern.startsWith(NEGATION + NEGATION)) {
+    return `"${pattern}" starts with "!!". One "!" negates the pattern after it; ` + "a second one is not a form this matcher has, so this would match nothing.";
+  }
+  const target = pathPatternTarget(pattern);
+  if (target !== target.trim()) {
+    return `"${pattern}" has whitespace between the "!" and the pattern it negates`;
+  }
+  if (target.endsWith("/")) {
+    return `"${pattern}" ends in a slash, so it would match nothing. ` + `Write "${pattern}**" for everything under it, or drop the slash to match that one path.`;
+  }
+  const body = target.endsWith("/**") ? target.slice(0, -3) : target;
+  if (body === "") {
+    return `"${pattern}" names no directory. Write the directory before the "/**".`;
+  }
+  const glob = GLOB_CHARACTERS.exec(body);
+  if (glob) {
+    return `"${pattern}" uses the glob character '${glob[0]}', which this matcher cannot honour, ` + 'so it would match nothing. Write a literal path, or a directory followed by "/**".';
+  }
+  return "";
+}
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -1892,13 +1892,11 @@ var CONFIG_SCHEMA = {
     update: { children: { on_new_release: null, detection_scope: null } },
     chain: {
       children: {
-        after_runs_without_change: null,
         labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
       }
     },
     patrol: { children: { mode: null } },
     api_quota: { children: { defer_below: null } },
-    release: { children: { bump: { children: { command: null, paths: null } } } },
     agents: { children: { on_config_finding: null, on_agent_issue: null } },
     tools: {
       children: {
@@ -1910,6 +1908,19 @@ var CONFIG_SCHEMA = {
     }
   }
 };
+var RETIRED_CONFIG_KEYS = ["chain.after_runs_without_change"];
+function publishedSchema() {
+  const schema = structuredClone(CONFIG_SCHEMA);
+  for (const path of RETIRED_CONFIG_KEYS) {
+    const names = path.split(".");
+    const leaf = names.pop();
+    let section = schema;
+    for (const name of names)
+      section = section.children[name];
+    section.children[leaf] = null;
+  }
+  return schema;
+}
 function isRecord6(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -1969,7 +1980,7 @@ function configDeclaration(version) {
   ];
   return {
     ...version === undefined ? {} : { version },
-    schema: CONFIG_SCHEMA,
+    schema: publishedSchema(),
     values,
     requiredAgents: REQUIRED_AGENT_KEYS,
     alternatives: alternativeSections(CONFIG_SCHEMA),
@@ -2054,21 +2065,6 @@ function configProblems(facts) {
       const effective = configured || fallback;
       if (!present.has(effective)) {
         problems.push(`\`${section}.your_workflow\` resolves to '${effective}', which is not a file in .github/workflows/. ` + (configured ? "Check the name." : "The shipped default is missing from this repository."));
-      }
-    }
-  }
-  const release = isRecord6(config.release) ? config.release : {};
-  if (release.bump !== undefined) {
-    const bump = isRecord6(release.bump) ? release.bump : undefined;
-    if (bump === undefined) {
-      problems.push("`release.bump` must be a mapping with `command` and `paths`.");
-    } else {
-      if (typeof bump.command !== "string" || bump.command.trim() === "") {
-        problems.push("`release.bump.command` must be a non-empty command.");
-      }
-      const paths = bump.paths;
-      if (!Array.isArray(paths) || paths.length === 0 || paths.some((p) => typeof p !== "string" || p.trim() === "")) {
-        problems.push("`release.bump.paths` must be a non-empty list of file paths.");
       }
     }
   }

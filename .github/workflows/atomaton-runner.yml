@@ -174,6 +174,7 @@ jobs:
         run: |
           DEADLINE=$(( $(date +%s) + 14100 ))
           echo "at=${DEADLINE}" >> "$GITHUB_OUTPUT"
+          echo "started=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           echo "the agent must be finished by $(date -u -d @${DEADLINE} +%H:%M:%SZ)"
       - name: Make a place for this run's own files
         shell: bash
@@ -212,21 +213,30 @@ jobs:
           echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
       - name: Restore Bun
         id: bun-cache-restore
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/restore@v4
+      - name: Discard a partly restored Bun
+        shell: bash
+        run: |
+          rm -f ~/.bun/bin/bun
+        if: steps.bun-cache-restore.outcome != 'success'
       - name: Setup Bun
         with:
           bun-version: 1.4.2
           no-cache: true
         uses: oven-sh/setup-bun@v2
       - name: Save Bun
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           path: ~/.bun/bin/bun
           key: ${{ steps.bun-cache-key.outputs.key }}
         uses: actions/cache/save@v4
-        if: steps.bun-cache-restore.outputs.cache-hit != 'true'
+        if: (steps.bun-cache-restore.outcome == 'success') && (steps.bun-cache-restore.outputs.cache-hit != 'true')
       - name: Log the API quota (start of job)
         shell: bash
         env:
@@ -942,7 +952,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           NUMBER: ${{ inputs.number }}
         run: |
-          SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          SINCE="${{ steps.deadline.outputs.started }}"
           nohup bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/watch-for-stop.ts" --number "${NUMBER}" --stop-file "${RUNNER_TEMP}/atomaton-run/stop-requested" --since "${SINCE}" > "${RUNNER_TEMP}/atomaton-run/stop-watch.log" 2>&1 &
           echo $! > "${RUNNER_TEMP}/atomaton-run/stop-watch.pid"
           echo "watching #${NUMBER} for /stop since ${SINCE}"
@@ -1236,11 +1246,12 @@ jobs:
           # that log. Skipping this on the failure path left the output unwritten, and
           # "Post result comment" read an unwritten `changed` as NO -- so a run that did the
           # work and then crashed was recorded as one that changed nothing, which is also the
-          # input the no-progress limit counts from the thread.
+          # input the hand-off limits read from the thread.
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/summarize-run.ts" --run-dir "${RUNNER_TEMP}/atomaton-run" --ending-invalid "${ENDING_INVALID}"
 
-          if [ "$EXIT_CODE" != "0" ] && [ "$EXIT_CODE" != "2" ]; then
-            # atoma's own failure — neither success nor the soft stop — published for
+          if [ "$EXIT_CODE" != "0" ] && [ "$EXIT_CODE" != "2" ] && [ "$EXIT_CODE" != "130" ]; then
+            # atoma's own failure — neither success, the soft stop, nor atoma ended after a
+            # person's stop — published for
             # "Post result comment", which leaves the run green only for this case. Everything
             # the machinery does around atoma — and the reads that turn a 0/2 exit into an
             # ending, which this bash runs with `-e` — leaves the flag unwritten, and
