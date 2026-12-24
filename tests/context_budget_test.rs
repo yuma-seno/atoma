@@ -1284,3 +1284,135 @@ async fn an_acp_prompt_still_refused_after_compaction_is_the_context_limit_stop(
         "asked again exactly once"
     );
 }
+
+// ── #327: several reports inside one ACP turn ────────────────────────────────
+
+/// Plays one list of context-usage reports per prompt, then answers. A turn cut for
+/// the budget stops reporting where a real agent would be cancelled.
+#[derive(Clone)]
+struct ReportingAcp {
+    turns: Arc<Mutex<std::collections::VecDeque<Vec<u64>>>>,
+}
+
+impl ReportingAcp {
+    fn playing(turns: &[&[u64]]) -> Self {
+        Self {
+            turns: Arc::new(Mutex::new(turns.iter().map(|t| t.to_vec()).collect())),
+        }
+    }
+}
+
+#[async_trait]
+impl AcpSessionHandle for ReportingAcp {
+    fn did_resume(&self) -> bool {
+        false
+    }
+
+    async fn run_prompt(
+        &mut self,
+        _prompt: Vec<AcpPromptBlock>,
+        observer: &mut dyn AcpTurnObserver,
+        _cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome> {
+        let reports = self.turns.lock().unwrap().pop_front().unwrap_or_default();
+        for used in reports {
+            observer.on_context_usage(used);
+        }
+        Ok(AcpTurnOutcome::Completed {
+            text: "done".to_string(),
+            finish_reason: FinishReason::Stop,
+            usage: None,
+        })
+    }
+
+    async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
+        None
+    }
+}
+
+#[async_trait]
+impl AcpAgentPort for ReportingAcp {
+    fn provider_name(&self) -> &'static str {
+        "reporting"
+    }
+
+    async fn start_session(
+        &self,
+        _spec: AcpSessionSpec,
+        _host: Arc<dyn AcpToolHost>,
+    ) -> Result<Box<dyn AcpSessionHandle>> {
+        Ok(Box::new(self.clone()))
+    }
+
+    async fn summarize_compaction(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+    ) -> Result<LlmResponse> {
+        unreachable!("the runner summarizes through the LLM port")
+    }
+}
+
+#[async_trait]
+impl LlmPort for ReportingAcp {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("THE-SUMMARY"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+
+    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
+        Some(self)
+    }
+}
+
+/// The limit is 40,000, so the trigger is 32,000: 33,000 is past it and 16,000 is not.
+#[tokio::test]
+async fn an_acp_turn_that_grows_past_the_trigger_again_is_compacted_again() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = ReportingAcp::playing(&[&[33_000], &[16_000, 33_000]]);
+    let mut facts = RunFacts::default();
+    let outcome = run_over(
+        &llm,
+        &SeededSessionPort::default(),
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("the first compaction made progress");
+
+    assert!(matches!(outcome, RunOutcome::Completed { .. }));
+    assert_eq!(facts.compactions, 2);
+}
+
+#[tokio::test]
+async fn an_acp_turn_that_stays_past_the_trigger_after_compaction_is_the_context_limit_stop() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = ReportingAcp::playing(&[&[33_000], &[33_000]]);
+    let mut facts = RunFacts::default();
+    let error = run_over(
+        &llm,
+        &SeededSessionPort::default(),
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect_err("the compaction brought nothing under the trigger");
+
+    assert!(is_soft_stop(&error), "{error:#}");
+    assert_eq!(facts.compactions, 1);
+}
