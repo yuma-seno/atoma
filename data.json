@@ -1,9 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T10:33:46.214Z",
+  "generatedAt": "2026-12-24T11:05:28.039Z",
   "fullReadAt": "2026-12-24T10:09:17.952Z",
-  "runNumber": "415",
   "truncated": [],
   "issues": [
     {
@@ -64,11 +63,9 @@
       "number": 327,
       "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
       "url": "https://github.com/yuma-seno/atoma/issues/327",
-      "state": "needs",
-      "subtreeState": "needs",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
+      "state": "done",
+      "subtreeState": "done",
+      "labels": [],
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -81,7 +78,7 @@
       ],
       "lastHumanComment": {
         "login": "yuma-seno",
-        "at": "2026-12-24T04:51:05Z"
+        "at": "2026-12-24T11:04:26Z"
       },
       "agent": "engineer",
       "parent": null,
@@ -90,7 +87,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-24T05:21:48Z",
+      "updatedAt": "2026-12-24T11:05:18Z",
       "prs": [
         {
           "number": 329,
@@ -5412,14 +5409,12 @@
       "number": 336,
       "title": "定義の複製を配布版 v0.45.36 にそろえる（6 ファイル）",
       "url": "https://github.com/yuma-seno/atoma/pull/336",
-      "state": "OPEN",
-      "turnState": "needs",
+      "state": "MERGED",
+      "turnState": "done",
       "draft": false,
       "checks": "SUCCESS",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
-      "updatedAt": "2026-12-24T10:33:41Z",
+      "labels": [],
+      "updatedAt": "2026-12-24T10:44:59Z",
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
