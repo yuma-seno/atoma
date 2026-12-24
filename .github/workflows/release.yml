@@ -1,5 +1,6 @@
-# Release — one button: declare a version in `Cargo.toml`, merge the pull
-# request that declares it, and wait for the tag to build and publish.
+# Release — one button: declare a version in `Cargo.toml`, open the pull
+# request that declares it, and end. The machinery merges it once CI passes,
+# and the merge's deploy tags, builds and publishes; nothing here waits.
 #
 # ## Why this file is hand-written
 #
@@ -52,8 +53,10 @@
 #   would never start: `dispatch-pr-validation.ts` starts it, through the same
 #   bridge an agent's pull request is validated with, and the validator writes
 #   `atomaton-check` itself through the Checks API;
-# - the merge fires no `push`, so `deploy.on_merge` would never run:
-#   `dispatch-cd.ts` starts the deploy, through `dispatchCd`;
+# - the merge is not made here: the body's `atomaton:auto-merge=release` marker
+#   and the `atomaton/auto-merge` status this job writes on the head let the
+#   validator's `auto-merge` job merge it once CI passes, and that job bridges
+#   `deploy.on_merge` (a merge on the workflow's own token fires no `push`);
 # - the tag `release.sh tag` creates fires no `push` either, so the publish would
 #   never run: the deploy workflow's own `dispatch-new-tags` job bridges that one,
 #   and nothing here needs to.
@@ -124,25 +127,38 @@ jobs:
     needs: refuse-bot
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # The branch push, the pull request, and the check dispatch: three writes the
-    # job makes itself, all on the workflow's own token.
+    # The branch push, the pull request, the status that lets it merge itself, and
+    # the check dispatch: four writes the job makes itself, all on the workflow's
+    # own token.
     permissions:
       contents: write
       pull-requests: write
       actions: write
-    outputs:
-      version: ${{ steps.version.outputs.new }}
-      tag: ${{ steps.version.outputs.tag }}
-      changed: ${{ steps.write.outputs.changed }}
-      pr: ${{ steps.open.outputs.pr }}
+      statuses: write
     steps:
-      - name: Checkout
+      # main, whatever ref the run was dispatched on: the file check below judges
+      # only the commit this job makes, so the base must be main itself.
+      - name: Checkout main
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Setup Bun
         with:
           bun-version: 1.4.2
         uses: oven-sh/setup-bun@v2
+
+      - name: Refuse while a release pull request is open
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          OPEN="$(gh pr list --state open --limit 200 --json number,headRefName,isCrossRepository \
+            --jq '[.[] | select((.isCrossRepository | not) and (.headRefName | startswith("release/"))) | "#\(.number)"] | join(" ")')"
+          if [ -n "$OPEN" ]; then
+            echo "::error::a release pull request is already open: ${OPEN}. Merge or close it first."
+            exit 1
+          fi
 
       - name: Validate the version
         id: version
@@ -274,8 +290,9 @@ jobs:
           echo "tag=v${NEW}" >> "$GITHUB_OUTPUT"
           echo "declaring ${CURRENT} -> ${NEW}"
 
+      # Nothing to change ends the run red, not green: a run that releases nothing
+      # should not look like a release.
       - name: Write the version
-        id: write
         env:
           NEW: ${{ steps.version.outputs.new }}
           CURRENT: ${{ steps.version.outputs.current }}
@@ -286,9 +303,8 @@ jobs:
           # change to make: the declaration is already right, so the fix is to
           # re-run the release steps rather than open a pull request for no diff.
           if [ "$NEW" = "$CURRENT" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Cargo.toml already declares ${NEW}. If its release is missing, re-run the release steps: gh workflow run atomaton-deploy.yml --ref v${NEW} -f target=prepare"
-            exit 0
+            echo "::error::Cargo.toml already declares ${NEW}. If its release is missing, re-run the release steps: gh workflow run atomaton-deploy.yml --ref v${NEW} -f target=prepare"
+            exit 1
           fi
 
           # Line-anchored, and matched against the exact current value: in this
@@ -303,16 +319,16 @@ jobs:
           RUSTUP_TOOLCHAIN=stable cargo update -p atoma
 
           if [ -z "$(git status --porcelain)" ]; then
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Cargo.toml already declares ${NEW}; nothing to open a pull request for."
-          else
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-            git --no-pager diff -- Cargo.toml Cargo.lock
+            echo "::error::Cargo.toml already declares ${NEW}; nothing to open a pull request for."
+            exit 1
           fi
+          git --no-pager diff -- Cargo.toml Cargo.lock
 
-      - name: Open the pull request, and start its check
+      # One step, so that the file check and the status it licenses cannot be
+      # separated: the merge gate does not look at a pull request's files, and this
+      # status is what says somebody did.
+      - name: Open the release pull request
         id: open
-        if: steps.write.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           NEW: ${{ steps.version.outputs.new }}
@@ -320,6 +336,7 @@ jobs:
           ACTOR: ${{ github.triggering_actor }}
         run: |
           set -euo pipefail
+          BASE="$(git rev-parse HEAD)"
           BRANCH="release/v${NEW}"
 
           git config user.name "atoma-release"
@@ -343,185 +360,59 @@ jobs:
           git commit -q -F "$MSG"
           rm -f "$MSG"
 
-          # Force, because the branch is derived from the input: re-running for the
-          # same version should reproduce it rather than conflict with the previous
-          # attempt. Nothing hand-written belongs here.
+          # Over the commits rather than the work tree, so that whatever the steps
+          # above did is what gets judged. The status below vouches for exactly
+          # this: a release changes the declaration and its lock, nothing else.
+          CHANGED="$(git diff --name-only --no-renames "$BASE" HEAD)"
+          if [ "$CHANGED" != "$(printf '%s\n' Cargo.lock Cargo.toml)" ]; then
+            echo "::error::a release changes Cargo.toml and Cargo.lock and nothing else, but this one changes: ${CHANGED//$'\n'/ }"
+            exit 1
+          fi
+          SHA="$(git rev-parse HEAD)"
+
+          # Forced: with no release pull request open, a branch of this name is
+          # left over from one that was closed or a run that failed.
           #
           # The push is made with GITHUB_TOKEN, so it fires no event -- that is
           # why the check is dispatched below rather than waited for.
           git push -q --force origin "$BRANCH"
 
+          # The first line is the marker the validator's `auto-merge` job reads.
           {
+            echo '<!-- atomaton:auto-merge=release -->'
+            echo
             echo "Declares version \`${NEW}\` in \`Cargo.toml\` (was \`${CURRENT}\`); \`Cargo.lock\` moves with it."
             echo
             echo "Prepared by \`.github/workflows/release.yml\`, dispatched by @${ACTOR}. No agent was involved."
             echo
             echo "Merging this **is** the release: \`deploy.on_merge\` runs \`release.sh tag\`, which derives \`v${NEW}\` from this declaration, and the tag's own deployment (prepare, the four platform builds, publish) ships it."
             echo
-            echo "This workflow merges the pull request itself once the required check has run and passed, and waits for the release to be published."
-          } > /tmp/body.md
+            echo "It merges itself once CI passes: the validator's \`auto-merge\` job merges it and starts the deploy."
+          } > "$RUNNER_TEMP/release-body.md"
+          URL="$(gh pr create --base main --head "$BRANCH" --title "release: declare ${NEW}" \
+            --body-file "$RUNNER_TEMP/release-body.md")"
 
-          EXISTING=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number // empty')
-          if [ -n "$EXISTING" ]; then
-            gh pr edit "$EXISTING" --body-file /tmp/body.md
-            echo "::notice::updated pull request #${EXISTING}"
-          else
-            gh pr create \
-              --title "release: declare ${NEW}" \
-              --body-file /tmp/body.md \
-              --head "$BRANCH"
-          fi
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/statuses/${SHA}" \
+            -f state=success -f context=atomaton/auto-merge \
+            -f description="Opened by the release workflow"
 
-          # Read back rather than parsed out of `gh pr create`: the URL is what it
-          # prints, and an edit prints nothing at all.
-          PR=$(gh pr list --head "$BRANCH" --state open --json number -q '.[0].number // empty')
-          if [ -z "$PR" ]; then
-            echo "::error::the release pull request for ${BRANCH} could not be found after it was created."
-            exit 1
-          fi
-          echo "pr=${PR}" >> "$GITHUB_OUTPUT"
+          {
+            echo "pr=${URL##*/}"
+            echo "branch=${BRANCH}"
+          } >> "$GITHUB_OUTPUT"
+          echo "::notice::opened ${URL}. It merges itself once CI passes."
 
-          # A pull request opened with GITHUB_TOKEN fires no event, so nothing
-          # starts the check the ruleset requires. Through the validator's bridge:
-          # `atomaton-validate-pr.yml` holds `checks: write` and writes the
-          # required `atomaton-check` run itself, the same script an agent's pull
-          # request is validated through. No `--ask`: the release body names no
-          # `/<agent>`, so validation dispatches nobody.
-          bun .github/atomaton-runtime/scripts/dispatch-pr-validation.ts \
-            --repo "$GITHUB_REPOSITORY" --number "$PR" --branch "$BRANCH" --asked-by-person true
-
-  merge-release:
-    name: Merge the release pull request, and wait for the release
-    needs: release
-    runs-on: ubuntu-latest
-    # The merge's own Deploy job, the four platform builds it starts (they queue
-    # and build for some minutes), and the publish they feed. A budget shorter
-    # than that path reports a timeout as a failed release.
-    timeout-minutes: 180
-    # The merge is made with the workflow's own token, so it fires no `push` --
-    # the deploy is dispatched through the bridge below, which is why
-    # `actions: write` is here too.
-    permissions:
-      contents: write
-      pull-requests: write
-      checks: read
-      actions: write
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        with:
-          bun-version: 1.4.2
-        uses: oven-sh/setup-bun@v2
-
-      - name: Merge the release pull request, and wait for the release
+      # A pull request opened with GITHUB_TOKEN fires no event, so nothing starts
+      # the check the ruleset requires. Through the validator's bridge:
+      # `atomaton-validate-pr.yml` holds `checks: write` and writes the required
+      # `atomaton-check` run itself, the same script an agent's pull request is
+      # validated through. No `--ask`: the release body names no `/<agent>`, so
+      # validation dispatches nobody.
+      - name: Start the pull request's check
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ needs.release.outputs.pr }}
-          CHANGED: ${{ needs.release.outputs.changed }}
-          TAG: ${{ needs.release.outputs.tag }}
+          PR: ${{ steps.open.outputs.pr }}
+          BRANCH: ${{ steps.open.outputs.branch }}
         run: |
-          set -euo pipefail
-
-          # Same version, no pull request. If the release is missing, the publish
-          # is what did not finish, and it is re-run rather than re-declared.
-          if [ "$CHANGED" != "true" ]; then
-            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-              echo "$TAG is already published; nothing to merge."
-              exit 0
-            fi
-            echo "::error::Cargo.toml already declares $TAG but no release exists. Re-run the release steps: gh workflow run atomaton-deploy.yml --ref $TAG -f target=prepare, then the platform steps, then -f target=publish"
-            exit 1
-          fi
-
-          if [ -z "$PR" ]; then
-            echo "::error::Release reported a changed version but no pull request number."
-            exit 1
-          fi
-
-          # Wait for the REQUIRED check to EXIST, not for the visible checks to
-          # finish. It is written by the validator once CI has concluded, so on a
-          # pull request opened moments ago `atomaton-check` is not in the rollup
-          # yet, and every check that IS visible can be green while the deciding
-          # one does not exist. The measured failure was a merge the base branch
-          # policy refused in exactly that state.
-          SEEN=""
-          for _ in $(seq 1 90); do
-            SEEN=$(gh pr view "$PR" --repo "$REPO" --json statusCheckRollup --jq '[.statusCheckRollup[] | select(.name == "atomaton-check")] | length')
-            if [ "$SEEN" != "0" ] && [ -n "$SEEN" ]; then break; fi
-            sleep 10
-          done
-          if [ "$SEEN" = "0" ] || [ -z "$SEEN" ]; then
-            echo "::error::the required check never registered on #$PR in fifteen minutes. Read the check workflow's run; once it has run, merge by hand and re-run this job."
-            exit 1
-          fi
-
-          # Now that the deciding check exists, watch everything on the pull
-          # request. A red change is not merged: this fails and leaves the pull
-          # request open.
-          gh pr checks "$PR" --repo "$REPO" --watch --fail-fast --interval 10
-
-          # The merge is made with GITHUB_TOKEN, so it fires no `push`, and
-          # `deploy.on_merge` never runs on its own -- the dispatch below is the
-          # bridge for that, the same one the machinery's own merges go through.
-          gh pr merge "$PR" --repo "$REPO" --merge
-
-          # The merge commit is the fact the next stage needs; poll rather than
-          # assume the command's exit means the merge happened.
-          SHA=""
-          for _ in $(seq 1 60); do
-            SHA=$(gh pr view "$PR" --repo "$REPO" --json mergeCommit --jq '.mergeCommit.oid // empty')
-            if [ -n "$SHA" ]; then break; fi
-            sleep 10
-          done
-          if [ -z "$SHA" ]; then
-            echo "::error::#${PR} merged but GitHub reported no merge commit, so the Deploy run cannot be found."
-            exit 1
-          fi
-
-          # Through the bridge, with `trigger=merge` behind it: the deploy plans
-          # the `on_merge` entries, `release.sh tag` creates the tag from the
-          # declaration this pull request merged, and the deploy's own
-          # `dispatch-new-tags` job starts the tag's build and publish.
-          bun .github/atomaton-runtime/scripts/dispatch-cd.ts --repo "$REPO" --ref main
-
-          # The dispatched run is the one to watch. It may not exist for a few
-          # seconds, and the FIRST match is the right one: the tag's own run names
-          # the same commit and is also a dispatch, but it only exists after
-          # `release.sh tag` has run inside this one, minutes from now.
-          RUN=""
-          for _ in $(seq 1 60); do
-            RUN=$(gh run list --repo "$REPO" --workflow atomaton-deploy.yml --event workflow_dispatch --commit "$SHA" --limit 1 --json databaseId --jq '.[0].databaseId // empty' 2>/dev/null || true)
-            if [ -n "$RUN" ]; then break; fi
-            sleep 10
-          done
-          if [ -z "$RUN" ]; then
-            echo "::error::No Deploy run appeared for ${SHA}. See https://github.com/${REPO}/actions"
-            exit 1
-          fi
-
-          echo "Waiting for Deploy run ${RUN} for ${SHA}."
-          if ! gh run watch "$RUN" --repo "$REPO" --exit-status --interval 10; then
-            echo "::error::The Deploy run for ${SHA} failed: https://github.com/${REPO}/actions/runs/${RUN}"
-            exit 1
-          fi
-
-          # The deploy run dispatches the tag's build and publish and does not
-          # wait for them, so its success does NOT mean the release exists. This
-          # is the fact the run is for: four platform builds take real minutes,
-          # so the wait is half an hour, not ten. A release that is tagged but
-          # not published is exactly the state this workflow exists to keep out
-          # of the next step.
-          for _ in $(seq 1 90); do
-            if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-              echo "Published $TAG."
-              break
-            fi
-            sleep 20
-          done
-          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "::error::$TAG was not published after the Deploy run succeeded. The tag's own run is still the place to look: https://github.com/${REPO}/actions"
-            exit 1
-          fi
+          bun .github/atomaton-runtime/scripts/dispatch-pr-validation.ts \
+            --repo "$GITHUB_REPOSITORY" --number "$PR" --branch "$BRANCH" --asked-by-person true
