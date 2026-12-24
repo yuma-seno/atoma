@@ -612,18 +612,22 @@ function explainRefusal(result, env) {
   } catch {}
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
+var RUN_TIMEOUT_MS = 10 * 60000;
 function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
     stderr: "pipe",
+    timeout: RUN_TIMEOUT_MS,
     ...env === undefined ? {} : { env }
   });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
+  const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
+  const stderr = proc.stderr ? proc.stderr.toString("utf8").trim() : "";
+  if (!proc.exitedDueToTimeout)
+    return { code: proc.exitCode ?? 1, stdout, stderr };
+  const reason = `${cmd[0]} timed out after ${RUN_TIMEOUT_MS / 1000}s and was stopped`;
+  return { code: 1, stdout, stderr: stderr ? `${stderr}
+${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
@@ -4473,9 +4477,8 @@ function postDispatchMarker(d) {
   }
   return stdout.trim();
 }
-function settleDeadAsk(d, ask) {
-  const log = d.log ?? ((message) => console.error(message));
-  const closed = closeAsk({
+function takeDownDeadCommand(d, ask) {
+  closeAsk({
     ...d.repo === undefined ? {} : { repo: d.repo },
     number: d.number,
     askId: ask.ask,
@@ -4483,37 +4486,8 @@ function settleDeadAsk(d, ask) {
       kind: "never-run",
       reason: "No run exists for this request: it was never taken up, so nothing is coming to execute it."
     },
-    log
+    log: d.log ?? ((message) => console.error(message))
   });
-  if (closed !== "kept")
-    return;
-  let comments;
-  try {
-    comments = listComments(d.repo ?? "{owner}/{repo}", d.number);
-  } catch (e) {
-    log(`${d.context}: could not read the thread on #${d.number}, so the dead request #${ask.ask} was left as it is: ${e}`);
-    return;
-  }
-  const decision = wrapUpHandover({
-    bodies: comments.map((comment) => shapeComment(comment).body),
-    readers: endingWalkReaders,
-    ask: ask.ask,
-    run: 0,
-    taker: { read: true, finished: true }
-  });
-  if (!decision.write) {
-    log(`${d.context}: the dead request #${ask.ask} on #${d.number} was not settled (${decision.why})`);
-    return;
-  }
-  const posted = gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", handoverRecordBody(decision.record, [
-    `${mentionPrefix(d.notify ?? "")}Atomaton: the request that was holding this node was never taken up, and no run is coming for it.`,
-    "",
-    `#${d.number} is free again. Nothing that request asked for ran, and nothing of it was decided.`
-  ].join(`
-`)));
-  if (posted.code !== 0) {
-    log(`${d.context}: could not settle the dead request #${ask.ask} on #${d.number}: ${posted.stderr || posted.stdout}`);
-  }
 }
 function refuseOutstandingRequest(d, markerId, ownMarker) {
   const log = d.log ?? ((message) => console.error(message));
@@ -4591,8 +4565,8 @@ function refuseOutstandingRequest(d, markerId, ownMarker) {
       log(`${d.context}: the request #${read.standing.ask} standing on #${d.number} asks for ${d.agent}, ` + `which is the run this dispatch is starting, so it is left on the thread and ${d.agent} was started`);
       return;
     }
-    settleDeadAsk(d, read.standing);
-    log(`${d.context}: the request #${read.standing.ask} standing on #${d.number} has no run coming for it, ` + `so it was settled and ${d.agent} was started`);
+    takeDownDeadCommand(d, read.standing);
+    log(`${d.context}: the request #${read.standing.ask} standing on #${d.number} has no run coming for it, ` + `so it does not hold the node and ${d.agent} was started`);
     return;
   }
   removeMarker();
@@ -6120,6 +6094,17 @@ function deferReason(what) {
   return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
 }
 
+// src/adapters/github/turn-comment.ts
+function turnHeader(h) {
+  const context = h.audience === "model" ? "include" : "exclude";
+  const agent = (h.agent ?? "").trim();
+  return [
+    LLM_CONTEXT_TAG.write(context),
+    ...agent === "" ? [] : [AGENT_TAG.write(agent)],
+    ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
+  ];
+}
+
 // src/domain/work/patrol-sweep.ts
 var STEP = (Math.sqrt(5) - 1) / 2;
 function rotatedForRun(items, runNumber) {
@@ -6615,6 +6600,8 @@ function triedSentence(args, what) {
   switch (args.reason) {
     case "stalled":
       return `Atomaton: \`${args.agent}\` was asked for on this ${what} more than 6 hours ago, and GitHub kept ` + "refusing to start it for reasons that pass (a rate limit or a server error).";
+    case "ci-running":
+      return `Atomaton: CI on the head commit of this ${what} was still unfinished after 6 hours, so the patrol stopped waiting for it.`;
     case "refused":
       return `Atomaton: GitHub refused to start \`${args.agent}\` on this ${what}, and the same answer would come back.`;
     case "startup-failure":
@@ -6630,10 +6617,11 @@ function triedSentence(args, what) {
 function escalationBody(args) {
   const what = args.type === "pr" ? "pull request" : "issue";
   return withLLMContext("exclude", [
+    ...turnHeader({ ended: "done", audience: "person", answers: args.answers }),
     PATROL_TAG.write(PATROL_ESCALATED),
     "",
     triedSentence(args, what),
-    ...args.lastRefusal === undefined ? args.recordFailed === true ? [] : ["", args.agent === "validation" ? NO_VERDICT : NO_REFUSAL_TEXT] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
+    ...args.lastRefusal === undefined ? args.recordFailed === true || args.reason === "ci-running" ? [] : ["", args.agent === "validation" ? NO_VERDICT : NO_REFUSAL_TEXT] : ["", "GitHub's last answer:", "", "```text", args.lastRefusal.replaceAll("```", "'''"), "```"],
     ...entryFailureLines(args.entryFailure),
     "",
     `@${args.notify} \u2014 nothing is running here, and the patrol has stopped trying. Start it by hand, ` + `or close this ${what} if the work is no longer wanted.`
@@ -6665,6 +6653,7 @@ function escalate(args) {
     agent,
     type,
     attempts,
+    answers: standing.readable && standing.comments.some((c) => c.id === ask && eventOf(c, readers) !== undefined) ? ask : undefined,
     notify: resolveNotify(repo, number),
     recordFailed: args.recordFailed === true,
     lastRefusal: args.lastRefusal,
@@ -6701,12 +6690,15 @@ function patrolUnvalidatedHead(repo, node, standing, runs) {
   const { standing: pullRequest, refs, headVerdictWritten } = gatherMergeSignals(repo, number, (why) => {
     throw new Error(why);
   });
+  const newestEvent = newestEventEntry(standing.comments, readers);
+  const held = newestEvent !== undefined && readers.isMachineryHold(newestEvent.body);
   const mirrorBehind = pullRequest.checks.some((check) => check.stale);
-  if (!pullRequest.isOpen || headVerdictWritten && !mirrorBehind) {
+  if (!pullRequest.isOpen || !held && headVerdictWritten && !mirrorBehind) {
     log8(`#${number}: the head already carries a validation's verdict or the pull request is closed, so no validation is restarted`);
     return;
   }
-  if (heldAt === undefined) {
+  let since = startedAt;
+  if (!held) {
     const pushedAt = headCommitTime(repo, refs.headRefOid);
     if (pushedAt === undefined) {
       log8(`#${number}: the head commit's time could not be read, so an unvalidated head is not restarted`);
@@ -6714,8 +6706,15 @@ function patrolUnvalidatedHead(repo, node, standing, runs) {
     }
     if (!validationHoldStale(pushedAt, Date.now()) && !validationStranded(repo, number, pushedAt))
       return;
+    since = pushedAt;
   }
-  return restartValidation(repo, number, standing, refs.headRefName, { head: refs.headRefOid });
+  const running = !(headVerdictWritten && mirrorBehind) && (pullRequest.activeRuns.length > 0 || pullRequest.checks.some((check) => check.standing === "pending"));
+  const overdue = running && Date.now() - since >= PATROL_STALL_MS;
+  if (running && !overdue) {
+    log8(`#${number}: something is still running on the head commit, so no validation is restarted`);
+    return;
+  }
+  return restartValidation(repo, number, standing, refs.headRefName, { head: refs.headRefOid }, overdue);
 }
 function patrolParkedValidation(repo, node, standing, runs) {
   const number = node.number;
@@ -6750,7 +6749,7 @@ function patrolParkedValidation(repo, node, standing, runs) {
     ...run === undefined ? {} : { ciRun: run.id }
   });
 }
-function restartValidation(repo, number, standing, branch, options) {
+function restartValidation(repo, number, standing, branch, options, overdue = false) {
   const origin = readPullRequest(repo, number, ["isCrossRepository"]);
   if (!origin.known) {
     log8(`#${number}: whether the head is a fork's did not answer (${origin.why}), so nothing is restarted`);
@@ -6768,18 +6767,19 @@ function restartValidation(repo, number, standing, branch, options) {
   const refused = standing.comments.findLast((entry) => !entry.isHuman && VALIDATION_REFUSED_TAG.hasProse(entry.body));
   const anchor = hold?.id ?? refused?.id ?? standing.comments.at(-1)?.id ?? number;
   const agent = "validation";
-  if (records.attempts >= PATROL_ATTEMPT_LIMIT) {
+  if (overdue || records.attempts >= PATROL_ATTEMPT_LIMIT) {
     const told = escalate({
       repo,
       number,
       type: "pr",
+      reason: overdue ? "ci-running" : undefined,
       agent,
       attempts: records.attempts,
       ask: anchor,
       lastRefusal: records.lastRefusal ?? (refused === undefined ? undefined : REFUSAL_FENCE.exec(refused.body)?.[1]),
       entryFailure
     });
-    log8(`#${number}: ${records.attempts} validation restarts and no verdict, so ` + `${told ? "a person was told" : "nothing was written"}`);
+    log8(`#${number}: ${overdue ? "CI unfinished past the stall limit" : `${records.attempts} validation restarts and no verdict`}, so ` + `${told ? "a person was told" : "nothing was written"}`);
     return told ? "escalated" : "skipped";
   }
   let refusal;

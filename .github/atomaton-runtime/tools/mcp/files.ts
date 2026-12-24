@@ -17957,6 +17957,7 @@ var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
+var RUN_TIMEOUT_MS = 10 * 60000;
 
 // src/adapters/github/issue-images.ts
 var MAX_IMAGE_BYTES = 4000000;
