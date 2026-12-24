@@ -334,6 +334,117 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    mod resuming {
+        use super::*;
+        use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
+        use std::sync::Mutex;
+
+        struct Tools(Mutex<Vec<AcpExposedServer>>);
+
+        #[async_trait]
+        impl AcpToolHost for Tools {
+            fn servers(&self) -> Vec<AcpExposedServer> {
+                self.0.lock().unwrap().clone()
+            }
+            async fn call_tool(&self, _name: &str, _args: &Value) -> BridgedToolResult {
+                unreachable!("no prompt is sent")
+            }
+            fn on_response_flushed(&self, _remaining: usize) {}
+        }
+
+        fn definitions(required: &[&str]) -> Vec<AcpExposedServer> {
+            vec![AcpExposedServer {
+                server_name: Some("github".to_string()),
+                tools: vec![AcpExposedTool {
+                    advertised_name: "create_root_issue".to_string(),
+                    canonical_name: "github__create_root_issue".to_string(),
+                    description: "File an issue.".to_string(),
+                    input_schema: json!({"type": "object", "required": required}),
+                }],
+            }]
+        }
+
+        fn tools(required: &[&str]) -> Arc<Tools> {
+            Arc::new(Tools(Mutex::new(definitions(required))))
+        }
+
+        /// Open a session, then save it. Returns whether it was resumed and the record.
+        async fn run(
+            host: Arc<Tools>,
+            saved: Option<ProviderSession>,
+            during: impl FnOnce(),
+        ) -> (bool, ProviderSession) {
+            let mut client = ClaudeCodeClient::new(
+                DEFAULT_BINARY.to_string(),
+                Some((OAUTH_VAR, "tok".to_string())),
+                Duration::from_secs(1),
+            );
+            client.acp_binary = concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/fake_claude_agent_acp.sh"
+            )
+            .to_string();
+            let spec = AcpSessionSpec {
+                model: String::new(),
+                system_prompt: String::new(),
+                resume_state: saved,
+            };
+            let handle = client.start_session(spec, host).await.unwrap();
+            let resumed = handle.did_resume();
+            during();
+            (resumed, handle.shutdown(1).await.unwrap())
+        }
+
+        #[tokio::test]
+        async fn unchanged_tool_definitions_resume_the_session() {
+            let (_, saved) = run(tools(&["title"]), None, || {}).await;
+            let (resumed, saved) = run(tools(&["title"]), Some(saved), || {}).await;
+            assert!(resumed);
+            let (resumed, _) = run(tools(&["title"]), Some(saved), || {}).await;
+            assert!(resumed);
+        }
+
+        #[tokio::test]
+        async fn changed_tool_definitions_start_a_new_session() {
+            let (_, saved) = run(tools(&["title"]), None, || {}).await;
+            let (resumed, saved) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
+            assert!(!resumed);
+            let (resumed, _) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
+            assert!(resumed);
+        }
+
+        /// A record saved before definitions were tracked says nothing about what
+        /// the model was shown.
+        #[tokio::test]
+        async fn a_record_that_does_not_say_its_tool_definitions_is_not_resumed() {
+            let saved = ProviderSession {
+                provider: NAME.to_string(),
+                state: json!({
+                    SESSION_ID_KEY: "fake-session",
+                    COVERS_KEY: 1,
+                    TRANSCRIPT_PATH_KEY: "projects/p/fake-session.jsonl",
+                    TRANSCRIPT_KEY: "{}\n",
+                }),
+            };
+            let (resumed, _) = run(tools(&["title"]), Some(saved), || {}).await;
+            assert!(!resumed);
+        }
+
+        /// The record names what the session was opened with, not what the tools
+        /// had become by the time it was saved.
+        #[tokio::test]
+        async fn definitions_changed_during_a_run_take_effect_in_the_next_one() {
+            let host = tools(&["title"]);
+            let (_, saved) = run(host.clone(), None, || {
+                *host.0.lock().unwrap() = definitions(&["title", "defect"]);
+            })
+            .await;
+            let (resumed, _) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
+            assert!(!resumed);
+        }
+    }
+
     #[test]
     fn binary_defaults_and_honors_override() {
         assert_eq!(binary_from(None), DEFAULT_BINARY);
