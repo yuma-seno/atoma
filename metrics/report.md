@@ -544,13 +544,20 @@ Skills never loaded:
 | Atomaton Update | `pr view` | 1 |
 | Atomaton Update | `run list` | 1 |
 | Atomaton Update | `workflow run` | 1 |
+| **Atomaton PR Closed** | (all) | 9 |
+| Atomaton PR Closed | `api repos/:repo/issues/:n` | 2 |
+| Atomaton PR Closed | `api repos/:repo/issues/:n/comments` | 2 |
+| Atomaton PR Closed | `pr view` | 2 |
+| Atomaton PR Closed | `api repos/:repo/commits/bacd71ac21f8bcc9cf29706bd21d07f846c7d164/check-runs` | 1 |
+| Atomaton PR Closed | `api repos/:repo/issues/:n/labels/atomaton%2Fwaiting-for-person` | 1 |
+| Atomaton PR Closed | `api repos/:repo/rules/branches/main` | 1 |
 | **Atomaton New Release** | (all) | 3 |
 | Atomaton New Release | `api repos/:repo/releases/latest` | 1 |
 | Atomaton New Release | `pr list` | 1 |
 | Atomaton New Release | `workflow run` | 1 |
 | **Atomaton Deploy Entry** | (all) | 0 |
 
-Total: 1057 calls.
+Total: 1066 calls.
 
 ### By hour
 
@@ -561,16 +568,12 @@ Total: 1057 calls.
 | 2026-12-24 02:00 | 3 | 73 | 6 | Atomaton Patrol: 71, Atomaton New Release: 2 |
 | 2026-12-24 03:00 | 11 | 186 | 12 | Atomaton Update: 17, Atomaton Validate PR: 52, Atomaton New Release: 3, Atomaton Deploy Entry: 1, Atomaton Patrol: 95, Atomaton PR Closed: 7, Atomaton Deploy: 4, Atomaton Check: 7 |
 | 2026-12-24 04:00 | 12 | 241 | 60 | Atomaton New Release: 2, Atomaton Patrol: 66, Atomaton Entry: 2, Atomaton Manual Comment: 101, Atomaton Sub-Issue Closed: 55, Atomaton Validate PR: 8, Atomaton Check: 7 |
-| 2026-12-24 05:00 | 34 | 919 | 156 | Atomaton Validate PR: 372, Atomaton Runner: 359, Atomaton Check: 16, Atomaton Update: 18, Atomaton Deploy Entry: 0, Atomaton Manual Comment: 82, Atomaton New Release: 3, Atomaton Patrol: 69 |
+| 2026-12-24 05:00 | 35 | 928 | 156 | Atomaton Validate PR: 372, Atomaton Runner: 359, Atomaton Check: 16, Atomaton Update: 18, Atomaton Deploy Entry: 0, Atomaton Manual Comment: 82, Atomaton New Release: 3, Atomaton Patrol: 69, Atomaton PR Closed: 9 |
 
 ### By run (latest 20)
 
 | run | workflow / job | endpoint | calls | 304 | core.used Δ | graphql.used Δ |
 | --- | --- | --- | --- | --- | --- | --- |
-| **51514900123#1** |  |  | 3 | 0 |  |  |
-| 51514900123 | Atomaton New Release / notify | `api repos/:repo/releases/latest` | 1 |  |  |  |
-| 51514900123 | Atomaton New Release / notify | `pr list` | 1 |  |  |  |
-| 51514900123 | Atomaton New Release / notify | `workflow run` | 1 |  |  |  |
 | **51514930078#1** |  |  | 8 | 1 |  |  |
 | 51514930078 | Atomaton Validate PR / validate | `api repos/:repo/commits/089d555f216c40e687f064ef2d383c138bcf8756/check-runs` | 2 |  |  |  |
 | 51514930078 | Atomaton Validate PR / validate | `api repos/:repo/actions/workflows/atomaton-check.yml/runs` | 1 |  |  |  |
@@ -788,3 +791,12 @@ Total: 1057 calls.
 | 51518080125 | Atomaton Validate PR / validate | `api repos/:repo/actions/runs/:n/jobs` | 1 |  |  |  |
 | 51518080125 | Atomaton Validate PR / validate | `api repos/:repo/rules/branches/main` | 1 |  |  |  |
 | 51518080125 | Atomaton Validate PR / validate | `workflow run` | 1 |  |  |  |
+| **51518629902#1** |  |  | 9 | 0 |  |  |
+| 51518629902 | Atomaton PR Closed / reinvoke-origin-agent | `api repos/:repo/issues/:n/comments` | 1 |  |  |  |
+| 51518629902 | Atomaton PR Closed / reinvoke-origin-agent | `pr view` | 1 |  |  |  |
+| 51518629902 | Atomaton PR Closed / stop-run | `api repos/:repo/issues/:n/comments` | 1 |  |  |  |
+| 51518629902 | Atomaton PR Closed / strip-turn-labels | `api repos/:repo/issues/:n` | 2 |  |  |  |
+| 51518629902 | Atomaton PR Closed / strip-turn-labels | `api repos/:repo/commits/bacd71ac21f8bcc9cf29706bd21d07f846c7d164/check-runs` | 1 |  |  |  |
+| 51518629902 | Atomaton PR Closed / strip-turn-labels | `api repos/:repo/issues/:n/labels/atomaton%2Fwaiting-for-person` | 1 |  |  |  |
+| 51518629902 | Atomaton PR Closed / strip-turn-labels | `api repos/:repo/rules/branches/main` | 1 |  |  |  |
+| 51518629902 | Atomaton PR Closed / strip-turn-labels | `pr view` | 1 |  |  |  |
