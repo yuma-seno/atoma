@@ -5229,12 +5229,12 @@ function settle(repo, closed, reason, waiting) {
     return false;
   }
   if (state.state !== "open") {
-    console.log(`Waiting issue #${waiting} is not open (${state.state}). Nothing to do.`);
+    console.error(`Waiting issue #${waiting} is not open (${state.state}). Nothing to do.`);
     return true;
   }
   if (reason !== "completed") {
     if (!parkedAwaiting(repo, waiting, closed)) {
-      console.log(`#${waiting} is no longer waiting on #${closed}. Nothing to do.`);
+      console.error(`#${waiting} is no longer waiting on #${closed}. Nothing to do.`);
       return true;
     }
     const notify = resolveNotify(repo, waiting);
@@ -5245,24 +5245,24 @@ function settle(repo, closed, reason, waiting) {
 `)))
       return false;
     applyTurnLabels("with-person", repo, String(waiting));
-    console.log(`#${waiting} was handed to a person: #${closed} was closed as ${reason}.`);
+    console.error(`#${waiting} was handed to a person: #${closed} was closed as ${reason}.`);
     return true;
   }
   if (heldFromAutoWake(repo, waiting)) {
-    console.log(`#${waiting} is held by another environment issue or by a person. Left alone.`);
+    console.error(`#${waiting} is held by another environment issue or by a person. Left alone.`);
     return true;
   }
   if (listComments(repo, waiting).some((c) => RESUMED_BY_TAG.read(c.body ?? "") === closed)) {
-    console.log(`#${waiting} was already resumed for #${closed}. Nothing to do.`);
+    console.error(`#${waiting} was already resumed for #${closed}. Nothing to do.`);
     return true;
   }
   const { agent } = getAgentIssueLauncher();
   if (agent === "") {
-    console.log(`agents.on_agent_issue names no agent, so #${waiting} was not resumed.`);
+    console.error(`agents.on_agent_issue names no agent, so #${waiting} was not resumed.`);
     return true;
   }
   const outcome = dispatchAgentOnResumedIssue(repo, waiting, agent, closed);
-  console.log(`Resumed #${waiting} for #${closed}: ${outcome}`);
+  console.error(`Resumed #${waiting} for #${closed}: ${outcome}`);
   if (outcome === "refused-working-children") {
     const noted = commentOn(repo, waiting, withLLMContext("include", `${RESUMED_BY_TAG.write(closed)}
 Atomaton: #${closed}, which this issue was waiting for, was closed as completed. No agent was started, because sub-issues here are still working.`));
@@ -5271,26 +5271,25 @@ Atomaton: #${closed}, which this issue was waiting for, was closed as completed.
   }
   return outcome !== "failed" && outcome !== "unconfirmed";
 }
-function main() {
-  const { values } = parseArgs({ args: Bun.argv.slice(2), options: { number: { type: "string" } } });
-  if (!values.number) {
-    console.error("usage: resume-waiting-issue.ts --number N");
-    process.exit(2);
-  }
-  const repo = process.env.GITHUB_REPOSITORY ?? "";
-  const closed = Number(values.number);
+function resumeWaiters(repo, closed) {
   const read = ghRead("api", `repos/${repo}/issues/${closed}`);
   if (read.code !== 0) {
     console.error(`::error::Could not read #${closed}: ${(read.stderr || read.stdout).trim()}`);
-    process.exit(1);
+    return false;
   }
   const issue = JSON.parse(read.stdout);
-  const fromComments = listComments(repo, closed).filter((c) => actorOfUserType(c.user?.type) !== "person").map((c) => WAITING_ISSUE_TAG.readProse((c.body ?? "").split(`
+  let fromComments;
+  try {
+    fromComments = listComments(repo, closed).filter((c) => actorOfUserType(c.user?.type) !== "person").map((c) => WAITING_ISSUE_TAG.readProse((c.body ?? "").split(`
 `)[0]));
+  } catch (error) {
+    console.error(`::error::Could not read who waits for #${closed}: ${error.message}`);
+    return false;
+  }
   const waiters = new Set([WAITING_ISSUE_TAG.readProse(issue.body ?? ""), ...fromComments].filter((n) => n !== undefined));
   if (waiters.size === 0) {
-    console.log(`#${closed} names no waiting issue. Nothing to do.`);
-    return;
+    console.error(`#${closed} names no waiting issue. Nothing to do.`);
+    return true;
   }
   let failed = false;
   for (const waiting of waiters) {
@@ -5302,11 +5301,20 @@ function main() {
       failed = true;
     }
   }
-  if (failed)
+  return !failed;
+}
+function main() {
+  const { values } = parseArgs({ args: Bun.argv.slice(2), options: { number: { type: "string" } } });
+  if (!values.number) {
+    console.error("usage: resume-waiting-issue.ts --number N");
+    process.exit(2);
+  }
+  if (!resumeWaiters(process.env.GITHUB_REPOSITORY ?? "", Number(values.number)))
     process.exit(1);
 }
 if (import.meta.main)
   main();
 export {
-  ref
+  ref,
+  resumeWaiters
 };

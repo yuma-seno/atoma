@@ -20912,6 +20912,10 @@ function stillOpen(repo, awaited) {
 function awaitedOpenOn(repo, number) {
   return stillOpen(repo, readWaits(repo, number).awaited);
 }
+function parkedAwaiting(repo, number, issue) {
+  const { awaited, claimed } = readWaits(repo, number);
+  return awaited.has(issue) && !claimed;
+}
 function heldFromAutoWake(repo, number) {
   const { awaited, unfixed } = readWaits(repo, number);
   return unfixed || stillOpen(repo, awaited).length > 0;
@@ -24867,6 +24871,15 @@ function filedIssueStartNote(outcome, agent) {
       return `GitHub did not accept the start: a person can start it by commenting \`/${agent}\` on the issue.`;
   }
 }
+function dispatchAgentOnResumedIssue(repo, issue, agent, waitedFor) {
+  return dispatchDirective(repo, issue, agent, {
+    context: `#${waitedFor} was completed, so ${agent} was asked to resume waiting issue #${issue}`,
+    directive: `${RESUMED_BY_TAG.write(waitedFor)}
+` + `\`${agent}\` is asked to take up this issue again.
+
+` + `This issue was waiting for #${waitedFor}, which has been closed as completed. ` + "Check that the change it made is in place, then continue the work that was held."
+  });
+}
 function dispatchDirective(repo, number, agent, request) {
   const body = withLLMContext("include", `${DISPATCH_TAG.write(agent)}
 ${DISPATCHES_TAG.write({ kind: "self" })}
@@ -25207,12 +25220,105 @@ function applyTurnLabels(phase, repo, number, options = {}) {
   throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
 }
 
+// src/entrypoints/machinery/lib/script-ref.ts
+import { basename } from "path";
+import { fileURLToPath } from "url";
+function defineScript(importMetaUrl) {
+  return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
+}
+
+// src/entrypoints/machinery/resume-waiting-issue.ts
+var ref = defineScript(import.meta.url);
+function settle(repo, closed, reason, waiting) {
+  const state = readTargetState(waiting, repo);
+  if (!state.known) {
+    console.error(`::error::Could not read waiting issue #${waiting}: ${state.why}`);
+    return false;
+  }
+  if (state.state !== "open") {
+    console.error(`Waiting issue #${waiting} is not open (${state.state}). Nothing to do.`);
+    return true;
+  }
+  if (reason !== "completed") {
+    if (!parkedAwaiting(repo, waiting, closed)) {
+      console.error(`#${waiting} is no longer waiting on #${closed}. Nothing to do.`);
+      return true;
+    }
+    const notify = resolveNotify(repo, waiting);
+    const text = `${notify === "" ? "" : `@${notify} `}Atomaton: #${closed}, which this issue was waiting for, was closed ` + `as ${reason}, not completed. Nothing will resume this issue: it is yours to decide what happens next.`;
+    const answers = openClaimOn(repo, waiting)?.ask ?? 0;
+    const header = turnHeader({ ended: "done", audience: "person", answers });
+    if (!commentOn(repo, waiting, [...header, UNFIXED_TAG.write(closed), text].join(`
+`)))
+      return false;
+    applyTurnLabels("with-person", repo, String(waiting));
+    console.error(`#${waiting} was handed to a person: #${closed} was closed as ${reason}.`);
+    return true;
+  }
+  if (heldFromAutoWake(repo, waiting)) {
+    console.error(`#${waiting} is held by another environment issue or by a person. Left alone.`);
+    return true;
+  }
+  if (listComments(repo, waiting).some((c) => RESUMED_BY_TAG.read(c.body ?? "") === closed)) {
+    console.error(`#${waiting} was already resumed for #${closed}. Nothing to do.`);
+    return true;
+  }
+  const { agent } = getAgentIssueLauncher();
+  if (agent === "") {
+    console.error(`agents.on_agent_issue names no agent, so #${waiting} was not resumed.`);
+    return true;
+  }
+  const outcome = dispatchAgentOnResumedIssue(repo, waiting, agent, closed);
+  console.error(`Resumed #${waiting} for #${closed}: ${outcome}`);
+  if (outcome === "refused-working-children") {
+    const noted = commentOn(repo, waiting, withLLMContext("include", `${RESUMED_BY_TAG.write(closed)}
+Atomaton: #${closed}, which this issue was waiting for, was closed as completed. No agent was started, because sub-issues here are still working.`));
+    if (!noted)
+      return false;
+  }
+  return outcome !== "failed" && outcome !== "unconfirmed";
+}
+function resumeWaiters(repo, closed) {
+  const read = ghRead("api", `repos/${repo}/issues/${closed}`);
+  if (read.code !== 0) {
+    console.error(`::error::Could not read #${closed}: ${(read.stderr || read.stdout).trim()}`);
+    return false;
+  }
+  const issue = JSON.parse(read.stdout);
+  let fromComments;
+  try {
+    fromComments = listComments(repo, closed).filter((c) => actorOfUserType(c.user?.type) !== "person").map((c) => WAITING_ISSUE_TAG.readProse((c.body ?? "").split(`
+`)[0]));
+  } catch (error) {
+    console.error(`::error::Could not read who waits for #${closed}: ${error.message}`);
+    return false;
+  }
+  const waiters = new Set([WAITING_ISSUE_TAG.readProse(issue.body ?? ""), ...fromComments].filter((n) => n !== undefined));
+  if (waiters.size === 0) {
+    console.error(`#${closed} names no waiting issue. Nothing to do.`);
+    return true;
+  }
+  let failed = false;
+  for (const waiting of waiters) {
+    try {
+      if (!settle(repo, closed, issue.state_reason ?? "no reason", waiting))
+        failed = true;
+    } catch (error) {
+      console.error(`::error::Could not settle waiting issue #${waiting}: ${error.message}`);
+      failed = true;
+    }
+  }
+  return !failed;
+}
+if (false)
+  ;
+
 // src/domain/machinery/shipped-servers.ts
 import { readFileSync as readFileSync5 } from "fs";
 import { dirname, join as join2 } from "path";
-import { fileURLToPath } from "url";
+import { fileURLToPath as fileURLToPath2 } from "url";
 function defaultPath() {
-  return join2(dirname(fileURLToPath(import.meta.url)), "..", "..", ...sourceOf(DEFAULTS_FILE).split("/"));
+  return join2(dirname(fileURLToPath2(import.meta.url)), "..", "..", ...sourceOf(DEFAULTS_FILE).split("/"));
 }
 var cached2;
 function toolDefaults(path = defaultPath()) {
@@ -25789,6 +25895,7 @@ function closeIssue(a) {
   if (code)
     mcpFail(stderr || stdout);
   logOp("close_issue", { number: num, closed: true });
+  resumeWaiters(REPO, num);
   return "closed";
 }
 async function closeIssueAndDispatch(a, options = {}) {
@@ -25984,6 +26091,7 @@ ${summary}`;
     const posted = commentOnDetailed(repo, issue, turnCommentBody({ ended: "done", audience: "model", body, ...endingIdentity() }));
     mustSucceed(posted, `comment on issue #${issue}`);
     mustSucceed(gh("issue", "close", String(issue), "--repo", repo), `close issue #${issue}`);
+    resumeWaiters(repo, issue);
     commentId = commentIdFromUrl(posted.stdout);
     console.error(`closed: issue=#${issue} (bot-authored)`);
   }
