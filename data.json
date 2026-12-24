@@ -1,19 +1,59 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T04:11:01.166Z",
+  "generatedAt": "2026-12-24T04:18:28.803Z",
   "fullReadAt": "2026-12-24T04:11:01.166Z",
   "truncated": [],
   "issues": [
     {
+      "number": 328,
+      "title": "claude-code: 再開した session が、作ったときの道具の定義を持ち続ける",
+      "url": "https://github.com/yuma-seno/atoma/issues/328",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-24T04:16:31Z",
+      "prs": []
+    },
+    {
+      "number": 327,
+      "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
+      "url": "https://github.com/yuma-seno/atoma/issues/327",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-24T04:16:30Z",
+      "prs": []
+    },
+    {
       "number": 297,
       "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す（だめなら context_limit で終わる）",
       "url": "https://github.com/yuma-seno/atoma/issues/297",
-      "state": "needs",
-      "subtreeState": "needs",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
+      "state": "done",
+      "subtreeState": "done",
+      "labels": [],
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -31,7 +71,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-24T00:01:53Z",
+      "updatedAt": "2026-12-24T04:18:23Z",
       "prs": [
         {
           "number": 313,
