@@ -440,6 +440,8 @@ struct TurnObserver<'a> {
     budget_suppressed: bool,
     saw_context_usage: bool,
     last_context_usage: Option<u64>,
+    /// A report of this turn was below the compaction trigger.
+    was_within_budget: bool,
     max_iterations: Option<u32>,
 }
 
@@ -466,15 +468,17 @@ impl AcpTurnObserver for TurnObserver<'_> {
     fn on_context_usage(&mut self, used_prompt_tokens: u64) {
         self.saw_context_usage = true;
         self.last_context_usage = Some(used_prompt_tokens);
-        if let Some(exceeded) =
+        let Some(exceeded) =
             context_budget::budget_exceeded(self.context_limit, Some(used_prompt_tokens))
-        {
-            if self.budget_suppressed && exceeded.prompt_tokens < exceeded.context_limit {
-                return;
-            }
-            let mut state = self.host.state.lock().unwrap();
-            AcpPolicyHost::set_stop_if_higher(&mut state, PendingStop::ContextBudget(exceeded));
+        else {
+            self.was_within_budget = true;
+            return;
+        };
+        if self.budget_suppressed && exceeded.prompt_tokens < exceeded.context_limit {
+            return;
         }
+        let mut state = self.host.state.lock().unwrap();
+        AcpPolicyHost::set_stop_if_higher(&mut state, PendingStop::ContextBudget(exceeded));
     }
 
     fn on_model_round_started(&mut self) {
@@ -916,6 +920,7 @@ async fn drive_acp_turns(
             budget_suppressed: compaction_refused,
             saw_context_usage: false,
             last_context_usage: None,
+            was_within_budget: false,
             max_iterations,
         };
 
@@ -970,6 +975,7 @@ async fn drive_acp_turns(
 
         let saw_context_usage = observer.saw_context_usage;
         let last_context_usage = observer.last_context_usage;
+        let was_within_budget = observer.was_within_budget;
         let _ = observer;
 
         host.drain_into_session_and_facts(session, facts);
@@ -994,7 +1000,9 @@ async fn drive_acp_turns(
             facts.last_prompt_tokens = Some(ctx_used);
         }
         let pending = host.take_pending_stop();
-        if !matches!(pending, Some(PendingStop::ContextBudget(_))) {
+        // A compaction that brought the prompt under the trigger was progress, even when
+        // the same turn then grew past it again.
+        if was_within_budget || !matches!(pending, Some(PendingStop::ContextBudget(_))) {
             compacted_without_progress = false;
         }
 
