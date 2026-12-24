@@ -652,7 +652,42 @@ var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 var PATROL_STALL_MS = 6 * 3600000;
 
 // src/adapters/github/run-status.ts
+var FINISHED_STATUS = "completed";
+function runFinished(status) {
+  return status === FINISHED_STATUS;
+}
+function readRunState(repo, runId) {
+  const read = ghRead("api", `repos/${repo}/actions/runs/${runId}`);
+  if (read.code !== 0) {
+    const why = (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
+`)[0] ?? "";
+    return { read: false, status: "", conclusion: "", createdAt: "", why };
+  }
+  let body;
+  try {
+    body = JSON.parse(read.stdout || "{}");
+  } catch {
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read did not answer JSON" };
+  }
+  const status = typeof body.status === "string" ? body.status.trim() : "";
+  if (status === "")
+    return { read: false, status: "", conclusion: "", createdAt: "", why: "the run read returned no status" };
+  const conclusion = typeof body.conclusion === "string" ? body.conclusion.trim() : "";
+  const createdAt = typeof body.created_at === "string" ? body.created_at.trim() : "";
+  const startedAt = typeof body.run_started_at === "string" ? body.run_started_at.trim() : undefined;
+  return { read: true, status, conclusion, createdAt, startedAt, why: "" };
+}
+function readRunStatus(repo, runId) {
+  const state = readRunState(repo, runId);
+  return state.read ? { read: true, finished: runFinished(state.status) } : { read: false, why: state.why };
+}
 var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
+function claimLivenessOn(repo, run) {
+  return {
+    source: "run-infrastructure",
+    claim: run > 0 ? readRunStatus(repo, run) : { read: false, why: "the claim names no run" }
+  };
+}
 
 // src/adapters/github/comment-list.ts
 function listComments(repo, number) {
@@ -804,6 +839,14 @@ var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
 var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
+}
+function isResultComment(body) {
+  if (isQuotation(body))
+    return false;
+  if (!AGENT_TAG.hasProse(body))
+    return false;
+  const verb = ENDED_TAG.readProse(body)?.verb;
+  return verb !== "waiting" || CHANGED_TAG.hasProse(body);
 }
 function withoutTags(text) {
   return fenceSegments(text).map((segment) => segment.code ? segment.text : stripTags(segment.text)).join("");
@@ -1474,6 +1517,27 @@ var DEPLOYED_CONFIG_DECLARATION = configDeclaration();
 // src/domain/work/addressee.ts
 var resolvedAgainstRoster = Symbol("atomaton.addressee");
 
+// src/domain/work/stale-lock.ts
+var CLAIM_WITHOUT_RUN_MINUTES = 360;
+function ageMinutes(at, nowMs) {
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed))
+    return;
+  return (nowMs - parsed) / 60000;
+}
+function claimFreshness(claim, liveness, nowMs) {
+  if (claim.run > 0) {
+    const run = liveness.claim;
+    if (run === undefined || !run.read)
+      return "unknown";
+    return run.finished ? "stale" : "fresh";
+  }
+  const age = ageMinutes(claim.at, nowMs);
+  if (age === undefined)
+    return "unknown";
+  return age >= CLAIM_WITHOUT_RUN_MINUTES ? "stale" : "fresh";
+}
+
 // src/domain/work/control-commands.ts
 var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
@@ -1672,6 +1736,43 @@ function listEntries(repo, number, excludeCommentId) {
   const excluded = String(excludeCommentId ?? "").trim();
   return listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
 }
+function lockOf(entries, shaped) {
+  const park = shaped.events[shaped.events.length - 1] === "waiting" ? newestWaiting(entries) : undefined;
+  const open = shaped.openClaim;
+  const lock = park === undefined ? {} : { park };
+  if (open === undefined)
+    return lock;
+  const at = newestWith(entries, (body) => {
+    const claim = readers.claim(body);
+    return claim !== undefined && claim.ask === open.ask && claim.run === open.run;
+  });
+  return { ...lock, claim: { ...open, at } };
+}
+function newestWith(entries, which) {
+  for (let index = entries.length - 1;index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.quoted)
+      continue;
+    if (which(entry.body))
+      return entry.at ?? "";
+  }
+  return "";
+}
+function newestWaiting(entries) {
+  for (let index = entries.length - 1;index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.quoted)
+      continue;
+    const ended = ENDED_TAG.readProse(entry.body);
+    if (ended?.verb === "waiting")
+      return { at: entry.at ?? "", answers: ended.answers, awaitingChecks: isResultComment(entry.body) };
+  }
+  return;
+}
+function threadLockOn(repo, number) {
+  const entries = listComments(repo, number).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
+  return lockOf(entries, shapedThread(entries, readers));
+}
 function runInFlight(repo, number, options = {}) {
   const shaped = readComments(repo, number);
   if (options.merged === true)
@@ -1690,6 +1791,25 @@ var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
 ${REPORT_FOLD_OPEN}
 
 **Sub-issue #`;
+// src/adapters/github/node-lock.ts
+function closedNodeRun(repo, number) {
+  let claim;
+  try {
+    claim = threadLockOn(repo, number).claim;
+  } catch (e) {
+    return { kind: "unreadable", why: `could not read the thread on #${number}: ${e.message}` };
+  }
+  if (claim === undefined)
+    return { kind: "idle" };
+  const liveness = claimLivenessOn(repo, claim.run);
+  const freshness = claimFreshness(claim, liveness, Date.now());
+  if (freshness === "unknown") {
+    const why = liveness.claim?.read === false ? liveness.claim.why : "the claim's age is unknown";
+    return { kind: "unreadable", why: `could not tell whether the run on #${number} is over: ${why}` };
+  }
+  return { kind: freshness === "fresh" ? "running" : "idle" };
+}
+
 // src/adapters/github/branch-names.ts
 var BRANCH_PREFIX = "atomaton/issue-";
 var OWNED_SUFFIX = /^-(\d+)$/;
@@ -1982,7 +2102,17 @@ ${body}`)) {
     refuse({ kind: "unreadable", detail: `could not read the work under #${number} (${problems.join("; ")})` }, true);
   }
   const tree = subtree(nodes, number);
-  const running = tree.filter((node) => node.running).map((node) => node.number);
+  const running = [];
+  for (const node of tree.filter((candidate) => candidate.running)) {
+    if (node.state !== "open") {
+      const run = closedNodeRun(repo, node.number);
+      if (run.kind === "unreadable")
+        refuse({ kind: "unreadable", detail: run.why }, true);
+      if (run.kind === "idle")
+        continue;
+    }
+    running.push(node.number);
+  }
   if (running.length > 0)
     refuse({ kind: "running", nodes: running }, false);
   const branches = [];
