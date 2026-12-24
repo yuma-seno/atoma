@@ -1,19 +1,19 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T05:20:06.455Z",
+  "generatedAt": "2026-12-24T05:21:50.774Z",
   "fullReadAt": "2026-12-24T05:11:54.891Z",
-  "runNumber": "410",
+  "runNumber": "409",
   "truncated": [],
   "issues": [
     {
       "number": 327,
       "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
       "url": "https://github.com/yuma-seno/atoma/issues/327",
-      "state": "running",
-      "subtreeState": "running",
+      "state": "needs",
+      "subtreeState": "needs",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
       "author": {
         "login": "yuma-seno",
@@ -32,7 +32,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-24T05:19:36Z",
+      "updatedAt": "2026-12-24T05:21:48Z",
       "prs": [
         {
           "number": 329,
@@ -5083,11 +5083,13 @@
       "title": "Take Atomaton v0.45.33 onto this tree",
       "url": "https://github.com/yuma-seno/atoma/pull/331",
       "state": "OPEN",
-      "turnState": "open",
+      "turnState": "needs",
       "draft": false,
       "checks": "SUCCESS",
-      "labels": [],
-      "updatedAt": "2026-12-24T05:08:18Z",
+      "labels": [
+        "atomaton/waiting-for-person"
+      ],
+      "updatedAt": "2026-12-24T05:20:18Z",
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
