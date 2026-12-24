@@ -1,10 +1,39 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T04:18:28.803Z",
+  "generatedAt": "2026-12-24T04:52:16.071Z",
   "fullReadAt": "2026-12-24T04:11:01.166Z",
+  "runNumber": "183",
   "truncated": [],
   "issues": [
+    {
+      "number": 327,
+      "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
+      "url": "https://github.com/yuma-seno/atoma/issues/327",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-24T04:52:13Z",
+      "prs": []
+    },
     {
       "number": 328,
       "title": "claude-code: 再開した session が、作ったときの道具の定義を持ち続ける",
@@ -24,27 +53,6 @@
         "total": 0
       },
       "updatedAt": "2026-12-24T04:16:31Z",
-      "prs": []
-    },
-    {
-      "number": 327,
-      "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
-      "url": "https://github.com/yuma-seno/atoma/issues/327",
-      "state": "open",
-      "subtreeState": "open",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [],
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-24T04:16:30Z",
       "prs": []
     },
     {
