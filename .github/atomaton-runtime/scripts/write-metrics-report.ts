@@ -75,6 +75,8 @@ class CallCounter {
 }
 
 // src/domain/record/gh-calls.ts
+var LIMIT_TOKENS = ["github.token", "ATOMATON_UPDATE_TOKEN"];
+var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
 var HOUR_MS = 3600000;
 var GH_CALLS_HOURS_SHOWN = 6;
 var total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
@@ -156,6 +158,41 @@ function table(header, rows) {
     ...rows.map((r) => `| ${r.join(" | ")} |`)
   ];
 }
+var QUOTA_COLUMNS = [
+  ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+  ["ATOMATON_UPDATE_TOKEN", "core"],
+  ["ATOMATON_UPDATE_TOKEN", "graphql"]
+];
+function quotaTable(records, now) {
+  const lowest = new Map;
+  for (const r of records) {
+    for (const reading of r.limits ?? []) {
+      const hour = Math.floor(Date.parse(reading.at) / HOUR_MS) * HOUR_MS;
+      let row = lowest.get(hour);
+      if (!row)
+        lowest.set(hour, row = new Map);
+      const column = `${reading.token} ${reading.bucket}`;
+      const kept = row.get(column);
+      if (!kept || reading.remaining < kept.remaining)
+        row.set(column, reading);
+    }
+  }
+  const hours = [...new Set([...usageByHour(records).map((h) => h.hour), ...lowest.keys()])].filter((hour) => hour >= now.getTime() - GH_CALLS_HOURS_SHOWN * HOUR_MS).sort((a, b) => a - b);
+  return [
+    "### Quotas by hour",
+    "",
+    "Lowest `remaining` / `limit` GitHub returned in the hour. Jobs read it now and then, not after every call, " + "so the real low can be lower. `unknown`: not read in that hour. A quota is shared by everything that uses " + "its token, so figures of two repositories are not to be added.",
+    "",
+    ...table(["hour (UTC)", ...QUOTA_COLUMNS.map(([token, bucket]) => `${token} ${bucket}`)], hours.map((hour) => [
+      hourLabel(hour),
+      ...QUOTA_COLUMNS.map(([token, bucket]) => {
+        const reading = lowest.get(hour)?.get(`${token} ${bucket}`);
+        return reading ? `${reading.remaining} / ${reading.limit}` : "unknown";
+      })
+    ])),
+    ""
+  ];
+}
 var RUNS_SHOWN = 20;
 function renderGhCalls(records, now) {
   const out = ["## GitHub API calls", ""];
@@ -190,6 +227,7 @@ function renderGhCalls(records, now) {
     Object.entries(h.byWorkflow).map(([wf, c]) => `${wf}: ${total(c)}`).join(", ")
   ])));
   out.push("");
+  out.push(...quotaTable(records, now));
   out.push(`### By run (latest ${RUNS_SHOWN})`, "");
   const oldestFirst = [...records].sort((a, b) => a.at.localeCompare(b.at));
   const runs = usageByRun(oldestFirst).slice(-RUNS_SHOWN);
@@ -686,6 +724,7 @@ var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
 var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
+var MERGE_QUEUE_WORKFLOW = dispatchableWorkflow("atomaton-merge-queue.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
@@ -1210,7 +1249,7 @@ function parseCallRecord(key, text) {
   const v = jsonObject(text);
   if (!id || !v)
     return;
-  const { workflow, job, at, counts, coreUsed, notModified, graphqlUsed } = v;
+  const { workflow, job, at, counts, coreUsed, notModified, graphqlUsed, limits } = v;
   if (typeof workflow !== "string" || typeof job !== "string" || typeof at !== "string")
     return;
   if (!isObject(counts) || !Object.values(counts).every(isCount))
@@ -1222,7 +1261,20 @@ function parseCallRecord(key, text) {
     record.notModified = notModified;
   if (isObject(graphqlUsed))
     record.graphqlUsed = startEnd(graphqlUsed);
+  const readings = Array.isArray(limits) ? limits.flatMap(limitReading) : [];
+  if (readings.length > 0)
+    record.limits = readings;
   return record;
+}
+function limitReading(v) {
+  if (!isObject(v))
+    return [];
+  const token = LIMIT_TOKENS.find((t) => t === v.token);
+  const bucket = LIMIT_BUCKETS.find((b) => b === v.bucket);
+  const { at, limit, remaining } = v;
+  if (!token || !bucket || typeof at !== "string" || Number.isNaN(Date.parse(at)) || !isCount(limit) || !isCount(remaining))
+    return [];
+  return [{ token, bucket, at, limit, remaining }];
 }
 function startEnd({ start, end }) {
   return { ...isCount(start) ? { start } : {}, ...isCount(end) ? { end } : {} };

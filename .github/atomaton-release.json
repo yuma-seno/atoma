@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.37",
+  "version": "v0.45.38",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -46,6 +46,7 @@
     ".github/atomaton-runtime/scripts/log-rate-limit.ts",
     ".github/atomaton-runtime/scripts/manage-dispatch-loop.ts",
     ".github/atomaton-runtime/scripts/manage-turn-labels.ts",
+    ".github/atomaton-runtime/scripts/merge-queue.ts",
     ".github/atomaton-runtime/scripts/merge-tool-packages.ts",
     ".github/atomaton-runtime/scripts/notify-limit-reached.ts",
     ".github/atomaton-runtime/scripts/notify-new-release.ts",
@@ -188,6 +189,7 @@
     ".github/workflows/atomaton-deploy.yml",
     ".github/workflows/atomaton-entry.yml",
     ".github/workflows/atomaton-manual-comment.yml",
+    ".github/workflows/atomaton-merge-queue.yml",
     ".github/workflows/atomaton-new-release.yml",
     ".github/workflows/atomaton-patrol.yml",
     ".github/workflows/atomaton-pr-closed.yml",

@@ -129,6 +129,10 @@ function classifyDispatchRejection(error) {
 }
 
 // src/domain/delivery/api-usage.ts
+function isSearchCall(args) {
+  const key = endpointKey(args);
+  return key.startsWith("api search/") || key.startsWith("search ");
+}
 var VALUE_FLAGS = new Set([
   "-X",
   "--method",
@@ -234,10 +238,19 @@ function refusalLine(error, buckets, resetAt) {
 }
 
 // src/domain/record/gh-calls.ts
+var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
+function limitReadings(buckets, token, at) {
+  return LIMIT_BUCKETS.flatMap((bucket) => buckets.filter((b) => b.name === bucket).map(({ limit, remaining }) => ({ token, bucket, at, limit, remaining })));
+}
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
 }
+var QUOTA_COLUMNS = [
+  ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+  ["ATOMATON_UPDATE_TOKEN", "core"],
+  ["ATOMATON_UPDATE_TOKEN", "graphql"]
+];
 
 // src/adapters/github/gh-call-file.ts
 import { appendFileSync, existsSync, readFileSync } from "fs";
@@ -464,18 +477,35 @@ function countCall(args, requests = 1) {
   calls.record(args, requests);
   appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
 }
+function readRateLimit(env) {
+  const argv = ["api", "rate_limit"];
+  countCall(argv);
+  const read = run([...ghCommand(), ...argv], env);
+  if (read.code !== 0)
+    return [];
+  let response;
+  try {
+    response = JSON.parse(read.stdout);
+  } catch {
+    return [];
+  }
+  const token = env === undefined ? "github.token" : "ATOMATON_UPDATE_TOKEN";
+  const buckets = parseRateBuckets(response);
+  const limits = limitReadings(buckets, token, new Date().toISOString());
+  if (limits.length > 0)
+    appendGhCallLine(ghCallLine({ limits }));
+  return buckets;
+}
+function sampleRateLimit(env) {
+  if (process.env[GH_CALLS_FILE_ENV])
+    readRateLimit(env);
+}
 var refusalExplained = false;
 function explainRefusal(result, env) {
   if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
     return;
   refusalExplained = true;
-  const limits = ["api", "rate_limit"];
-  countCall(limits);
-  const read = run([...ghCommand(), ...limits], env);
-  let buckets = [];
-  try {
-    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
-  } catch {}
+  const buckets = readRateLimit(env);
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 var RUN_TIMEOUT_MS = 10 * 60000;
@@ -515,6 +545,8 @@ function runGh(args, env) {
   refuseDispatch(args);
   const result = runCounted(args, env);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  if (isSearchCall(args))
+    sampleRateLimit(env);
   return result;
 }
 function runCounted(args, env) {
@@ -643,6 +675,9 @@ function splitConcatenatedJson(text) {
     }
   }
   return results;
+}
+function dispatchWorkflow(context, workflow, args = [], log = (m) => console.error(m)) {
+  return dispatchWorkflowAttempt(context, workflow, args, log).ok;
 }
 function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => console.error(m)) {
   const argv = ["workflow", "run", workflow, ...args];
@@ -1300,6 +1335,12 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
+  const [, at, head, base] = match;
+  if (at === undefined || head === undefined || base === undefined)
+    return { kind: "left" };
+  return { kind: "entered", approvedAt: Number(at), head, base };
+}, (r) => r.kind === "left" ? "left" : `entered at=${r.approvedAt} head=${r.head} base=${r.base}`, () => "atomaton:queue=");
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];
@@ -1679,17 +1720,64 @@ function resolveNotify(repo, number) {
   return owner;
 }
 
-// src/adapters/runner/ops-log.ts
-import { appendFileSync as appendFileSync2 } from "fs";
-var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
-function logOp(op, payload = {}) {
-  const entry = { ts: new Date().toISOString(), op, ...payload };
-  try {
-    appendFileSync2(OPS_LOG_PATH, JSON.stringify(entry) + `
-`);
-  } catch (e) {
-    console.error(`[ops-log] WARN: failed to write op log: ${e}`);
+// src/domain/delivery/auto-merge.ts
+var PROVENANCE_CONTEXT = "atomaton/auto-merge";
+var PROVENANCE_CREATOR = "github-actions[bot]";
+var AUTO_MERGE_KINDS = {
+  release: "workflow",
+  update: "update"
+};
+function autoMergeEligibility(facts) {
+  const refuse = (why) => ({
+    ok: false,
+    detail: `the machinery merges only a pull request marked for auto-merge and proven by its own job: ${why}`
+  });
+  const kindName = facts.markerKind;
+  if (kindName === undefined)
+    return refuse("the body carries no `atomaton:auto-merge=<kind>` marker");
+  const token = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
+  if (token === undefined)
+    return refuse(`the marker kind \`${kindName}\` is not one the machinery merges`);
+  if (!facts.authoredByBot)
+    return refuse("it was not opened by a bot");
+  if (facts.statuses === undefined)
+    return refuse("the head's commit statuses could not be read");
+  const status = facts.statuses.find((s) => s.context === PROVENANCE_CONTEXT);
+  if (status === undefined || status.state !== "success") {
+    return refuse(`the head ${facts.headSha} has no successful \`${PROVENANCE_CONTEXT}\` status`);
   }
+  if (status.creator === undefined) {
+    return refuse(`who wrote the \`${PROVENANCE_CONTEXT}\` status could not be read`);
+  }
+  if (status.creator !== PROVENANCE_CREATOR) {
+    return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
+  }
+  return { ok: true, kind: kindName, token };
+}
+
+// src/domain/delivery/merge-queue.ts
+function approvalOn(records, standing) {
+  const newest = records.at(-1);
+  if (newest?.kind !== "entered")
+    return;
+  if (newest.base !== standing.base || newest.head !== standing.head)
+    return;
+  if (standing.turnTakenAt !== undefined && standing.turnTakenAt > newest.approvedAt)
+    return;
+  return { head: newest.head, base: newest.base, approvedAt: newest.approvedAt };
+}
+
+// src/adapters/github/comment-list.ts
+function listComments(repo, number) {
+  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
+  mustSucceed(listed, `read comments on #${number}`);
+  const pages = splitConcatenatedJson(listed.stdout);
+  const flat = [];
+  for (const page of pages) {
+    if (Array.isArray(page))
+      flat.push(...page);
+  }
+  return flat;
 }
 
 // src/domain/delivery/runner-health.ts
@@ -1916,19 +2004,6 @@ function claimLivenessOn(repo, run) {
     source: "run-infrastructure",
     claim: run > 0 ? readRunStatus(repo, run) : { read: false, why: "the claim names no run" }
   };
-}
-
-// src/adapters/github/comment-list.ts
-function listComments(repo, number) {
-  const listed = ghRead("api", `repos/${repo}/issues/${number}/comments`, "--paginate");
-  mustSucceed(listed, `read comments on #${number}`);
-  const pages = splitConcatenatedJson(listed.stdout);
-  const flat = [];
-  for (const page of pages) {
-    if (Array.isArray(page))
-      flat.push(...page);
-  }
-  return flat;
 }
 
 // src/adapters/github/outcome.ts
@@ -2930,6 +3005,7 @@ var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
 var RUNNER_WORKFLOW2 = dispatchableWorkflow("atomaton-runner.yml");
 var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
 var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
+var MERGE_QUEUE_WORKFLOW = dispatchableWorkflow("atomaton-merge-queue.yml");
 var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
 
 // src/domain/delivery/deliverable-integrity.ts
@@ -3555,6 +3631,41 @@ function holdHealed(repo, number, shaped, runListing) {
     nowMs: Date.now()
   });
   return verdict === "release" ? { kind: "free" } : hold;
+}
+
+// src/adapters/github/merge-queue-thread.ts
+function queueThreadOf(comments) {
+  const records = comments.filter((c) => c.user?.login === PROVENANCE_CREATOR).map((c) => QUEUE_TAG.read((c.body ?? "").split(`
+`, 1)[0])).filter((r) => r !== undefined);
+  const claimed = comments.map(shapeComment).filter((c) => !c.isHuman && !c.quoted && TOOK_TAG.readProse(c.body) !== undefined).map((c) => Math.floor(Date.parse(c.at ?? "") / 1000));
+  if (claimed.some(Number.isNaN))
+    throw new Error("a claim on the thread carries no time");
+  return { records, turnTakenAt: claimed.length === 0 ? undefined : Math.max(...claimed) };
+}
+function readQueueThread(repo, number) {
+  try {
+    return queueThreadOf(listComments(repo, number));
+  } catch (error) {
+    console.error(`could not read the queue record of #${number}: ${error.message}`);
+    return;
+  }
+}
+function queuedApproval(repo, number, base, head) {
+  const thread = readQueueThread(repo, number);
+  return thread && approvalOn(thread.records, { base, head, turnTakenAt: thread.turnTakenAt });
+}
+
+// src/adapters/runner/ops-log.ts
+import { appendFileSync as appendFileSync2 } from "fs";
+var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+function logOp(op, payload = {}) {
+  const entry = { ts: new Date().toISOString(), op, ...payload };
+  try {
+    appendFileSync2(OPS_LOG_PATH, JSON.stringify(entry) + `
+`);
+  } catch (e) {
+    console.error(`[ops-log] WARN: failed to write op log: ${e}`);
+  }
 }
 
 // src/adapters/github/validation-refusal.ts
@@ -4219,6 +4330,9 @@ function defaultBranchInputDeclaration(repo, workflow, input) {
   }
   return new RegExp(`^\\s+${input}:\\s*$`, "m").test(viewed.stdout) ? "declares" : "absent";
 }
+function dispatchMergeQueue(repo, base) {
+  return dispatchWorkflow(`dispatchMergeQueue: walking the merge queue of ${base}`, MERGE_QUEUE_WORKFLOW, ["--repo", repo, "-f", `base=${base}`], log4);
+}
 
 // src/domain/delivery/standing-verdict.ts
 var MIRROR_EXTERNAL_ID = "atomaton-mirror";
@@ -4425,6 +4539,10 @@ function turnHeader(h) {
     ...agent === "" ? [] : [AGENT_TAG.write(agent)],
     ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
   ];
+}
+function turnCommentBody(h) {
+  return [...turnHeader(h), withoutTags(h.body)].join(`
+`);
 }
 
 // src/domain/work/turn-labels.ts
@@ -5230,41 +5348,6 @@ function definedAgents(defDir = agentDefinitionsDir()) {
   } catch {
     return [];
   }
-}
-
-// src/domain/delivery/auto-merge.ts
-var PROVENANCE_CONTEXT = "atomaton/auto-merge";
-var PROVENANCE_CREATOR = "github-actions[bot]";
-var AUTO_MERGE_KINDS = {
-  release: "workflow",
-  update: "update"
-};
-function autoMergeEligibility(facts) {
-  const refuse = (why) => ({
-    ok: false,
-    detail: `the machinery merges only a pull request marked for auto-merge and proven by its own job: ${why}`
-  });
-  const kindName = facts.markerKind;
-  if (kindName === undefined)
-    return refuse("the body carries no `atomaton:auto-merge=<kind>` marker");
-  const token = Object.hasOwn(AUTO_MERGE_KINDS, kindName) ? AUTO_MERGE_KINDS[kindName] : undefined;
-  if (token === undefined)
-    return refuse(`the marker kind \`${kindName}\` is not one the machinery merges`);
-  if (!facts.authoredByBot)
-    return refuse("it was not opened by a bot");
-  if (facts.statuses === undefined)
-    return refuse("the head's commit statuses could not be read");
-  const status = facts.statuses.find((s) => s.context === PROVENANCE_CONTEXT);
-  if (status === undefined || status.state !== "success") {
-    return refuse(`the head ${facts.headSha} has no successful \`${PROVENANCE_CONTEXT}\` status`);
-  }
-  if (status.creator === undefined) {
-    return refuse(`who wrote the \`${PROVENANCE_CONTEXT}\` status could not be read`);
-  }
-  if (status.creator !== PROVENANCE_CREATOR) {
-    return refuse(`the \`${PROVENANCE_CONTEXT}\` status was written by \`${status.creator}\`, not \`${PROVENANCE_CREATOR}\``);
-  }
-  return { ok: true, kind: kindName, token };
 }
 
 // src/adapters/github/merge-execution.ts
@@ -6251,6 +6334,22 @@ function checksPassedRecord(claim) {
   ].join(`
 `);
 }
+function leaveUnstartedQueueToPerson(repo, number) {
+  let mention = "";
+  try {
+    mention = mentionPrefix(resolveNotify(repo, Number(number)));
+  } catch (error) {
+    log10(`WARN could not resolve who to notify: ${error.message}`);
+  }
+  const posted = commentOnDetailed(repo, Number(number), turnCommentBody({
+    ended: "done",
+    audience: "person",
+    body: `${mention}Atomaton: this pull request is queued to merge, but the merge queue could not be started. It is yours to take up.`
+  }));
+  applyTurnLabels("with-person", repo, number, { handoffCheck: false });
+  if (!posted.ok)
+    throw new Error(`could not hand #${number} to a person: ${posted.stderr}`);
+}
 function liftChecksPark(args) {
   const { repo, number, askId } = args;
   const standing = threadStandingOn({ repo, number });
@@ -6505,8 +6604,9 @@ function validate(values) {
     repairCalled: updateExempt !== "" && repairAlreadyCalled(repo, values.number ?? ""),
     ...handled === undefined ? {} : { handledAtHead: handled }
   };
+  const queued = conclusion !== "" && !isTrue(values["asked-by-person"]) && queuedApproval(repo, Number(values.number), baseRef, headSha) !== undefined;
   let outcome = decideValidationOutcome(decisionInput);
-  if (outcome.repair !== undefined) {
+  if (outcome.repair !== undefined && !queued) {
     const id = postRepairRequest(repo, values.number ?? "", addresseeName(outcome.repair), runId, outcome.summary);
     outcome = id === null ? decideValidationOutcome({ ...decisionInput, repairCalled: true }) : { ...outcome, next: { agent: outcome.repair, claim: { kind: "comment", id } } };
   }
@@ -6521,7 +6621,7 @@ function validate(values) {
     if (!eligibility.ok)
       log10(eligibility.detail);
   }
-  if (autoMerge) {
+  if (autoMerge || queued) {
     const { next: _dropped, ...unhanded } = outcome;
     outcome = unhanded;
   }
@@ -6530,8 +6630,9 @@ function validate(values) {
   if (outcome.next === undefined) {
     takeDownUnclaimedHoldMarkers({ repo, number: values.number ?? "", log: log10 });
   }
-  const parkRecord = owedToPerson(outcome, hold) && hold.kind === "parked" ? liftChecksPark({ repo, number: values.number ?? "", askId }) ?? "" : "";
-  const brief = outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
+  const parkRecord = !queued && owedToPerson(outcome, hold) && hold.kind === "parked" ? liftChecksPark({ repo, number: values.number ?? "", askId }) ?? "" : "";
+  const queueNotStarted = queued && !dispatchMergeQueue(repo, baseRef);
+  const brief = queued ? queueNotStarted ? "CI did not pass on a queued head, and the merge queue could not be started." : "CI did not pass on a queued head. The merge queue decides what happens next." : outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
   if (conflictMarkers.length > 0) {
     if (scannedHeadIsStillTheHead(repo, values.number ?? "", headSha)) {
       reportConflictMarkers(repo, values.number ?? "", headSha, conflictMarkers, outcome.verdict !== "passed" ? runUrl : "", outcome.verdict !== "passed" ? runLabel : "");
@@ -6551,6 +6652,8 @@ function validate(values) {
     const closing = autoMerge ? { kind: "auto-merge" } : { kind: "never-run", reason: outcome.summary };
     closeAsk({ repo, number: values.number ?? "", askId, closing, log: log10 });
   }
+  if (queueNotStarted)
+    leaveUnstartedQueueToPerson(repo, values.number ?? "");
   writeStepOutput({
     next_agent: outcome.next === undefined ? "" : addresseeName(outcome.next.agent),
     next_claim_kind: outcome.next?.claim.kind ?? "",
@@ -6558,7 +6661,7 @@ function validate(values) {
     conclusion,
     ci_run: runId > 0 ? String(runId) : "",
     verdict_passed: contextsPassed(outcome.verdict),
-    hand_to_person: !autoMerge && handsToPerson(outcome, hold),
+    hand_to_person: !autoMerge && !queued && handsToPerson(outcome, hold),
     auto_merge: autoMerge,
     park_record: parkRecord,
     summary: outcome.summary,

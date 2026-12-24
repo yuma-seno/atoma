@@ -56,7 +56,13 @@ function machineryRoot() {
 }
 
 // src/domain/record/gh-calls.ts
+var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+var QUOTA_COLUMNS = [
+  ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+  ["ATOMATON_UPDATE_TOKEN", "core"],
+  ["ATOMATON_UPDATE_TOKEN", "graphql"]
+];
 
 // src/entrypoints/machinery/lib/agent-env.ts
 function buildAgentEnv(source, paths) {
