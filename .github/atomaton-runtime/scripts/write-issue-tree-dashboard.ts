@@ -2116,6 +2116,7 @@ function issueOf(node, repo) {
     labels: issue.labels,
     author: issue.author,
     commenters: issue.commenters,
+    lastHumanComment: issue.lastHumanComment ?? null,
     agent: issue.agent,
     parent: issue.parentNumber ?? null,
     children: node.children.map((child) => issueOf(child, repo)),
@@ -2158,8 +2159,10 @@ function applyReading(state, reading) {
     if (kept && timeOf(kept.readAt) > at)
       continue;
     const { parentNumber: _ignored, ...facts } = read;
+    const lastHumanComment = facts.lastHumanComment === undefined ? kept?.lastHumanComment : facts.lastHumanComment;
     issues.set(read.number, {
       ...facts,
+      ...lastHumanComment === undefined ? {} : { lastHumanComment },
       readAt: reading.readAt,
       ...kept?.parentNumber === undefined ? {} : { parentNumber: kept.parentNumber },
       ...kept?.parentReadAt === undefined ? {} : { parentReadAt: kept.parentReadAt }
@@ -2266,12 +2269,13 @@ var MAX_PAGES2 = 200;
 var PUSH_ATTEMPTS = 10;
 var PUSH_WAIT_MAX_MS = 3000;
 var MAX_REQUESTS = 10;
-var RECENT = 49;
-var ISSUES_PAGE = 74;
+var RECENT = 41;
+var ISSUES_PAGE = 49;
 var PRS_PAGE = 49;
 var BY_NUMBER_BATCH = 25;
 var PARENTS_MAX = 25;
 var COMMENTS = 3;
+var HUMAN_WINDOW = 100;
 var COMMENTERS_SHOWN = 2;
 function repoCoordinates(repo) {
   const [owner, name] = repo.split("/", 2);
@@ -2279,11 +2283,13 @@ function repoCoordinates(repo) {
     throw new Error(`--repo must be OWNER/REPO, got ${repo}`);
   return { owner, name };
 }
+var THREAD_FIELDS = "pageInfo { hasPreviousPage startCursor } nodes { createdAt author { __typename login } }";
 var ISSUE_FIELDS = `
           number title state updatedAt
           labels(first: 40) { nodes { name } }
           author { login avatarUrl }
-          comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }`;
+          comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }
+          thread: comments(last: ${HUMAN_WINDOW}) { ${THREAD_FIELDS} }`;
 var PR_FIELDS = `
           number title state isDraft updatedAt body headRefName
           labels(first: 40) { nodes { name } }
@@ -2333,6 +2339,14 @@ var byNumberQuery = (numbers) => `
         ... on PullRequest {${PR_FIELDS}
         }
       }`).join("")}
+    }
+  }`;
+var EARLIER_COMMENTS_QUERY = `
+  query($owner: String!, $name: String!, $number: Int!, $cursor: String!) {
+    repository(owner: $owner, name: $name) {
+      issue(number: $number) {
+        comments(last: ${HUMAN_WINDOW}, before: $cursor) { ${THREAD_FIELDS} }
+      }
     }
   }`;
 function walk(kind, query, coords, read) {
@@ -2399,8 +2413,34 @@ function commentersOf(node, author) {
   }
   return people;
 }
+function lastHumanCommentOf(page) {
+  for (let i = (page?.nodes.length ?? 0) - 1;i >= 0; i--) {
+    const { author, createdAt } = page.nodes[i];
+    if (author?.__typename === "User")
+      return { login: author.login, at: createdAt };
+  }
+  return page?.pageInfo.hasPreviousPage ? undefined : null;
+}
+function searchThread(coords, issue, read) {
+  let page = issue.thread;
+  let found = lastHumanCommentOf(page);
+  for (let n = 0;found === undefined && page?.pageInfo.startCursor && n < MAX_PAGES2; n++) {
+    page = read(EARLIER_COMMENTS_QUERY, {
+      owner: coords.owner,
+      name: coords.name,
+      number: issue.number,
+      cursor: page.pageInfo.startCursor
+    }).repository?.issue?.comments;
+    if (!page)
+      throw new Error(`GraphQL returned no comments for #${issue.number}`);
+    found = lastHumanCommentOf(page);
+  }
+  return found;
+}
 function issueDataOf(issue, parentNumber) {
+  const lastHumanComment = lastHumanCommentOf(issue.thread);
   return {
+    ...lastHumanComment === undefined ? {} : { lastHumanComment },
     number: issue.number,
     title: issue.title,
     labels: issue.labels.nodes.map((l) => l.name),
@@ -2428,7 +2468,10 @@ function prDataOf(pr) {
 }
 function withParents(coords, issues, read) {
   const parents = replayedParents(`${coords.owner}/${coords.name}`, issues.map((i) => i.number), read);
-  return issues.map((issue) => issueDataOf(issue, parents.get(issue.number)));
+  return issues.map((issue) => ({
+    ...issueDataOf(issue, parents.get(issue.number)),
+    lastHumanComment: searchThread(coords, issue, read) ?? null
+  }));
 }
 var linkedPr = (pr) => ({ ...prDataOf(pr), issues: issuesForPr(pr) });
 function collectAll(coords, read = ghGraphqlRead) {
@@ -2661,6 +2704,7 @@ export {
   commentersOf,
   issueDataOf,
   issuesForPr,
+  lastHumanCommentOf,
   personOf,
   prDataOf,
   publishDashboard,
