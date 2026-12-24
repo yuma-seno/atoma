@@ -92,6 +92,9 @@ function addresseeName(addressee) {
 function addresseeOf(resolution) {
   return resolution.kind === "resolved" ? resolution.addressee : undefined;
 }
+function acceptedAddressee(resolution) {
+  return resolution.kind === "resolved" || resolution.kind === "unverified" ? resolution.addressee : undefined;
+}
 
 // src/adapters/runner/machinery.ts
 function machineryRoot() {
@@ -767,15 +770,25 @@ function refusalLine(error, buckets, resetAt) {
 }
 
 // src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
 import { appendFileSync as appendFileSync2, existsSync as existsSync2, readFileSync as readFileSync3 } from "fs";
 function appendGhCallLine(line, env = process.env) {
   const file = env[GH_CALLS_FILE_ENV];
-  if (!file)
-    return;
+  if (file)
+    tryAppend(file, line);
+}
+function tryAppend(file, line) {
   try {
     appendFileSync2(file, `${line}
 `);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+var toolCall = new AsyncLocalStorage;
+function currentTool() {
+  return toolCall.getStore();
 }
 
 // src/adapters/github/gh-conditional.ts
@@ -989,7 +1002,7 @@ function countCall(args, requests = 1) {
     });
   }
   calls.record(args, requests);
-  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests }, tool: currentTool() }));
 }
 function readRateLimit(env) {
   const argv = ["api", "rate_limit"];
@@ -1245,14 +1258,22 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
 }
 var STOP_TAG = stringTag("stop", "requested");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
   const verb = match[1];
   const answers = match[2];
   const run = match[3];
   if (verb === undefined || answers === undefined || run === undefined)
     return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+  const to = match[4];
+  const checksSha = match[5];
+  return {
+    verb,
+    answers: Number(answers),
+    run: Number(run),
+    ...to === undefined ? {} : { to },
+    ...checksSha === undefined ? {} : { checksSha }
+  };
+}, ({ verb, answers, run, to, checksSha }) => `${verb} answers=${answers} run=${run}${to === undefined ? "" : ` to=${to}`}${checksSha === undefined ? "" : ` when=checks@${checksSha}`}`, ({ verb }) => `atomaton:ended=${verb}`);
 var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
@@ -1304,19 +1325,25 @@ var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
 var SUB_RESULT_TAG = numericTag("sub-result");
-var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
+var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?(?: next=([\w.-]+)(?: from=([\w.-]+))?)?`, (match) => {
   const head = match[1];
   const ask = match[2];
   const run = match[3];
+  const next = match[4];
+  const from = match[5];
   return {
     ...head !== undefined ? { head } : {},
     ...ask !== undefined ? { ask: Number(ask) } : {},
-    ...run !== undefined ? { run: Number(run) } : {}
+    ...run !== undefined ? { run: Number(run) } : {},
+    ...next !== undefined ? { next } : {},
+    ...from !== undefined ? { from } : {}
   };
 }, (hold) => [
   "validation",
   hold.head !== undefined ? `head=${hold.head}` : "",
-  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
+  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : "",
+  hold.next !== undefined ? `next=${hold.next}` : "",
+  hold.next !== undefined && hold.from !== undefined ? `from=${hold.from}` : ""
 ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
 var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
   id: m[1],
@@ -1475,7 +1502,7 @@ var FIRST_PAGES = `
 fragment History on IssueOrPullRequest {
   __typename
   ... on Issue {
-    number title state stateReason
+    number title state stateReason closedAt
     labels(first: $labelLimit) { nodes { name } }
     linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
     comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
@@ -1550,6 +1577,7 @@ function shape(raw, events, comments) {
       title: raw.title,
       state: raw.state,
       stateReason: raw.stateReason,
+      closedAt: raw.closedAt,
       labels: (raw.labels?.nodes ?? []).map((label) => label.name)
     },
     events: own,
@@ -1643,10 +1671,10 @@ query($owner:String!, $name:String!, $number:Int!, $limit:Int!) {
       ... on Issue {
         subIssues(first:$limit) { nodes { number } }
         closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
-          nodes { number title state merged body }
+          nodes { number title state merged mergedAt body }
         }
         timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
-          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
+          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged mergedAt body } } } }
         }
       }
       ... on PullRequest {
@@ -1663,13 +1691,19 @@ function normalise(node) {
   };
 }
 function asChild(node) {
-  return { ...normalise(node.facts), labels: node.facts.labels, startedAt: node.startedAt };
+  return {
+    ...normalise(node.facts),
+    labels: node.facts.labels,
+    startedAt: node.startedAt,
+    closedAt: node.facts.closedAt ?? undefined
+  };
 }
 function asPr(node) {
   return {
     number: node.number,
     title: node.title,
-    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged))
+    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged)),
+    mergedAt: node.mergedAt ?? undefined
   };
 }
 function issueLinks(repo, number) {
@@ -1711,6 +1745,71 @@ function issueLinks(repo, number) {
     parent: replay.parentHistory ? normalise(replay.parentHistory.facts) : undefined,
     children: replay.children.map(asChild),
     pullRequests: dedupeByNumber(declared, referenced)
+  };
+}
+
+// src/domain/work/author-membership.ts
+var WRITE_PERMISSIONS = ["admin", "write"];
+function permissionAllowsWrite(permission) {
+  if (typeof permission !== "string")
+    return false;
+  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
+}
+
+// src/adapters/github/author-can-write.ts
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var answered = new Map;
+function authorCanWrite(repo, login) {
+  if (!repo || !login || !LOGIN.test(login))
+    return false;
+  const key = `${repo}/${login.toLowerCase()}`;
+  const known = answered.get(key);
+  if (known !== undefined)
+    return known;
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
+  if (code !== 0) {
+    if (/HTTP 404/.test(`${stderr}
+${stdout}`))
+      answered.set(key, false);
+    return false;
+  }
+  const can = permissionAllowsWrite(stdout);
+  answered.set(key, can);
+  return can;
+}
+
+// src/adapters/github/request-fields.ts
+function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.GITHUB_REPOSITORY ?? "") {
+  if (author.isHuman) {
+    const named = parseCommentCommand(proseOnly(body)).agent;
+    const agent = acceptedAddressee(agentResolver()(named));
+    return agent !== undefined && authorCanWrite(repo, author.login) ? { command: addresseeName(agent) } : {};
+  }
+  const agent = AGENT_TAG.readProse(body);
+  const next = NEXT_TAG.readProse(body);
+  const ended = ENDED_TAG.readProse(body);
+  const dispatches = DISPATCHES_TAG.readProse(body);
+  const took = TOOK_TAG.readProse(body);
+  const hold = HOLD_TAG.readProse(body);
+  const handover = HANDOVER_TAG.readProse(body);
+  const review = hold?.head !== undefined && hold.next !== undefined ? { verb: "waiting", answers: 0, to: "agent", checksSha: hold.head } : undefined;
+  const sender = agent ?? hold?.from;
+  const addressee = next ?? hold?.next;
+  return {
+    ...sender === undefined ? {} : { agent: sender },
+    ...addressee === undefined ? {} : { next: addressee },
+    ...ended !== undefined ? {
+      ended: {
+        verb: ended.verb,
+        answers: ended.answers,
+        ...ended.to === undefined ? {} : { to: ended.to },
+        ...ended.checksSha === undefined ? {} : { checksSha: ended.checksSha }
+      }
+    } : review === undefined ? {} : { ended: review },
+    ...DISPATCH_TAG.readProse(body) === undefined ? {} : { dispatches: true },
+    ...dispatches?.kind === "comment" ? { dispatchedFor: dispatches.id } : {},
+    ...took === undefined ? {} : { tookAsk: took.ask },
+    ...handover === undefined ? {} : { wrappedAsk: handover.ask }
   };
 }
 
@@ -2999,18 +3098,81 @@ function getWorkflowName(kind, fallback) {
 }
 
 // src/domain/work/stale-lock.ts
+var AWAITING_CHECKS_GRACE_MINUTES = 60;
+var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
 }
+function ageMinutes(at, nowMs) {
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed))
+    return;
+  return (nowMs - parsed) / 60000;
+}
+function askExpired(at, nowMs) {
+  const age = ageMinutes(at ?? "", nowMs);
+  return age !== undefined && age >= ASK_RUN_GRACE_MINUTES;
+}
 
-// src/domain/work/handover.ts
-function holderOf(state) {
-  if (state === "claimed")
-    return "agent";
-  if (state === "wrapped-up")
-    return "person";
-  return "machine";
+// src/domain/work/request.ts
+function requestOf(entries) {
+  let index = -1;
+  for (let i = entries.length - 1;i >= 0; i--) {
+    if (makesRequest(entries[i])) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0)
+    return;
+  const entry = entries[index];
+  const { command } = entry;
+  const ended = entry.ended;
+  const to = command !== undefined ? "agent" : ended.to ?? legacyTarget(ended.verb);
+  const addressee = command ?? entry.next;
+  let state = "waiting";
+  for (const later of entries.slice(index + 1)) {
+    const next = to === "subtree" && later.dispatches ? "handed-over" : stateAfter(later, entry.id, ended?.answers ?? 0);
+    if (next !== undefined)
+      state = next;
+  }
+  return {
+    to,
+    ...to === "agent" && addressee !== undefined ? { addressee } : {},
+    when: ended?.checksSha === undefined ? { kind: "none" } : { kind: "checks", sha: ended.checksSha },
+    state,
+    ...command === undefined ? {} : { command: true },
+    ...entry.agent === undefined ? {} : { sender: entry.agent },
+    ask: entry.id
+  };
+}
+function makesRequest(entry) {
+  if (entry.command !== undefined)
+    return true;
+  const ended = entry.ended;
+  if (ended === undefined)
+    return false;
+  return ended.to !== undefined || ended.verb === "handoff" || ended.verb === "waiting";
+}
+function legacyTarget(verb) {
+  return verb === "waiting" ? "subtree" : "agent";
+}
+function stateAfter(entry, ask, answered) {
+  if (entry.dispatchedFor === ask || entry.tookAsk === ask)
+    return "handed-over";
+  if (entry.wrappedAsk === ask)
+    return "returned";
+  if (entry.ended?.verb === "done" && (entry.ended.answers === ask || answered > 0 && entry.ended.answers === answered)) {
+    return "returned";
+  }
+  if (entry.ended?.answers === ask) {
+    if (entry.ended.verb === "refused")
+      return "returned";
+    if (entry.ended.verb === "stopped")
+      return "withdrawn";
+  }
+  return;
 }
 
 // src/domain/work/thread.ts
@@ -3028,35 +3190,26 @@ function eventOf(entry, readers) {
     return "asked";
   return;
 }
-function handoverAfter(event) {
-  switch (event) {
-    case "asked":
-    case "handed-off":
-      return "unclaimed";
-    case "waiting":
-      return "claimed";
-    case "wrapped-up":
-      return "wrapped-up";
-    default:
-      return;
-  }
-}
-function whoseTurn(events) {
-  const handover = handoverAfter(events[events.length - 1]);
-  if (handover === undefined)
-    return "person";
-  return holderOf(handover) === "person" ? "person" : "agent";
+function runComing(events) {
+  const newest = events[events.length - 1];
+  return newest === "asked" || newest === "handed-off" || newest === "waiting";
 }
 function shapedThread(comments, readers, lockReleased = false) {
   const kept = [];
   const events = [];
+  const nowMs = readers.now();
+  const requests = [];
+  const ats = new Map;
   let openClaim;
   let openClaimRun;
   for (const entry of comments) {
-    if (entry.isHuman && !lockReleased && (openClaim !== undefined || whoseTurn(events) === "agent"))
+    if (entry.isHuman && !lockReleased && (openClaim !== undefined || agentRequestWaiting(requests, ats, nowMs)))
       continue;
     kept.push(entry);
     if (!entry.quoted) {
+      const id = entry.id ?? kept.length;
+      requests.push({ id, ...readers.request(entry.body, { isHuman: entry.isHuman, login: entry.authorLogin }) });
+      ats.set(id, entry.at ?? "");
       const event = eventOf(entry, readers);
       const claim = readers.claim(entry.body);
       if (claim !== undefined) {
@@ -3071,14 +3224,21 @@ function shapedThread(comments, readers, lockReleased = false) {
         events.push(event);
     }
   }
-  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
-  const holding = holderOf(handover);
+  const waitingAsk = agentRequestWaiting(requests, ats, nowMs);
   return {
     comments: kept,
     events,
-    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
+    holder: openClaim !== undefined ? "agent" : runComing(events) ? "machine" : "person",
+    agentTurn: openClaim !== undefined || waitingAsk !== undefined,
+    waitingAsk,
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
+}
+function agentRequestWaiting(requests, ats, nowMs) {
+  const request = requestOf(requests);
+  if (request === undefined || request.state !== "waiting" || request.to !== "agent")
+    return;
+  return askExpired(ats.get(request.ask), nowMs) ? undefined : request.ask;
 }
 
 // src/adapters/github/thread.ts
@@ -3088,6 +3248,8 @@ function claimOf(body) {
   return TOOK_TAG.readProse(body);
 }
 var readers = {
+  request: requestFieldsOf,
+  now: Date.now,
   ending: (body) => {
     const ended = ENDED_TAG.readProse(body)?.verb;
     if (ended === "handoff")
@@ -3536,6 +3698,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const gateMatches = changed.problem ? [] : [...matchMergeGates(gates.gates, { changedFiles: changed.files, labels, title: view.title ?? "" })];
   return {
     standing: {
+      headSha: sha,
       verdict: mergeVerdict(mergeStateStatus),
       isOpen: state.toUpperCase() === "OPEN",
       isDraft: view.isDraft ?? false,
@@ -3584,6 +3747,7 @@ function readThreadStanding(reads) {
   const sessions = readOrUnreadable(reads.sessions, unreadableSessions, facts);
   const mergeSignals = readOrUnreadable(reads.mergeSignals, unreadableMergeSignals, facts);
   const siblings = readOrUnreadable(reads.siblings, unreadableSiblings, facts);
+  const request = readOrUnreadable(reads.request === undefined ? undefined : (f) => ({ read: true, request: reads.request(f) }), (why) => ({ read: false, why }), facts);
   return {
     readable: true,
     ...facts,
@@ -3592,7 +3756,8 @@ function readThreadStanding(reads) {
     runLiveness,
     sessions,
     mergeSignals,
-    siblings
+    siblings,
+    request
   };
 }
 function foldThread(thread, reads) {
@@ -3787,7 +3952,8 @@ function threadStandingOn(source) {
     ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {},
     ...besideReads(source),
     ...sessions !== undefined ? { sessions: () => sessionsOn(sessions, number) } : {},
-    ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {}
+    ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {},
+    request: (facts) => requestOf(facts.comments.map((c) => ({ id: c.id, ...requestFieldsOf(c.body, { isHuman: c.isHuman, login: c.authorLogin }, source.repo) })))
   });
 }
 function besideReads(source) {

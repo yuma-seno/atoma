@@ -123,6 +123,8 @@ var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
 function limitReadings(buckets, token, at) {
   return LIMIT_BUCKETS.flatMap((bucket) => buckets.filter((b) => b.name === bucket).map(({ limit, remaining }) => ({ token, bucket, at, limit, remaining })));
 }
+var UNTRUSTED_SUFFIX = "@untrusted";
+var TOOL_NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
@@ -135,15 +137,25 @@ var QUOTA_COLUMNS = [
 ];
 
 // src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
 import { appendFileSync, existsSync, readFileSync } from "fs";
 function appendGhCallLine(line, env = process.env) {
   const file = env[GH_CALLS_FILE_ENV];
-  if (!file)
-    return;
+  if (file)
+    tryAppend(file, line);
+}
+function tryAppend(file, line) {
   try {
     appendFileSync(file, `${line}
 `);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+var toolCall = new AsyncLocalStorage;
+function currentTool() {
+  return toolCall.getStore();
 }
 
 // src/adapters/github/gh-conditional.ts
@@ -357,7 +369,7 @@ function countCall(args, requests = 1) {
     });
   }
   calls.record(args, requests);
-  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests }, tool: currentTool() }));
 }
 function readRateLimit(env) {
   const argv = ["api", "rate_limit"];
@@ -644,10 +656,28 @@ function parseCallRecord(key, text) {
     record.notModified = notModified;
   if (isObject(graphqlUsed))
     record.graphqlUsed = startEnd(graphqlUsed);
+  const tools = toolUsages(v.tools);
+  if (tools)
+    record.tools = tools;
   const readings = Array.isArray(limits) ? limits.flatMap(limitReading) : [];
   if (readings.length > 0)
     record.limits = readings;
   return record;
+}
+function toolUsages(value) {
+  if (!isObject(value))
+    return;
+  const tools = {};
+  for (const [name, used] of Object.entries(value)) {
+    const bare = name.endsWith(UNTRUSTED_SUFFIX) ? name.slice(0, -UNTRUSTED_SUFFIX.length) : name;
+    if (!TOOL_NAME.test(bare) || !isObject(used))
+      continue;
+    const { calls, counts } = used;
+    if (!isCount(calls) || !isObject(counts) || !Object.values(counts).every(isCount))
+      continue;
+    tools[name] = { calls, counts };
+  }
+  return Object.keys(tools).length > 0 ? tools : undefined;
 }
 function limitReading(v) {
   if (!isObject(v))

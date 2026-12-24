@@ -27,6 +27,9 @@ function addresseeName(addressee) {
 function addresseeOf(resolution) {
   return resolution.kind === "resolved" ? resolution.addressee : undefined;
 }
+function acceptedAddressee(resolution) {
+  return resolution.kind === "resolved" || resolution.kind === "unverified" ? resolution.addressee : undefined;
+}
 
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
@@ -474,15 +477,25 @@ var QUOTA_COLUMNS = [
 ];
 
 // src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
 import { appendFileSync, existsSync, readFileSync } from "fs";
 function appendGhCallLine(line, env = process.env) {
   const file = env[GH_CALLS_FILE_ENV];
-  if (!file)
-    return;
+  if (file)
+    tryAppend(file, line);
+}
+function tryAppend(file, line) {
   try {
     appendFileSync(file, `${line}
 `);
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
+}
+var toolCall = new AsyncLocalStorage;
+function currentTool() {
+  return toolCall.getStore();
 }
 
 // src/adapters/github/gh-conditional.ts
@@ -696,7 +709,7 @@ function countCall(args, requests = 1) {
     });
   }
   calls.record(args, requests);
-  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
+  appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests }, tool: currentTool() }));
 }
 function readRateLimit(env) {
   const argv = ["api", "rate_limit"];
@@ -966,14 +979,22 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
 }
 var STOP_TAG = stringTag("stop", "requested");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
   const verb = match[1];
   const answers = match[2];
   const run = match[3];
   if (verb === undefined || answers === undefined || run === undefined)
     return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+  const to = match[4];
+  const checksSha = match[5];
+  return {
+    verb,
+    answers: Number(answers),
+    run: Number(run),
+    ...to === undefined ? {} : { to },
+    ...checksSha === undefined ? {} : { checksSha }
+  };
+}, ({ verb, answers, run, to, checksSha }) => `${verb} answers=${answers} run=${run}${to === undefined ? "" : ` to=${to}`}${checksSha === undefined ? "" : ` when=checks@${checksSha}`}`, ({ verb }) => `atomaton:ended=${verb}`);
 var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
@@ -1025,19 +1046,25 @@ var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
 var SUB_RESULT_TAG = numericTag("sub-result");
-var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
+var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?(?: next=([\w.-]+)(?: from=([\w.-]+))?)?`, (match) => {
   const head = match[1];
   const ask = match[2];
   const run = match[3];
+  const next = match[4];
+  const from = match[5];
   return {
     ...head !== undefined ? { head } : {},
     ...ask !== undefined ? { ask: Number(ask) } : {},
-    ...run !== undefined ? { run: Number(run) } : {}
+    ...run !== undefined ? { run: Number(run) } : {},
+    ...next !== undefined ? { next } : {},
+    ...from !== undefined ? { from } : {}
   };
 }, (hold) => [
   "validation",
   hold.head !== undefined ? `head=${hold.head}` : "",
-  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
+  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : "",
+  hold.next !== undefined ? `next=${hold.next}` : "",
+  hold.next !== undefined && hold.from !== undefined ? `from=${hold.from}` : ""
 ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
 var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
   id: m[1],
@@ -1125,7 +1152,7 @@ var FIRST_PAGES = `
 fragment History on IssueOrPullRequest {
   __typename
   ... on Issue {
-    number title state stateReason
+    number title state stateReason closedAt
     labels(first: $labelLimit) { nodes { name } }
     linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
     comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
@@ -1200,6 +1227,7 @@ function shape(raw, events, comments) {
       title: raw.title,
       state: raw.state,
       stateReason: raw.stateReason,
+      closedAt: raw.closedAt,
       labels: (raw.labels?.nodes ?? []).map((label) => label.name)
     },
     events: own,
@@ -1342,6 +1370,158 @@ function readTargetState(number, repo) {
     };
   }
   return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
+}
+
+// src/adapters/runner/agent-definitions.ts
+import { readdirSync, readFileSync as readFileSync4 } from "fs";
+
+// src/shared/tool-output.ts
+var TOOL_OUTPUT_BUDGET = 8000;
+var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
+var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
+
+// src/domain/machinery/delegates.ts
+var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
+var FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
+var SHELL_PROGRAM_TOOLS = ["bash"];
+var EXACT_DELEGATE_TOOL_SETS = [
+  {
+    delegate: "delegate",
+    servers: [
+      { server: "files", provides: FILES_PROGRAM_TOOLS },
+      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
+    ],
+    promise: "The writing sub-run holds the whole file surface and a shell \u2014 the description its caller " + "chooses it by promises reading, searching and changing files and one command to answer a " + "question, and its caller commits whatever the sub-run changes."
+  },
+  {
+    delegate: "delegate_large",
+    servers: [
+      { server: "files", provides: FILES_PROGRAM_TOOLS },
+      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
+    ],
+    promise: "The paid writing sub-run holds the same surface as the free one: the tier is a property of " + "the model, not of the tools, and a task the free tier could not finish is not a smaller task."
+  },
+  {
+    delegate: "delegate_readonly",
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
+  },
+  {
+    delegate: "delegate_readonly_large",
+    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+    promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
+  }
+];
+
+// src/domain/machinery/machinery-layout.ts
+var USER_ROOT = ".github/atomaton";
+var RUNTIME_ROOT = ".github/atomaton-runtime";
+var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+var MODELS_FILE = `${USER_ROOT}/models.yaml`;
+var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+var SKILLS_DIR = `${USER_ROOT}/skills`;
+var USER_README = `${USER_ROOT}/README.md`;
+var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
+var DELEGATES_DIR = `${USER_ROOT}/delegates`;
+var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+var RULESETS_DIR = `${USER_ROOT}/rulesets`;
+var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
+var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
+var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
+var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+
+// src/adapters/runner/machinery.ts
+function machineryRoot() {
+  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
+}
+function machineryPath(relative) {
+  const root = machineryRoot();
+  return root ? `${root}/${relative}` : relative;
+}
+
+// src/adapters/runner/agent-definitions.ts
+function agentDefinitionsDir() {
+  return machineryPath(AGENT_DEFINITIONS_DIR);
+}
+function agentResolver(defDir = agentDefinitionsDir()) {
+  return resolver(() => definedAgents(defDir));
+}
+function definedAgents(defDir = agentDefinitionsDir()) {
+  try {
+    return readdirSync(defDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).sort();
+  } catch {
+    return [];
+  }
+}
+
+// src/domain/work/author-membership.ts
+var WRITE_PERMISSIONS = ["admin", "write"];
+function permissionAllowsWrite(permission) {
+  if (typeof permission !== "string")
+    return false;
+  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
+}
+
+// src/adapters/github/author-can-write.ts
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var answered = new Map;
+function authorCanWrite(repo, login) {
+  if (!repo || !login || !LOGIN.test(login))
+    return false;
+  const key = `${repo}/${login.toLowerCase()}`;
+  const known = answered.get(key);
+  if (known !== undefined)
+    return known;
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
+  if (code !== 0) {
+    if (/HTTP 404/.test(`${stderr}
+${stdout}`))
+      answered.set(key, false);
+    return false;
+  }
+  const can = permissionAllowsWrite(stdout);
+  answered.set(key, can);
+  return can;
+}
+
+// src/adapters/github/request-fields.ts
+function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.GITHUB_REPOSITORY ?? "") {
+  if (author.isHuman) {
+    const named = parseCommentCommand(proseOnly(body)).agent;
+    const agent = acceptedAddressee(agentResolver()(named));
+    return agent !== undefined && authorCanWrite(repo, author.login) ? { command: addresseeName(agent) } : {};
+  }
+  const agent = AGENT_TAG.readProse(body);
+  const next = NEXT_TAG.readProse(body);
+  const ended = ENDED_TAG.readProse(body);
+  const dispatches = DISPATCHES_TAG.readProse(body);
+  const took = TOOK_TAG.readProse(body);
+  const hold = HOLD_TAG.readProse(body);
+  const handover = HANDOVER_TAG.readProse(body);
+  const review = hold?.head !== undefined && hold.next !== undefined ? { verb: "waiting", answers: 0, to: "agent", checksSha: hold.head } : undefined;
+  const sender = agent ?? hold?.from;
+  const addressee = next ?? hold?.next;
+  return {
+    ...sender === undefined ? {} : { agent: sender },
+    ...addressee === undefined ? {} : { next: addressee },
+    ...ended !== undefined ? {
+      ended: {
+        verb: ended.verb,
+        answers: ended.answers,
+        ...ended.to === undefined ? {} : { to: ended.to },
+        ...ended.checksSha === undefined ? {} : { checksSha: ended.checksSha }
+      }
+    } : review === undefined ? {} : { ended: review },
+    ...DISPATCH_TAG.readProse(body) === undefined ? {} : { dispatches: true },
+    ...dispatches?.kind === "comment" ? { dispatchedFor: dispatches.id } : {},
+    ...took === undefined ? {} : { tookAsk: took.ask },
+    ...handover === undefined ? {} : { wrappedAsk: handover.ask }
+  };
 }
 
 // src/adapters/github/comment-list.ts
@@ -1636,10 +1816,10 @@ query($owner:String!, $name:String!, $number:Int!, $limit:Int!) {
       ... on Issue {
         subIssues(first:$limit) { nodes { number } }
         closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
-          nodes { number title state merged body }
+          nodes { number title state merged mergedAt body }
         }
         timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
-          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
+          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged mergedAt body } } } }
         }
       }
       ... on PullRequest {
@@ -1656,13 +1836,19 @@ function normalise(node) {
   };
 }
 function asChild(node) {
-  return { ...normalise(node.facts), labels: node.facts.labels, startedAt: node.startedAt };
+  return {
+    ...normalise(node.facts),
+    labels: node.facts.labels,
+    startedAt: node.startedAt,
+    closedAt: node.facts.closedAt ?? undefined
+  };
 }
 function asPr(node) {
   return {
     number: node.number,
     title: node.title,
-    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged))
+    state: saysOpen(node.state) ? "open" : pullRequestOutcome(Boolean(node.merged)),
+    mergedAt: node.mergedAt ?? undefined
   };
 }
 function issueLinks(repo, number) {
@@ -1708,7 +1894,7 @@ function issueLinks(repo, number) {
 }
 
 // src/adapters/runner/config.ts
-import { readFileSync as readFileSync4 } from "fs";
+import { readFileSync as readFileSync5 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 function pathMatches(file, pattern) {
@@ -1774,28 +1960,6 @@ var DEFAULT_GOVERNED_PATHS = [".github/**"];
 function governedPathsIn(files, patterns) {
   return files.filter((file) => pathClaimedBy(file, patterns));
 }
-
-// src/domain/machinery/machinery-layout.ts
-var USER_ROOT = ".github/atomaton";
-var RUNTIME_ROOT = ".github/atomaton-runtime";
-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
-var MODELS_FILE = `${USER_ROOT}/models.yaml`;
-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
-var SKILLS_DIR = `${USER_ROOT}/skills`;
-var USER_README = `${USER_ROOT}/README.md`;
-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
-var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
-var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
-var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
-var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
-var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
 
 // src/domain/delivery/declared-secrets.ts
 var SECRET_SLOTS = 10;
@@ -2701,29 +2865,20 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync as existsSync4, readdirSync, statSync } from "fs";
+import { existsSync as existsSync4, readdirSync as readdirSync2, statSync } from "fs";
 function entriesIn(dir, cannot) {
   if (!existsSync4(dir))
     return [];
   if (!statSync(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
   }
-  return readdirSync(dir);
+  return readdirSync2(dir);
 }
 function agentNamesIn(agentDir) {
   return entriesIn(agentDir, "agent definitions cannot be read").filter((file) => file.endsWith(".md")).map((file) => file.slice(0, -".md".length)).sort();
 }
 function workflowFilesIn(workflowDir) {
   return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml")).sort();
-}
-
-// src/adapters/runner/machinery.ts
-function machineryRoot() {
-  return process.env[MACHINERY_ROOT_VAR]?.trim() || undefined;
-}
-function machineryPath(relative) {
-  const root = machineryRoot();
-  return root ? `${root}/${relative}` : relative;
 }
 
 // src/adapters/runner/config.ts
@@ -2737,7 +2892,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync4(path, "utf8");
+    text = readFileSync5(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -2801,25 +2956,81 @@ function getWorkflowName(kind, fallback) {
 }
 
 // src/domain/work/stale-lock.ts
+var AWAITING_CHECKS_GRACE_MINUTES = 60;
+var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
 var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
 }
-
-// src/domain/work/parked-parent.ts
-function parkedParentLine(wait) {
-  if (wait === undefined || wait.parent <= 0 || !wait.open || !wait.parked)
+function ageMinutes(at, nowMs) {
+  const parsed = Date.parse(at);
+  if (!Number.isFinite(parsed))
     return;
-  return `Parent #${wait.parent}'s turn is parked on the work under it, and this issue is one of ` + "the children that park waits on. Resume the work here, or close the issue if it is no " + "longer needed \u2014 the parent's turn is collected when its last child closes.";
+  return (nowMs - parsed) / 60000;
+}
+function askExpired(at, nowMs) {
+  const age = ageMinutes(at ?? "", nowMs);
+  return age !== undefined && age >= ASK_RUN_GRACE_MINUTES;
 }
 
-// src/domain/work/handover.ts
-function holderOf(state) {
-  if (state === "claimed")
-    return "agent";
-  if (state === "wrapped-up")
-    return "person";
-  return "machine";
+// src/domain/work/request.ts
+function requestOf(entries) {
+  let index = -1;
+  for (let i = entries.length - 1;i >= 0; i--) {
+    if (makesRequest(entries[i])) {
+      index = i;
+      break;
+    }
+  }
+  if (index < 0)
+    return;
+  const entry = entries[index];
+  const { command } = entry;
+  const ended = entry.ended;
+  const to = command !== undefined ? "agent" : ended.to ?? legacyTarget(ended.verb);
+  const addressee = command ?? entry.next;
+  let state = "waiting";
+  for (const later of entries.slice(index + 1)) {
+    const next = to === "subtree" && later.dispatches ? "handed-over" : stateAfter(later, entry.id, ended?.answers ?? 0);
+    if (next !== undefined)
+      state = next;
+  }
+  return {
+    to,
+    ...to === "agent" && addressee !== undefined ? { addressee } : {},
+    when: ended?.checksSha === undefined ? { kind: "none" } : { kind: "checks", sha: ended.checksSha },
+    state,
+    ...command === undefined ? {} : { command: true },
+    ...entry.agent === undefined ? {} : { sender: entry.agent },
+    ask: entry.id
+  };
+}
+function makesRequest(entry) {
+  if (entry.command !== undefined)
+    return true;
+  const ended = entry.ended;
+  if (ended === undefined)
+    return false;
+  return ended.to !== undefined || ended.verb === "handoff" || ended.verb === "waiting";
+}
+function legacyTarget(verb) {
+  return verb === "waiting" ? "subtree" : "agent";
+}
+function stateAfter(entry, ask, answered) {
+  if (entry.dispatchedFor === ask || entry.tookAsk === ask)
+    return "handed-over";
+  if (entry.wrappedAsk === ask)
+    return "returned";
+  if (entry.ended?.verb === "done" && (entry.ended.answers === ask || answered > 0 && entry.ended.answers === answered)) {
+    return "returned";
+  }
+  if (entry.ended?.answers === ask) {
+    if (entry.ended.verb === "refused")
+      return "returned";
+    if (entry.ended.verb === "stopped")
+      return "withdrawn";
+  }
+  return;
 }
 
 // src/domain/work/thread.ts
@@ -2837,35 +3048,26 @@ function eventOf(entry, readers) {
     return "asked";
   return;
 }
-function handoverAfter(event) {
-  switch (event) {
-    case "asked":
-    case "handed-off":
-      return "unclaimed";
-    case "waiting":
-      return "claimed";
-    case "wrapped-up":
-      return "wrapped-up";
-    default:
-      return;
-  }
-}
-function whoseTurn(events) {
-  const handover = handoverAfter(events[events.length - 1]);
-  if (handover === undefined)
-    return "person";
-  return holderOf(handover) === "person" ? "person" : "agent";
+function runComing(events) {
+  const newest = events[events.length - 1];
+  return newest === "asked" || newest === "handed-off" || newest === "waiting";
 }
 function shapedThread(comments, readers, lockReleased = false) {
   const kept = [];
   const events = [];
+  const nowMs = readers.now();
+  const requests = [];
+  const ats = new Map;
   let openClaim;
   let openClaimRun;
   for (const entry of comments) {
-    if (entry.isHuman && !lockReleased && (openClaim !== undefined || whoseTurn(events) === "agent"))
+    if (entry.isHuman && !lockReleased && (openClaim !== undefined || agentRequestWaiting(requests, ats, nowMs)))
       continue;
     kept.push(entry);
     if (!entry.quoted) {
+      const id = entry.id ?? kept.length;
+      requests.push({ id, ...readers.request(entry.body, { isHuman: entry.isHuman, login: entry.authorLogin }) });
+      ats.set(id, entry.at ?? "");
       const event = eventOf(entry, readers);
       const claim = readers.claim(entry.body);
       if (claim !== undefined) {
@@ -2880,14 +3082,21 @@ function shapedThread(comments, readers, lockReleased = false) {
         events.push(event);
     }
   }
-  const handover = openClaim !== undefined ? "claimed" : events[events.length - 1] === "wrapped-up" ? "wrapped-up" : "unclaimed";
-  const holding = holderOf(handover);
+  const waitingAsk = agentRequestWaiting(requests, ats, nowMs);
   return {
     comments: kept,
     events,
-    holder: holding === "machine" && whoseTurn(events) === "person" ? "person" : holding,
+    holder: openClaim !== undefined ? "agent" : runComing(events) ? "machine" : "person",
+    agentTurn: openClaim !== undefined || waitingAsk !== undefined,
+    waitingAsk,
     ...openClaim !== undefined ? { openClaim: { ask: openClaim, run: openClaimRun ?? 0 } } : {}
   };
+}
+function agentRequestWaiting(requests, ats, nowMs) {
+  const request = requestOf(requests);
+  if (request === undefined || request.state !== "waiting" || request.to !== "agent")
+    return;
+  return askExpired(ats.get(request.ask), nowMs) ? undefined : request.ask;
 }
 
 // src/adapters/github/thread.ts
@@ -2897,6 +3106,8 @@ function claimOf(body) {
   return TOOK_TAG.readProse(body);
 }
 var readers = {
+  request: requestFieldsOf,
+  now: Date.now,
   ending: (body) => {
     const ended = ENDED_TAG.readProse(body)?.verb;
     if (ended === "handoff")
@@ -2973,6 +3184,9 @@ function listEntries(repo, number, excludeCommentId) {
   const excluded = String(excludeCommentId ?? "").trim();
   return listComments(repo, number).filter((comment) => String(comment.id) !== excluded).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
 }
+function isCheckWait(body) {
+  return isResultComment(body) || ENDED_TAG.readProse(body)?.checksSha !== undefined;
+}
 function parkReading(shaped) {
   const neither = { parked: false, claimed: false, awaitingChecks: false };
   if (shaped.events[shaped.events.length - 1] !== "waiting")
@@ -2989,7 +3203,7 @@ function parkReading(shaped) {
   const park = comments[ending];
   if (park === undefined)
     return neither;
-  const awaitingChecks = isResultComment(park.body);
+  const awaitingChecks = isCheckWait(park.body);
   for (let index = ending + 1;index < comments.length; index += 1) {
     const entry = comments[index];
     if (entry.quoted)
@@ -3202,13 +3416,13 @@ function redact(text, literals = []) {
 }
 
 // src/entrypoints/machinery/lib/callees.ts
-import { existsSync as existsSync5, readFileSync as readFileSync5 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync6 } from "fs";
 var NO_CALLEES = { humans: [], participants: [], notify: "" };
 function readCalleesFile(path) {
   if (!path || !existsSync5(path))
     return NO_CALLEES;
   try {
-    const parsed = JSON.parse(readFileSync5(path, "utf8"));
+    const parsed = JSON.parse(readFileSync6(path, "utf8"));
     const logins = (value) => Array.isArray(value) ? value.filter((login) => typeof login === "string" && login !== "") : [];
     return {
       humans: logins(parsed.humans),
@@ -3217,62 +3431,6 @@ function readCalleesFile(path) {
     };
   } catch {
     return NO_CALLEES;
-  }
-}
-
-// src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync2, readFileSync as readFileSync6 } from "fs";
-
-// src/shared/tool-output.ts
-var TOOL_OUTPUT_BUDGET = 8000;
-var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
-var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
-
-// src/domain/machinery/delegates.ts
-var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
-var FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
-var SHELL_PROGRAM_TOOLS = ["bash"];
-var EXACT_DELEGATE_TOOL_SETS = [
-  {
-    delegate: "delegate",
-    servers: [
-      { server: "files", provides: FILES_PROGRAM_TOOLS },
-      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
-    ],
-    promise: "The writing sub-run holds the whole file surface and a shell \u2014 the description its caller " + "chooses it by promises reading, searching and changing files and one command to answer a " + "question, and its caller commits whatever the sub-run changes."
-  },
-  {
-    delegate: "delegate_large",
-    servers: [
-      { server: "files", provides: FILES_PROGRAM_TOOLS },
-      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
-    ],
-    promise: "The paid writing sub-run holds the same surface as the free one: the tier is a property of " + "the model, not of the tools, and a task the free tier could not finish is not a smaller task."
-  },
-  {
-    delegate: "delegate_readonly",
-    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
-    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
-  },
-  {
-    delegate: "delegate_readonly_large",
-    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
-    promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
-  }
-];
-
-// src/adapters/runner/agent-definitions.ts
-function agentDefinitionsDir() {
-  return machineryPath(AGENT_DEFINITIONS_DIR);
-}
-function agentResolver(defDir = agentDefinitionsDir()) {
-  return resolver(() => definedAgents(defDir));
-}
-function definedAgents(defDir = agentDefinitionsDir()) {
-  try {
-    return readdirSync2(defDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".md")).map((entry) => entry.name.slice(0, -".md".length)).sort();
-  } catch {
-    return [];
   }
 }
 
@@ -3504,6 +3662,18 @@ function describeMismatch(wrote, read) {
 }
 
 // src/entrypoints/machinery/lib/post-result/ending.ts
+function requestTags(ending, headSha) {
+  switch (ending.ended) {
+    case "handed-off":
+      return { to: "agent" };
+    case "awaiting-checks":
+      return ending.next !== undefined && headSha !== undefined ? { to: "agent", checksSha: headSha } : { to: "subtree" };
+    case "parked":
+      return { to: "subtree" };
+    default:
+      return {};
+  }
+}
 function endedTag(ending) {
   switch (ending.ended) {
     case "stopped":
@@ -3564,6 +3734,13 @@ function shouldMentionOnCompletion(signals) {
   return true;
 }
 
+// src/domain/work/parked-parent.ts
+function parkedParentLine(wait) {
+  if (wait === undefined || wait.parent <= 0 || !wait.open || !wait.parked)
+    return;
+  return `Parent #${wait.parent}'s turn is parked on the work under it, and this issue is one of ` + "the children that park waits on. Resume the work here, or close the issue if it is no " + "longer needed \u2014 the parent's turn is collected when its last child closes.";
+}
+
 // src/domain/work/thread-standing.ts
 function openUnder(siblings) {
   return [...siblings.children, ...siblings.pullRequests].filter((node) => node.state === "open").length;
@@ -3579,6 +3756,7 @@ function readThreadStanding(reads) {
   const sessions = readOrUnreadable(reads.sessions, unreadableSessions, facts);
   const mergeSignals = readOrUnreadable(reads.mergeSignals, unreadableMergeSignals, facts);
   const siblings = readOrUnreadable(reads.siblings, unreadableSiblings, facts);
+  const request = readOrUnreadable(reads.request === undefined ? undefined : (f) => ({ read: true, request: reads.request(f) }), (why) => ({ read: false, why }), facts);
   return {
     readable: true,
     ...facts,
@@ -3587,7 +3765,8 @@ function readThreadStanding(reads) {
     runLiveness,
     sessions,
     mergeSignals,
-    siblings
+    siblings,
+    request
   };
 }
 function foldThread(thread, reads) {
@@ -3735,8 +3914,7 @@ function endingOf(signals) {
     return { ended: "spent", ...held };
   if (signals.loopLimitReached)
     return { ended: "chain-over", ...next ? { next } : {}, ...held };
-  const awaitsResult = signals.checksUnread === true || signals.checksNotLanded === true && signals.checksRed !== true;
-  if (next && !signals.merged && awaitsResult)
+  if (next && signals.heldForChecks === true && !signals.merged)
     return { ended: "awaiting-checks", next, ...stillComing ? { continues: true } : {} };
   if (next)
     return { ended: "handed-off", next, ...stillComing ? { continues: true } : {} };
@@ -3778,11 +3956,6 @@ function checksStanding(standing, isPullRequest) {
     return "unread";
   return checksOf(merge.signals);
 }
-function hasRedRequired(standing) {
-  if (!standing.readable || !standing.mergeSignals?.read)
-    return false;
-  return anyRed(standing.mergeSignals.signals);
-}
 function requiredStandings(signals) {
   return signals.requiredChecks.map((context) => standingFor(signals.checks, context));
 }
@@ -3814,10 +3987,10 @@ function endingFromStanding(standing, word) {
       chainContinuesUnread: dispatch === "unknown",
       ...openUnder,
       directive: word.directive,
+      heldForChecks: word.heldForChecks ?? (word.selfCall === true && checks === "waiting"),
       reported: word.reported,
       checksNotLanded: checks === "waiting",
       checksUnread: checks === "unread",
-      checksRed: hasRedRequired(standing),
       ...standing.readable && standing.nodeClosed ? { merged: true } : {}
     }),
     heldByOpenWork: workOpenUnder(openUnder)
@@ -3923,8 +4096,12 @@ function endingHere(standing, word) {
     loopLimitReached: false,
     reported: word.reported === true,
     directive: word.directive,
+    selfCall: word.directive !== undefined && addresseeName(word.directive) === word.agent,
     isPullRequest: word.isPullRequest
   }).ending;
+}
+function headShaOf(standing) {
+  return standing.readable && standing.mergeSignals?.read === true ? standing.mergeSignals.signals.headSha : undefined;
 }
 function makesCompletionMention(standing, word) {
   if (standing.nodeClosed)
@@ -3959,7 +4136,8 @@ function buildCommentBody(args) {
       ENDED_TAG.write({
         verb: endedTag(ending),
         answers: Number(args.ask ?? 0) || 0,
-        run: Number(args["run-id"] ?? 0) || 0
+        run: Number(args["run-id"] ?? 0) || 0,
+        ...requestTags(ending, headShaOf(args.standing))
       })
     ],
     ...ending.next === undefined ? [] : [NEXT_TAG.write(addresseeName(ending.next.agent))]
@@ -4546,6 +4724,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   const gateMatches = changed.problem ? [] : [...matchMergeGates(gates.gates, { changedFiles: changed.files, labels, title: view.title ?? "" })];
   return {
     standing: {
+      headSha: sha,
       verdict: mergeVerdict(mergeStateStatus),
       isOpen: state.toUpperCase() === "OPEN",
       isDraft: view.isDraft ?? false,
@@ -4669,7 +4848,8 @@ function threadStandingOn(source) {
     ...source.checks === true ? { checks: () => checksHaveConclusion(source.repo, number) } : {},
     ...besideReads(source),
     ...sessions !== undefined ? { sessions: () => sessionsOn(sessions, number) } : {},
-    ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {}
+    ...source.mergeSignals === true ? { mergeSignals: () => mergeStandingOn(source.repo, Number(number)) } : {},
+    request: (facts) => requestOf(facts.comments.map((c) => ({ id: c.id, ...requestFieldsOf(c.body, { isHuman: c.isHuman, login: c.authorLogin }, source.repo) })))
   });
 }
 function besideReads(source) {

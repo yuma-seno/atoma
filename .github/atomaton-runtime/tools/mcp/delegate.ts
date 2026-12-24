@@ -6601,10 +6601,10 @@ var require_dist = __commonJS(function(exports, module) {
 });
 
 // src/entrypoints/tools/mcp/delegate.ts
-import { mkdtempSync, readFileSync as readFileSync2, rmSync, writeFileSync as writeFileSync2 } from "fs";
+import { mkdtempSync, readFileSync as readFileSync3, rmSync, writeFileSync as writeFileSync2 } from "fs";
 import { tmpdir } from "os";
 import { join as join4 } from "path";
-import { existsSync as existsSync2 } from "fs";
+import { existsSync as existsSync3 } from "fs";
 import { parseArgs } from "util";
 
 // node_modules/zod/v3/helpers/util.js
@@ -17614,14 +17614,22 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
 }
 var STOP_TAG = stringTag("stop", "requested");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
   const verb = match[1];
   const answers = match[2];
   const run = match[3];
   if (verb === undefined || answers === undefined || run === undefined)
     return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+  const to = match[4];
+  const checksSha = match[5];
+  return {
+    verb,
+    answers: Number(answers),
+    run: Number(run),
+    ...to === undefined ? {} : { to },
+    ...checksSha === undefined ? {} : { checksSha }
+  };
+}, ({ verb, answers, run, to, checksSha }) => `${verb} answers=${answers} run=${run}${to === undefined ? "" : ` to=${to}`}${checksSha === undefined ? "" : ` when=checks@${checksSha}`}`, ({ verb }) => `atomaton:ended=${verb}`);
 var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
   const ask = match[1];
   const run = match[2];
@@ -17673,19 +17681,25 @@ var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
 var AGGREGATED_TAG = numericTag("aggregated");
 var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
 var SUB_RESULT_TAG = numericTag("sub-result");
-var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
+var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?(?: next=([\w.-]+)(?: from=([\w.-]+))?)?`, (match) => {
   const head = match[1];
   const ask = match[2];
   const run = match[3];
+  const next = match[4];
+  const from = match[5];
   return {
     ...head !== undefined ? { head } : {},
     ...ask !== undefined ? { ask: Number(ask) } : {},
-    ...run !== undefined ? { run: Number(run) } : {}
+    ...run !== undefined ? { run: Number(run) } : {},
+    ...next !== undefined ? { next } : {},
+    ...from !== undefined ? { from } : {}
   };
 }, (hold) => [
   "validation",
   hold.head !== undefined ? `head=${hold.head}` : "",
-  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
+  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : "",
+  hold.next !== undefined ? `next=${hold.next}` : "",
+  hold.next !== undefined && hold.from !== undefined ? `from=${hold.from}` : ""
 ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
 var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
   id: m[1],
@@ -17707,6 +17721,44 @@ var QUOTES_TAG = numericTag("quotes");
 function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
+}
+
+// src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
+import { appendFileSync, existsSync, readFileSync } from "fs";
+
+// src/domain/record/gh-calls.ts
+var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
+var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function untrustedCallsFile(file) {
+  return `${file}.untrusted`;
+}
+function ghCallLine(line) {
+  return JSON.stringify(line);
+}
+var QUOTA_COLUMNS = [
+  ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+  ["ATOMATON_UPDATE_TOKEN", "core"],
+  ["ATOMATON_UPDATE_TOKEN", "graphql"]
+];
+
+// src/adapters/github/gh-call-file.ts
+function tryAppend(file, line) {
+  try {
+    appendFileSync(file, `${line}
+`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+var toolCall = new AsyncLocalStorage;
+function runAsToolCall(tool, fn, env = process.env) {
+  const file = env[GH_CALLS_FILE_ENV];
+  const line = ghCallLine({ toolCall: tool });
+  if (file && !tryAppend(file, line))
+    tryAppend(untrustedCallsFile(file), line);
+  return toolCall.run(tool, fn);
 }
 
 // node_modules/@modelcontextprotocol/sdk/dist/esm/server/stdio.js
@@ -17856,7 +17908,9 @@ async function serveMcpServer(options) {
       return { content: [{ type: "text", text: `Error: ${refusal}` }], isError: true };
     }
     try {
-      const { text, meta, images } = await options.dispatch(name, args);
+      const call = () => options.dispatch(name, args);
+      const known = options.tools.some((tool) => tool.name === name);
+      const { text, meta, images } = await (known ? runAsToolCall(`${options.name}/${name}`, call) : call());
       return {
         content: [{ type: "text", text }, ...images ?? []],
         isError: false,
@@ -17983,7 +18037,7 @@ function machineryPath(relative) {
 }
 
 // src/adapters/runner/models.ts
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync as existsSync2, mkdirSync, readdirSync, readFileSync as readFileSync2, writeFileSync } from "fs";
 import { join } from "path";
 // src/domain/machinery/models-config.ts
 var PROVIDERS = [
@@ -18118,12 +18172,12 @@ ${Bun.YAML.stringify(composed, null, 2)}
 
 // src/adapters/runner/models.ts
 function readModelsConfig(path) {
-  return parseModelsConfig(readFileSync(path, "utf8"), path);
+  return parseModelsConfig(readFileSync2(path, "utf8"), path);
 }
 var MODELS_MISSING_MESSAGE = ".github/atomaton/models.yaml is missing. Atomaton reads it to choose the provider and model of every agent and delegate, and runs nothing without it. Copy .github/atomaton/models.yaml from the release archive (atomaton-delivery.zip) of the version you are installing, or write one; see .github/atomaton/README.md.";
 function readProjectModels(atomatonDir) {
   const file = join(atomatonDir, "models.yaml");
-  if (!existsSync(file))
+  if (!existsSync2(file))
     throw new ModelsConfigError(file, [MODELS_MISSING_MESSAGE]);
   return { config: readModelsConfig(file), file };
 }
@@ -18447,7 +18501,7 @@ function callerServers() {
   const path = join4(machineryPath(AGENT_DEFINITIONS_DIR), `${agent}.md`);
   let text;
   try {
-    text = readFileSync2(path, "utf8");
+    text = readFileSync3(path, "utf8");
   } catch (e) {
     throw new Error(`Cannot delegate: ${path} could not be read (${e.message}), so what this run may ` + "reach is unknown and a sub-run's servers cannot be checked against it. A sub-run's servers " + "must be a subset of its caller's, so no sub-run was started.");
   }
@@ -18456,7 +18510,7 @@ function callerServers() {
 function readToolsFile(path, toolsDir) {
   let parsed;
   try {
-    parsed = Bun.YAML.parse(readFileSync2(path, "utf8"));
+    parsed = Bun.YAML.parse(readFileSync3(path, "utf8"));
   } catch (e) {
     const message = e.message;
     console.error(`[atomaton-delegate] could not read ${path}: ${message}`);
@@ -18493,7 +18547,7 @@ if (!ROSTER_KEY) {
   console.error("[atomaton-delegate] no --roster given. Pass the roster key this server should offer, " + "which is its own name in `defaults.yaml`: `delegate` offers the writing folders " + "and `delegate_readonly` the read-only ones. There is no default, because which entry is " + "wanted is what tells the two apart.");
   process.exit(2);
 }
-var { defs, problems } = resolveRoster(join4(DELEGATES_ROOT, "delegates.yaml"), (path) => readFileSync2(path, "utf8"), (path) => existsSync2(path));
+var { defs, problems } = resolveRoster(join4(DELEGATES_ROOT, "delegates.yaml"), (path) => readFileSync3(path, "utf8"), (path) => existsSync3(path));
 if (problems.length > 0) {
   for (const problem of problems)
     console.error(`[atomaton-delegate] ${problem}`);
@@ -18509,7 +18563,7 @@ var DEFAULTS = MINE.map((def) => {
   const servers = serverNamesOf(tools);
   const canWrite = servers.includes("files");
   const hasShell = servers.includes("shell");
-  return { ...def, tools, servers, canWrite, hasShell, role: rolePrompt(readFileSync2(def.agentFile, "utf8")) };
+  return { ...def, tools, servers, canWrite, hasShell, role: rolePrompt(readFileSync3(def.agentFile, "utf8")) };
 });
 var SUB_RUN_MAX_RUNTIME_SECS = 600;
 var WRAPPER_TIMEOUT_MS = (SUB_RUN_MAX_RUNTIME_SECS + 60) * 1000;
@@ -18575,7 +18629,7 @@ async function handleDelegateRun(def, args) {
     const models = delegateModels(def.name);
     const row = selectRow(def.name, models, Object.keys(credentials));
     const agentDef = join4(dir, "agent.md");
-    writeFileSync2(agentDef, composeDefinition({ name: def.name, path: def.agentFile, kind: "delegate", text: readFileSync2(def.agentFile, "utf8") }, models.vision, row));
+    writeFileSync2(agentDef, composeDefinition({ name: def.name, path: def.agentFile, kind: "delegate", text: readFileSync3(def.agentFile, "utf8") }, models.vision, row));
     const prompt = buildPrompt(args.task, args.context);
     log(`delegating: ${args.task.slice(0, 120).replace(/\s+/g, " ")}`);
     const child = Bun.spawn([

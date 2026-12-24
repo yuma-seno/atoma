@@ -99,6 +99,10 @@ var QUOTA_COLUMNS = [
   ["ATOMATON_UPDATE_TOKEN", "graphql"]
 ];
 
+// src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
+var toolCall = new AsyncLocalStorage;
+
 // src/adapters/github/gh-conditional.ts
 var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
