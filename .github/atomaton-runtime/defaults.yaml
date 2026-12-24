@@ -236,7 +236,7 @@ tools:
       hooks:
         {}
     atomaton_env:
-      description: "Rebuilding the run's environment, and concluding the run's own issue."
+      description: "Rebuilding the run's environment."
       unprefixed: true
       command: bun
       args:
@@ -246,12 +246,11 @@ tools:
         GH_TOKEN: "${GH_TOKEN}"
       hooks:
         # The same program as `atomaton`, with one tool withheld -- so an engineer can
-        # rebuild its environment and conclude its own issue, and cannot dispatch an
-        # agent. `launch_sub_agent` is what the core's own `duplicate_tool` check would
-        # otherwise see this server claim a second time.
+        # rebuild its environment and cannot dispatch an agent. `launch_sub_agent` is
+        # what the core's own `duplicate_tool` check would otherwise see this server
+        # claim a second time.
         tool_allowlist:
           - reload_environment
-          - request_close_issue
     # The one server that starts another `atoma`. It holds the provider keys because
     # a tool server receives a credential only through its `env:` block, and it hands
     # them to the sub-run through `--credentials-file` rather than the environment --
