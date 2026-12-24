@@ -1,63 +1,11 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T05:13:24.113Z",
+  "generatedAt": "2026-12-24T05:16:45.192Z",
   "fullReadAt": "2026-12-24T05:11:54.891Z",
-  "runNumber": "407",
+  "runNumber": "408",
   "truncated": [],
   "issues": [
-    {
-      "number": 327,
-      "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
-      "url": "https://github.com/yuma-seno/atoma/issues/327",
-      "state": "running",
-      "subtreeState": "needs",
-      "labels": [
-        "atomaton/in-progress"
-      ],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "agent": "engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-24T04:56:01Z",
-      "prs": [
-        {
-          "number": 329,
-          "title": "ACP: 同じターンで予算を超え直したら、もう一度圧縮する (#327)",
-          "url": "https://github.com/yuma-seno/atoma/pull/329",
-          "state": "OPEN",
-          "turnState": "needs",
-          "draft": false,
-          "checks": "PENDING",
-          "labels": [
-            "atomaton/waiting-for-person"
-          ],
-          "updatedAt": "2026-12-24T05:09:47Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "agent": "engineer",
-          "issues": [
-            327
-          ]
-        }
-      ]
-    },
     {
       "number": 328,
       "title": "claude-code: 再開した session が、作ったときの道具の定義を持ち続ける",
@@ -106,6 +54,58 @@
           "agent": "engineer",
           "issues": [
             328
+          ]
+        }
+      ]
+    },
+    {
+      "number": 327,
+      "title": "ACP: 圧縮したあと同じターンでまた予算を超えると、2 回目を圧縮せず context_limit で終わる",
+      "url": "https://github.com/yuma-seno/atoma/issues/327",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "agent": "engineer",
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-24T04:56:01Z",
+      "prs": [
+        {
+          "number": 329,
+          "title": "ACP: 同じターンで予算を超え直したら、もう一度圧縮する (#327)",
+          "url": "https://github.com/yuma-seno/atoma/pull/329",
+          "state": "OPEN",
+          "turnState": "running",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-24T05:16:42Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "agent": "engineer",
+          "issues": [
+            327
           ]
         }
       ]
