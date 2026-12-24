@@ -463,17 +463,25 @@ mod tests {
             assert!(resumed);
         }
 
-        #[test]
-        fn the_order_of_tools_and_schema_keys_is_not_a_change() {
-            let mut one = definitions(&["title"]);
-            let mut other_tool = one[0].tools[0].clone();
-            other_tool.advertised_name = "get_issue".to_string();
-            one[0].tools.push(other_tool);
-            let mut two = one.clone();
-            two[0].tools.reverse();
-            one[0].tools[0].input_schema = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
-            two[0].tools[1].input_schema = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
-            assert_eq!(hash_tool_definitions(&one), hash_tool_definitions(&two));
+        #[tokio::test]
+        async fn the_order_of_tools_and_schema_keys_is_not_a_change() {
+            let listed = |names: [&str; 2], schema: &str| {
+                let mut servers = definitions(&[]);
+                let mut tool = servers[0].tools[0].clone();
+                tool.input_schema = serde_json::from_str(schema).unwrap();
+                servers[0].tools = names
+                    .map(|name| AcpExposedTool {
+                        advertised_name: name.to_string(),
+                        ..tool.clone()
+                    })
+                    .to_vec();
+                Arc::new(Tools(Mutex::new(servers)))
+            };
+            let one = listed(["create_root_issue", "get_issue"], r#"{"a":1,"b":2}"#);
+            let two = listed(["get_issue", "create_root_issue"], r#"{"b":2,"a":1}"#);
+            let (_, saved) = run(one, None, || {}).await;
+            let (resumed, _) = run(two, Some(saved), || {}).await;
+            assert!(resumed);
         }
 
         /// A record saved before definitions were tracked says nothing about what
