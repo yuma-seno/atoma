@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T04:57:09.808Z",
+  "generatedAt": "2026-12-24T05:01:21.820Z",
   "fullReadAt": "2026-12-24T04:11:01.166Z",
   "runNumber": "184",
   "truncated": [],
@@ -25,14 +25,35 @@
           "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
         }
       ],
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-24T04:57:08Z",
-      "prs": []
+      "updatedAt": "2026-12-24T05:01:03Z",
+      "prs": [
+        {
+          "number": 330,
+          "title": "claude-code: 道具の定義が変わった session は再開せず作り直す (#328)",
+          "url": "https://github.com/yuma-seno/atoma/pull/330",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "NONE",
+          "labels": [],
+          "updatedAt": "2026-12-24T05:01:00Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "issues": [
+            328
+          ]
+        }
+      ]
     },
     {
       "number": 327,
@@ -67,11 +88,13 @@
           "title": "ACP: 同じターンで予算を超え直したら、もう一度圧縮する (#327)",
           "url": "https://github.com/yuma-seno/atoma/pull/329",
           "state": "OPEN",
-          "turnState": "open",
+          "turnState": "running",
           "draft": false,
-          "checks": "PENDING",
-          "labels": [],
-          "updatedAt": "2026-12-24T04:55:59Z",
+          "checks": "FAILURE",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-24T05:01:11Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
