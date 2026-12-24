@@ -100,6 +100,10 @@ Every run gets an isolated home or config directory, so your personal `CLAUDE.md
 plugins, `config.toml` and MCP servers do not leak into it. Only the credential file is copied
 in, and a token the CLI refreshes is written back to the file it came from.
 
+A saved `claude-code` session resumes the CLI's own conversation only while the tool
+definitions match the ones it was created with. When they differ, or the saved session does not
+record them, the run starts a new CLI session from the session's messages.
+
 `atoma validate --credentials-present <NAME>…` is the early check, and it counts these logins:
 a login that is a file on this machine satisfies it. A login the platform keeps outside the
 filesystem (the macOS Keychain, a keyring entry) is invisible to the check, which does not stop

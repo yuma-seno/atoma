@@ -1,7 +1,8 @@
 //! Claude Code (`claude-agent-acp` / `claude`) CLI provider routed exclusively through ACP.
 
 use crate::domain::ports::{
-    AcpAgentPort, AcpSessionHandle, AcpSessionSpec, AcpToolHost, DeltaHandler, LlmPort, LlmResponse,
+    AcpAgentPort, AcpExposedServer, AcpSessionHandle, AcpSessionSpec, AcpToolHost, DeltaHandler,
+    LlmPort, LlmResponse,
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::acp::{
@@ -13,7 +14,7 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,6 +34,7 @@ const CONFIG_DIR_VAR: &str = "CLAUDE_CONFIG_DIR";
 const CREDENTIALS_FILE: &str = ".credentials.json";
 const SESSION_ID_KEY: &str = "session_id";
 const COVERS_KEY: &str = "covers";
+const TOOLS_HASH_KEY: &str = "tools_hash";
 const TRANSCRIPT_KEY: &str = "transcript";
 const TRANSCRIPT_PATH_KEY: &str = "transcript_path";
 
@@ -108,6 +110,7 @@ impl ClaudeCodeClient {
         &self,
         model: &str,
         resume_state: Option<&ProviderSession>,
+        tools_hash: String,
     ) -> Result<AcpLaunchConfig> {
         let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
         let home = IsolatedHome::new()?;
@@ -170,7 +173,14 @@ impl ClaudeCodeClient {
         }
 
         let mut resume_session_id = None;
-        if let Some(ps) = resume_state.filter(|ps| ps.provider == NAME) {
+        // A resumed CLI session keeps showing the model the tool definitions it was
+        // created with, whatever the bridge serves now, so only a session created
+        // with these ones is resumed.
+        let resumable = resume_state.filter(|ps| {
+            ps.provider == NAME
+                && ps.state.get(TOOLS_HASH_KEY).and_then(Value::as_str) == Some(&tools_hash)
+        });
+        if let Some(ps) = resumable {
             if let (Some(sid), Some(rel_raw), Some(contents)) = (
                 ps.state.get(SESSION_ID_KEY).and_then(Value::as_str),
                 ps.state.get(TRANSCRIPT_PATH_KEY).and_then(Value::as_str),
@@ -191,6 +201,7 @@ impl ClaudeCodeClient {
                 state: json!({
                     SESSION_ID_KEY: session_id,
                     COVERS_KEY: covered,
+                    TOOLS_HASH_KEY: tools_hash,
                     TRANSCRIPT_PATH_KEY: found.as_ref().map(|t| t.rel_path.clone()),
                     TRANSCRIPT_KEY: found.as_ref().map(|t| t.contents.clone()),
                 }),
@@ -217,6 +228,39 @@ impl ClaudeCodeClient {
             resume_session_id,
             state_sync: Some(state_sync),
         })
+    }
+}
+
+/// A digest of what the tool bridge advertises. The order of tools and of schema
+/// keys is left out, so a server that lists them differently does not cost a session.
+fn hash_tool_definitions(servers: &[AcpExposedServer]) -> String {
+    let definitions: BTreeMap<_, _> = servers
+        .iter()
+        .flat_map(|server| {
+            server.tools.iter().map(|tool| {
+                (
+                    (&server.server_name, &tool.advertised_name),
+                    (&tool.description, sort_keys(&tool.input_schema)),
+                )
+            })
+        })
+        .collect();
+    let bytes = json!(definitions.into_iter().collect::<Vec<_>>()).to_string();
+    ring::digest::digest(&ring::digest::SHA256, bytes.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn sort_keys(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: BTreeMap<_, _> = map.iter().map(|(k, v)| (k, sort_keys(v))).collect();
+            json!(sorted)
+        }
+        Value::Array(items) => items.iter().map(sort_keys).collect(),
+        other => other.clone(),
     }
 }
 
@@ -252,12 +296,17 @@ impl AcpAgentPort for ClaudeCodeClient {
         spec: AcpSessionSpec,
         host: Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>> {
-        let cfg = self.build_launch_config(&spec.model, spec.resume_state.as_ref())?;
+        let cfg = self.build_launch_config(
+            &spec.model,
+            spec.resume_state.as_ref(),
+            hash_tool_definitions(&host.servers()),
+        )?;
         acp::start_subprocess_session(cfg, spec, host).await
     }
 
     async fn summarize_compaction(&self, model: &str, messages: &[Message]) -> Result<LlmResponse> {
-        let mut cfg = self.build_launch_config(model, None)?;
+        // A summary offers no tools and its session is not saved.
+        let mut cfg = self.build_launch_config(model, None, String::new())?;
         cfg.system_prompt_wiring = SystemPromptWiring::None;
         acp::summarize_outside_session(cfg, model, messages).await
     }
@@ -323,7 +372,7 @@ mod tests {
             Some((OAUTH_VAR, "tok".to_string())),
             Duration::from_secs(1),
         );
-        let cfg = client.build_launch_config("", None).unwrap();
+        let cfg = client.build_launch_config("", None, String::new()).unwrap();
         assert_eq!(
             cfg.extra_config_options,
             vec![("mode".to_string(), "bypassPermissions".to_string())]
@@ -412,6 +461,19 @@ mod tests {
             assert!(!resumed);
             let (resumed, _) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
             assert!(resumed);
+        }
+
+        #[test]
+        fn the_order_of_tools_and_schema_keys_is_not_a_change() {
+            let mut one = definitions(&["title"]);
+            let mut other_tool = one[0].tools[0].clone();
+            other_tool.advertised_name = "get_issue".to_string();
+            one[0].tools.push(other_tool);
+            let mut two = one.clone();
+            two[0].tools.reverse();
+            one[0].tools[0].input_schema = serde_json::from_str(r#"{"a":1,"b":2}"#).unwrap();
+            two[0].tools[1].input_schema = serde_json::from_str(r#"{"b":2,"a":1}"#).unwrap();
+            assert_eq!(hash_tool_definitions(&one), hash_tool_definitions(&two));
         }
 
         /// A record saved before definitions were tracked says nothing about what

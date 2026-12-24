@@ -28,6 +28,11 @@ toml = "0.8"
 # grow.
 base64 = "0.22"
 
+# SHA-256 of the tool definitions a `claude-code` session was created with: the digest
+# is saved in `session.json`, so it has to be the same across builds. Already in the
+# tree transitively via rustls.
+ring = "0.17"
+
 # `join_all` plus `futures_util::io` traits used to bridge Tokio child stdio streams
 # into ACP's `ByteStreams`. `default-features = false` keeps the rest of the crate
 # out of the build; both features are already in the tree transitively.
