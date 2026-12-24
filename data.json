@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T07:10:05.311Z",
-  "fullReadAt": "2026-12-24T07:10:05.311Z",
+  "generatedAt": "2026-12-24T08:12:02.020Z",
+  "fullReadAt": "2026-12-24T08:12:02.020Z",
   "truncated": [],
   "issues": [
     {
@@ -5075,6 +5075,23 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 334,
+      "title": "Take Atomaton v0.45.34 onto this tree",
+      "url": "https://github.com/yuma-seno/atoma/pull/334",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "PENDING",
+      "labels": [],
+      "updatedAt": "2026-12-24T08:10:32Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "issues": []
+    },
     {
       "number": 332,
       "title": "release: declare 0.12.8",
