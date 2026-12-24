@@ -795,6 +795,9 @@ jobs:
           # this whole step exists to keep away from it. No default ACL either: the session
           # written after this point is not something the shell needs to read.
           sudo setfacl -R -m "u:atomaton-untrusted:rX" "${RUNNER_TEMP}/atomaton-run"
+          # The one file there it may write: its servers record their tool calls in it.
+          touch "${RUNNER_TEMP}/atomaton-run/gh-calls.jsonl.untrusted"
+          sudo setfacl -m "u:atomaton-untrusted:rw" "${RUNNER_TEMP}/atomaton-run/gh-calls.jsonl.untrusted"
 
           # The agent's scratch workspace, on the same terms. The runner unpacks into it
           # before the agent starts and packs it up afterwards, and everything the agent does

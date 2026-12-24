@@ -77,6 +77,8 @@ class CallCounter {
 // src/domain/record/gh-calls.ts
 var LIMIT_TOKENS = ["github.token", "ATOMATON_UPDATE_TOKEN"];
 var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
+var UNTRUSTED_SUFFIX = "@untrusted";
+var TOOL_NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 var HOUR_MS = 3600000;
 var GH_CALLS_HOURS_SHOWN = 6;
 var total = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
@@ -158,6 +160,29 @@ function table(header, rows) {
     ...rows.map((r) => `| ${r.join(" | ")} |`)
   ];
 }
+function toolTable(records) {
+  const tools = {};
+  for (const r of records) {
+    for (const [name, used] of Object.entries(r.tools ?? {})) {
+      const sum = tools[name] ??= { calls: 0, counts: {} };
+      sum.calls += used.calls;
+      add(sum.counts, used.counts);
+    }
+  }
+  const out = ["### By MCP tool, all records", ""];
+  const sorted = Object.entries(tools).sort(([a, x], [b, y]) => total(y.counts) - total(x.counts) || y.calls - x.calls || a.localeCompare(b));
+  if (sorted.length === 0)
+    return [...out, "No tool call was recorded.", ""];
+  out.push(`A \`${UNTRUSTED_SUFFIX}\` row is counted from a file the run's shell commands can write.`, "");
+  const rows = sorted.map(([name, { calls, counts }]) => [
+    `\`${name}\``,
+    calls,
+    total(counts),
+    calls > 0 ? (total(counts) / calls).toFixed(1) : "",
+    sortedRows(counts).map(([key, n]) => `\`${key}\` ${n}`).join(", ")
+  ]);
+  return [...out, ...table(["tool", "times called", "API calls", "per call", "by endpoint"], rows), ""];
+}
 var QUOTA_COLUMNS = [
   ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
   ["ATOMATON_UPDATE_TOKEN", "core"],
@@ -200,6 +225,7 @@ function renderGhCalls(records, now) {
     out.push("No `gh` call records yet; jobs write them from the release that added `GhCallRecord`.", "");
     return out;
   }
+  out.push(...toolTable(records));
   out.push("### Last hour, all runs", "");
   const recent = lastHour(records, now);
   const byWorkflow = {};
@@ -243,6 +269,10 @@ function renderGhCalls(records, now) {
   out.push("");
   return out;
 }
+
+// src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
+var toolCall = new AsyncLocalStorage;
 
 // src/adapters/github/gh-conditional.ts
 var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
@@ -1261,10 +1291,28 @@ function parseCallRecord(key, text) {
     record.notModified = notModified;
   if (isObject(graphqlUsed))
     record.graphqlUsed = startEnd(graphqlUsed);
+  const tools = toolUsages(v.tools);
+  if (tools)
+    record.tools = tools;
   const readings = Array.isArray(limits) ? limits.flatMap(limitReading) : [];
   if (readings.length > 0)
     record.limits = readings;
   return record;
+}
+function toolUsages(value) {
+  if (!isObject(value))
+    return;
+  const tools = {};
+  for (const [name, used] of Object.entries(value)) {
+    const bare = name.endsWith(UNTRUSTED_SUFFIX) ? name.slice(0, -UNTRUSTED_SUFFIX.length) : name;
+    if (!TOOL_NAME.test(bare) || !isObject(used))
+      continue;
+    const { calls, counts } = used;
+    if (!isCount(calls) || !isObject(counts) || !Object.values(counts).every(isCount))
+      continue;
+    tools[name] = { calls, counts };
+  }
+  return Object.keys(tools).length > 0 ? tools : undefined;
 }
 function limitReading(v) {
   if (!isObject(v))

@@ -5,26 +5,30 @@ import { join as join2 } from "path";
 import { parseArgs } from "util";
 
 // src/adapters/github/gh-call-file.ts
+import { AsyncLocalStorage } from "async_hooks";
 import { appendFileSync, existsSync, readFileSync } from "fs";
 
 // src/domain/record/gh-calls.ts
 var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
+var UNTRUSTED_SUFFIX = "@untrusted";
+var TOOL_NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
-function buildGhCallRecord(lines, env, at) {
+function untrustedCallsFile(file) {
+  return `${file}.untrusted`;
+}
+function buildGhCallRecord(lines, env, at, untrustedLines = []) {
   const counts = {};
   const coreUsed = {};
   const graphqlUsed = {};
   const limits = new Map;
   let notModified = 0;
-  for (const text of lines) {
-    if (text.trim() === "")
-      continue;
-    let line;
-    try {
-      line = JSON.parse(text);
-    } catch {
-      continue;
-    }
+  const tools = {};
+  const toolUsage = (name) => tools[name] ??= { calls: 0, counts: {} };
+  for (const line of parseLines(lines)) {
+    if (line.toolCall !== undefined)
+      toolUsage(line.toolCall).calls += 1;
+    if (line.tool !== undefined)
+      add(toolUsage(line.tool).counts, line.counts ?? {});
     for (const reading of line.limits ?? []) {
       const key = `${reading.token} ${reading.bucket} ${reading.at.slice(0, "YYYY-MM-DDTHH".length)}`;
       const kept = limits.get(key);
@@ -44,6 +48,10 @@ function buildGhCallRecord(lines, env, at) {
     if (line.graphqlUsed?.end !== undefined)
       graphqlUsed.end = line.graphqlUsed.end;
   }
+  for (const { toolCall } of parseLines(untrustedLines)) {
+    if (typeof toolCall === "string" && TOOL_NAME.test(toolCall))
+      toolUsage(`${toolCall}${UNTRUSTED_SUFFIX}`).calls += 1;
+  }
   return {
     runId: env.GITHUB_RUN_ID ?? "",
     attempt: env.GITHUB_RUN_ATTEMPT ?? "",
@@ -54,8 +62,19 @@ function buildGhCallRecord(lines, env, at) {
     ...Object.keys(coreUsed).length > 0 ? { coreUsed } : {},
     ...limits.size > 0 ? { limits: [...limits.values()] } : {},
     ...notModified > 0 ? { notModified } : {},
-    ...Object.keys(graphqlUsed).length > 0 ? { graphqlUsed } : {}
+    ...Object.keys(graphqlUsed).length > 0 ? { graphqlUsed } : {},
+    ...Object.keys(tools).length > 0 ? { tools } : {}
   };
+}
+function parseLines(lines) {
+  return lines.flatMap((text) => {
+    try {
+      const line = JSON.parse(text);
+      return line !== null && typeof line === "object" ? [line] : [];
+    } catch {
+      return [];
+    }
+  });
 }
 function ghCallTotal(record) {
   return Object.values(record.counts).reduce((a, b) => a + b, 0);
@@ -66,6 +85,10 @@ function ghCallRecordLine(record) {
   const graphql = start !== undefined && end !== undefined ? ` graphql=${end - start}` : "";
   return `[gh-calls] workflow=${record.workflow} job=${record.job} total=${ghCallTotal(record)}${free}${graphql}`;
 }
+function add(into, from) {
+  for (const [key, n] of Object.entries(from))
+    into[key] = (into[key] ?? 0) + n;
+}
 var QUOTA_COLUMNS = [
   ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
   ["ATOMATON_UPDATE_TOKEN", "core"],
@@ -73,6 +96,7 @@ var QUOTA_COLUMNS = [
 ];
 
 // src/adapters/github/gh-call-file.ts
+var toolCall = new AsyncLocalStorage;
 function readGhCallLines(file) {
   return existsSync(file) ? readFileSync(file, "utf8").split(`
 `) : [];
@@ -389,8 +413,10 @@ function main() {
     options: { "out-dir": { type: "string" }, index: { type: "string" }, push: { type: "string" } }
   });
   try {
-    const lines = readGhCallLines(process.env[GH_CALLS_FILE_ENV] ?? "");
-    const record = buildGhCallRecord(lines, process.env, new Date().toISOString());
+    const file = process.env[GH_CALLS_FILE_ENV];
+    const lines = file ? readGhCallLines(file) : [];
+    const untrusted = file ? readGhCallLines(untrustedCallsFile(file)) : [];
+    const record = buildGhCallRecord(lines, process.env, new Date().toISOString(), untrusted);
     console.log(ghCallRecordLine(record));
     keepGhCallRecord(record, { push: values.push === "true", index: values.index, outDir: values["out-dir"] ?? "." }, {
       commit: commitDataChanges,
