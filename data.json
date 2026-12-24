@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-24T05:04:47.700Z",
+  "generatedAt": "2026-12-24T05:06:33.310Z",
   "fullReadAt": "2026-12-24T04:11:01.166Z",
-  "runNumber": "405",
+  "runNumber": "406",
   "truncated": [],
   "issues": [
     {
@@ -39,11 +39,13 @@
           "title": "claude-code: 道具の定義が変わった session は再開せず作り直す (#328)",
           "url": "https://github.com/yuma-seno/atoma/pull/330",
           "state": "OPEN",
-          "turnState": "open",
+          "turnState": "running",
           "draft": false,
-          "checks": "PENDING",
-          "labels": [],
-          "updatedAt": "2026-12-24T05:01:00Z",
+          "checks": "FAILURE",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-24T05:06:15Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
@@ -94,7 +96,7 @@
           "labels": [
             "atomaton/in-progress"
           ],
-          "updatedAt": "2026-12-24T05:04:24Z",
+          "updatedAt": "2026-12-24T05:05:55Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
