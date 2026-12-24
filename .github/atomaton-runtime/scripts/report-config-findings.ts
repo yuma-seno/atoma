@@ -3925,7 +3925,7 @@ function closeAsk(opts) {
   }
   let standing;
   try {
-    standing = askStanding(readAskState(repo || "{owner}/{repo}", opts.number).comments, readers, opts.askId);
+    standing = askStanding(readAskState(repo || resolveRepoSlug() || "{owner}/{repo}", opts.number).comments, readers, opts.askId);
   } catch (e) {
     log(`the thread on #${opts.number} could not be read, so comment #${opts.askId} was kept: ${e}`);
     return "kept";
@@ -3933,6 +3933,24 @@ function closeAsk(opts) {
   if (standing === "claimed" || standing === "answered" || standing === "superseded") {
     log(`comment #${opts.askId} on #${opts.number} has been ${standing}; nothing closed`);
     return "kept";
+  }
+  if (opts.closing.kind === "auto-merge") {
+    if (standing !== "newest") {
+      log(`comment #${opts.askId} on #${opts.number} is not the newest request; nothing closed`);
+      return "kept";
+    }
+    const record = [
+      LLM_CONTEXT_TAG.write("exclude"),
+      ENDED_TAG.write({ verb: "done", answers: opts.askId, run: 0 }),
+      `${mentionPrefix(comment.login)}Your \`${commands[0]}\` command was not run: this pull request went to the auto-merge job, which merges it or leaves it to a person.`,
+      "",
+      "Comment again if you still want that run."
+    ].join(`
+`);
+    const posted = repo !== "" ? commentOn(repo, opts.number, record) : gh("issue", "comment", String(opts.number), "--body", record).code === 0;
+    if (!posted)
+      log(`could not record comment #${opts.askId} on #${opts.number} as answered; it still reads as a request`);
+    return posted ? "left" : "failed";
   }
   let reason;
   if (opts.closing.kind === "replaced") {
@@ -3969,6 +3987,9 @@ function closeAsk(opts) {
 // src/adapters/actions/dispatch.ts
 function runnerWorkflow() {
   return dispatchableWorkflow(process.env.ATOMATON_DISPATCH_WORKFLOW || RUNNER_WORKFLOW2);
+}
+function repoOf(d) {
+  return d.repo ?? resolveRepoSlug() ?? "{owner}/{repo}";
 }
 function refusalEndingLines(d) {
   if (d.refusalEnding === undefined)
@@ -4046,7 +4067,7 @@ function rewriteRefusedDirective(d, markerId, directive, notice) {
 The request that was not run:
 
 ${withoutTags(directive)}`);
-  const path = `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`;
+  const path = `repos/${repoOf(d)}/issues/comments/${markerId}`;
   const patched = gh("api", path, "--method", "PATCH", "-f", `body=${body}`);
   if (patched.code !== 0)
     log(`${d.context}: could not rewrite the request on #${d.number}: ${patched.stderr || patched.stdout}`);
@@ -4094,7 +4115,7 @@ function personCommandAt(d) {
   if (id === undefined)
     return;
   try {
-    const found = listComments(d.repo ?? "{owner}/{repo}", d.number).find((comment) => comment.id === id);
+    const found = listComments(repoOf(d), d.number).find((comment) => comment.id === id);
     if (found === undefined || actorOfUserType(found.user?.type) !== "person")
       return;
     return Date.parse(found.created_at ?? "");
@@ -4141,7 +4162,7 @@ function postDispatchMarker(d) {
     d.restart === undefined ? `Atomaton: \`${d.agent}\` starting on this ${d.type === "pr" ? "pull request" : "issue"}.` : `Atomaton: nothing was going to start \`${d.agent}\` from [the request above](#issuecomment-${d.restart.ask}), ` + `so the patrol started it (attempt ${d.restart.attempt} of ${d.restart.limit}).`
   ].join(`
 `));
-  const { code, stdout, stderr } = gh("api", `repos/${d.repo ?? "{owner}/{repo}"}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
+  const { code, stdout, stderr } = gh("api", `repos/${repoOf(d)}/issues/${d.number}/comments`, "--method", "POST", "-f", `body=${body}`, "--jq", ".id");
   if (code !== 0) {
     log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
     return;
@@ -4162,7 +4183,7 @@ function takeDownDeadCommand(d, ask) {
 }
 function refuseOutstandingRequest(d, markerId, ownMarker) {
   const log = d.log ?? ((message) => console.error(message));
-  const repoPath = d.repo ?? "{owner}/{repo}";
+  const repoPath = repoOf(d);
   const removeMarker = () => {
     if (markerId === undefined)
       return;
@@ -4222,10 +4243,9 @@ function refuseOutstandingRequest(d, markerId, ownMarker) {
     log(`${d.context}: the peer marker #${check.peer.other} standing on #${d.number} was written first, so it is ` + `the one carrying this completion; ${d.agent} was not started and this dispatch's marker was removed`);
     return "refused-peer";
   }
-  const judgedIn = d.repo ?? resolveRepoSlug() ?? repoPath;
   let read;
   try {
-    read = standingAskVerdict(judgedIn, d.number, runLivenessOn(judgedIn, Number(d.number)), markerId);
+    read = standingAskVerdict(repoPath, d.number, runLivenessOn(repoPath, Number(d.number)), markerId);
   } catch (e) {
     removeMarker();
     log(`${d.context}: could not read the request standing on #${d.number}, so ${d.agent} was not started: ${e}`);
@@ -4268,7 +4288,7 @@ function verifyClaim(d, claim) {
 }
 function verifyCommentClaim(d, askId) {
   const log = d.log ?? ((message) => console.error(message));
-  const repoPath = d.repo ?? "{owner}/{repo}";
+  const repoPath = repoOf(d);
   const delays = [1000, 2000, 4000];
   let read;
   for (let attempt = 0;attempt <= delays.length; attempt++) {
@@ -4305,7 +4325,7 @@ function verifyCommentClaim(d, askId) {
 }
 function verifyBodyClaim(d, claim) {
   const log = d.log ?? ((message) => console.error(message));
-  const repo = d.repo ?? resolveRepoSlug() ?? "{owner}/{repo}";
+  const repo = repoOf(d);
   let read;
   try {
     read = readThreadRequest(repo, d.number);
@@ -4370,7 +4390,7 @@ function settleHandover(d, ending) {
   const log = d.log ?? ((message) => console.error(message));
   try {
     return wrapUpHandover({
-      bodies: listComments(d.repo ?? "{owner}/{repo}", d.number).map((comment) => shapeComment(comment).body),
+      bodies: listComments(repoOf(d), d.number).map((comment) => shapeComment(comment).body),
       readers: endingWalkReaders,
       ask: ending.answers,
       run: ending.run,
@@ -4385,7 +4405,7 @@ function dispatchStandingAt(d, log) {
   try {
     const standing = readThreadStanding({
       readers,
-      thread: () => readRunWatchThread(d.repo ?? "{owner}/{repo}", d.number).entries
+      thread: () => readRunWatchThread(repoOf(d), d.number).entries
     });
     if (!standing.readable)
       return { kind: "unreadable" };
@@ -4404,7 +4424,7 @@ function refuseRejectedDispatch(d, markerId, failed) {
     return "failed";
   }
   if (markerId !== undefined) {
-    gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${markerId}`);
+    gh("api", "--method", "DELETE", `repos/${repoOf(d)}/issues/comments/${markerId}`);
   }
   const settlement = settleHandover(d, ending);
   if (settlement !== undefined && !settlement.write && (settlement.why === "taken" || settlement.why === "answered")) {
@@ -4453,7 +4473,7 @@ function refuseWhileChildrenWork(d, chain, commandedByPerson) {
   const log = d.log ?? ((message) => console.error(message));
   log(`${d.context}: ${working.map((n) => `#${n}`).join(", ")} still working under #${above}, ` + `so ${d.agent} was not started on #${target}`);
   if (d.markerCommentId !== undefined && String(d.markerCommentId).trim() !== "") {
-    gh("api", "--method", "DELETE", `repos/${d.repo ?? "{owner}/{repo}"}/issues/comments/${d.markerCommentId}`);
+    gh("api", "--method", "DELETE", `repos/${repoOf(d)}/issues/comments/${d.markerCommentId}`);
   }
   return "refused-working-children";
 }
@@ -4465,7 +4485,7 @@ function dispatchRunner(d) {
   }
   const target = Number(d.number);
   const commandedAt = personCommandAt(d);
-  const chain = readStartChain(d.repo ?? "{owner}/{repo}", target);
+  const chain = readStartChain(repoOf(d), target);
   const verdict = startBlocker(chain, commandedAt ?? Number.NEGATIVE_INFINITY);
   const commandedByPerson = commandedAt !== undefined;
   if (verdict.kind === "unreadable") {
@@ -4483,7 +4503,7 @@ function dispatchRunner(d) {
   if (refusedForChildren !== undefined)
     return refusedForChildren;
   if (d.type === "issue") {
-    const under = busyDescendants(d.repo ?? "{owner}/{repo}", target);
+    const under = busyDescendants(repoOf(d), target);
     if (under.kind === "unreadable" && defers(d, under.why))
       return deferDispatch(d, under.why);
     if (under.kind !== "idle")
