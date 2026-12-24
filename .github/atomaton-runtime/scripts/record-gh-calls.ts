@@ -8,11 +8,13 @@ import { parseArgs } from "util";
 import { appendFileSync, existsSync, readFileSync } from "fs";
 
 // src/domain/record/gh-calls.ts
+var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function buildGhCallRecord(lines, env, at) {
   const counts = {};
   const coreUsed = {};
   const graphqlUsed = {};
+  const limits = new Map;
   let notModified = 0;
   for (const text of lines) {
     if (text.trim() === "")
@@ -22,6 +24,12 @@ function buildGhCallRecord(lines, env, at) {
       line = JSON.parse(text);
     } catch {
       continue;
+    }
+    for (const reading of line.limits ?? []) {
+      const key = `${reading.token} ${reading.bucket} ${reading.at.slice(0, "YYYY-MM-DDTHH".length)}`;
+      const kept = limits.get(key);
+      if (!kept || reading.remaining < kept.remaining)
+        limits.set(key, reading);
     }
     for (const [key, n] of Object.entries(line.counts ?? {}))
       counts[key] = (counts[key] ?? 0) + n;
@@ -44,6 +52,7 @@ function buildGhCallRecord(lines, env, at) {
     at,
     counts,
     ...Object.keys(coreUsed).length > 0 ? { coreUsed } : {},
+    ...limits.size > 0 ? { limits: [...limits.values()] } : {},
     ...notModified > 0 ? { notModified } : {},
     ...Object.keys(graphqlUsed).length > 0 ? { graphqlUsed } : {}
   };
@@ -57,6 +66,11 @@ function ghCallRecordLine(record) {
   const graphql = start !== undefined && end !== undefined ? ` graphql=${end - start}` : "";
   return `[gh-calls] workflow=${record.workflow} job=${record.job} total=${ghCallTotal(record)}${free}${graphql}`;
 }
+var QUOTA_COLUMNS = [
+  ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+  ["ATOMATON_UPDATE_TOKEN", "core"],
+  ["ATOMATON_UPDATE_TOKEN", "graphql"]
+];
 
 // src/adapters/github/gh-call-file.ts
 function readGhCallLines(file) {

@@ -17630,6 +17630,12 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
+  const [, at, head, base] = match;
+  if (at === undefined || head === undefined || base === undefined)
+    return { kind: "left" };
+  return { kind: "entered", approvedAt: Number(at), head, base };
+}, (r) => r.kind === "left" ? "left" : `entered at=${r.approvedAt} head=${r.head} base=${r.base}`, () => "atomaton:queue=");
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];

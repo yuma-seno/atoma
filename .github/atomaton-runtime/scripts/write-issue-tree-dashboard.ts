@@ -130,6 +130,10 @@ var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
 
 // src/domain/delivery/api-usage.ts
+function isSearchCall(args) {
+  const key = endpointKey(args);
+  return key.startsWith("api search/") || key.startsWith("search ");
+}
 var VALUE_FLAGS = new Set([
   "-X",
   "--method",
@@ -235,10 +239,19 @@ function refusalLine(error, buckets, resetAt) {
 }
 
 // src/domain/record/gh-calls.ts
+var LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
+function limitReadings(buckets, token, at) {
+  return LIMIT_BUCKETS.flatMap((bucket) => buckets.filter((b) => b.name === bucket).map(({ limit, remaining }) => ({ token, bucket, at, limit, remaining })));
+}
 var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
 function ghCallLine(line) {
   return JSON.stringify(line);
 }
+var QUOTA_COLUMNS = [
+  ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+  ["ATOMATON_UPDATE_TOKEN", "core"],
+  ["ATOMATON_UPDATE_TOKEN", "graphql"]
+];
 
 // src/adapters/github/gh-call-file.ts
 import { appendFileSync, existsSync, readFileSync } from "fs";
@@ -465,18 +478,35 @@ function countCall(args, requests = 1) {
   calls.record(args, requests);
   appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
 }
+function readRateLimit(env) {
+  const argv = ["api", "rate_limit"];
+  countCall(argv);
+  const read = run([...ghCommand(), ...argv], env);
+  if (read.code !== 0)
+    return [];
+  let response;
+  try {
+    response = JSON.parse(read.stdout);
+  } catch {
+    return [];
+  }
+  const token = env === undefined ? "github.token" : "ATOMATON_UPDATE_TOKEN";
+  const buckets = parseRateBuckets(response);
+  const limits = limitReadings(buckets, token, new Date().toISOString());
+  if (limits.length > 0)
+    appendGhCallLine(ghCallLine({ limits }));
+  return buckets;
+}
+function sampleRateLimit(env) {
+  if (process.env[GH_CALLS_FILE_ENV])
+    readRateLimit(env);
+}
 var refusalExplained = false;
 function explainRefusal(result, env) {
   if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
     return;
   refusalExplained = true;
-  const limits = ["api", "rate_limit"];
-  countCall(limits);
-  const read = run([...ghCommand(), ...limits], env);
-  let buckets = [];
-  try {
-    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
-  } catch {}
+  const buckets = readRateLimit(env);
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 var RUN_TIMEOUT_MS = 10 * 60000;
@@ -516,6 +546,8 @@ function runGh(args, env) {
   refuseDispatch(args);
   const result = runCounted(args, env);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  if (isSearchCall(args))
+    sampleRateLimit(env);
   return result;
 }
 function runCounted(args, env) {
@@ -684,6 +716,12 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
+  const [, at, head, base] = match;
+  if (at === undefined || head === undefined || base === undefined)
+    return { kind: "left" };
+  return { kind: "entered", approvedAt: Number(at), head, base };
+}, (r) => r.kind === "left" ? "left" : `entered at=${r.approvedAt} head=${r.head} base=${r.base}`, () => "atomaton:queue=");
 var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
   const state = match[1];
   const ask = match[2];
@@ -2101,6 +2139,7 @@ function prOf(pr, repo) {
     updatedAt: pr.updatedAt,
     author: pr.author,
     commenters: pr.commenters,
+    lastHumanComment: pr.lastHumanComment ?? null,
     agent: pr.agent,
     issues: pr.issues
   };
@@ -2151,6 +2190,10 @@ function emptyState(repo) {
 }
 var timeOf = (iso) => iso === undefined ? Number.NEGATIVE_INFINITY : Date.parse(iso);
 var byNumber = (a, b) => a.number - b.number;
+function keptHumanComment(read, kept) {
+  const lastHumanComment = read.lastHumanComment === undefined ? kept?.lastHumanComment : read.lastHumanComment;
+  return lastHumanComment === undefined ? {} : { lastHumanComment };
+}
 function applyReading(state, reading) {
   const at = Date.parse(reading.readAt);
   const issues = new Map(state.issues.map((issue) => [issue.number, issue]));
@@ -2159,10 +2202,9 @@ function applyReading(state, reading) {
     if (kept && timeOf(kept.readAt) > at)
       continue;
     const { parentNumber: _ignored, ...facts } = read;
-    const lastHumanComment = facts.lastHumanComment === undefined ? kept?.lastHumanComment : facts.lastHumanComment;
     issues.set(read.number, {
       ...facts,
-      ...lastHumanComment === undefined ? {} : { lastHumanComment },
+      ...keptHumanComment(facts, kept),
       readAt: reading.readAt,
       ...kept?.parentNumber === undefined ? {} : { parentNumber: kept.parentNumber },
       ...kept?.parentReadAt === undefined ? {} : { parentReadAt: kept.parentReadAt }
@@ -2180,7 +2222,7 @@ function applyReading(state, reading) {
     const kept = prs.get(read.number);
     if (kept && timeOf(kept.readAt) > at)
       continue;
-    prs.set(read.number, { ...read, readAt: reading.readAt });
+    prs.set(read.number, { ...read, ...keptHumanComment(read, kept), readAt: reading.readAt });
   }
   if (reading.full) {
     const seenIssues = new Set(reading.issues.map((i) => i.number));
@@ -2269,9 +2311,9 @@ var MAX_PAGES2 = 200;
 var PUSH_ATTEMPTS = 10;
 var PUSH_WAIT_MAX_MS = 3000;
 var MAX_REQUESTS = 10;
-var RECENT = 41;
+var RECENT = 35;
 var ISSUES_PAGE = 49;
-var PRS_PAGE = 49;
+var PRS_PAGE = 37;
 var BY_NUMBER_BATCH = 25;
 var PARENTS_MAX = 25;
 var COMMENTS = 3;
@@ -2284,17 +2326,19 @@ function repoCoordinates(repo) {
   return { owner, name };
 }
 var THREAD_FIELDS = "pageInfo { hasPreviousPage startCursor } nodes { createdAt author { __typename login } }";
+var THREAD_FIELD = `thread: comments(last: ${HUMAN_WINDOW}) { ${THREAD_FIELDS} }`;
 var ISSUE_FIELDS = `
           number title state updatedAt
           labels(first: 40) { nodes { name } }
           author { login avatarUrl }
           comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }
-          thread: comments(last: ${HUMAN_WINDOW}) { ${THREAD_FIELDS} }`;
+          ${THREAD_FIELD}`;
 var PR_FIELDS = `
           number title state isDraft updatedAt body headRefName
           labels(first: 40) { nodes { name } }
           author { login avatarUrl }
           comments(last: ${COMMENTS}) { nodes { author { login avatarUrl } body } }
+          ${THREAD_FIELD}
           commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }`;
 var ISSUES_QUERY = `
   query($owner: String!, $name: String!, $cursor: String) {
@@ -2344,8 +2388,9 @@ var byNumberQuery = (numbers) => `
 var EARLIER_COMMENTS_QUERY = `
   query($owner: String!, $name: String!, $number: Int!, $cursor: String!) {
     repository(owner: $owner, name: $name) {
-      issue(number: $number) {
-        comments(last: ${HUMAN_WINDOW}, before: $cursor) { ${THREAD_FIELDS} }
+      issueOrPullRequest(number: $number) {
+        ... on Issue { comments(last: ${HUMAN_WINDOW}, before: $cursor) { ${THREAD_FIELDS} } }
+        ... on PullRequest { comments(last: ${HUMAN_WINDOW}, before: $cursor) { ${THREAD_FIELDS} } }
       }
     }
   }`;
@@ -2421,18 +2466,18 @@ function lastHumanCommentOf(page) {
   }
   return page?.pageInfo.hasPreviousPage ? undefined : null;
 }
-function searchThread(coords, issue, read) {
-  let page = issue.thread;
+function searchThread(coords, node, read) {
+  let page = node.thread;
   let found = lastHumanCommentOf(page);
   for (let n = 0;found === undefined && page?.pageInfo.startCursor && n < MAX_PAGES2; n++) {
     page = read(EARLIER_COMMENTS_QUERY, {
       owner: coords.owner,
       name: coords.name,
-      number: issue.number,
+      number: node.number,
       cursor: page.pageInfo.startCursor
-    }).repository?.issue?.comments;
+    }).repository?.issueOrPullRequest?.comments;
     if (!page)
-      throw new Error(`GraphQL returned no comments for #${issue.number}`);
+      throw new Error(`GraphQL returned no comments for #${node.number}`);
     found = lastHumanCommentOf(page);
   }
   return found;
@@ -2453,7 +2498,9 @@ function issueDataOf(issue, parentNumber) {
   };
 }
 function prDataOf(pr) {
+  const lastHumanComment = lastHumanCommentOf(pr.thread);
   return {
+    ...lastHumanComment === undefined ? {} : { lastHumanComment },
     number: pr.number,
     title: pr.title,
     state: pr.state,
@@ -2479,7 +2526,7 @@ function collectAll(coords, read = ghGraphqlRead) {
   const prs = walk("pullRequests", PRS_QUERY, coords, read);
   return {
     issues: withParents(coords, issues.nodes, read),
-    prs: prs.nodes.map(linkedPr),
+    prs: prs.nodes.map((pr) => ({ ...linkedPr(pr), lastHumanComment: searchThread(coords, pr, read) ?? null })),
     truncated: [...issues.truncated ? ["issues"] : [], ...prs.truncated ? ["pullRequests"] : []]
   };
 }

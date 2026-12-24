@@ -1,8 +1,16 @@
 #!/usr/bin/env bun
 // @bun
-
-// src/entrypoints/machinery/reconcile-run-ending.ts
-import { parseArgs } from "util";
+var __esm = (fn, res, err) => () => {
+  if (fn)
+    try {
+      res = fn(fn = 0);
+    } catch (e) {
+      err = [e];
+    }
+  if (err)
+    throw err[0];
+  return res;
+};
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -66,11 +74,6 @@ function fenceSegments(text) {
   flush();
   return segments;
 }
-var FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-var INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
-var ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
-var THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
-var LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
 function endsBlock(rest) {
   if (rest.trim() === "")
     return true;
@@ -112,41 +115,41 @@ function stripQuotes(line, limit) {
   }
   return { depth, rest };
 }
+var FENCE, INDENTED_FENCE, ATX_HEADING, THEMATIC_BREAK, LIST_ITEM;
+var init_fence = __esm(() => {
+  FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+  INDENTED_FENCE = /^( {4,})(`{3,}|~{3,})(.*)$/;
+  ATX_HEADING = /^ {0,3}#{1,6}(?:[ \t]|$)/;
+  THEMATIC_BREAK = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+  LIST_ITEM = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+});
 
 // src/domain/work/mention.ts
-var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
-var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
 function mentionPrefix(login) {
   const name = (login ?? "").trim();
   return name ? `@${name} ` : "";
 }
+var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}", MENTION;
+var init_mention = __esm(() => {
+  init_fence();
+  MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
+});
 
 // src/domain/work/closed-target.ts
-var TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse detection|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
 function classifyDispatchRejection(error) {
   return TRANSIENT_REJECTION.test(error) ? "transient" : "permanent";
 }
+var TRANSIENT_REJECTION;
+var init_closed_target = __esm(() => {
+  init_mention();
+  TRANSIENT_REJECTION = /HTTP (?:429|5[0-9][0-9])(?![0-9])|rate limit|abuse detection|timeout|timed out|connection reset|unexpected EOF|TLS handshake|context deadline exceeded/i;
+});
 
 // src/domain/delivery/api-usage.ts
-var VALUE_FLAGS = new Set([
-  "-X",
-  "--method",
-  "-f",
-  "--raw-field",
-  "-F",
-  "--field",
-  "-H",
-  "--header",
-  "-q",
-  "--jq",
-  "-t",
-  "--template",
-  "--input",
-  "-R",
-  "--repo",
-  "--cache",
-  "--hostname"
-]);
+function isSearchCall(args) {
+  const key = endpointKey(args);
+  return key.startsWith("api search/") || key.startsWith("search ");
+}
 function endpointKey(args) {
   const positional = [];
   for (let i = 0;i < args.length; i++) {
@@ -191,8 +194,6 @@ class CallCounter {
     return `[gh-calls] total=${this.total}${free} ${rows.map(([key, n]) => `${key}=${n}`).join(" ")}`;
   }
 }
-var DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
-var REQUEST_LINE = /^\* Request to /;
 function splitDebugStderr(stderr) {
   let requests = 0;
   const kept = [];
@@ -231,12 +232,47 @@ function refusalLine(error, buckets, resetAt) {
   const rows = shown.map((b) => `${b.name} used=${b.used}/${b.limit} reset=${resetAt(b.reset)}`);
   return `[rate-limit] refused: ${said} -- ${which} -- ${rows.join(", ")}`;
 }
+var VALUE_FLAGS, DEBUG_LINE, REQUEST_LINE;
+var init_api_usage = __esm(() => {
+  VALUE_FLAGS = new Set([
+    "-X",
+    "--method",
+    "-f",
+    "--raw-field",
+    "-F",
+    "--field",
+    "-H",
+    "--header",
+    "-q",
+    "--jq",
+    "-t",
+    "--template",
+    "--input",
+    "-R",
+    "--repo",
+    "--cache",
+    "--hostname"
+  ]);
+  DEBUG_LINE = /^(?:\* Request (?:at|to|took) |\[git(?:\.exe)? .*\]$)/;
+  REQUEST_LINE = /^\* Request to /;
+});
 
 // src/domain/record/gh-calls.ts
-var GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE";
+function limitReadings(buckets, token, at) {
+  return LIMIT_BUCKETS.flatMap((bucket) => buckets.filter((b) => b.name === bucket).map(({ limit, remaining }) => ({ token, bucket, at, limit, remaining })));
+}
 function ghCallLine(line) {
   return JSON.stringify(line);
 }
+var LIMIT_BUCKETS, GH_CALLS_FILE_ENV = "ATOMATON_GH_CALLS_FILE", QUOTA_COLUMNS;
+var init_gh_calls = __esm(() => {
+  LIMIT_BUCKETS = ["core", "graphql", "search", "code_search"];
+  QUOTA_COLUMNS = [
+    ...LIMIT_BUCKETS.map((bucket) => ["github.token", bucket]),
+    ["ATOMATON_UPDATE_TOKEN", "core"],
+    ["ATOMATON_UPDATE_TOKEN", "graphql"]
+  ];
+});
 
 // src/adapters/github/gh-call-file.ts
 import { appendFileSync, existsSync, readFileSync } from "fs";
@@ -249,14 +285,14 @@ function appendGhCallLine(line, env = process.env) {
 `);
   } catch {}
 }
+var init_gh_call_file = __esm(() => {
+  init_gh_calls();
+});
 
 // src/adapters/github/gh-conditional.ts
 import { createHash, randomBytes } from "crypto";
 import { existsSync as existsSync2, lstatSync, readFileSync as readFileSync2, renameSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
-var GH_ETAG_DIR_ENV = "ATOMATON_GH_ETAG_DIR";
-var PAGE_SIZE = 100;
-var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 function planRead(args, store, identity) {
   if (store === null || args[0] !== "api")
     return { kind: "plain" };
@@ -447,10 +483,12 @@ function fileStore(dir) {
     }
   };
 }
+var GH_ETAG_DIR_ENV = "ATOMATON_GH_ETAG_DIR", PAGE_SIZE = 100, VALUE_FLAGS2;
+var init_gh_conditional = __esm(() => {
+  VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
+});
 
 // src/adapters/github/gh.ts
-var calls = new CallCounter;
-var exitHookRegistered = false;
 function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
     exitHookRegistered = true;
@@ -463,21 +501,36 @@ function countCall(args, requests = 1) {
   calls.record(args, requests);
   appendGhCallLine(ghCallLine({ counts: { [endpointKey(args)]: requests } }));
 }
-var refusalExplained = false;
+function readRateLimit(env) {
+  const argv = ["api", "rate_limit"];
+  countCall(argv);
+  const read = run([...ghCommand(), ...argv], env);
+  if (read.code !== 0)
+    return [];
+  let response;
+  try {
+    response = JSON.parse(read.stdout);
+  } catch {
+    return [];
+  }
+  const token = env === undefined ? "github.token" : "ATOMATON_UPDATE_TOKEN";
+  const buckets = parseRateBuckets(response);
+  const limits = limitReadings(buckets, token, new Date().toISOString());
+  if (limits.length > 0)
+    appendGhCallLine(ghCallLine({ limits }));
+  return buckets;
+}
+function sampleRateLimit(env) {
+  if (process.env[GH_CALLS_FILE_ENV])
+    readRateLimit(env);
+}
 function explainRefusal(result, env) {
   if (result.code === 0 || refusalExplained || !looksRateLimited(result.text))
     return;
   refusalExplained = true;
-  const limits = ["api", "rate_limit"];
-  countCall(limits);
-  const read = run([...ghCommand(), ...limits], env);
-  let buckets = [];
-  try {
-    buckets = read.code === 0 ? parseRateBuckets(JSON.parse(read.stdout)) : [];
-  } catch {}
+  const buckets = readRateLimit(env);
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
-var RUN_TIMEOUT_MS = 10 * 60000;
 function run(cmd, env) {
   const proc = Bun.spawnSync({
     cmd,
@@ -501,7 +554,6 @@ function ghCommand() {
 function gh(...args) {
   return runGh(args);
 }
-var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
 function refuseDispatch(args) {
   const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
   const rest = args.find((arg) => REST_DISPATCH.test(arg));
@@ -514,6 +566,8 @@ function runGh(args, env) {
   refuseDispatch(args);
   const result = runCounted(args, env);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
+  if (isSearchCall(args))
+    sampleRateLimit(env);
   return result;
 }
 function runCounted(args, env) {
@@ -539,7 +593,6 @@ function countNotModified() {
   calls.recordNotModified();
   appendGhCallLine(ghCallLine({ notModified: 1 }));
 }
-var store;
 function readStore() {
   if (store === undefined)
     store = openStore();
@@ -563,7 +616,6 @@ function runDispatch(argv) {
 function ghRead(...args) {
   return retryRead(args, () => gh(...args));
 }
-var READ_RETRY_DELAY_MS = [2000, 6000];
 function retryRead(argv, attempt) {
   let result = attempt();
   for (const delay of READ_RETRY_DELAY_MS) {
@@ -654,7 +706,6 @@ function dispatchWorkflowAttempt(context, workflow, args = [], log = (m) => cons
   log(`${context}: dispatched ${workflow}`);
   return { ok: true, error: "" };
 }
-var DISPATCH_RETRY_DELAY_MS = [1000, 2000];
 function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
   const log = options.log ?? ((message) => console.error(message));
   const attempts = DISPATCH_RETRY_DELAY_MS.length + 1;
@@ -672,6 +723,19 @@ function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
     Bun.sleepSync(delay);
   }
 }
+var calls, exitHookRegistered = false, refusalExplained = false, RUN_TIMEOUT_MS, REST_DISPATCH, store, READ_RETRY_DELAY_MS, DISPATCH_RETRY_DELAY_MS;
+var init_gh = __esm(() => {
+  init_closed_target();
+  init_api_usage();
+  init_gh_calls();
+  init_gh_call_file();
+  init_gh_conditional();
+  calls = new CallCounter;
+  RUN_TIMEOUT_MS = 10 * 60000;
+  REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
+  READ_RETRY_DELAY_MS = [2000, 6000];
+  DISPATCH_RETRY_DELAY_MS = [1000, 2000];
+});
 
 // src/adapters/github/comments.ts
 function commentOn(repo, number, body) {
@@ -681,6 +745,9 @@ function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
   return { ...result, ok: result.code === 0 };
 }
+var init_comments = __esm(() => {
+  init_gh();
+});
 
 // src/adapters/github/comment-list.ts
 function listComments(repo, number) {
@@ -694,14 +761,17 @@ function listComments(repo, number) {
   }
   return flat;
 }
+var init_comment_list = __esm(() => {
+  init_gh();
+});
 
 // src/domain/work/agent-name.ts
-var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
-var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*", AGENT_NAME_RE;
+var init_agent_name = __esm(() => {
+  AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
+});
 
 // src/adapters/github/tags.ts
-var TAG_PREFIX = `atomaton:`;
-var EVERY_TAG_PATTERN = [];
 function makeTag(key, valuePattern, parse, render) {
   const pattern = `<!--\\s*${TAG_PREFIX}${key}=(?:${valuePattern})\\s*-->`;
   EVERY_TAG_PATTERN.push(pattern);
@@ -744,94 +814,6 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
     search: searchValue
   };
 }
-var STOP_TAG = stringTag("stop", "requested");
-var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
-  const verb = match[1];
-  const answers = match[2];
-  const run = match[3];
-  if (verb === undefined || answers === undefined || run === undefined)
-    return;
-  return { verb, answers: Number(answers), run: Number(run) };
-}, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
-var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
-  const ask = match[1];
-  const run = match[2];
-  if (ask === undefined || run === undefined)
-    return;
-  const head = match[3];
-  return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
-}, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
-var HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
-  const state = match[1];
-  const ask = match[2];
-  const run = match[3];
-  if (state !== "wrapped-up" || ask === undefined || run === undefined)
-    return;
-  return { state, ask: Number(ask), run: Number(run) };
-}, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
-var SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) run=(\d+))?`, (match) => {
-  const supersede = match[1];
-  if (supersede === undefined)
-    return;
-  const by = match[2];
-  const run = match[3];
-  return by === undefined || run === undefined ? { supersede: Number(supersede) } : { supersede: Number(supersede), by: Number(by), run: Number(run) };
-}, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
-var PARENT_ISSUE_TAG = numericTag("parent-issue");
-var WAITING_ISSUE_TAG = numericTag("waiting-issue");
-var AWAITS_TAG = numericTag("awaits");
-var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
-var RESUMED_BY_TAG = numericTag("resumed-by");
-var UNFIXED_TAG = numericTag("unfixed");
-var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
-var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
-var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
-var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
-var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
-var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
-var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
-var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
-var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
-var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
-var CHANGED_TAG = stringTag("changed", "yes|no");
-var LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
-var AGGREGATED_TAG = numericTag("aggregated");
-var LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
-var SUB_RESULT_TAG = numericTag("sub-result");
-var HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
-  const head = match[1];
-  const ask = match[2];
-  const run = match[3];
-  return {
-    ...head !== undefined ? { head } : {},
-    ...ask !== undefined ? { ask: Number(ask) } : {},
-    ...run !== undefined ? { run: Number(run) } : {}
-  };
-}, (hold) => [
-  "validation",
-  hold.head !== undefined ? `head=${hold.head}` : "",
-  hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
-].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
-var LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
-  id: m[1],
-  sha: m[2],
-  by: m[3],
-  reds: Number(m[4]),
-  tasks: m[5].split(",").map((pair) => {
-    const [issue, agent] = pair.split(":");
-    return { issue: Number(issue), agent };
-  })
-}), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
-var LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
-var WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
-var VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
-var DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
-var SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
-var PATROL_TAG = stringTag("patrol", "redispatched|escalated");
-var PATROL_REDISPATCHED = "redispatched";
-var PATROL_ESCALATED = "escalated";
-var QUOTES_TAG = numericTag("quotes");
 function isQuotation(body) {
   return QUOTES_TAG.has(body) && ENDED_TAG.readProse(body) === undefined;
 }
@@ -859,9 +841,109 @@ function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
 }
+var TAG_PREFIX = `atomaton:`, EVERY_TAG_PATTERN, STOP_TAG, AUTO_MERGE_TAG, ENDED_TAG, TOOK_TAG, QUEUE_TAG, HANDOVER_TAG, SUPERSEDE_TAG, PARENT_ISSUE_TAG, WAITING_ISSUE_TAG, AWAITS_TAG, DEFECT_TAG, RESUMED_BY_TAG, UNFIXED_TAG, NOTIFY_TAG, ORIGIN_AGENT_TAG, UPDATE_REPAIR_TAG, DISPATCH_TAG, DISPATCHED_BY_TAG, DISPATCHES_TAG, NEXT_TAG, AGENT_TAG, EXPIRY_HEAD_TAG, REPORT_HEAD_TAG, CHANGED_TAG, LLM_CONTEXT_TAG, AGGREGATED_TAG, LINK_INVALIDATED_TAG, SUB_RESULT_TAG, HOLD_TAG, LAUNCH_GATE_TAG, LAUNCH_GATE_DONE_TAG, WORKFLOW_NOTICE_TAG, VALIDATION_REFUSED_TAG, DECLINED_UPDATE_TAG, SESSION_UNSAVED_TAG, PATROL_TAG, PATROL_REDISPATCHED = "redispatched", PATROL_ESCALATED = "escalated", QUOTES_TAG;
+var init_tags = __esm(() => {
+  init_agent_name();
+  init_mention();
+  init_fence();
+  EVERY_TAG_PATTERN = [];
+  STOP_TAG = stringTag("stop", "requested");
+  AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
+  ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)`, (match) => {
+    const verb = match[1];
+    const answers = match[2];
+    const run = match[3];
+    if (verb === undefined || answers === undefined || run === undefined)
+      return;
+    return { verb, answers: Number(answers), run: Number(run) };
+  }, ({ verb, answers, run }) => `${verb} answers=${answers} run=${run}`, ({ verb }) => `atomaton:ended=${verb}`);
+  TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a-f]{7,64}))?`, (match) => {
+    const ask = match[1];
+    const run = match[2];
+    if (ask === undefined || run === undefined)
+      return;
+    const head = match[3];
+    return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
+  }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+  QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
+    const [, at, head, base] = match;
+    if (at === undefined || head === undefined || base === undefined)
+      return { kind: "left" };
+    return { kind: "entered", approvedAt: Number(at), head, base };
+  }, (r) => r.kind === "left" ? "left" : `entered at=${r.approvedAt} head=${r.head} base=${r.base}`, () => "atomaton:queue=");
+  HANDOVER_TAG = makeCompoundTag("handover", String.raw`(wrapped-up) ask=(\d+) run=(\d+)`, (match) => {
+    const state = match[1];
+    const ask = match[2];
+    const run = match[3];
+    if (state !== "wrapped-up" || ask === undefined || run === undefined)
+      return;
+    return { state, ask: Number(ask), run: Number(run) };
+  }, ({ state, ask, run }) => `${state} ask=${ask} run=${run}`, ({ state }) => `atomaton:handover=${state}`);
+  SUPERSEDE_TAG = makeCompoundTag("supersede", String.raw`(\d+)(?: by=(\d+) run=(\d+))?`, (match) => {
+    const supersede = match[1];
+    if (supersede === undefined)
+      return;
+    const by = match[2];
+    const run = match[3];
+    return by === undefined || run === undefined ? { supersede: Number(supersede) } : { supersede: Number(supersede), by: Number(by), run: Number(run) };
+  }, ({ supersede, by, run }) => by === undefined || run === undefined ? `${supersede}` : `${supersede} by=${by} run=${run}`, ({ supersede }) => `atomaton:supersede=${supersede}`);
+  PARENT_ISSUE_TAG = numericTag("parent-issue");
+  WAITING_ISSUE_TAG = numericTag("waiting-issue");
+  AWAITS_TAG = numericTag("awaits");
+  DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
+  RESUMED_BY_TAG = numericTag("resumed-by");
+  UNFIXED_TAG = numericTag("unfixed");
+  NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
+  ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
+  UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
+  DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
+  DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
+  DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
+  NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
+  AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
+  EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
+  REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
+  CHANGED_TAG = stringTag("changed", "yes|no");
+  LLM_CONTEXT_TAG = stringTag("llm-context", "include|exclude");
+  AGGREGATED_TAG = numericTag("aggregated");
+  LINK_INVALIDATED_TAG = stringTag("link-invalidated", "[A-Za-z0-9_:@.+-]+");
+  SUB_RESULT_TAG = numericTag("sub-result");
+  HOLD_TAG = makeCompoundTag("hold", String.raw`validation(?: head=(\S+))?(?: ask=(\d+) run=(\d+))?`, (match) => {
+    const head = match[1];
+    const ask = match[2];
+    const run = match[3];
+    return {
+      ...head !== undefined ? { head } : {},
+      ...ask !== undefined ? { ask: Number(ask) } : {},
+      ...run !== undefined ? { run: Number(run) } : {}
+    };
+  }, (hold) => [
+    "validation",
+    hold.head !== undefined ? `head=${hold.head}` : "",
+    hold.ask !== undefined && hold.run !== undefined ? `ask=${hold.ask} run=${hold.run}` : ""
+  ].filter((part) => part !== "").join(" "), () => "atomaton:hold=validation");
+  LAUNCH_GATE_TAG = makeCompoundTag("launch-gate", String.raw`([A-Za-z0-9]+) sha=([0-9a-f]{7,64}) by=([a-z0-9_-]+) reds=(\d+) tasks=(\d+:[a-z0-9_-]+(?:,\d+:[a-z0-9_-]+)*)`, (m) => ({
+    id: m[1],
+    sha: m[2],
+    by: m[3],
+    reds: Number(m[4]),
+    tasks: m[5].split(",").map((pair) => {
+      const [issue, agent] = pair.split(":");
+      return { issue: Number(issue), agent };
+    })
+  }), (r) => `${r.id} sha=${r.sha} by=${r.by} reds=${r.reds} tasks=${r.tasks.map((t) => `${t.issue}:${t.agent}`).join(",")}`, () => "atomaton:launch-gate=");
+  LAUNCH_GATE_DONE_TAG = makeCompoundTag("launch-gate-done", String.raw`([A-Za-z0-9]+) outcome=(launched|red|escalated|refused|no-conclusion|stopped) reds=(\d+)`, (m) => ({ id: m[1], outcome: m[2], reds: Number(m[3]) }), (d) => `${d.id} outcome=${d.outcome} reds=${d.reds}`, () => "atomaton:launch-gate-done=");
+  WORKFLOW_NOTICE_TAG = stringTag("workflow-notice", "posted");
+  VALIDATION_REFUSED_TAG = stringTag("validation-refused", "[0-9a-f]{7,64}");
+  DECLINED_UPDATE_TAG = stringTag("update-declined", "[A-Za-z0-9][A-Za-z0-9._+-]*");
+  SESSION_UNSAVED_TAG = stringTag("session", "unsaved");
+  PATROL_TAG = stringTag("patrol", "redispatched|escalated");
+  QUOTES_TAG = numericTag("quotes");
+});
 
 // src/domain/delivery/runner-health.ts
 var QUEUED_ALERT_MINUTES = 15;
+var init_runner_health = () => {};
 
 // src/domain/work/run-title.ts
 function parseRunTitle(displayTitle) {
@@ -881,8 +963,6 @@ function parseRunTitle(displayTitle) {
 }
 
 // src/domain/work/patrol-restart.ts
-var PATROL_ATTEMPT_LIMIT = 3;
-var PATROL_STALL_MS = 6 * 3600000;
 function runOutcomeSince(runs, number, sinceMs, runnerWorkflow) {
   let newest;
   for (const run of runs) {
@@ -923,9 +1003,12 @@ function restartDecision(facts) {
     return { action: "person", why: "stalled" };
   return { action: "restart" };
 }
+var PATROL_ATTEMPT_LIMIT = 3, PATROL_STALL_MS;
+var init_patrol_restart = __esm(() => {
+  PATROL_STALL_MS = 6 * 3600000;
+});
 
 // src/adapters/github/run-status.ts
-var FINISHED_STATUS = "completed";
 function runFinished(status) {
   return status === FINISHED_STATUS;
 }
@@ -973,7 +1056,6 @@ function runHasJobs(repo, runId) {
   }
   return { read: true, hasJobs: count > 0 };
 }
-var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
 function judgeRun(run, jobs, nowMs = Date.now(), queuedMinutes = QUEUED_ALERT_MINUTES) {
   if (runFinished(run.status)) {
     return { kind: "dead", why: run.conclusion || "completed", stranded: NO_VERDICT_CONCLUSIONS.has(run.conclusion) };
@@ -998,9 +1080,6 @@ function validationStranded(repo, number, sinceMs, nowMs = Date.now()) {
   const verdict = judgeRun({ status, conclusion, createdAt }, () => runHasJobs(repo, id), nowMs);
   return verdict.kind === "dead" && verdict.stranded;
 }
-var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
-var RUNNER_WORKFLOW = "atomaton-runner.yml";
-var TURN_WORKFLOWS = [RUNNER_WORKFLOW, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
 function askingRunId() {
   const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
@@ -1134,6 +1213,14 @@ function claimLivenessOn(repo, run) {
     claim: run > 0 ? readRunStatus(repo, run) : { read: false, why: "the claim names no run" }
   };
 }
+var FINISHED_STATUS = "completed", NO_VERDICT_CONCLUSIONS, VALIDATION_WORKFLOW = "atomaton-validate-pr.yml", RUNNER_WORKFLOW = "atomaton-runner.yml", TURN_WORKFLOWS;
+var init_run_status = __esm(() => {
+  init_gh();
+  init_runner_health();
+  init_patrol_restart();
+  NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
+  TURN_WORKFLOWS = [RUNNER_WORKFLOW, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
+});
 
 // src/domain/work/actor.ts
 function actorFrom(declaresMachinery) {
@@ -1147,6 +1234,7 @@ function actorOfUserType(type) {
 function actorOfIsBot(isBot) {
   return actorFrom(isBot);
 }
+var init_actor = () => {};
 
 // src/adapters/github/outcome.ts
 function issueOutcome(reason) {
@@ -1189,6 +1277,9 @@ function readTargetState(number, repo) {
   }
   return { known: false, why: `unrecognised state ${JSON.stringify(parsed.state ?? null)}` };
 }
+var init_target_state = __esm(() => {
+  init_gh();
+});
 
 // src/adapters/github/awaited-issues.ts
 function readWaits(repo, number) {
@@ -1226,6 +1317,12 @@ function stillOpen(repo, awaited) {
 function awaitedOpenOn(repo, number) {
   return stillOpen(repo, readWaits(repo, number).awaited);
 }
+var init_awaited_issues = __esm(() => {
+  init_actor();
+  init_comment_list();
+  init_tags();
+  init_target_state();
+});
 
 // src/domain/work/effective-parent.ts
 function startedBy(startedAt, node, at) {
@@ -1253,45 +1350,6 @@ function effectiveParent(linkEvents, child, startedAt, machineryActor) {
 }
 
 // src/adapters/github/link-history.ts
-var MACHINERY_ACTOR = "[machinery]";
-var MAX_PAGES = 20;
-var BATCH = 25;
-var PAGE = 50;
-var LABEL_LIMIT = 20;
-var LINK_EVENT_TYPES = "PARENT_ISSUE_ADDED_EVENT, PARENT_ISSUE_REMOVED_EVENT, SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT";
-var PAGE_INFO = "pageInfo { hasNextPage endCursor }";
-var EVENT_NODES = `nodes {
-  __typename
-  ... on ParentIssueAddedEvent { id createdAt actor { __typename login } parent { number } }
-  ... on ParentIssueRemovedEvent { id createdAt actor { __typename login } parent { number } }
-  ... on SubIssueAddedEvent { createdAt actor { __typename login } subIssue { number } }
-  ... on SubIssueRemovedEvent { createdAt actor { __typename login } subIssue { number } }
-}`;
-var COMMENT_NODES = "nodes { createdAt body author { __typename login } }";
-var FIRST_PAGES = `
-fragment History on IssueOrPullRequest {
-  __typename
-  ... on Issue {
-    number title state stateReason
-    labels(first: $labelLimit) { nodes { name } }
-    linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
-    comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
-  }
-}`;
-var MORE_EVENTS = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
-  repository(owner:$owner, name:$name) {
-    issue(number:$number) {
-      linkEvents: timelineItems(first: $limit, after: $after, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
-    }
-  }
-}`;
-var MORE_COMMENTS = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
-  repository(owner:$owner, name:$name) {
-    issue(number:$number) { comments(first: $limit, after: $after) { ${PAGE_INFO} ${COMMENT_NODES} } }
-  }
-}`;
 function checkedTime(raw, what) {
   if (typeof raw !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(raw) || Number.isNaN(Date.parse(raw))) {
     throw new Error(`${what} has no valid time (${JSON.stringify(raw ?? null)})`);
@@ -1419,6 +1477,42 @@ function replayLinks(repo, number, currentChildren, read = ghGraphqlRead) {
 function replayedParent(repo, number, read = ghGraphqlRead) {
   return replayLinks(repo, number, undefined, read).parent ?? 0;
 }
+var MACHINERY_ACTOR = "[machinery]", MAX_PAGES = 20, BATCH = 25, PAGE = 50, LABEL_LIMIT = 20, LINK_EVENT_TYPES = "PARENT_ISSUE_ADDED_EVENT, PARENT_ISSUE_REMOVED_EVENT, SUB_ISSUE_ADDED_EVENT, SUB_ISSUE_REMOVED_EVENT", PAGE_INFO = "pageInfo { hasNextPage endCursor }", EVENT_NODES = `nodes {
+  __typename
+  ... on ParentIssueAddedEvent { id createdAt actor { __typename login } parent { number } }
+  ... on ParentIssueRemovedEvent { id createdAt actor { __typename login } parent { number } }
+  ... on SubIssueAddedEvent { createdAt actor { __typename login } subIssue { number } }
+  ... on SubIssueRemovedEvent { createdAt actor { __typename login } subIssue { number } }
+}`, COMMENT_NODES = "nodes { createdAt body author { __typename login } }", FIRST_PAGES, MORE_EVENTS, MORE_COMMENTS;
+var init_link_history = __esm(() => {
+  init_actor();
+  init_gh();
+  init_tags();
+  FIRST_PAGES = `
+fragment History on IssueOrPullRequest {
+  __typename
+  ... on Issue {
+    number title state stateReason
+    labels(first: $labelLimit) { nodes { name } }
+    linkEvents: timelineItems(first: $limit, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
+    comments(first: $limit) { ${PAGE_INFO} ${COMMENT_NODES} }
+  }
+}`;
+  MORE_EVENTS = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) {
+      linkEvents: timelineItems(first: $limit, after: $after, itemTypes: [${LINK_EVENT_TYPES}]) { ${PAGE_INFO} ${EVENT_NODES} }
+    }
+  }
+}`;
+  MORE_COMMENTS = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!, $after:String!) {
+  repository(owner:$owner, name:$name) {
+    issue(number:$number) { comments(first: $limit, after: $after) { ${PAGE_INFO} ${COMMENT_NODES} } }
+  }
+}`;
+});
 
 // src/domain/work/issue-links.ts
 function dedupeByNumber(...lists) {
@@ -1429,6 +1523,9 @@ function dedupeByNumber(...lists) {
         seen.set(item.number, item);
   return [...seen.values()].sort((a, b) => a.number - b.number);
 }
+var init_issue_links = __esm(() => {
+  init_fence();
+});
 
 // src/adapters/github/issue-links.ts
 function openUnderOf(repo, number) {
@@ -1443,27 +1540,6 @@ function openUnderOf(repo, number) {
     return;
   }
 }
-var LINK_LIMIT = 50;
-var QUERY = `
-query($owner:String!, $name:String!, $number:Int!, $limit:Int!) {
-  repository(owner:$owner, name:$name) {
-    issueOrPullRequest(number:$number) {
-      __typename
-      ... on Issue {
-        subIssues(first:$limit) { nodes { number } }
-        closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
-          nodes { number title state merged body }
-        }
-        timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
-          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
-        }
-      }
-      ... on PullRequest {
-        closingIssuesReferences(first:$limit) { nodes { number title state stateReason } }
-      }
-    }
-  }
-}`;
 function normalise(node) {
   return {
     number: node.number,
@@ -1522,22 +1598,35 @@ function issueLinks(repo, number) {
     pullRequests: dedupeByNumber(declared, referenced)
   };
 }
-
-// src/adapters/github/reopened.ts
-var QUERY2 = `
-query($owner:String!, $name:String!, $number:Int!) {
+var LINK_LIMIT = 50, QUERY = `
+query($owner:String!, $name:String!, $number:Int!, $limit:Int!) {
   repository(owner:$owner, name:$name) {
     issueOrPullRequest(number:$number) {
+      __typename
       ... on Issue {
-        timelineItems(last:1, itemTypes:[REOPENED_EVENT]) {
-          nodes {
-            ... on ReopenedEvent { createdAt }
-          }
+        subIssues(first:$limit) { nodes { number } }
+        closedByPullRequestsReferences(first:$limit, includeClosedPrs:true) {
+          nodes { number title state merged body }
         }
+        timelineItems(last:$limit, itemTypes:[CROSS_REFERENCED_EVENT]) {
+          nodes { ... on CrossReferencedEvent { source { ... on PullRequest { number title state merged body } } } }
+        }
+      }
+      ... on PullRequest {
+        closingIssuesReferences(first:$limit) { nodes { number title state stateReason } }
       }
     }
   }
 }`;
+var init_issue_links2 = __esm(() => {
+  init_awaited_issues();
+  init_gh();
+  init_link_history();
+  init_tags();
+  init_issue_links();
+});
+
+// src/adapters/github/reopened.ts
 function reopenedAfter(repo, number, since) {
   const reopened = lastReopenedAt(repo, number);
   return reopened.known && reopened.at !== undefined && reopened.at >= since;
@@ -1558,15 +1647,28 @@ function lastReopenedAt(repo, number) {
     return { known: false, why };
   }
 }
-
-// src/adapters/runner/config.ts
-import { readFileSync as readFileSync3 } from "fs";
+var QUERY2 = `
+query($owner:String!, $name:String!, $number:Int!) {
+  repository(owner:$owner, name:$name) {
+    issueOrPullRequest(number:$number) {
+      ... on Issue {
+        timelineItems(last:1, itemTypes:[REOPENED_EVENT]) {
+          nodes {
+            ... on ReopenedEvent { createdAt }
+          }
+        }
+      }
+    }
+  }
+}`;
+var init_reopened = __esm(() => {
+  init_gh();
+});
 
 // src/domain/delivery/path-patterns.ts
 function pathMatches(file, pattern) {
   return pattern.endsWith("/**") ? file.startsWith(pattern.slice(0, -2)) : file === pattern;
 }
-var NEGATION = "!";
 function pathPatternNegates(pattern) {
   return pattern.startsWith(NEGATION);
 }
@@ -1586,7 +1688,6 @@ function pathPatternListProblem(patterns) {
     return "";
   return "every pattern is an exclusion, so the list matches nothing. An exclusion takes " + "a file back out of a pattern before it in the same list, so name what it covers first.";
 }
-var GLOB_CHARACTERS = /[*?[\]{}]/;
 function pathPatternProblem(pattern) {
   if (typeof pattern !== "string" || pattern.trim() === "") {
     return "a path pattern must be a non-empty string";
@@ -1617,112 +1718,47 @@ function pathPatternProblem(pattern) {
   }
   return "";
 }
+var NEGATION = "!", GLOB_CHARACTERS;
+var init_path_patterns = __esm(() => {
+  GLOB_CHARACTERS = /[*?[\]{}]/;
+});
 
 // src/domain/delivery/required-check.ts
 var CHECK_JOB_NAME = "atomaton-check";
 
 // src/domain/delivery/merge-readiness.ts
-var DEFAULT_GOVERNED_PATHS = [".github/**"];
 function governedPathsIn(files, patterns) {
   return files.filter((file) => pathClaimedBy(file, patterns));
 }
+var DEFAULT_GOVERNED_PATHS;
+var init_merge_readiness = __esm(() => {
+  init_path_patterns();
+  DEFAULT_GOVERNED_PATHS = [".github/**"];
+});
 
 // src/domain/machinery/machinery-layout.ts
-var USER_ROOT = ".github/atomaton";
-var RUNTIME_ROOT = ".github/atomaton-runtime";
-var CONFIG_FILE = `${USER_ROOT}/config.yaml`;
-var MODELS_FILE = `${USER_ROOT}/models.yaml`;
-var AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
-var PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
-var SKILLS_DIR = `${USER_ROOT}/skills`;
-var USER_README = `${USER_ROOT}/README.md`;
-var TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
-var DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
-var DELEGATES_DIR = `${USER_ROOT}/delegates`;
-var DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
-var TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
-var TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
-var RULESETS_DIR = `${USER_ROOT}/rulesets`;
-var SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
-var LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
-var RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
-var CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
-var MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+var USER_ROOT = ".github/atomaton", RUNTIME_ROOT = ".github/atomaton-runtime", CONFIG_FILE, MODELS_FILE, AGENT_DEFINITIONS_DIR, PROMPT_TEMPLATE, SKILLS_DIR, USER_README, TOOLS_DIR, DEFAULTS_FILE, DELEGATES_DIR, DELEGATES_FILE, TOOL_HOOKS_DIR, TOOL_PACKAGES_FILE, RULESETS_DIR, SCRIPTS_DIR, LOCAL_SCRIPTS_DIR, RELEASE_VERIFY_ENTRY, CONFIG_DECLARATION, MACHINERY_ROOT_VAR = "ATOMATON_MACHINERY_ROOT";
+var init_machinery_layout = __esm(() => {
+  CONFIG_FILE = `${USER_ROOT}/config.yaml`;
+  MODELS_FILE = `${USER_ROOT}/models.yaml`;
+  AGENT_DEFINITIONS_DIR = `${USER_ROOT}/agent-definitions`;
+  PROMPT_TEMPLATE = `${USER_ROOT}/prompt-template.md`;
+  SKILLS_DIR = `${USER_ROOT}/skills`;
+  USER_README = `${USER_ROOT}/README.md`;
+  TOOLS_DIR = `${RUNTIME_ROOT}/tools`;
+  DEFAULTS_FILE = `${RUNTIME_ROOT}/defaults.yaml`;
+  DELEGATES_DIR = `${USER_ROOT}/delegates`;
+  DELEGATES_FILE = `${DELEGATES_DIR}/delegates.yaml`;
+  TOOL_HOOKS_DIR = `${TOOLS_DIR}/hooks`;
+  TOOL_PACKAGES_FILE = `${TOOLS_DIR}/packages.json`;
+  RULESETS_DIR = `${USER_ROOT}/rulesets`;
+  SCRIPTS_DIR = `${RUNTIME_ROOT}/scripts`;
+  LOCAL_SCRIPTS_DIR = `${RUNTIME_ROOT}/local-scripts`;
+  RELEASE_VERIFY_ENTRY = `${SCRIPTS_DIR}/validate-deliverable.ts`;
+  CONFIG_DECLARATION = `${RUNTIME_ROOT}/config-declaration.json`;
+});
 
 // src/domain/delivery/declared-secrets.ts
-var SECRET_SLOTS = 10;
-var SECRET_SLOT_PREFIX = "ATOMATON_SECRET_";
-var NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
-var RUN_CREDENTIALS = [
-  "OPENAI_API_KEY",
-  "OPENROUTER_API_KEY",
-  "ORCAROUTER_API_KEY",
-  "ANTHROPIC_API_KEY",
-  "ATOMA_COPILOT_TOKEN",
-  "CLAUDE_CODE_OAUTH_TOKEN",
-  "ANTIGRAVITY_OAUTH_TOKEN_FILE",
-  "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE",
-  "CODEX_API_KEY",
-  "GH_TOKEN"
-];
-var AGENT_ENV_NAMES = [
-  "HOME",
-  "PATH",
-  "AGENT",
-  "ATOMATON_UNTRUSTED_USER",
-  MACHINERY_ROOT_VAR,
-  "GITHUB_REPOSITORY",
-  "BRANCH",
-  "NUMBER",
-  "NOTIFY",
-  "TYPE",
-  "ATOMATON_RELOAD_COUNT",
-  "ATOMATON_OPS_LOG",
-  "ATOMATON_GH_CALLS_FILE",
-  "ATOMATON_RUN_DIR",
-  "ATOMATON_RUN_URL",
-  "ATOMATON_DISPATCHED_BY",
-  "ATOMATON_ASK_ID",
-  "GITHUB_RUN_ID",
-  "MCP_TOOL_TIMEOUT",
-  "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
-  "XDG_CACHE_HOME",
-  "XDG_CONFIG_HOME",
-  "XDG_DATA_HOME",
-  "BUN_INSTALL_CACHE_DIR",
-  "npm_config_cache",
-  "PIP_CACHE_DIR",
-  "CARGO_HOME",
-  "OPENAI_BASE_URL",
-  "ATOMA_CLAUDE_BIN",
-  "ATOMA_CLAUDE_ACP_BIN",
-  "ATOMA_ANTIGRAVITY_BIN",
-  "ATOMA_ANTIGRAVITY_EFFORT",
-  "ATOMA_CODEX_BIN",
-  "ATOMA_CODEX_ACP_BIN"
-];
-var RUN_STEP_NAMES = [
-  "OPENROUTER_BASE_URL",
-  "ORCAROUTER_BASE_URL",
-  "ANTHROPIC_BASE_URL",
-  "COPILOT_BASE_URL",
-  "ATOMA_PROVIDER",
-  "OPENAI_BASE_URL_IN",
-  "ATOMA_CLAUDE_BIN_IN",
-  "ATOMA_CLAUDE_ACP_BIN_IN",
-  "ATOMA_ANTIGRAVITY_BIN_IN",
-  "ATOMA_ANTIGRAVITY_EFFORT_IN",
-  "ATOMA_CODEX_BIN_IN",
-  "ATOMA_CODEX_ACP_BIN_IN"
-];
-var TOOL_SECRETS = {
-  field: "tools.secrets",
-  reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
-};
-var JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
-var PR_TREE_VAR = "ATOMATON_PR_TREE";
-var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
-var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
 function resolveDeclaredSecrets(raw, destination) {
   const { field, reserved } = destination;
   if (raw === undefined || raw === null)
@@ -1763,9 +1799,82 @@ function resolveDeclaredSecrets(raw, destination) {
   }
   return problems.length > 0 ? { names: [], problems } : { names, problems };
 }
+var SECRET_SLOTS = 10, SECRET_SLOT_PREFIX = "ATOMATON_SECRET_", NAME_PATTERN, RUN_CREDENTIALS, AGENT_ENV_NAMES, RUN_STEP_NAMES, TOOL_SECRETS, JOB_ENV, PR_TREE_VAR = "ATOMATON_PR_TREE", CHECK_JOB_RESERVED, DEPLOY_JOB_RESERVED;
+var init_declared_secrets = __esm(() => {
+  init_machinery_layout();
+  NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+  RUN_CREDENTIALS = [
+    "OPENAI_API_KEY",
+    "OPENROUTER_API_KEY",
+    "ORCAROUTER_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "ATOMA_COPILOT_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "ANTIGRAVITY_OAUTH_TOKEN_FILE",
+    "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE",
+    "CODEX_API_KEY",
+    "GH_TOKEN"
+  ];
+  AGENT_ENV_NAMES = [
+    "HOME",
+    "PATH",
+    "AGENT",
+    "ATOMATON_UNTRUSTED_USER",
+    MACHINERY_ROOT_VAR,
+    "GITHUB_REPOSITORY",
+    "BRANCH",
+    "NUMBER",
+    "NOTIFY",
+    "TYPE",
+    "ATOMATON_RELOAD_COUNT",
+    "ATOMATON_OPS_LOG",
+    "ATOMATON_GH_CALLS_FILE",
+    "ATOMATON_RUN_DIR",
+    "ATOMATON_RUN_URL",
+    "ATOMATON_DISPATCHED_BY",
+    "ATOMATON_ASK_ID",
+    "GITHUB_RUN_ID",
+    "MCP_TOOL_TIMEOUT",
+    "CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT",
+    "XDG_CACHE_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_DATA_HOME",
+    "BUN_INSTALL_CACHE_DIR",
+    "npm_config_cache",
+    "PIP_CACHE_DIR",
+    "CARGO_HOME",
+    "OPENAI_BASE_URL",
+    "ATOMA_CLAUDE_BIN",
+    "ATOMA_CLAUDE_ACP_BIN",
+    "ATOMA_ANTIGRAVITY_BIN",
+    "ATOMA_ANTIGRAVITY_EFFORT",
+    "ATOMA_CODEX_BIN",
+    "ATOMA_CODEX_ACP_BIN"
+  ];
+  RUN_STEP_NAMES = [
+    "OPENROUTER_BASE_URL",
+    "ORCAROUTER_BASE_URL",
+    "ANTHROPIC_BASE_URL",
+    "COPILOT_BASE_URL",
+    "ATOMA_PROVIDER",
+    "OPENAI_BASE_URL_IN",
+    "ATOMA_CLAUDE_BIN_IN",
+    "ATOMA_CLAUDE_ACP_BIN_IN",
+    "ATOMA_ANTIGRAVITY_BIN_IN",
+    "ATOMA_ANTIGRAVITY_EFFORT_IN",
+    "ATOMA_CODEX_BIN_IN",
+    "ATOMA_CODEX_ACP_BIN_IN"
+  ];
+  TOOL_SECRETS = {
+    field: "tools.secrets",
+    reserved: new Set([...RUN_CREDENTIALS, ...AGENT_ENV_NAMES, ...RUN_STEP_NAMES])
+  };
+  JOB_ENV = ["ATOMATON_COMMANDS", "GH_TOKEN"];
+  CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
+  DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
+});
 
 // src/domain/delivery/runner-label.ts
-var DEFAULT_RUNNER = "ubuntu-latest";
 function resolveRunsOn(configured) {
   if (configured === undefined || configured === null)
     return { labels: [DEFAULT_RUNNER], problems: [] };
@@ -1807,16 +1916,9 @@ function resolveJsonRunsOn(text) {
   }
   return { labels: parsed.map((entry) => entry.trim()), problems: [] };
 }
+var DEFAULT_RUNNER = "ubuntu-latest";
 
 // src/domain/delivery/wave-plan.ts
-var WAVE_SLOTS = [1, 2, 3, 4, 5];
-var WAVE_LIMIT = WAVE_SLOTS.length;
-var MAX_TIMEOUT_MINUTES = 360;
-var DEFAULT_CHECK_TIMEOUT_MINUTES = 30;
-var DEFAULT_DEPLOY_TIMEOUT_MINUTES = 60;
-var WAVE_QUEUE_MINUTES = 15;
-var WAIT_CEILING_MINUTES = 330;
-var WAIT_MARGIN_MINUTES = 15;
 function wavePlan(selected) {
   const waves = new Map;
   for (const entry of selected) {
@@ -1847,7 +1949,6 @@ function planMinutes(waves) {
 function waitFor(entries) {
   return waitMinutes(planMinutes(wavePlan(entries)));
 }
-var DEFAULT_CHECK_WAIT_MINUTES = DEFAULT_CHECK_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
 function waitProblem(entries) {
   const waves = wavePlan(entries);
   const work = waveMinutes(waves);
@@ -1863,17 +1964,14 @@ function waveGapProblem(waves) {
     return "";
   return `declares wave ${used.join(", wave ")} \u2014 wave ${missing.join(", ")} ` + `has no entry. Waves number from 1 with no gaps, because each one runs after the one ` + `before it, so a missing wave is a wait that nothing fills.`;
 }
+var WAVE_SLOTS, WAVE_LIMIT, MAX_TIMEOUT_MINUTES = 360, DEFAULT_CHECK_TIMEOUT_MINUTES = 30, DEFAULT_DEPLOY_TIMEOUT_MINUTES = 60, WAVE_QUEUE_MINUTES = 15, WAIT_CEILING_MINUTES = 330, WAIT_MARGIN_MINUTES = 15, DEFAULT_CHECK_WAIT_MINUTES;
+var init_wave_plan = __esm(() => {
+  WAVE_SLOTS = [1, 2, 3, 4, 5];
+  WAVE_LIMIT = WAVE_SLOTS.length;
+  DEFAULT_CHECK_WAIT_MINUTES = DEFAULT_CHECK_TIMEOUT_MINUTES + WAVE_QUEUE_MINUTES;
+});
 
 // src/domain/delivery/declared-jobs.ts
-var NAME_PATTERN2 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-var DECLARED_JOB_KEYS = [
-  "name",
-  "runs_on",
-  "commands",
-  "secrets",
-  "wave",
-  "timeout_minutes"
-];
 function isRecord(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -1963,9 +2061,22 @@ function readSecrets(raw, reserved, path, where, problems) {
   problems.push(...found);
   return found.length > 0 ? null : names;
 }
+var NAME_PATTERN2, DECLARED_JOB_KEYS;
+var init_declared_jobs = __esm(() => {
+  init_declared_secrets();
+  init_wave_plan();
+  NAME_PATTERN2 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+  DECLARED_JOB_KEYS = [
+    "name",
+    "runs_on",
+    "commands",
+    "secrets",
+    "wave",
+    "timeout_minutes"
+  ];
+});
 
 // src/domain/delivery/environment-extras.ts
-var NAME_PATTERN3 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 function isRecord2(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2022,40 +2133,45 @@ function resolveExtrasNames(raw, where, problems) {
   }
   return [...new Set(names)];
 }
+var NAME_PATTERN3;
+var init_environment_extras = __esm(() => {
+  NAME_PATTERN3 = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+});
 
 // src/domain/delivery/check-jobs.ts
-var CHECKS = {
-  where: "checks.jobs",
-  secrets: CHECK_JOB_RESERVED,
-  defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
-  waitedFor: true,
-  extra: {
-    keys: ["extras"],
-    read: (entry, where, problems) => {
-      const extras = resolveExtrasNames(entry.extras, where, problems);
-      return extras === null ? null : { extras };
-    }
-  }
-};
 function resolveChecks(section, keys, defaultRunner) {
   const container = typeof section === "object" && section !== null ? section : {};
   return resolveDeclaredJobs(container.jobs, { ...CHECKS, keys, defaultRunner });
 }
-var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
+var CHECKS, NO_CHECKS;
+var init_check_jobs = __esm(() => {
+  init_declared_jobs();
+  init_declared_secrets();
+  init_environment_extras();
+  init_wave_plan();
+  CHECKS = {
+    where: "checks.jobs",
+    secrets: CHECK_JOB_RESERVED,
+    defaultTimeoutMinutes: DEFAULT_CHECK_TIMEOUT_MINUTES,
+    waitedFor: true,
+    extra: {
+      keys: ["extras"],
+      read: (entry, where, problems) => {
+        const extras = resolveExtrasNames(entry.extras, where, problems);
+        return extras === null ? null : { extras };
+      }
+    }
+  };
+  NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
+});
 
 // src/domain/work/filed-issue.ts
 var AGENT_ISSUE_OFF = "off";
+var init_filed_issue = __esm(() => {
+  init_agent_name();
+});
 
 // src/domain/delivery/merge-gates.ts
-var CONDITION_KEYS = [
-  "files_added",
-  "files_removed",
-  "files_modified",
-  "files_changed",
-  "labels",
-  "title_matches"
-];
-var GATE_KEYS = ["reason", "when"];
 function quotedList(keys) {
   const quoted = keys.map((key) => `\`${key}\``);
   return quoted.length === 2 ? quoted.join(" and ") : quoted.join(", ");
@@ -2176,7 +2292,6 @@ function resolveMergeGates(raw, keys) {
   });
   return problems.length > 0 ? { gates: [], problems } : { gates, problems };
 }
-var ALL_STATUSES = ["added", "removed", "modified"];
 function filesMatching(files, statuses, patterns) {
   if (patterns.length === 0)
     return [];
@@ -2221,6 +2336,20 @@ function matchMergeGates(gates, facts) {
   }
   return matches;
 }
+var CONDITION_KEYS, GATE_KEYS, ALL_STATUSES;
+var init_merge_gates = __esm(() => {
+  init_path_patterns();
+  CONDITION_KEYS = [
+    "files_added",
+    "files_removed",
+    "files_modified",
+    "files_changed",
+    "labels",
+    "title_matches"
+  ];
+  GATE_KEYS = ["reason", "when"];
+  ALL_STATUSES = ["added", "removed", "modified"];
+});
 
 // src/domain/delivery/deploy-jobs.ts
 function refPatternProblem(pattern) {
@@ -2262,36 +2391,6 @@ function refsFrom(keys) {
     }
   };
 }
-var DEPLOY_ARMS = {
-  merge: {
-    key: "on_merge",
-    rules: {
-      where: "deploy.on_merge",
-      secrets: DEPLOY_JOB_RESERVED,
-      defaultTimeoutMinutes: DEFAULT_DEPLOY_TIMEOUT_MINUTES,
-      extra: refsFrom({ branches: true })
-    }
-  },
-  tag: {
-    key: "on_tag",
-    rules: {
-      where: "deploy.on_tag",
-      secrets: DEPLOY_JOB_RESERVED,
-      defaultTimeoutMinutes: DEFAULT_DEPLOY_TIMEOUT_MINUTES,
-      extra: refsFrom({ branches: true, tags: true })
-    }
-  },
-  demand: {
-    key: "on_demand",
-    rules: {
-      where: "deploy.on_demand",
-      secrets: DEPLOY_JOB_RESERVED,
-      defaultTimeoutMinutes: DEFAULT_DEPLOY_TIMEOUT_MINUTES,
-      extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
-    }
-  }
-};
-var TRIGGERS = Object.keys(DEPLOY_ARMS);
 function isRecord4(value) {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -2315,20 +2414,58 @@ function resolveDeployJobs(deploy, keys, defaultRunner) {
   }
   return problems.length > 0 ? { jobs: [], problems } : { jobs, problems };
 }
+var DEPLOY_ARMS, TRIGGERS;
+var init_deploy_jobs = __esm(() => {
+  init_declared_jobs();
+  init_declared_secrets();
+  init_wave_plan();
+  DEPLOY_ARMS = {
+    merge: {
+      key: "on_merge",
+      rules: {
+        where: "deploy.on_merge",
+        secrets: DEPLOY_JOB_RESERVED,
+        defaultTimeoutMinutes: DEFAULT_DEPLOY_TIMEOUT_MINUTES,
+        extra: refsFrom({ branches: true })
+      }
+    },
+    tag: {
+      key: "on_tag",
+      rules: {
+        where: "deploy.on_tag",
+        secrets: DEPLOY_JOB_RESERVED,
+        defaultTimeoutMinutes: DEFAULT_DEPLOY_TIMEOUT_MINUTES,
+        extra: refsFrom({ branches: true, tags: true })
+      }
+    },
+    demand: {
+      key: "on_demand",
+      rules: {
+        where: "deploy.on_demand",
+        secrets: DEPLOY_JOB_RESERVED,
+        defaultTimeoutMinutes: DEFAULT_DEPLOY_TIMEOUT_MINUTES,
+        extra: { keys: [], read: () => ({ branches: [], tags: [] }) }
+      }
+    }
+  };
+  TRIGGERS = Object.keys(DEPLOY_ARMS);
+});
 
 // src/domain/delivery/declared-config.ts
-var NEW_RELEASE_MODES = ["issue", "pr"];
-var NEW_RELEASE_SCOPES = ["all", "marked"];
-var MERGE_POLICIES = ["auto", "manual"];
 function isMergePolicy(value) {
   return typeof value === "string" && MERGE_POLICIES.includes(value);
 }
-var PATROL_MODES = ["on", "off"];
 function isPatrolMode(value) {
   return typeof value === "string" && PATROL_MODES.includes(value);
 }
-var PATROL_OFF = "off";
-var CHAIN_LABELS = ["in_progress", "waiting_for_person", "waiting_for_retry", "sub_issue", "launched"];
+var NEW_RELEASE_MODES, NEW_RELEASE_SCOPES, MERGE_POLICIES, PATROL_MODES, PATROL_OFF = "off", CHAIN_LABELS;
+var init_declared_config = __esm(() => {
+  NEW_RELEASE_MODES = ["issue", "pr"];
+  NEW_RELEASE_SCOPES = ["all", "marked"];
+  MERGE_POLICIES = ["auto", "manual"];
+  PATROL_MODES = ["on", "off"];
+  CHAIN_LABELS = ["in_progress", "waiting_for_person", "waiting_for_retry", "sub_issue", "launched"];
+});
 
 // src/domain/delivery/shipped-workflows.ts
 function dispatchableWorkflow(name) {
@@ -2338,57 +2475,18 @@ function dispatchableWorkflow(name) {
   }
   return trimmed;
 }
-var DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
-var DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
-var RUNNER_WORKFLOW2 = dispatchableWorkflow("atomaton-runner.yml");
-var PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
-var ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
-var UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
+var DEFAULT_CI_WORKFLOW, DEFAULT_CD_WORKFLOW, RUNNER_WORKFLOW2, PR_VALIDATION_WORKFLOW, ISSUE_CLOSED_WORKFLOW, MERGE_QUEUE_WORKFLOW, UPDATE_WORKFLOW;
+var init_shipped_workflows = __esm(() => {
+  DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+  DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+  RUNNER_WORKFLOW2 = dispatchableWorkflow("atomaton-runner.yml");
+  PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+  ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
+  MERGE_QUEUE_WORKFLOW = dispatchableWorkflow("atomaton-merge-queue.yml");
+  UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
+});
 
 // src/domain/delivery/deliverable-integrity.ts
-var REQUIRED_AGENT_KEYS = [
-  { key: "on_config_finding" },
-  { key: "on_agent_issue", also: AGENT_ISSUE_OFF }
-];
-var CONFIG_SCHEMA = {
-  children: {
-    base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
-    checks: {
-      children: {
-        jobs: null,
-        your_workflow: null
-      }
-    },
-    deploy: {
-      children: {
-        on_merge: null,
-        on_tag: null,
-        on_demand: null,
-        your_workflow: null
-      }
-    },
-    merge: { children: { policy: null, governed_paths: null, gates: null } },
-    update: { children: { on_new_release: null, detection_scope: null } },
-    chain: {
-      children: {
-        labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
-      }
-    },
-    patrol: { children: { mode: null } },
-    api_quota: { children: { defer_below: null } },
-    agents: { children: { on_config_finding: null, on_agent_issue: null } },
-    tools: {
-      children: {
-        secrets: null,
-        watch: { anyName: null },
-        servers: { anyName: { anyName: null } },
-        packages: { children: { npm: null, bun: null, pip: null } }
-      }
-    }
-  }
-};
-var RETIRED_CONFIG_KEYS = ["chain.after_runs_without_change"];
 function publishedSchema() {
   const schema = structuredClone(CONFIG_SCHEMA);
   for (const path of RETIRED_CONFIG_KEYS) {
@@ -2474,7 +2572,6 @@ function configDeclaration(version) {
     }
   };
 }
-var DEPLOYED_CONFIG_DECLARATION = configDeclaration();
 function configProblems(facts) {
   const problems = [];
   const declaration = facts.declaration ?? DEPLOYED_CONFIG_DECLARATION;
@@ -2561,6 +2658,62 @@ function configProblems(facts) {
   }
   return problems;
 }
+var REQUIRED_AGENT_KEYS, CONFIG_SCHEMA, RETIRED_CONFIG_KEYS, DEPLOYED_CONFIG_DECLARATION;
+var init_deliverable_integrity = __esm(() => {
+  init_check_jobs();
+  init_filed_issue();
+  init_declared_secrets();
+  init_declared_jobs();
+  init_environment_extras();
+  init_merge_gates();
+  init_deploy_jobs();
+  init_declared_config();
+  init_shipped_workflows();
+  REQUIRED_AGENT_KEYS = [
+    { key: "on_config_finding" },
+    { key: "on_agent_issue", also: AGENT_ISSUE_OFF }
+  ];
+  CONFIG_SCHEMA = {
+    children: {
+      base_branch: null,
+      environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+      checks: {
+        children: {
+          jobs: null,
+          your_workflow: null
+        }
+      },
+      deploy: {
+        children: {
+          on_merge: null,
+          on_tag: null,
+          on_demand: null,
+          your_workflow: null
+        }
+      },
+      merge: { children: { policy: null, governed_paths: null, gates: null } },
+      update: { children: { on_new_release: null, detection_scope: null } },
+      chain: {
+        children: {
+          labels: { children: Object.fromEntries(CHAIN_LABELS.map((name) => [name, null])), anyName: null }
+        }
+      },
+      patrol: { children: { mode: null } },
+      api_quota: { children: { defer_below: null } },
+      agents: { children: { on_config_finding: null, on_agent_issue: null } },
+      tools: {
+        children: {
+          secrets: null,
+          watch: { anyName: null },
+          servers: { anyName: { anyName: null } },
+          packages: { children: { npm: null, bun: null, pip: null } }
+        }
+      }
+    }
+  };
+  RETIRED_CONFIG_KEYS = ["chain.after_runs_without_change"];
+  DEPLOYED_CONFIG_DECLARATION = configDeclaration();
+});
 
 // src/adapters/runner/deliverable-facts.ts
 import { existsSync as existsSync3, readdirSync, statSync } from "fs";
@@ -2578,6 +2731,7 @@ function agentNamesIn(agentDir) {
 function workflowFilesIn(workflowDir) {
   return entriesIn(workflowDir, "workflow files cannot be listed").filter((file) => file.endsWith(".yml") || file.endsWith(".yaml")).sort();
 }
+var init_deliverable_facts = () => {};
 
 // src/adapters/runner/machinery.ts
 function machineryRoot() {
@@ -2587,12 +2741,15 @@ function machineryPath(relative) {
   const root = machineryRoot();
   return root ? `${root}/${relative}` : relative;
 }
+var init_machinery = __esm(() => {
+  init_machinery_layout();
+});
 
 // src/adapters/runner/config.ts
+import { readFileSync as readFileSync3 } from "fs";
 function configPath() {
   return machineryPath(CONFIG_FILE);
 }
-var WORKFLOWS_DIR = ".github/workflows";
 function parseConfig(text) {
   return Bun.YAML.parse(text);
 }
@@ -2614,14 +2771,6 @@ function readConfigText(text, path) {
     return { status: "broken", path, reason: error.message };
   }
 }
-
-class ConfigMissing extends Error {
-  constructor(path) {
-    super(`${path} is not there, so there is no configuration to read`);
-  }
-}
-var loaded;
-var found;
 function loadConfig() {
   if (loaded)
     return loaded.config;
@@ -2642,13 +2791,6 @@ function loadConfig() {
   loaded = { config };
   return config;
 }
-var DEFAULT_LABELS = {
-  in_progress: "atomaton/in-progress",
-  waiting_for_person: "atomaton/waiting-for-person",
-  waiting_for_retry: "atomaton/waiting-for-retry",
-  sub_issue: "atomaton/sub-issue",
-  launched: "atomaton/launched"
-};
 function getLabel(key) {
   return loadConfig().chain?.labels?.[key] ?? DEFAULT_LABELS[key];
 }
@@ -2688,17 +2830,41 @@ function getWorkflowName(kind, fallback) {
     return dispatchableWorkflow(named);
   return fallback ?? null;
 }
+var WORKFLOWS_DIR = ".github/workflows", ConfigMissing, loaded, found, DEFAULT_LABELS;
+var init_config = __esm(() => {
+  init_merge_readiness();
+  init_check_jobs();
+  init_environment_extras();
+  init_wave_plan();
+  init_deliverable_integrity();
+  init_merge_gates();
+  init_declared_config();
+  init_filed_issue();
+  init_machinery_layout();
+  init_shipped_workflows();
+  init_deliverable_facts();
+  init_machinery();
+  ConfigMissing = class ConfigMissing extends Error {
+    constructor(path) {
+      super(`${path} is not there, so there is no configuration to read`);
+    }
+  };
+  DEFAULT_LABELS = {
+    in_progress: "atomaton/in-progress",
+    waiting_for_person: "atomaton/waiting-for-person",
+    waiting_for_retry: "atomaton/waiting-for-retry",
+    sub_issue: "atomaton/sub-issue",
+    launched: "atomaton/launched"
+  };
+});
 
 // src/domain/work/addressee.ts
-var resolvedAgainstRoster = Symbol("atomaton.addressee");
+var resolvedAgainstRoster;
+var init_addressee = __esm(() => {
+  resolvedAgainstRoster = Symbol("atomaton.addressee");
+});
 
 // src/domain/work/stale-lock.ts
-var CLAIM_WITHOUT_RUN_MINUTES = 360;
-var PARK_COLLECTION_MINUTES = 30;
-var AWAITING_CHECKS_GRACE_MINUTES = 60;
-var ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
-var ASK_UNSEEN_GRACE_SECONDS = 30;
-var VALIDATION_HOLD_STALE_MINUTES = 20;
 function validationHoldStale(heldAtMs, nowMs) {
   return nowMs - heldAtMs >= VALIDATION_HOLD_STALE_MINUTES * 60000;
 }
@@ -2782,20 +2948,24 @@ function lockVerdict(args) {
     return "undetermined";
   return freshness === "fresh" ? "hold" : "release";
 }
+var CLAIM_WITHOUT_RUN_MINUTES = 360, PARK_COLLECTION_MINUTES = 30, AWAITING_CHECKS_GRACE_MINUTES = 60, ASK_RUN_GRACE_MINUTES, ASK_UNSEEN_GRACE_SECONDS = 30, VALIDATION_HOLD_STALE_MINUTES = 20;
+var init_stale_lock = __esm(() => {
+  ASK_RUN_GRACE_MINUTES = AWAITING_CHECKS_GRACE_MINUTES;
+});
 
 // src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
 function isControlCommand(name) {
   return CONTROL_COMMAND_NAMES.includes(name);
 }
 function controlLabel(name) {
   return name ? `!${name}` : "";
 }
+var CONTROL_COMMAND_NAMES;
+var init_control_commands = __esm(() => {
+  CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
+});
 
 // src/domain/work/comment-command.ts
-var COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
-var CONTROL_RE = /^!([a-z][a-z0-9_-]*)(?:\s+(.*))?$/;
-var DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
 function recoveryLines(agent) {
   return [
     `- Continue: comment \`/${agent}\` and put what to do next on the following lines.`,
@@ -2803,7 +2973,6 @@ function recoveryLines(agent) {
     "  it from the issue."
   ];
 }
-var NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
 function parseCommentCommand(body) {
   if (!body)
     return NOTHING;
@@ -2847,7 +3016,16 @@ function readControl(name, modifier) {
     error: `'${controlLabel(name)}' takes nothing after it. To resume with an instruction, use '/<agent>' and put the instruction on the following lines.`
   };
 }
-var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+var COMMAND_RE, CONTROL_RE, DISPATCH_RE, NOTHING, FENCED_NAME_RE;
+var init_comment_command = __esm(() => {
+  init_agent_name();
+  init_control_commands();
+  COMMAND_RE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})(?:\\s+(.*))?$`);
+  CONTROL_RE = /^!([a-z][a-z0-9_-]*)(?:\s+(.*))?$/;
+  DISPATCH_RE = new RegExp(`^<!--\\s*atomaton:dispatch\\s*=\\s*(${AGENT_NAME_PATTERN})\\s*-->`);
+  NOTHING = { agent: "", control: "", sessionMode: "continue", error: "" };
+  FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
+});
 
 // src/domain/work/parked-parent.ts
 function parkedParentLine(wait) {
@@ -2938,6 +3116,11 @@ function handoverFailureNotice(agent, runUrl, notify = "", parentWait, patrolRei
     ...recoveryLines(agent)
   ];
 }
+var init_handover = __esm(() => {
+  init_comment_command();
+  init_mention();
+  init_patrol_restart();
+});
 
 // src/domain/work/thread.ts
 function eventOf(entry, readers) {
@@ -3072,6 +3255,9 @@ function threadHold(events, openClaim) {
     return { kind: "chain" };
   return { kind: "with-person" };
 }
+var init_thread = __esm(() => {
+  init_handover();
+});
 
 // src/adapters/github/thread.ts
 function claimOf(body) {
@@ -3079,41 +3265,6 @@ function claimOf(body) {
     return;
   return TOOK_TAG.readProse(body);
 }
-var readers = {
-  ending: (body) => {
-    const ended = ENDED_TAG.readProse(body)?.verb;
-    if (ended === "handoff")
-      return "handed-off";
-    if (ended === "waiting")
-      return "waiting";
-    if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
-      return "returned";
-    return "";
-  },
-  requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
-  isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
-  claim: claimOf,
-  answeredAsk: (body) => {
-    const answers = ENDED_TAG.readProse(body)?.answers;
-    return answers !== undefined && answers > 0 ? answers : undefined;
-  },
-  supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
-  endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
-  wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
-  dispatches: (body) => DISPATCHES_TAG.readProse(body),
-  isMachineryHold: (body) => HOLD_TAG.hasProse(body),
-  machineryHold: (body) => {
-    const hold = HOLD_TAG.readProse(body);
-    return hold?.ask !== undefined && hold.ask > 0 && hold.run !== undefined && hold.run > 0 ? { ask: hold.ask, run: hold.run } : undefined;
-  }
-};
-var endingWalkReaders = {
-  ending: readers.ending,
-  quoted: isQuotation,
-  claim: claimOf,
-  ended: (body) => ENDED_TAG.readProse(body),
-  handover: (body) => HANDOVER_TAG.readProse(body)
-};
 function isHumanComment(comment) {
   return actorOfUserType(comment.user?.type) === "person";
 }
@@ -3256,18 +3407,69 @@ function holdHealed(repo, number, shaped, runListing) {
   });
   return verdict === "release" ? { kind: "free" } : hold;
 }
+var readers, endingWalkReaders;
+var init_thread2 = __esm(() => {
+  init_gh();
+  init_comment_list();
+  init_tags();
+  init_run_status();
+  init_issue_links2();
+  init_reopened();
+  init_config();
+  init_addressee();
+  init_stale_lock();
+  init_comment_command();
+  init_actor();
+  init_thread();
+  readers = {
+    ending: (body) => {
+      const ended = ENDED_TAG.readProse(body)?.verb;
+      if (ended === "handoff")
+        return "handed-off";
+      if (ended === "waiting")
+        return "waiting";
+      if (ended === "stopped" || ended === "limit" || ended === "done" || ended === "refused")
+        return "returned";
+      return "";
+    },
+    requestedAgent: (body) => parseCommentCommand(proseOnly(body)).agent,
+    isDispatchMarker: (body) => DISPATCH_TAG.hasProse(body),
+    claim: claimOf,
+    answeredAsk: (body) => {
+      const answers = ENDED_TAG.readProse(body)?.answers;
+      return answers !== undefined && answers > 0 ? answers : undefined;
+    },
+    supersededAsk: (body) => SUPERSEDE_TAG.readProse(body)?.supersede,
+    endingAgent: (body) => AGENT_TAG.readProse(body) ?? "",
+    wrappedUp: (body) => HANDOVER_TAG.readProse(body) !== undefined,
+    dispatches: (body) => DISPATCHES_TAG.readProse(body),
+    isMachineryHold: (body) => HOLD_TAG.hasProse(body),
+    machineryHold: (body) => {
+      const hold = HOLD_TAG.readProse(body);
+      return hold?.ask !== undefined && hold.ask > 0 && hold.run !== undefined && hold.run > 0 ? { ask: hold.ask, run: hold.run } : undefined;
+    }
+  };
+  endingWalkReaders = {
+    ending: readers.ending,
+    quoted: isQuotation,
+    claim: claimOf,
+    ended: (body) => ENDED_TAG.readProse(body),
+    handover: (body) => HANDOVER_TAG.readProse(body)
+  };
+});
 
 // src/domain/work/author-membership.ts
-var WRITE_PERMISSIONS = ["admin", "write"];
 function permissionAllowsWrite(permission) {
   if (typeof permission !== "string")
     return false;
   return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
 }
+var WRITE_PERMISSIONS;
+var init_author_membership = __esm(() => {
+  WRITE_PERMISSIONS = ["admin", "write"];
+});
 
 // src/adapters/github/author-can-write.ts
-var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
-var answered = new Map;
 function authorCanWrite(repo, login) {
   if (!repo || !login || !LOGIN.test(login))
     return false;
@@ -3286,6 +3488,13 @@ ${stdout}`))
   answered.set(key, can);
   return can;
 }
+var LOGIN, answered;
+var init_author_can_write = __esm(() => {
+  init_author_membership();
+  init_gh();
+  LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+  answered = new Map;
+});
 
 // src/adapters/github/agent-on-issue.ts
 function agentNamedBy(entry, canWrite) {
@@ -3314,12 +3523,21 @@ function mostRecentAgentOn(repo, number) {
     return "";
   }
 }
+var init_agent_on_issue = __esm(() => {
+  init_thread2();
+  init_tags();
+  init_comment_command();
+  init_author_can_write();
+});
 
 // src/adapters/github/handover-record.ts
 function handoverRecordBody(record, body) {
   return [LLM_CONTEXT_TAG.write("exclude"), HANDOVER_TAG.write(record), body].join(`
 `);
 }
+var init_handover_record = __esm(() => {
+  init_tags();
+});
 
 // src/adapters/github/parent-issue.ts
 function log(message) {
@@ -3334,7 +3552,6 @@ function parentIssueOf(repo, issue) {
     return { known: false, why };
   }
 }
-var MAX_PARENT_HOPS = 6;
 function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
   const visited = new Set;
   let current = start;
@@ -3349,6 +3566,10 @@ function* parentChain(start, read, maxHops = MAX_PARENT_HOPS) {
     current = parent.parent;
   }
 }
+var MAX_PARENT_HOPS = 6;
+var init_parent_issue = __esm(() => {
+  init_link_history();
+});
 
 // src/adapters/github/notify.ts
 function log2(message) {
@@ -3397,34 +3618,12 @@ function resolveNotify(repo, number) {
     log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
   return owner;
 }
-
-// src/adapters/github/parked-parent.ts
-function log3(message) {
-  console.error(`[atomaton-parked-parent] ${message}`);
-}
-function parkedParentOf(repo, node) {
-  const found = parentIssueOf(repo, node);
-  if (!found.known)
-    return;
-  if (found.parent <= 0)
-    return;
-  return parkedParentAt(repo, found.parent);
-}
-function parkedParentAt(repo, parent) {
-  const state = readTargetState(parent, repo);
-  if (!state.known) {
-    log3(`WARN could not read #${parent}'s state (${state.why}); no parent context is added`);
-    return;
-  }
-  if (state.state !== "open")
-    return { parent, open: false, parked: false };
-  try {
-    return { parent, open: true, parked: parkedOn(repo, parent) };
-  } catch (error) {
-    log3(`WARN could not read #${parent}'s thread (${error.message}); no parent context is added`);
-    return;
-  }
-}
+var init_notify = __esm(() => {
+  init_gh();
+  init_tags();
+  init_parent_issue();
+  init_actor();
+});
 
 // src/adapters/github/turn-comment.ts
 function turnHeader(h) {
@@ -3436,9 +3635,11 @@ function turnHeader(h) {
     ENDED_TAG.write({ verb: h.ended, answers: h.answers ?? 0, run: h.run ?? 0 })
   ];
 }
+var init_turn_comment = __esm(() => {
+  init_tags();
+});
 
 // src/domain/work/handback.ts
-var NEWER_CLAIM = "a newer claim holds the turn";
 function handbackStands(state) {
   const { standing, anchor } = state;
   if (!standing.readable) {
@@ -3533,10 +3734,13 @@ function ownStartMarker(comments, readers, anchor, from) {
   }
   return marker !== undefined && claimed > 0 ? marker : undefined;
 }
+var NEWER_CLAIM = "a newer claim holds the turn";
+var init_handback = __esm(() => {
+  init_thread();
+});
 
 // src/adapters/runner/ops-log.ts
 import { appendFileSync as appendFileSync2 } from "fs";
-var OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
 function logOp(op, payload = {}) {
   const entry = { ts: new Date().toISOString(), op, ...payload };
   try {
@@ -3546,6 +3750,10 @@ function logOp(op, payload = {}) {
     console.error(`[ops-log] WARN: failed to write op log: ${e}`);
   }
 }
+var OPS_LOG_PATH;
+var init_ops_log = __esm(() => {
+  OPS_LOG_PATH = process.env.ATOMATON_OPS_LOG ?? "/tmp/atomaton_ops.log";
+});
 
 // src/adapters/github/validation-refusal.ts
 function validationRefusalLines(head, sentence, cause) {
@@ -3559,7 +3767,9 @@ function validationRefusalLines(head, sentence, cause) {
     "```"
   ];
 }
-
+var init_validation_refusal = __esm(() => {
+  init_tags();
+});
 // src/domain/work/thread-standing.ts
 function openUnder(siblings) {
   return [...siblings.children, ...siblings.pullRequests].filter((node) => node.state === "open").length;
@@ -3697,13 +3907,50 @@ function unreadableMergeSignals(why) {
 function unreadableSiblings(why) {
   return { source: "issue-tree", read: false, why };
 }
+var init_thread_standing = __esm(() => {
+  init_thread();
+});
+
+// src/adapters/github/start-chain.ts
+var init_start_chain = __esm(() => {
+  init_closed_target();
+  init_thread_standing();
+  init_gh();
+  init_parent_issue();
+  init_tags();
+  init_thread2();
+  init_target_state();
+});
 
 // src/adapters/github/sub-issue-report.ts
-var REPORT_FOLD_OPEN = "<details><summary>Report</summary>";
-var REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
+var REPORT_FOLD_OPEN = "<details><summary>Report</summary>", REPORT_OPENING;
+var init_sub_issue_report = __esm(() => {
+  init_gh();
+  init_issue_links2();
+  init_thread2();
+  init_tags();
+  init_actor();
+  init_comment_command();
+  REPORT_OPENING = `${LLM_CONTEXT_TAG.write("include")}
 ${REPORT_FOLD_OPEN}
 
 **Sub-issue #`;
+});
+
+// src/adapters/github/launch-gate-thread.ts
+var init_launch_gate_thread = __esm(() => {
+  init_gh();
+  init_actor();
+  init_tags();
+});
+// src/adapters/github/sibling-check.ts
+var init_sibling_check = __esm(() => {
+  init_issue_links2();
+  init_sub_issue_report();
+  init_thread2();
+  init_launch_gate_thread();
+  init_run_status();
+});
 // src/adapters/github/node-lock.ts
 function standingAskOn(repo, number, presence, excludeCommentId, runListing) {
   const comments = readAskState(repo, number, undefined, runListing).comments;
@@ -3754,12 +4001,73 @@ function newestRequest(comments, excludeCommentId) {
   }
   return;
 }
+var init_node_lock = __esm(() => {
+  init_issue_links2();
+  init_reopened();
+  init_config();
+  init_thread2();
+  init_thread();
+  init_handover();
+  init_stale_lock();
+  init_run_status();
+  init_run_status();
+});
+
+// src/adapters/github/busy-descendants.ts
+var init_busy_descendants = __esm(() => {
+  init_thread_standing();
+  init_stale_lock();
+  init_issue_links2();
+  init_node_lock();
+  init_run_status();
+  init_sibling_check();
+  init_sub_issue_report();
+  init_tags();
+  init_thread2();
+});
+
+// src/adapters/github/repo-slug.ts
+var init_repo_slug = __esm(() => {
+  init_gh();
+});
+
+// src/adapters/github/removed-comment.ts
+var init_removed_comment = __esm(() => {
+  init_gh();
+  init_repo_slug();
+  init_comments();
+  init_actor();
+  init_tags();
+  init_thread2();
+  init_thread();
+  init_comment_command();
+  init_mention();
+});
+
+// src/adapters/actions/dispatch.ts
+var init_dispatch = __esm(() => {
+  init_gh();
+  init_shipped_workflows();
+  init_ops_log();
+  init_start_chain();
+  init_sibling_check();
+  init_busy_descendants();
+  init_actor();
+  init_thread2();
+  init_node_lock();
+  init_repo_slug();
+  init_tags();
+  init_closed_target();
+  init_handover();
+  init_thread_standing();
+  init_handover_record();
+  init_removed_comment();
+});
 
 // src/adapters/actions/workflow-change-notice.ts
 function log4(message) {
   console.error(`[atomaton-github] ${message}`);
 }
-var WORKFLOWS_DIR2 = ".github/workflows/";
 function workflowChangeNotice() {
   return [
     "Atomaton: this pull request changes files under `.github/workflows/`.",
@@ -3811,10 +4119,14 @@ function noticeAlreadyPosted(repo, prNumber) {
     return;
   }
 }
-
+var WORKFLOWS_DIR2 = ".github/workflows/";
+var init_workflow_change_notice = __esm(() => {
+  init_gh();
+  init_comments();
+  init_thread2();
+  init_tags();
+});
 // src/adapters/github/branch-names.ts
-var BRANCH_PREFIX = "atomaton/issue-";
-var OWNED_SUFFIX = /^-(\d+)$/;
 function ordinalOfBranch(name, issue) {
   const base = `${BRANCH_PREFIX}${issue}`;
   if (!name.startsWith(base))
@@ -3825,6 +4137,33 @@ function ordinalOfBranch(name, issue) {
   const match = OWNED_SUFFIX.exec(rest);
   return match ? Number(match[1]) : 0;
 }
+var BRANCH_PREFIX = "atomaton/issue-", OWNED_SUFFIX;
+var init_branch_names = __esm(() => {
+  OWNED_SUFFIX = /^-(\d+)$/;
+});
+
+// src/adapters/github/issue-branches.ts
+var init_issue_branches = __esm(() => {
+  init_gh();
+  init_branch_names();
+});
+
+// src/adapters/github/branch-reads.ts
+var init_branch_reads = __esm(() => {
+  init_gh();
+  init_config();
+});
+
+// src/adapters/github/branch-placement.ts
+var init_branch_placement = __esm(() => {
+  init_gh();
+  init_parent_issue();
+  init_issue_branches();
+  init_branch_reads();
+  init_branch_names();
+  init_branch_names();
+});
+
 // src/adapters/actions/dispatch-targets.ts
 function log5(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -3880,11 +4219,6 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
   }
   return false;
 }
-var MAX_VALIDATION_RELAUNCHES = 2;
-var VERIFY_WAIT_VAR = "ATOMATON_DISPATCH_VERIFY_WAIT_MS";
-var VERIFY_LOOKS = 4;
-var VERIFY_DEFAULT_WAIT_MS = 1e4;
-var CLOCK_SKEW_MS = 5000;
 function verifyValidationHasJobs(repo, prNumber, dispatchedAt) {
   const wait = Number(process.env[VERIFY_WAIT_VAR]);
   const fallback = (process.env.ATOMATON_FAKE_GH ?? "").trim() !== "" ? 1 : VERIFY_DEFAULT_WAIT_MS;
@@ -3942,9 +4276,29 @@ function holdAnnouncing(repo, prNumber, head) {
   }
   return;
 }
+var MAX_VALIDATION_RELAUNCHES = 2, VERIFY_WAIT_VAR = "ATOMATON_DISPATCH_VERIFY_WAIT_MS", VERIFY_LOOKS = 4, VERIFY_DEFAULT_WAIT_MS = 1e4, CLOCK_SKEW_MS = 5000;
+var init_dispatch_targets = __esm(() => {
+  init_gh();
+  init_ops_log();
+  init_run_status();
+  init_thread2();
+  init_tags();
+  init_comments();
+  init_validation_refusal();
+  init_config();
+  init_dispatch();
+  init_workflow_change_notice();
+  init_filed_issue();
+  init_mention();
+  init_notify();
+  init_branch_placement();
+  init_deploy_jobs();
+  init_shipped_workflows();
+  init_awaited_issues();
+  init_target_state();
+});
 
 // src/adapters/github/branch-rules.ts
-var FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
 function readBranchRules(repo, baseRef) {
   if (!baseRef)
     return { known: false, why: "no base branch was given" };
@@ -3974,16 +4328,24 @@ function readBranchRules(repo, baseRef) {
     return { known: false, why: `the branch rules for ${baseRef} were not valid JSON` };
   }
 }
+var FEATURE_UNAVAILABLE;
+var init_branch_rules = __esm(() => {
+  init_gh();
+  FEATURE_UNAVAILABLE = /upgrade to github|make this repository public/i;
+});
 
 // src/domain/work/pr-validation.ts
-var PASSING = new Set(["success", "skipped", "neutral"]);
 function conclusionPassed(conclusion) {
   return PASSING.has((conclusion ?? "").trim().toLowerCase());
 }
+var PASSING;
+var init_pr_validation = __esm(() => {
+  init_addressee();
+  init_handback();
+  PASSING = new Set(["success", "skipped", "neutral"]);
+});
 
 // src/domain/delivery/standing-verdict.ts
-var MIRROR_EXTERNAL_ID = "atomaton-mirror";
-var MIRROR_CI_PREFIX = "CI: ";
 function recordedCiConclusion(mirror) {
   const title = mirror.output?.title ?? "";
   return title.startsWith(MIRROR_CI_PREFIX) ? title.slice(MIRROR_CI_PREFIX.length) : undefined;
@@ -3994,8 +4356,6 @@ function isMirrorCheckRun(run) {
 function mirrorCheckRuns(runs) {
   return runs.filter((run) => isMirrorCheckRun(run));
 }
-var RANK = { passing: 0, pending: 1, failing: 2 };
-var COMPLETED = "completed";
 function standingOf(run) {
   if (run.status !== COMPLETED)
     return "pending";
@@ -4029,6 +4389,11 @@ function standingVerdicts(runs, ci) {
 function standingVerdict(runs, name, ci) {
   return runs.some((run) => run.name === name) ? verdictFor(runs, name, ci) : { name, standing: "absent", stale: false };
 }
+var MIRROR_EXTERNAL_ID = "atomaton-mirror", MIRROR_CI_PREFIX = "CI: ", RANK, COMPLETED = "completed";
+var init_standing_verdict = __esm(() => {
+  init_pr_validation();
+  RANK = { passing: 0, pending: 1, failing: 2 };
+});
 
 // src/adapters/github/pull-request.ts
 function viewArgs(repo, number, fields) {
@@ -4051,8 +4416,12 @@ function readPullRequest(repo, number, fields) {
     return { known: false, why: `${what}: the answer was not JSON` };
   }
 }
-var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
-var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+var NO_PATCH, UNREADABLE_ENTRY;
+var init_pull_request = __esm(() => {
+  init_gh();
+  NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
+  UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+});
 
 // src/entrypoints/machinery/lib/pr-head-branch.ts
 function prHead(pr) {
@@ -4066,9 +4435,13 @@ function isBranchName(name) {
     return false;
   return gitRun("check-ref-format", "--branch", name).code === 0;
 }
+var init_pr_head_branch = __esm(() => {
+  init_gh();
+  init_branch_reads();
+  init_pull_request();
+});
 
 // src/entrypoints/machinery/lib/handoff-validation.ts
-var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
 function handoffValidationNeeded(signals) {
   if (signals.kind !== "pr") {
     return { dispatch: false, why: "the node is an issue, which nothing merges" };
@@ -4198,10 +4571,18 @@ function checksOnHead(repo, pr) {
   const checks = readChecks(repo, sha);
   return contexts.map((context) => standingVerdict(checks, context));
 }
+var COMMIT_IS_FINAL;
+var init_handoff_validation = __esm(() => {
+  init_dispatch_targets();
+  init_branch_rules();
+  init_gh();
+  init_standing_verdict();
+  init_pull_request();
+  init_pr_head_branch();
+  COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
+});
 
 // src/entrypoints/machinery/lib/turn-labels.ts
-var VERIFY_DELAYS_MS = [1000, 2000, 4000];
-var NOT_FOUND = /HTTP 404(?![0-9])/;
 function applyTurnLabels(phase, repo, number, options = {}) {
   const inProgress = getLabel("in_progress");
   const waitingForPerson = getLabel("waiting_for_person");
@@ -4274,47 +4655,67 @@ function applyTurnLabels(phase, repo, number, options = {}) {
   }
   throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
 }
-
-// src/adapters/actions/ci-run.ts
-var VERDICT_EVENTS = new Set(["workflow_dispatch", "pull_request"]);
+var VERIFY_DELAYS_MS, NOT_FOUND;
+var init_turn_labels = __esm(() => {
+  init_gh();
+  init_config();
+  init_target_state();
+  init_handoff_validation();
+  VERIFY_DELAYS_MS = [1000, 2000, 4000];
+  NOT_FOUND = /HTTP 404(?![0-9])/;
+});
 
 // src/shared/tool-output.ts
-var TOOL_OUTPUT_BUDGET = 8000;
-var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
-var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
+var TOOL_OUTPUT_BUDGET = 8000, TOOL_OUTPUT_BACKSTOP, PER_ITEM_BUDGET;
+var init_tool_output = __esm(() => {
+  TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
+  PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
+});
 
 // src/domain/machinery/delegates.ts
-var FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
-var FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
-var SHELL_PROGRAM_TOOLS = ["bash"];
-var EXACT_DELEGATE_TOOL_SETS = [
-  {
-    delegate: "delegate",
-    servers: [
-      { server: "files", provides: FILES_PROGRAM_TOOLS },
-      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
-    ],
-    promise: "The writing sub-run holds the whole file surface and a shell \u2014 the description its caller " + "chooses it by promises reading, searching and changing files and one command to answer a " + "question, and its caller commits whatever the sub-run changes."
-  },
-  {
-    delegate: "delegate_large",
-    servers: [
-      { server: "files", provides: FILES_PROGRAM_TOOLS },
-      { server: "shell", provides: SHELL_PROGRAM_TOOLS }
-    ],
-    promise: "The paid writing sub-run holds the same surface as the free one: the tier is a property of " + "the model, not of the tools, and a task the free tier could not finish is not a smaller task."
-  },
-  {
-    delegate: "delegate_readonly",
-    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
-    promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
-  },
-  {
-    delegate: "delegate_readonly_large",
-    servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
-    promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
-  }
-];
+var FILES_PROGRAM_TOOLS, FILES_READONLY_PROGRAM_TOOLS, SHELL_PROGRAM_TOOLS, EXACT_DELEGATE_TOOL_SETS;
+var init_delegates = __esm(() => {
+  init_tool_output();
+  FILES_PROGRAM_TOOLS = ["read", "grep", "glob", "edit", "write", "list"];
+  FILES_READONLY_PROGRAM_TOOLS = ["read", "grep", "glob", "list"];
+  SHELL_PROGRAM_TOOLS = ["bash"];
+  EXACT_DELEGATE_TOOL_SETS = [
+    {
+      delegate: "delegate",
+      servers: [
+        { server: "files", provides: FILES_PROGRAM_TOOLS },
+        { server: "shell", provides: SHELL_PROGRAM_TOOLS }
+      ],
+      promise: "The writing sub-run holds the whole file surface and a shell \u2014 the description its caller " + "chooses it by promises reading, searching and changing files and one command to answer a " + "question, and its caller commits whatever the sub-run changes."
+    },
+    {
+      delegate: "delegate_large",
+      servers: [
+        { server: "files", provides: FILES_PROGRAM_TOOLS },
+        { server: "shell", provides: SHELL_PROGRAM_TOOLS }
+      ],
+      promise: "The paid writing sub-run holds the same surface as the free one: the tier is a property of " + "the model, not of the tools, and a task the free tier could not finish is not a smaller task."
+    },
+    {
+      delegate: "delegate_readonly",
+      servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+      promise: "The read-only sub-run holds the four reading tools and nothing that writes. The mode its " + "tools file passes is the whole of what makes the delegate safe to hand to an agent that " + "must not change the tree, and the tools arrive under their bare names because the " + 'description promises its caller "its own `grep`, `glob` and `read`".'
+    },
+    {
+      delegate: "delegate_readonly_large",
+      servers: [{ server: "files_readonly", provides: FILES_READONLY_PROGRAM_TOOLS }],
+      promise: "The paid read-only sub-run holds the same four reading tools as the free one, for the same " + "reason: nothing in this tier may write, whoever is paying for the reading."
+    }
+  ];
+});
+
+// src/adapters/runner/agent-definitions.ts
+var init_agent_definitions = __esm(() => {
+  init_delegates();
+  init_machinery_layout();
+  init_addressee();
+  init_machinery();
+});
 
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
@@ -4322,12 +4723,9 @@ import { fileURLToPath } from "url";
 function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
-
-// src/entrypoints/machinery/launch-gate.ts
-var ref = defineScript(import.meta.url);
-var LAUNCH_GATE_STALE_MS = 30 * 60 * 1000;
-if (false)
-  ;
+var init_script_ref = __esm(() => {
+  init_machinery_layout();
+});
 
 // src/adapters/github/merge-signals.ts
 function log7(message) {
@@ -4341,25 +4739,6 @@ function governedPathProblems() {
     ...listProblem ? [listProblem] : []
   ].filter((problem) => problem !== "").map((problem) => `\`merge.governed_paths\`: ${problem}`);
 }
-var STATUS_MAP = {
-  added: "added",
-  copied: "added",
-  renamed: "added",
-  removed: "removed",
-  modified: "modified",
-  changed: "modified"
-};
-var NOT_A_CHANGE = new Set(["unchanged"]);
-var MERGE_STATE_RETRY_DELAY_MS = [2000, 4000, 8000];
-var MERGE_VERDICTS = {
-  CLEAN: "clear",
-  UNSTABLE: "unrequired-failure",
-  DRAFT: "draft",
-  DIRTY: "conflicting",
-  BEHIND: "behind",
-  BLOCKED: "blocked",
-  UNKNOWN: "unknown"
-};
 function mergeVerdict(reported) {
   return MERGE_VERDICTS[reported.toUpperCase()] ?? "unknown";
 }
@@ -4427,7 +4806,6 @@ function readActiveRuns(repo, sha) {
     evidence: { status: run.status ?? "unknown" }
   }));
 }
-var NO_CI_RUNS = { active: [], namesHead: false };
 function readCiRunsNamingHead(repo, sha) {
   const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
   const { code, stdout, stderr } = ghRead("api", `repos/${repo}/actions/workflows/${workflow}/runs?per_page=100`);
@@ -4583,8 +4961,303 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
     headVerdictWritten
   };
 }
+var STATUS_MAP, NOT_A_CHANGE, MERGE_STATE_RETRY_DELAY_MS, MERGE_VERDICTS, NO_CI_RUNS;
+var init_merge_signals = __esm(() => {
+  init_gh();
+  init_actor();
+  init_thread2();
+  init_pull_request();
+  init_branch_rules();
+  init_branch_names();
+  init_parent_issue();
+  init_tags();
+  init_config();
+  init_shipped_workflows();
+  init_merge_readiness();
+  init_stale_lock();
+  init_run_status();
+  init_standing_verdict();
+  init_path_patterns();
+  init_merge_gates();
+  STATUS_MAP = {
+    added: "added",
+    copied: "added",
+    renamed: "added",
+    removed: "removed",
+    modified: "modified",
+    changed: "modified"
+  };
+  NOT_A_CHANGE = new Set(["unchanged"]);
+  MERGE_STATE_RETRY_DELAY_MS = [2000, 4000, 8000];
+  MERGE_VERDICTS = {
+    CLEAN: "clear",
+    UNSTABLE: "unrequired-failure",
+    DRAFT: "draft",
+    DIRTY: "conflicting",
+    BEHIND: "behind",
+    BLOCKED: "blocked",
+    UNKNOWN: "unknown"
+  };
+  NO_CI_RUNS = { active: [], namesHead: false };
+});
+
+// src/domain/delivery/auto-merge.ts
+var init_auto_merge = () => {};
+
+// src/domain/delivery/merge-queue.ts
+var init_merge_queue = () => {};
+
+// src/adapters/github/merge-queue-thread.ts
+var init_merge_queue_thread = __esm(() => {
+  init_auto_merge();
+  init_merge_queue();
+  init_gh();
+  init_tags();
+  init_thread2();
+});
+
+// src/adapters/github/merge-standing.ts
+var init_merge_standing = __esm(() => {
+  init_thread_standing();
+  init_merge_signals();
+  init_thread2();
+});
+
+// src/adapters/github/merge-execution.ts
+var init_merge_execution = __esm(() => {
+  init_gh();
+  init_tags();
+  init_merge_standing();
+  init_dispatch_targets();
+  init_auto_merge();
+  init_merge_readiness();
+});
+
+// src/adapters/aggregation.ts
+var init_aggregation = __esm(() => {
+  init_gh();
+  init_sibling_check();
+  init_awaited_issues();
+  init_dispatch();
+  init_notify();
+  init_tags();
+  init_parent_issue();
+  init_reopened();
+  init_agent_on_issue();
+  init_thread2();
+  init_comments();
+  init_sub_issue_report();
+  init_thread_standing();
+  init_closed_target();
+  init_stale_lock();
+  init_mention();
+});
+
+// src/adapters/github/merged-node.ts
+var init_merged_node = __esm(() => {
+  init_pull_request();
+  init_tags();
+  init_actor();
+  init_thread2();
+});
+
+// src/adapters/github/remaining-branches.ts
+var init_remaining_branches = __esm(() => {
+  init_issue_branches();
+});
+
+// src/domain/work/close-request.ts
+var CLOSE_REQUEST_LINE, ALREADY_CLOSED_LINE, NOTHING_MADE_LINE;
+var init_close_request = __esm(() => {
+  init_mention();
+  CLOSE_REQUEST_LINE = "**This issue was opened by a person: close it yourself if the work below is done, " + "or comment what to do instead.**";
+  ALREADY_CLOSED_LINE = "**This issue is already closed, so there is nothing here to ask you to close.** " + "Reopen it if the work it describes is not done.";
+  NOTHING_MADE_LINE = "**Concluded without making anything:** this thread has no pull request, commit or sub-issue. " + "The reason the agent gave is the conclusion below.";
+});
+
+// src/domain/work/handoff.ts
+var init_handoff = __esm(() => {
+  init_addressee();
+  init_mention();
+});
+
+// src/adapters/post-merge.ts
+var init_post_merge = __esm(() => {
+  init_dispatch_targets();
+  init_aggregation();
+  init_actor();
+  init_comments();
+  init_gh();
+  init_merged_node();
+  init_notify();
+  init_remaining_branches();
+  init_sub_issue_report();
+  init_target_state();
+  init_turn_comment();
+  init_agent_definitions();
+  init_ops_log();
+  init_addressee();
+  init_close_request();
+  init_handoff();
+});
+// src/entrypoints/machinery/resume-waiting-issue.ts
+var ref2;
+var init_resume_waiting_issue = __esm(() => {
+  init_dispatch_targets();
+  init_awaited_issues();
+  init_comments();
+  init_actor();
+  init_gh();
+  init_notify();
+  init_tags();
+  init_thread2();
+  init_target_state();
+  init_turn_comment();
+  init_config();
+  init_script_ref();
+  init_turn_labels();
+  ref2 = defineScript(import.meta.url);
+  if (false)
+    ;
+});
+
+// src/entrypoints/machinery/lib/merge-queue-ports.ts
+var init_merge_queue_ports = __esm(() => {
+  init_dispatch_targets();
+  init_comments();
+  init_gh();
+  init_merge_queue_thread();
+  init_merge_execution();
+  init_notify();
+  init_tags();
+  init_turn_comment();
+  init_post_merge();
+  init_agent_definitions();
+  init_addressee();
+  init_mention();
+  init_resume_waiting_issue();
+  init_turn_labels();
+});
+
+// src/entrypoints/machinery/reconcile-run-ending.ts
+init_comments();
+init_agent_on_issue();
+init_handover_record();
+init_notify();
+import { parseArgs } from "util";
+
+// src/adapters/github/parked-parent.ts
+init_parent_issue();
+init_target_state();
+init_thread2();
+function log3(message) {
+  console.error(`[atomaton-parked-parent] ${message}`);
+}
+function parkedParentOf(repo, node) {
+  const found = parentIssueOf(repo, node);
+  if (!found.known)
+    return;
+  if (found.parent <= 0)
+    return;
+  return parkedParentAt(repo, found.parent);
+}
+function parkedParentAt(repo, parent) {
+  const state = readTargetState(parent, repo);
+  if (!state.known) {
+    log3(`WARN could not read #${parent}'s state (${state.why}); no parent context is added`);
+    return;
+  }
+  if (state.state !== "open")
+    return { parent, open: false, parked: false };
+  try {
+    return { parent, open: true, parked: parkedOn(repo, parent) };
+  } catch (error) {
+    log3(`WARN could not read #${parent}'s thread (${error.message}); no parent context is added`);
+    return;
+  }
+}
+
+// src/entrypoints/machinery/reconcile-run-ending.ts
+init_thread2();
+init_turn_comment();
+init_comment_command();
+init_handover();
+init_handback();
+init_mention();
+init_thread();
+init_run_status();
+init_patrol_restart();
+init_turn_labels();
+
+// src/entrypoints/machinery/patrol-turns.ts
+init_gh();
+init_issue_links2();
+init_node_lock();
+init_run_status();
+
+// src/entrypoints/machinery/launch-gate.ts
+init_gh();
+init_launch_gate_thread();
+init_comments();
+init_thread2();
+init_actor();
+init_tags();
+init_parent_issue();
+init_notify();
+init_dispatch();
+
+// src/adapters/actions/ci-run.ts
+init_gh();
+init_standing_verdict();
+var VERDICT_EVENTS = new Set(["workflow_dispatch", "pull_request"]);
+
+// src/entrypoints/machinery/launch-gate.ts
+init_dispatch_targets();
+init_config();
+init_agent_definitions();
+init_addressee();
+init_shipped_workflows();
+
+// src/entrypoints/tools/lib/dispatch-sub-agent.ts
+init_gh();
+init_addressee();
+init_agent_name();
+init_config();
+init_dispatch();
+
+// src/entrypoints/tools/lib/launch-readiness.ts
+init_thread_standing();
+init_tags();
+init_thread2();
+init_target_state();
+
+// src/entrypoints/machinery/launch-gate.ts
+init_script_ref();
+var ref = defineScript(import.meta.url);
+var LAUNCH_GATE_STALE_MS = 30 * 60 * 1000;
+if (false)
+  ;
+
+// src/entrypoints/machinery/patrol-turns.ts
+init_merge_signals();
+init_comments();
+init_notify();
+init_tags();
+
+// src/entrypoints/machinery/lib/validation-failure.ts
+init_comments();
+init_notify();
+init_pull_request();
+init_tags();
+init_thread2();
+init_turn_comment();
+init_validation_refusal();
+init_mention();
+init_thread();
 
 // src/domain/work/turn-labels.ts
+init_patrol_restart();
+init_thread_standing();
 function projectTurnLabels(standing, act, retry) {
   switch (act) {
     case "closing":
@@ -4660,13 +5333,27 @@ function handedToPerson(standing, why) {
   return { write: true, phase: "with-person", why };
 }
 
+// src/entrypoints/machinery/lib/thread-standing.ts
+init_awaited_issues();
+init_issue_links2();
+init_merge_signals();
+init_node_lock();
+init_pull_request();
+init_target_state();
+init_tags();
+init_thread2();
+
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
 function sessionDir(type, number) {
   return `${SESSIONS_TREE}${type}-${number}`;
 }
 
+// src/entrypoints/machinery/lib/thread-standing.ts
+init_thread_standing();
+
 // src/entrypoints/machinery/lib/atomaton-data.ts
+init_gh();
 var DATA_BRANCH = "atomaton-data";
 function listSessionRefs(dir) {
   const head = gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH);
@@ -4696,6 +5383,7 @@ function listSessionRefs(dir) {
 var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
 // src/entrypoints/machinery/lib/thread-standing.ts
+init_handoff_validation();
 function threadStandingOn(source) {
   const number = String(source.number);
   const sessions = source.sessions;
@@ -4757,16 +5445,68 @@ function siblingsOn(repo, parent) {
   };
 }
 
+// src/entrypoints/machinery/lib/validation-failure.ts
+init_turn_labels();
+
+// src/entrypoints/machinery/patrol-turns.ts
+init_author_can_write();
+init_thread2();
+init_dispatch();
+init_dispatch_targets();
+init_merge_queue_thread();
+init_merge_queue();
+init_merge_queue_ports();
+
+// src/entrypoints/machinery/merge-queue.ts
+init_merge_queue();
+init_script_ref();
+var ref3 = defineScript(import.meta.url);
+if (false)
+  ;
+
+// src/domain/delivery/ci-wait.ts
+init_standing_verdict();
+
+// src/adapters/github/ci-wait-read.ts
+init_gh();
+
+// src/entrypoints/machinery/patrol-turns.ts
+init_pull_request();
+init_shipped_workflows();
+
+// src/adapters/github/quota-gate.ts
+init_gh();
+init_config();
+init_api_usage();
+
+// src/entrypoints/machinery/patrol-turns.ts
+init_config();
+init_declared_config();
+init_shipped_workflows();
+init_thread();
+init_turn_comment();
+init_patrol_restart();
+
 // src/domain/work/patrol-sweep.ts
 var STEP = (Math.sqrt(5) - 1) / 2;
 
+// src/entrypoints/machinery/patrol-turns.ts
+init_handback();
+init_stale_lock();
+init_script_ref();
+init_turn_labels();
+
 // src/entrypoints/machinery/watch-for-stop.ts
-var ref2 = defineScript(import.meta.url);
+init_actor();
+init_gh();
+init_tags();
+init_script_ref();
+var ref4 = defineScript(import.meta.url);
 if (false)
   ;
 
 // src/entrypoints/machinery/patrol-turns.ts
-var ref3 = defineScript(import.meta.url);
+var ref5 = defineScript(import.meta.url);
 var REFUSAL_FENCE = /```text\n([\s\S]*?)\n```/;
 function patrolRecords(comments) {
   let attempts = 0;
@@ -4857,6 +5597,7 @@ if (false)
   ;
 
 // src/domain/work/run-report.ts
+init_handover();
 function turnClaimedBy(comments, runId, readers) {
   for (let index = comments.length - 1;index >= 0; index -= 1) {
     const comment = comments[index];
@@ -4898,6 +5639,9 @@ function askUnanswered(comments, askId, readers) {
   return !comments.some((comment) => !readers.quoted(comment.body) && readers.ended(comment.body)?.answers === askId);
 }
 
+// src/entrypoints/machinery/reconcile-run-ending.ts
+init_script_ref();
+
 // src/entrypoints/machinery/lib/run-url.ts
 function runUrlOf(runId, env = process.env) {
   const server = (env.GITHUB_SERVER_URL ?? "").trim() || "https://github.com";
@@ -4905,7 +5649,7 @@ function runUrlOf(runId, env = process.env) {
 }
 
 // src/entrypoints/machinery/reconcile-run-ending.ts
-var ref4 = defineScript(import.meta.url);
+var ref6 = defineScript(import.meta.url);
 function notifyOn(repo, number) {
   try {
     return resolveNotify(repo, number);
@@ -5091,5 +5835,5 @@ if (import.meta.main)
 export {
   missingEndingNotice,
   notifyOn,
-  ref4 as ref
+  ref6 as ref
 };
