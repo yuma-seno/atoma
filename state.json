@@ -1360,9 +1360,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 167
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 167,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -1704,7 +1704,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -1740,7 +1740,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -1759,9 +1759,9 @@
       },
       "commenters": [],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 219
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 219,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -1799,9 +1799,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 219
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 219,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -1819,9 +1819,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 219
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 219,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -1839,9 +1839,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 219
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 219,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -1859,9 +1859,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 219
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 219,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -1903,7 +1903,7 @@
           "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
         }
       ],
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -1926,7 +1926,7 @@
           "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
         }
       ],
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -1950,7 +1950,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -1973,7 +1973,7 @@
           "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
         }
       ],
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -1996,7 +1996,7 @@
           "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
         }
       ],
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2020,7 +2020,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2039,9 +2039,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 254
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 254,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": {
@@ -2063,7 +2063,7 @@
           "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
         }
       ],
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2087,7 +2087,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2111,7 +2111,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2130,9 +2130,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 262
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 262,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": null,
@@ -2150,9 +2150,9 @@
       },
       "commenters": [],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z",
-      "parentNumber": 262
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentNumber": 262,
+      "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": {
@@ -2175,7 +2175,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2199,7 +2199,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2223,7 +2223,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2247,7 +2247,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2271,7 +2271,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2295,7 +2295,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2319,7 +2319,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2343,7 +2343,7 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2367,7 +2367,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2391,7 +2391,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2415,7 +2415,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2439,7 +2439,7 @@
         }
       ],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2455,7 +2455,7 @@
       },
       "commenters": [],
       "agent": "atomaton",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
@@ -2479,21 +2479,19 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
+      "readAt": "2026-12-24T17:04:42.743Z",
       "parentReadAt": "2026-12-24T16:10:08.433Z"
     },
     {
       "lastHumanComment": {
         "login": "yuma-seno",
-        "at": "2026-12-24T04:56:08Z"
+        "at": "2026-12-24T17:03:57Z"
       },
       "number": 328,
       "title": "claude-code: 再開した session が、作ったときの道具の定義を持ち続ける",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
-      "updatedAt": "2026-12-24T05:34:47Z",
-      "state": "OPEN",
+      "labels": [],
+      "updatedAt": "2026-12-24T17:04:27Z",
+      "state": "CLOSED",
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -2505,8 +2503,8 @@
         }
       ],
       "agent": "engineer",
-      "readAt": "2026-12-24T16:10:08.433Z",
-      "parentReadAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z",
+      "parentReadAt": "2026-12-24T17:04:42.743Z"
     }
   ],
   "prs": [
@@ -6120,6 +6118,7 @@
       "readAt": "2026-12-24T16:10:08.433Z"
     },
     {
+      "lastHumanComment": null,
       "number": 296,
       "title": "Take Atomaton v0.45.22 onto this tree",
       "state": "MERGED",
@@ -6133,9 +6132,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 298,
       "title": "Take Atomaton v0.45.23 onto this tree",
       "state": "MERGED",
@@ -6154,9 +6154,13 @@
         }
       ],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-22T15:42:06Z"
+      },
       "number": 301,
       "title": "Compact before the context window is full, and count what the provider is sent (#299)",
       "state": "MERGED",
@@ -6173,9 +6177,10 @@
       "issues": [
         299
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 302,
       "title": "fix(acp): send system prompt and _meta on session resume and load",
       "state": "MERGED",
@@ -6192,9 +6197,10 @@
       "issues": [
         300
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 304,
       "title": "release: declare 0.12.3",
       "state": "MERGED",
@@ -6208,9 +6214,13 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-22T16:08:29Z"
+      },
       "number": 305,
       "title": "ACP: ツール呼び出しを挟んだ文と回答の間に空行を入れる",
       "state": "MERGED",
@@ -6227,9 +6237,10 @@
       "issues": [
         303
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 306,
       "title": "release: declare 0.12.4",
       "state": "MERGED",
@@ -6243,9 +6254,13 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-22T17:32:01Z"
+      },
       "number": 307,
       "title": "Do not let the size estimate stop or defeat a compaction (#299)",
       "state": "MERGED",
@@ -6267,9 +6282,10 @@
       "issues": [
         299
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 308,
       "title": "release: declare 0.12.5",
       "state": "MERGED",
@@ -6283,9 +6299,13 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-23T02:12:41Z"
+      },
       "number": 311,
       "title": "Rename the built-in MCP server from atoma_builtin to builtin",
       "state": "MERGED",
@@ -6307,9 +6327,10 @@
       "issues": [
         309
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 312,
       "title": "Take Atomaton v0.45.24 onto this tree",
       "state": "MERGED",
@@ -6323,9 +6344,13 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-23T14:12:10Z"
+      },
       "number": 313,
       "title": "provider が「prompt が長すぎる」と断ったら、圧縮してやり直す",
       "state": "MERGED",
@@ -6342,9 +6367,13 @@
       "issues": [
         297
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-23T08:50:58Z"
+      },
       "number": 314,
       "title": "Take Atomaton v0.45.25 onto this tree",
       "state": "CLOSED",
@@ -6363,9 +6392,10 @@
         }
       ],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 315,
       "title": "release: declare 0.12.6",
       "state": "MERGED",
@@ -6379,9 +6409,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 316,
       "title": "Take Atomaton v0.45.26 onto this tree",
       "state": "MERGED",
@@ -6395,9 +6426,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 317,
       "title": "Take Atomaton v0.45.27 onto this tree",
       "state": "MERGED",
@@ -6411,9 +6443,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 319,
       "title": "fix(acp): send the compacted session to the fresh ACP session after a budget compaction",
       "state": "MERGED",
@@ -6430,9 +6463,10 @@
       "issues": [
         318
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 320,
       "title": "release: declare 0.12.7",
       "state": "MERGED",
@@ -6446,9 +6480,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 321,
       "title": "Take Atomaton v0.45.28 onto this tree",
       "state": "MERGED",
@@ -6462,9 +6497,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 322,
       "title": "定義から無くなった draft と mark_ready_for_review の呼び出しを外す",
       "state": "MERGED",
@@ -6483,9 +6519,10 @@
         }
       ],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 323,
       "title": "Take Atomaton v0.45.29 onto this tree",
       "state": "MERGED",
@@ -6499,9 +6536,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 324,
       "title": "Take Atomaton v0.45.30 onto this tree",
       "state": "MERGED",
@@ -6515,9 +6553,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 325,
       "title": "Take Atomaton v0.45.31 onto this tree",
       "state": "MERGED",
@@ -6531,9 +6570,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 326,
       "title": "Take Atomaton v0.45.32 onto this tree",
       "state": "MERGED",
@@ -6547,9 +6587,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 329,
       "title": "ACP: 同じターンで予算を超え直したら、もう一度圧縮する (#327)",
       "state": "MERGED",
@@ -6566,9 +6607,10 @@
       "issues": [
         327
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 330,
       "title": "claude-code: 道具の定義が変わった session は再開せず作り直す (#328)",
       "state": "MERGED",
@@ -6585,9 +6627,10 @@
       "issues": [
         328
       ],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 331,
       "title": "Take Atomaton v0.45.33 onto this tree",
       "state": "MERGED",
@@ -6601,9 +6644,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 332,
       "title": "release: declare 0.12.8",
       "state": "MERGED",
@@ -6617,9 +6661,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 333,
       "title": "Release を版上げの PR を作るだけにする（マージと公開は機械に任せる）",
       "state": "MERGED",
@@ -6638,9 +6683,10 @@
         }
       ],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 334,
       "title": "Take Atomaton v0.45.34 onto this tree",
       "state": "MERGED",
@@ -6654,9 +6700,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 335,
       "title": "Take Atomaton v0.45.35 onto this tree",
       "state": "MERGED",
@@ -6670,9 +6717,13 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-24T10:29:04Z"
+      },
       "number": 336,
       "title": "定義の複製を配布版 v0.45.36 にそろえる（6 ファイル）",
       "state": "MERGED",
@@ -6692,9 +6743,10 @@
       ],
       "agent": "reviewer",
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 337,
       "title": "Take Atomaton v0.45.36 onto this tree",
       "state": "MERGED",
@@ -6708,9 +6760,10 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 338,
       "title": "Take Atomaton v0.45.37 onto this tree",
       "state": "MERGED",
@@ -6724,23 +6777,24 @@
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     },
     {
+      "lastHumanComment": null,
       "number": 339,
       "title": "Take Atomaton v0.45.38 onto this tree",
-      "state": "OPEN",
+      "state": "MERGED",
       "draft": false,
       "checks": "SUCCESS",
       "labels": [],
-      "updatedAt": "2026-12-24T16:08:57Z",
+      "updatedAt": "2026-12-24T16:15:38Z",
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
       },
       "commenters": [],
       "issues": [],
-      "readAt": "2026-12-24T16:10:08.433Z"
+      "readAt": "2026-12-24T17:04:42.743Z"
     }
   ]
 }
