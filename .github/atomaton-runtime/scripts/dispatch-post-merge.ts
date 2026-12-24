@@ -4542,9 +4542,6 @@ function resolveNotify(repo, number) {
     log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
   return owner;
 }
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/adapters/actions/dispatch-targets.ts
 function log3(message) {
   console.error(`[atomaton-github] ${message}`);

@@ -3226,9 +3226,6 @@ function ordinalOfBranch(name, issue) {
   const match = OWNED_SUFFIX.exec(rest);
   return match ? Number(match[1]) : 0;
 }
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
@@ -3583,39 +3580,6 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   };
 }
 
-// src/domain/work/author-membership.ts
-var WRITE_PERMISSIONS = ["admin", "write"];
-function permissionAllowsWrite(permission) {
-  if (typeof permission !== "string")
-    return false;
-  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
-}
-
-// src/adapters/github/author-can-write.ts
-var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
-var answered = new Map;
-function authorCanWrite(repo, login) {
-  if (!repo || !login || !LOGIN.test(login))
-    return false;
-  const key = `${repo}/${login.toLowerCase()}`;
-  const known = answered.get(key);
-  if (known !== undefined)
-    return known;
-  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
-  if (code !== 0) {
-    if (/HTTP 404/.test(`${stderr}
-${stdout}`))
-      answered.set(key, false);
-    return false;
-  }
-  const can = permissionAllowsWrite(stdout);
-  answered.set(key, can);
-  return can;
-}
-
-// src/domain/work/patrol-sweep.ts
-var STEP = (Math.sqrt(5) - 1) / 2;
-
 // src/domain/machinery/data-layout.ts
 var SESSIONS_TREE = "sessions/";
 function sessionDir(type, number) {
@@ -3745,6 +3709,39 @@ function siblingsOn(repo, parent) {
     pullRequests: links.pullRequests.map((pr) => ({ number: pr.number, state: pr.state }))
   };
 }
+
+// src/domain/work/author-membership.ts
+var WRITE_PERMISSIONS = ["admin", "write"];
+function permissionAllowsWrite(permission) {
+  if (typeof permission !== "string")
+    return false;
+  return WRITE_PERMISSIONS.includes(permission.trim().toLowerCase());
+}
+
+// src/adapters/github/author-can-write.ts
+var LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\[bot\])?$/;
+var answered = new Map;
+function authorCanWrite(repo, login) {
+  if (!repo || !login || !LOGIN.test(login))
+    return false;
+  const key = `${repo}/${login.toLowerCase()}`;
+  const known = answered.get(key);
+  if (known !== undefined)
+    return known;
+  const { code, stdout, stderr } = ghRead("api", `repos/${repo}/collaborators/${login}/permission`, "--jq", ".permission");
+  if (code !== 0) {
+    if (/HTTP 404/.test(`${stderr}
+${stdout}`))
+      answered.set(key, false);
+    return false;
+  }
+  const can = permissionAllowsWrite(stdout);
+  answered.set(key, can);
+  return can;
+}
+
+// src/domain/work/patrol-sweep.ts
+var STEP = (Math.sqrt(5) - 1) / 2;
 
 // src/entrypoints/machinery/watch-for-stop.ts
 var ref2 = defineScript(import.meta.url);

@@ -2,6 +2,7 @@
 // @bun
 
 // src/entrypoints/machinery/report-cancelled-run.ts
+import { existsSync as existsSync4, readFileSync as readFileSync4 } from "fs";
 import { parseArgs } from "util";
 
 // src/domain/work/agent-name.ts
@@ -3557,9 +3558,6 @@ function resolveNotify(repo, number) {
     log3(`no requester found for #${number}; falling back to the repository owner @${owner}`);
   return owner;
 }
-// src/adapters/github/branch-placement.ts
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
-
 // src/entrypoints/machinery/lib/handoff-validation.ts
 var COMMIT_IS_FINAL = new Set(["CLEAN", "UNSTABLE", "BLOCKED"]);
 function log4(message) {
@@ -3843,7 +3841,8 @@ async function main() {
       agent: { type: "string" },
       ask: { type: "string" },
       "run-id": { type: "string" },
-      cancelled: { type: "string" }
+      cancelled: { type: "string" },
+      "rescue-note": { type: "string" }
     }
   });
   if (!values.number || !values.agent) {
@@ -3874,7 +3873,9 @@ async function main() {
       return;
     }
   }
-  const body = values.cancelled === "true" ? turnCommentBody({
+  const notePath = values["rescue-note"] ?? "";
+  const rescueNote = existsSync4(notePath) ? readFileSync4(notePath, "utf8").trim() : "";
+  const ending = values.cancelled === "true" ? turnCommentBody({
     ended: "stopped",
     audience: "person",
     agent: values.agent,
@@ -3883,6 +3884,9 @@ async function main() {
     body: cancelledNotice(values.agent).join(`
 `)
   }) : missingEndingNotice(values.agent, { ask: askId, watchRunId: runId }, notifyOn(repo, Number(values.number)), parkedParentOf(repo, Number(values.number)));
+  const body = rescueNote === "" ? ending : `${ending}
+
+${rescueNote}`;
   const posted = await postCommentVerified({
     repo,
     number: values.number,

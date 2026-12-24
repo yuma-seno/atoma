@@ -1,12 +1,6 @@
 #!/usr/bin/env bun
 // @bun
 
-// src/entrypoints/machinery/wait-for-required-check.ts
-import { parseArgs } from "util";
-
-// src/domain/delivery/required-check.ts
-var CHECK_JOB_NAME = "atomaton-check";
-
 // src/domain/work/mention.ts
 var LOGIN_PATTERN = "[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}";
 var MENTION = new RegExp(`(^|[^\\w@/-])@(${LOGIN_PATTERN})\\b(?!\\/)`, "g");
@@ -460,125 +454,11 @@ function looksTransient(result) {
   return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
 }
 
-// src/adapters/github/pull-request.ts
-function viewArgs(repo, number, fields) {
-  const json = typeof fields === "string" ? fields : fields.join(",");
-  return ["pr", "view", String(number), "--repo", repo, "--json", json];
-}
-function whyNot(what, result) {
-  return `${what}: ${result.stderr || result.stdout || `gh exited ${result.code}`}`;
-}
-function readPullRequest(repo, number, fields) {
-  const what = `gh pr view ${number} --repo ${repo}`;
-  const result = ghRead(...viewArgs(repo, number, fields));
-  if (result.code !== 0)
-    return { known: false, why: whyNot(what, result) };
-  if (!result.stdout.trim())
-    return { known: false, why: `${what}: gh printed nothing` };
-  try {
-    return { known: true, value: JSON.parse(result.stdout) };
-  } catch {
-    return { known: false, why: `${what}: the answer was not JSON` };
-  }
-}
-var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
-var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
-
-// src/domain/work/run-title.ts
-function parseRunTitle(displayTitle) {
-  const match = /^(?:(\S+) on )?#(\d+)(?: \[([a-z-]+)\])?$/.exec((displayTitle ?? "").trim());
-  if (!match)
-    return;
-  const number = Number(match[2]);
-  if (!Number.isInteger(number) || number <= 0)
-    return;
-  const suffix = match[3];
-  if (suffix === undefined)
-    return { agent: match[1], number, kind: "turn" };
-  if (suffix === "manual-comment" && match[1] === undefined) {
-    return { agent: undefined, number, kind: "manual-comment" };
-  }
-  return;
-}
-
-// src/domain/work/patrol-restart.ts
-var PATROL_STALL_MS = 6 * 3600000;
-
-// src/adapters/github/run-status.ts
-var FINISHED_STATUS = "completed";
-function runFinished(status) {
-  return status === FINISHED_STATUS;
-}
-var NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
-var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
-function startedValidationRun(repo, number, sinceMs) {
-  const read = ghRead("run", "list", "--repo", repo, "--workflow", VALIDATION_WORKFLOW, "--limit", "50", "--json", "databaseId,displayTitle,status,conclusion,createdAt");
-  if (read.code !== 0) {
-    return { read: false, why: (read.stderr || read.stdout || `gh exited ${read.code}`).trim().split(`
-`)[0] ?? "" };
-  }
-  let runs;
-  try {
-    runs = JSON.parse(read.stdout || "[]");
-  } catch {
-    return { read: false, why: "the run listing was not JSON" };
-  }
-  if (!Array.isArray(runs))
-    return { read: false, why: "the run listing was not a list" };
-  let newest = null;
-  for (const raw of runs) {
-    if (typeof raw !== "object" || raw === null)
-      continue;
-    const run = raw;
-    if (typeof run.databaseId !== "number" || typeof run.status !== "string" || typeof run.displayTitle !== "string")
-      continue;
-    if (parseRunTitle(run.displayTitle)?.number !== number)
-      continue;
-    const at = Date.parse(typeof run.createdAt === "string" ? run.createdAt : "");
-    if (!Number.isFinite(at) || at < sinceMs)
-      continue;
-    if (newest === null || at > newest.at) {
-      newest = { id: run.databaseId, status: run.status, conclusion: typeof run.conclusion === "string" ? run.conclusion : "", at };
-    }
-  }
-  return { read: true, run: newest && { id: newest.id, status: newest.status, conclusion: newest.conclusion, createdAt: new Date(newest.at).toISOString() } };
-}
-
-// src/entrypoints/machinery/lib/wait-for-required-check.ts
-var CHECK_WAIT_ATTEMPTS_VAR = "ATOMATON_CHECK_WAIT_ATTEMPTS";
-var CHECK_WAIT_INTERVAL_MS_VAR = "ATOMATON_CHECK_WAIT_INTERVAL_MS";
-var DEFAULT_ATTEMPTS = 360;
-var DEFAULT_INTERVAL_MS = 1e4;
-var POLLS_PER_RUN_LOOK = 6;
-function positiveInt(raw, fallback) {
-  const value = Number((raw ?? "").trim());
-  return Number.isInteger(value) && value > 0 ? value : fallback;
-}
-function checkWaitOptions(env = process.env) {
-  return {
-    attempts: positiveInt(env[CHECK_WAIT_ATTEMPTS_VAR], DEFAULT_ATTEMPTS),
-    intervalMs: positiveInt(env[CHECK_WAIT_INTERVAL_MS_VAR], DEFAULT_INTERVAL_MS)
-  };
-}
-function waitForRequiredCheck(repo, pr, options = checkWaitOptions()) {
-  let ended;
-  for (let attempt = 0;attempt < options.attempts; attempt += 1) {
-    const rollup = readPullRequest(repo, pr, "statusCheckRollup");
-    if (rollup.known) {
-      const seen = (rollup.value.statusCheckRollup ?? []).some((check) => check.name === CHECK_JOB_NAME);
-      if (seen)
-        return { found: true, polls: attempt + 1 };
-      if (ended)
-        return { found: false, polls: attempt + 1, ended };
-    }
-    if ((attempt + 1) % POLLS_PER_RUN_LOOK === 0) {
-      const newest = startedValidationRun(repo, pr, 0);
-      ended = newest.read && newest.run && runFinished(newest.run.status) ? { id: newest.run.id, conclusion: newest.run.conclusion } : undefined;
-    }
-    if (attempt + 1 < options.attempts)
-      Bun.sleepSync(options.intervalMs);
-  }
-  return { found: false, polls: options.attempts };
+// src/domain/work/rescue.ts
+var RESCUE_PREFIX = "atomaton/rescue/";
+function rescueNodeOf(branch) {
+  const match = /^atomaton\/rescue\/(\d+)\/.+$/.exec(branch);
+  return match ? Number(match[1]) : undefined;
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -611,32 +491,34 @@ function defineScript(importMetaUrl) {
   return { runtimePath: `${SCRIPTS_DIR}/${basename(fileURLToPath(importMetaUrl))}` };
 }
 
-// src/entrypoints/machinery/wait-for-required-check.ts
+// src/entrypoints/machinery/prune-rescue-branches.ts
 var ref = defineScript(import.meta.url);
 function main() {
-  const { values } = parseArgs({
-    args: Bun.argv.slice(2),
-    options: {
-      repo: { type: "string" },
-      pr: { type: "string" }
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  const listed = ghRead("api", "--paginate", `repos/${repo}/git/matching-refs/heads/${RESCUE_PREFIX}`, "--jq", ".[].ref");
+  if (listed.code !== 0) {
+    console.log(`::warning::could not list the rescue branches: ${(listed.stderr || listed.stdout).trim()}`);
+    return;
+  }
+  const states = new Map;
+  for (const line of listed.stdout.split(`
+`)) {
+    const branch = line.trim().replace(/^refs\/heads\//, "");
+    const number = rescueNodeOf(branch);
+    if (number === undefined)
+      continue;
+    if (!states.has(number)) {
+      const read = ghRead("api", `repos/${repo}/issues/${number}`, "--jq", ".state");
+      states.set(number, read.code === 0 ? read.stdout.trim() : "");
     }
-  });
-  const repo = (values.repo ?? process.env.GITHUB_REPOSITORY ?? "").trim();
-  const pr = Number((values.pr ?? "").trim());
-  if (!repo || !Number.isInteger(pr) || pr <= 0) {
-    console.error("usage: wait-for-required-check.ts --repo OWNER/REPO --pr NUMBER  (or set GITHUB_REPOSITORY)");
-    process.exit(2);
+    if (states.get(number) !== "closed")
+      continue;
+    const deleted = gh("api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`);
+    if (deleted.code !== 0)
+      console.log(`::warning::could not delete ${branch}: ${(deleted.stderr || deleted.stdout).trim()}`);
+    else
+      console.error(`prune-rescue-branches: deleted ${branch} (#${number} is closed)`);
   }
-  const wait = waitForRequiredCheck(repo, pr);
-  if (wait.ended) {
-    console.error(`::error::the required check is not on #${pr} and will not arrive: its validation run finished ` + `(conclusion: ${wait.ended.conclusion || "none"}) without registering it. ` + `https://github.com/${repo}/actions/runs/${wait.ended.id} ` + "Read that run; once the check has run, merge by hand and re-run this job.");
-    process.exit(1);
-  }
-  if (!wait.found) {
-    console.error(`::error::the required check never registered on #${pr} in an hour. ` + "Read the check workflow's run; once it has run, merge by hand and re-run this job.");
-    process.exit(1);
-  }
-  console.error(`[wait-for-required-check] ${CHECK_JOB_NAME} is registered on #${pr} (${wait.polls} poll(s))`);
 }
 if (import.meta.main)
   main();

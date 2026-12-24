@@ -24048,6 +24048,19 @@ function findOpenIssueWithDefect(repo, key) {
   return matches.length === 0 ? 0 : Math.min(...matches);
 }
 
+// src/adapters/github/validation-refusal.ts
+function validationRefusalLines(head, sentence, cause) {
+  return [
+    ...head ? [VALIDATION_REFUSED_TAG.write(head)] : [],
+    "",
+    sentence,
+    "",
+    "```text",
+    cause.replaceAll("```", "'''"),
+    "```"
+  ];
+}
+
 // src/adapters/actions/workflow-change-notice.ts
 function log5(message) {
   console.error(`[atomaton-github] ${message}`);
@@ -24169,7 +24182,10 @@ function baseBranch() {
 function log7(message) {
   console.error(`[atomaton-github] ${message}`);
 }
-var NO_BRANCH_MESSAGE = "This run is on a detached checkout with no local branch, so there is no branch to push: " + "commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.";
+function noBranchMessage() {
+  const state = "This run is on a detached checkout with no local branch, so there is no branch to push";
+  return runIssueNumber() === undefined ? `${state}: commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.` : `${state} yet: commit_and_push creates one with its first commit. Call it first.`;
+}
 function resolveBranch() {
   const fromEnv = (process.env.BRANCH ?? "").trim();
   if (isLocalBranch(fromEnv))
@@ -24188,7 +24204,7 @@ function resolveBranch() {
       }
     }
   }
-  throw new Error(NO_BRANCH_MESSAGE);
+  throw new Error(noBranchMessage());
 }
 function stackedBaseFor(repo, issue) {
   const base = materialize(repo, cutPlanOf(repo, issue, 0));
@@ -24477,15 +24493,7 @@ function dispatchPrValidation(repo, prNumber, branch, options = {}) {
     result = startRun();
   }
   options.onRefused?.(result.cause);
-  const body = withLLMContext("exclude", [
-    ...options.head === undefined ? [] : [VALIDATION_REFUSED_TAG.write(options.head)],
-    "",
-    `Atomaton: GitHub refused to start CI for this pull request (${result.rejection}, ${result.attempts} attempt(s)). ` + `Started by: ${context}.`,
-    "",
-    "```text",
-    result.cause.replaceAll("```", "'''"),
-    "```"
-  ].join(`
+  const body = withLLMContext("exclude", validationRefusalLines(options.head, `Atomaton: GitHub refused to start CI for this pull request (${result.rejection}, ${result.attempts} attempt(s)). ` + `Started by: ${context}.`, result.cause).join(`
 `));
   if (!commentOn(repo, prNumber, body)) {
     log8(`${context}: WARN the refusal could not be recorded on the pull request`);
