@@ -9,7 +9,7 @@ use crate::infra::acp::{
 };
 use crate::infra::cli_env::{self, IsolatedHome};
 use crate::infra::credentials::Credentials;
-use anyhow::{bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -30,6 +30,8 @@ const AUTH_FILE: &str = "auth.json";
 const THREAD_KEY: &str = "thread_id";
 const COVERS_KEY: &str = "covers";
 const FILES_KEY: &str = "thread_files";
+const MODEL_CATALOG_FILE: &str = "atoma-model-catalog.json";
+const MODEL_CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
 pub enum Auth {
@@ -108,11 +110,20 @@ impl CodexClient {
 
     /// Codex session config suppressing all built-in tools and auto-compaction so
     /// Atoma retains 100% control via its MCP bridge and `context_limit`.
-    fn codex_config_json() -> Value {
+    ///
+    /// The feature switches alone are not enough: a model's catalog entry outranks them
+    /// (`tool_mode` nests every tool, MCP included, inside a JavaScript `exec` tool, and
+    /// `apply_patch`, the clock and the sub-agent tools follow the entry too), so the
+    /// session also points Codex at `catalog`, written by [`direct_tool_catalog`].
+    fn codex_config_json(catalog: &Path) -> Value {
         json!({
             "sandbox_mode": "read-only",
             "web_search": "disabled",
             "model_auto_compact_token_limit": 999_999_999u64,
+            "model_catalog_json": catalog.to_string_lossy(),
+            "tools": {
+                "experimental_request_user_input": { "enabled": false }
+            },
             "features": {
                 "shell_tool": false,
                 "unified_exec": false,
@@ -123,12 +134,54 @@ impl CodexClient {
                 "browser_use_full_cdp_access": false,
                 "view_image": false,
                 "sleep_tool": false,
-                "daemon_auto_start": false
+                "daemon_auto_start": false,
+                "code_mode_host": false,
+                "multi_agent": false,
+                "goals": false,
+                "image_generation": false,
+                "hooks": false,
+                "plugins": false,
+                "in_app_browser": false,
+                "tool_suggest": false,
+                "model_catalog_lookup": false,
+                "defer_async_user_messaging": false
             }
         })
     }
 
-    fn build_launch_config(
+    /// Codex's bundled model catalog, read from the same `codex` the session runs on:
+    /// the one named by `ATOMA_CODEX_BIN`, else the one the adapter ships with (asked
+    /// through the adapter's `cli`, which would hand a named path to a shell unquoted).
+    /// `--bundled` keeps it offline: no login is read.
+    async fn bundled_model_catalog(
+        &self,
+        env: &HashMap<String, String>,
+        cwd: &Path,
+    ) -> Result<Vec<u8>> {
+        let (program, mut args) = if self.binary != DEFAULT_BINARY {
+            (&self.binary, Vec::new())
+        } else {
+            (&self.acp_binary, vec!["cli".to_string()])
+        };
+        args.extend(["debug", "models", "--bundled"].map(str::to_string));
+        let mut cmd = cli_env::clean_child_command(program, &args, &[], env, cwd)?;
+        cmd.stdin(std::process::Stdio::null());
+        let command = format!("{program} {}", args.join(" "));
+        let output = tokio::time::timeout(MODEL_CATALOG_TIMEOUT, cmd.output())
+            .await
+            .map_err(|_| anyhow!("`{command}` did not finish"))?
+            .map_err(|e| anyhow!("could not run `{command}`: {e}"))?;
+        if !output.status.success() {
+            bail!(
+                "`{command}` failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(output.stdout)
+    }
+
+    async fn build_launch_config(
         &self,
         resume_state: Option<&ProviderSession>,
     ) -> Result<AcpLaunchConfig> {
@@ -143,14 +196,18 @@ impl CodexClient {
         );
         env.insert("INITIAL_AGENT_MODE".to_string(), "read-only".to_string());
         env.insert("NO_BROWSER".to_string(), "1".to_string());
-        env.insert(
-            "CODEX_CONFIG".to_string(),
-            Self::codex_config_json().to_string(),
-        );
-
         if self.binary != DEFAULT_BINARY {
             env.insert("CODEX_PATH".to_string(), self.binary.clone());
         }
+
+        let catalog = direct_tool_catalog(&self.bundled_model_catalog(&env, &cwd).await?)
+            .context("Codex's model catalog could not be rewritten to show tools directly")?;
+        let catalog_path = home.path().join(MODEL_CATALOG_FILE);
+        cli_env::write_private(&catalog_path, &catalog)?;
+        env.insert(
+            "CODEX_CONFIG".to_string(),
+            Self::codex_config_json(&catalog_path).to_string(),
+        );
 
         let mut allowed_credentials = Vec::new();
         let mut local_auth_sync: Option<(PathBuf, Vec<u8>)> = None;
@@ -236,6 +293,31 @@ fn collect_thread_files(home: &Path, thread_id: &str) -> Vec<ThreadFile> {
     found
 }
 
+/// Rewrite every model of a Codex catalog so the model is offered Atoma's tools as
+/// they are: no `tool_mode` nesting them inside `exec`, no `apply_patch`, no clock
+/// or other catalog-granted tool, no sub-agents, and no tool search deferring MCP
+/// tools behind a lookup. A model missing from the catalog gets Codex's fallback
+/// entry, which grants none of these; the session's feature switches cover the rest.
+fn direct_tool_catalog(raw: &[u8]) -> Result<Vec<u8>> {
+    let mut catalog: Value = serde_json::from_slice(raw).context("not JSON")?;
+    let models = catalog
+        .get_mut("models")
+        .and_then(Value::as_array_mut)
+        .filter(|models| !models.is_empty())
+        .context("no `models` list")?;
+    for model in models {
+        let model = model
+            .as_object_mut()
+            .context("a `models` entry is not an object")?;
+        model.insert("tool_mode".to_string(), json!("direct"));
+        model.insert("apply_patch_tool_type".to_string(), Value::Null);
+        model.insert("experimental_supported_tools".to_string(), json!([]));
+        model.insert("multi_agent_version".to_string(), json!("disabled"));
+        model.insert("supports_search_tool".to_string(), json!(false));
+    }
+    Ok(serde_json::to_vec(&catalog)?)
+}
+
 fn walk_sessions(root: &Path, dir: &Path, thread_id: &str, found: &mut Vec<ThreadFile>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -271,12 +353,12 @@ impl AcpAgentPort for CodexClient {
         spec: AcpSessionSpec,
         host: Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>> {
-        let cfg = self.build_launch_config(spec.resume_state.as_ref())?;
+        let cfg = self.build_launch_config(spec.resume_state.as_ref()).await?;
         acp::start_subprocess_session(cfg, spec, host).await
     }
 
     async fn summarize_compaction(&self, model: &str, messages: &[Message]) -> Result<LlmResponse> {
-        let mut cfg = self.build_launch_config(None)?;
+        let mut cfg = self.build_launch_config(None).await?;
         cfg.system_prompt_wiring = SystemPromptWiring::None;
         acp::summarize_outside_session(cfg, model, messages).await
     }
@@ -334,10 +416,77 @@ mod tests {
 
     #[test]
     fn codex_config_disables_builtin_execution_and_autocompact() {
-        let cfg = CodexClient::codex_config_json();
+        let catalog = Path::new("home").join(MODEL_CATALOG_FILE);
+        let cfg = CodexClient::codex_config_json(&catalog);
         assert_eq!(cfg["sandbox_mode"], "read-only");
         assert_eq!(cfg["web_search"], "disabled");
-        assert_eq!(cfg["features"]["shell_tool"], false);
-        assert_eq!(cfg["features"]["unified_exec"], false);
+        assert_eq!(
+            cfg["model_catalog_json"],
+            catalog.to_string_lossy().as_ref()
+        );
+        assert_eq!(
+            cfg["tools"]["experimental_request_user_input"]["enabled"],
+            false
+        );
+        let features = cfg["features"].as_object().unwrap();
+        assert!(features.values().all(|on| on == false), "{features:?}");
+        for feature in [
+            "shell_tool",
+            "unified_exec",
+            "code_mode_host",
+            "multi_agent",
+            "goals",
+            "image_generation",
+            "model_catalog_lookup",
+        ] {
+            assert!(features.contains_key(feature), "{feature}");
+        }
+    }
+
+    /// Shaped like `codex debug models --bundled`: the entry that, unrewritten, nests
+    /// every tool inside `exec` and grants `apply_patch`, the clock and sub-agents.
+    #[test]
+    fn direct_tool_catalog_strips_what_the_catalog_grants() {
+        let raw = json!({
+            "models": [
+                {
+                    "slug": "gpt-6-luna",
+                    "context_window": 272000,
+                    "apply_patch_tool_type": "freeform",
+                    "experimental_supported_tools": ["send_user_message_async", "clock"],
+                    "supports_search_tool": true,
+                    "tool_mode": "code_mode_only",
+                    "multi_agent_version": "v2"
+                },
+                { "slug": "gpt-5.5", "tool_mode": null }
+            ]
+        });
+        let out: Value =
+            serde_json::from_slice(&direct_tool_catalog(raw.to_string().as_bytes()).unwrap())
+                .unwrap();
+        let models = out["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
+        for model in models {
+            assert_eq!(model["tool_mode"], "direct");
+            assert_eq!(model["apply_patch_tool_type"], Value::Null);
+            assert_eq!(model["experimental_supported_tools"], json!([]));
+            assert_eq!(model["multi_agent_version"], "disabled");
+            assert_eq!(model["supports_search_tool"], false);
+        }
+        assert_eq!(models[0]["slug"], "gpt-6-luna");
+        assert_eq!(models[0]["context_window"], 272000);
+    }
+
+    #[test]
+    fn direct_tool_catalog_rejects_what_is_not_a_catalog() {
+        for raw in [
+            "not json",
+            "{}",
+            r#"{"models": []}"#,
+            r#"{"models": "x"}"#,
+            r#"{"models": [1]}"#,
+        ] {
+            assert!(direct_tool_catalog(raw.as_bytes()).is_err(), "{raw}");
+        }
     }
 }
