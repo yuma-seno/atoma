@@ -1,11 +1,65 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T09:18:53.774Z",
+  "generatedAt": "2026-12-25T09:21:18.342Z",
   "fullReadAt": "2026-12-25T09:10:08.495Z",
   "runNumber": "418",
   "truncated": [],
   "issues": [
+    {
+      "number": 349,
+      "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
+      "url": "https://github.com/yuma-seno/atoma/issues/349",
+      "state": "open",
+      "subtreeState": "needs",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-25T09:11:49Z",
+      "prs": [
+        {
+          "number": 353,
+          "title": "Drop MCP tool patterns that RE2 cannot read",
+          "url": "https://github.com/yuma-seno/atoma/pull/353",
+          "state": "OPEN",
+          "turnState": "needs",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [
+            "atomaton/waiting-for-person"
+          ],
+          "updatedAt": "2026-12-25T09:21:14Z",
+          "author": {
+            "login": "yuma-seno",
+            "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+          },
+          "commenters": [
+            {
+              "login": "github-actions",
+              "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+            }
+          ],
+          "lastHumanComment": {
+            "login": "yuma-seno",
+            "at": "2026-12-25T09:12:03Z"
+          },
+          "agent": "reviewer",
+          "issues": [
+            349
+          ]
+        }
+      ]
+    },
     {
       "number": 346,
       "title": "実行体を Codex にすると、作業するリポジトリの .codex/config.toml に書いた MCP サーバーが起動され、atoma の道具の管理の外で動く",
@@ -56,59 +110,6 @@
           "agent": "reviewer",
           "issues": [
             346
-          ]
-        }
-      ]
-    },
-    {
-      "number": 349,
-      "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
-      "url": "https://github.com/yuma-seno/atoma/issues/349",
-      "state": "open",
-      "subtreeState": "running",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-25T09:11:49Z",
-      "prs": [
-        {
-          "number": 353,
-          "title": "Drop MCP tool patterns that RE2 cannot read",
-          "url": "https://github.com/yuma-seno/atoma/pull/353",
-          "state": "OPEN",
-          "turnState": "running",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [
-            "atomaton/in-progress"
-          ],
-          "updatedAt": "2026-12-25T09:18:50Z",
-          "author": {
-            "login": "yuma-seno",
-            "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-          },
-          "commenters": [
-            {
-              "login": "github-actions",
-              "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-            }
-          ],
-          "lastHumanComment": {
-            "login": "yuma-seno",
-            "at": "2026-12-25T09:12:03Z"
-          },
-          "issues": [
-            349
           ]
         }
       ]
