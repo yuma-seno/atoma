@@ -100,6 +100,15 @@ Every run gets an isolated home or config directory, so your personal `CLAUDE.md
 plugins, `config.toml` and MCP servers do not leak into it. Only the credential file is copied
 in, and a token the CLI refreshes is written back to the file it came from.
 
+`codex` offers the model Atoma's tools and nothing of Codex's own. Codex grants most of its
+built-in tools (`apply_patch`, sub-agents, a clock, and a JavaScript `exec` that the other tools
+are nested inside) from its model catalog rather than from its settings, so each run first reads
+the catalog Codex ships with, rewrites it to grant none of them, and hands it to the session. The
+catalog is read with `codex-acp cli debug models --bundled`, or `codex debug models --bundled`
+when `ATOMA_CODEX_BIN` is set; an adapter without that `cli` command stops the run with an error
+naming the command. Codex still lists three tools that read MCP resources, and they reach only
+Atoma's MCP servers.
+
 A saved `claude-code` session resumes the CLI's own conversation only while the tool
 definitions match the ones it was created with. When they differ, or the saved session does not
 record them, the run starts a new CLI session from the session's messages.
