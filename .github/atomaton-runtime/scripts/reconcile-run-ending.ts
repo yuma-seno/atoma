@@ -1588,11 +1588,11 @@ var init_target_state = __esm(() => {
 });
 
 // src/adapters/github/awaited-issues.ts
-function readWaits(repo, number) {
+function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
   let claimed = false;
   let unfixed = false;
-  for (const { body = "", user } of listComments(repo, number)) {
+  for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
     if (TOOK_TAG.readProse(body) !== undefined) {
@@ -3445,8 +3445,8 @@ function shapeComment(comment) {
     at: comment.created_at
   };
 }
-function readRunWatchThread(repo, number) {
-  const listed = listComments(repo, number);
+function readRunWatchThread(repo, number, list = listComments) {
+  const listed = list(repo, number);
   const entries = listed.map((comment) => ({
     ...shapeComment(comment),
     createdAt: comment.created_at ?? "",
@@ -3458,9 +3458,9 @@ function readRunWatchThread(repo, number) {
     events: shapedThread(entries, readers).events
   };
 }
-function threadOrUnreadable(repo, number) {
+function threadOrUnreadable(repo, number, list = listComments) {
   try {
-    return readRunWatchThread(repo, number).entries;
+    return readRunWatchThread(repo, number, list).entries;
   } catch (error) {
     console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
     return;
@@ -3669,9 +3669,9 @@ function mostRecentAgent(comments, canWrite) {
   }
   return "";
 }
-function mostRecentAgentOn(repo, number) {
+function mostRecentAgentOn(repo, number, list = listComments) {
   try {
-    return mostRecentAgent(listComments(repo, number), (login) => authorCanWrite(repo, login));
+    return mostRecentAgent(list(repo, number), (login) => authorCanWrite(repo, login));
   } catch {
     return "";
   }
@@ -3751,11 +3751,11 @@ function nativeParentOf(repo, issue) {
   const found = parentIssueOf(repo, issue);
   return found.known && found.parent ? found.parent : undefined;
 }
-function resolveNotify(repo, number) {
+function resolveNotify(repo, number, knownParent) {
   const read = (current) => {
     const d = fetchIssueLookup(repo, current);
     const body = d.body ?? "";
-    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : current === number && knownParent !== undefined ? knownParent || undefined : nativeParentOf(repo, current);
     return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
   };
   for (const hop of parentChain(number, read)) {
@@ -4208,8 +4208,8 @@ var init_launch_gate_thread = __esm(() => {
 function startedOpenChildren(repo, children) {
   return children.filter((child) => child.state === "open" && wasLaunchedByAgentOn(repo, child.number)).map((child) => child.number);
 }
-function workingChildren(repo, parent) {
-  const links = issueLinks(repo, parent);
+function workingChildren(repo, parent, readLinks = issueLinks) {
+  const links = readLinks(repo, parent);
   if (links.unavailable)
     throw new Error(`could not read the sub-issues of #${parent}: ${links.unavailable}`);
   const started = startedOpenChildren(repo, links.children);
@@ -4232,6 +4232,7 @@ function mergedPullRequestOf(repo, child) {
   return links.pullRequests.some((pr) => pr.state === "done");
 }
 var init_sibling_check = __esm(() => {
+  init_gh();
   init_issue_links2();
   init_sub_issue_report();
   init_thread2();
@@ -4338,6 +4339,7 @@ var init_dispatch = __esm(() => {
   init_ops_log();
   init_start_chain();
   init_sibling_check();
+  init_issue_links2();
   init_busy_descendants();
   init_actor();
   init_thread2();
@@ -5279,6 +5281,7 @@ var init_aggregation = __esm(() => {
   init_parent_issue();
   init_reopened();
   init_agent_on_issue();
+  init_comment_list();
   init_thread2();
   init_comments();
   init_sub_issue_report();

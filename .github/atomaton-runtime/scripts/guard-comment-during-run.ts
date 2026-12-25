@@ -1353,11 +1353,11 @@ function readTargetState(number, repo) {
 }
 
 // src/adapters/github/awaited-issues.ts
-function readWaits(repo, number) {
+function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
   let claimed = false;
   let unfixed = false;
-  for (const { body = "", user } of listComments(repo, number)) {
+  for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
     if (TOOK_TAG.readProse(body) !== undefined) {

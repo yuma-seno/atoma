@@ -2713,11 +2713,11 @@ function actorOfIsBot(isBot) {
 var init_actor = () => {};
 
 // src/adapters/github/awaited-issues.ts
-function readWaits(repo, number) {
+function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
   let claimed = false;
   let unfixed = false;
-  for (const { body = "", user } of listComments(repo, number)) {
+  for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
     if (TOOK_TAG.readProse(body) !== undefined) {
@@ -3225,8 +3225,8 @@ function shapeComment(comment) {
     at: comment.created_at
   };
 }
-function readRunWatchThread(repo, number) {
-  const listed = listComments(repo, number);
+function readRunWatchThread(repo, number, list = listComments) {
+  const listed = list(repo, number);
   const entries = listed.map((comment) => ({
     ...shapeComment(comment),
     createdAt: comment.created_at ?? "",
@@ -3238,9 +3238,9 @@ function readRunWatchThread(repo, number) {
     events: shapedThread(entries, readers).events
   };
 }
-function threadOrUnreadable(repo, number) {
+function threadOrUnreadable(repo, number, list = listComments) {
   try {
-    return readRunWatchThread(repo, number).entries;
+    return readRunWatchThread(repo, number, list).entries;
   } catch (error) {
     console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
     return;
@@ -3529,6 +3529,7 @@ var init_launch_gate_thread = __esm(() => {
 });
 // src/adapters/github/sibling-check.ts
 var init_sibling_check = __esm(() => {
+  init_gh();
   init_issue_links2();
   init_sub_issue_report();
   init_thread2();
@@ -3598,6 +3599,7 @@ var init_dispatch = __esm(() => {
   init_ops_log();
   init_start_chain();
   init_sibling_check();
+  init_issue_links2();
   init_busy_descendants();
   init_actor();
   init_thread2();
@@ -4660,6 +4662,7 @@ var init_aggregation = __esm(() => {
   init_parent_issue();
   init_reopened();
   init_agent_on_issue();
+  init_comment_list();
   init_thread2();
   init_comments();
   init_sub_issue_report();

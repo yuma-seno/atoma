@@ -1092,7 +1092,7 @@ function readConfigText(text, path) {
 }
 
 // src/domain/machinery/atoma-pin.ts
-var ATOMA_DEFAULT_VERSION = "v0.12.10";
+var ATOMA_DEFAULT_VERSION = "v0.12.12";
 
 // src/entrypoints/machinery/lib/release-files.ts
 import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2 } from "fs";

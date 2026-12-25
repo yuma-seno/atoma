@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.41",
+  "version": "v0.45.42",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",

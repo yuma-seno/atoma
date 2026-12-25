@@ -1116,11 +1116,11 @@ function readTargetState(number, repo) {
 }
 
 // src/adapters/github/awaited-issues.ts
-function readWaits(repo, number) {
+function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
   let claimed = false;
   let unfixed = false;
-  for (const { body = "", user } of listComments(repo, number)) {
+  for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
     if (TOOK_TAG.readProse(body) !== undefined) {
@@ -1151,8 +1151,8 @@ function stillOpen(repo, awaited) {
 function awaitedOpenOn(repo, number) {
   return stillOpen(repo, readWaits(repo, number).awaited);
 }
-function heldFromAutoWake(repo, number) {
-  const { awaited, unfixed } = readWaits(repo, number);
+function heldFromAutoWake(repo, number, list = listComments) {
+  const { awaited, unfixed } = readWaits(repo, number, list);
   return unfixed || stillOpen(repo, awaited).length > 0;
 }
 
@@ -1456,6 +1456,16 @@ function issueLinks(repo, number) {
     parent: replay.parentHistory ? normalise(replay.parentHistory.facts) : undefined,
     children: replay.children.map(asChild),
     pullRequests: dedupeByNumber(declared, referenced)
+  };
+}
+function issueLinksOnce() {
+  const kept = new Map;
+  return (repo, number) => {
+    const key = `${repo}#${number}`;
+    const links = kept.get(key) ?? issueLinks(repo, number);
+    if (links.unavailable === undefined)
+      kept.set(key, links);
+    return links;
   };
 }
 
@@ -3366,8 +3376,8 @@ function shapeComment(comment) {
     at: comment.created_at
   };
 }
-function readRunWatchThread(repo, number) {
-  const listed = listComments(repo, number);
+function readRunWatchThread(repo, number, list = listComments) {
+  const listed = list(repo, number);
   const entries = listed.map((comment) => ({
     ...shapeComment(comment),
     createdAt: comment.created_at ?? "",
@@ -3379,9 +3389,9 @@ function readRunWatchThread(repo, number) {
     events: shapedThread(entries, readers).events
   };
 }
-function threadOrUnreadable(repo, number) {
+function threadOrUnreadable(repo, number, list = listComments) {
   try {
-    return readRunWatchThread(repo, number).entries;
+    return readRunWatchThread(repo, number, list).entries;
   } catch (error) {
     console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
     return;
@@ -3669,18 +3679,32 @@ function heldLaunchTasks(repo, parent) {
     return [];
   return commitCiStranded(repo, standing.record.sha) ? [] : standing.record.tasks.map((task) => task.issue);
 }
-function countOpenSiblings(opts) {
+function openSiblings(opts) {
   const links = issueLinks(opts.repo, opts.parent);
   if (links.unavailable) {
     throw new Error(`countOpenSiblings: could not read the sub-issues of #${opts.parent}: ${links.unavailable}`);
   }
-  return heldLaunchTasks(opts.repo, opts.parent).length + startedOpenChildren(opts.repo, links.children).length;
+  const held = heldLaunchTasks(opts.repo, opts.parent).length;
+  const open = startedOpenChildren(opts.repo, links.children);
+  return { remaining: held + open.length, open, held };
+}
+function allStillOpen(repo, numbers) {
+  const [owner, name] = repo.split("/");
+  if (!owner || !name || numbers.length === 0)
+    return false;
+  const aliases = numbers.map((n) => `s${n}: issue(number: ${n}) { state }`).join(" ");
+  try {
+    const answer = ghGraphqlRead(`query($owner:String!, $name:String!) { repository(owner:$owner, name:$name) { ${aliases} } }`, { owner, name });
+    return numbers.every((n) => saysOpen(answer.repository?.[`s${n}`]?.state ?? ""));
+  } catch {
+    return false;
+  }
 }
 function startedOpenChildren(repo, children) {
   return children.filter((child) => child.state === "open" && wasLaunchedByAgentOn(repo, child.number)).map((child) => child.number);
 }
-function workingChildren(repo, parent) {
-  const links = issueLinks(repo, parent);
+function workingChildren(repo, parent, readLinks = issueLinks) {
+  const links = readLinks(repo, parent);
   if (links.unavailable)
     throw new Error(`could not read the sub-issues of #${parent}: ${links.unavailable}`);
   const started = startedOpenChildren(repo, links.children);
@@ -4059,7 +4083,7 @@ function newestRequest(comments, excludeCommentId) {
 }
 
 // src/adapters/github/busy-descendants.ts
-function busyDescendants(repo, root, ownRunId = askingRunId()) {
+function busyDescendants(repo, root, ownRunId = askingRunId(), readLinks = issueLinks) {
   try {
     let listing;
     const runs = () => listing ??= listLiveRuns(repo);
@@ -4068,7 +4092,7 @@ function busyDescendants(repo, root, ownRunId = askingRunId()) {
     const queue = [{ number: root, open: true }];
     for (let at = 0;at < queue.length; at += 1) {
       const node = queue[at];
-      const links = issueLinks(repo, node.number);
+      const links = readLinks(repo, node.number);
       if (links.unavailable !== undefined)
         throw new Error(`the links of #${node.number}: ${links.unavailable}`);
       if (node.open)
@@ -4774,7 +4798,7 @@ function refuseRejectedDispatch(d, markerId, failed) {
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
   return "failed";
 }
-function refuseWhileChildrenWork(d, chain, commandedByPerson) {
+function refuseWhileChildrenWork(d, chain, commandedByPerson, readLinks) {
   if (commandedByPerson || d.resumedByPerson === true)
     return;
   const target = Number(d.number);
@@ -4790,7 +4814,7 @@ function refuseWhileChildrenWork(d, chain, commandedByPerson) {
     const repo = d.repo ?? resolveRepoSlug();
     if (repo === undefined)
       throw new Error("no repository is named, so the sub-issues could not be read");
-    working = workingChildren(repo, above);
+    working = workingChildren(repo, above, readLinks);
   } catch (error) {
     const why = error.message;
     if (defers(d, why))
@@ -4828,11 +4852,12 @@ function dispatchRunner(d) {
     const state = { known: true, kind, state: verdict.reason === "merged" ? "done" : "abandoned" };
     return refuseClosedTarget(d, state, verdict, commandedByPerson);
   }
-  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson);
+  const readLinks = issueLinksOnce();
+  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson, readLinks);
   if (refusedForChildren !== undefined)
     return refusedForChildren;
   if (d.type === "issue") {
-    const under = busyDescendants(repoOf(d), target);
+    const under = busyDescendants(repoOf(d), target, undefined, readLinks);
     if (under.kind === "unreadable" && defers(d, under.why))
       return deferDispatch(d, under.why);
     if (under.kind !== "idle")
@@ -4912,11 +4937,11 @@ function nativeParentOf(repo, issue) {
   const found = parentIssueOf(repo, issue);
   return found.known && found.parent ? found.parent : undefined;
 }
-function resolveNotify(repo, number) {
+function resolveNotify(repo, number, knownParent) {
   const read = (current) => {
     const d = fetchIssueLookup(repo, current);
     const body = d.body ?? "";
-    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : nativeParentOf(repo, current);
+    const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : current === number && knownParent !== undefined ? knownParent || undefined : nativeParentOf(repo, current);
     return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
   };
   for (const hop of parentChain(number, read)) {
@@ -4953,17 +4978,17 @@ function mostRecentAgent(comments, canWrite) {
   }
   return "";
 }
-function mostRecentAgentOn(repo, number) {
+function mostRecentAgentOn(repo, number, list = listComments) {
   try {
-    return mostRecentAgent(listComments(repo, number), (login) => authorCanWrite(repo, login));
+    return mostRecentAgent(list(repo, number), (login) => authorCanWrite(repo, login));
   } catch {
     return "";
   }
 }
 
 // src/adapters/aggregation.ts
-function parentAgent(repo, parent) {
-  return mostRecentAgentOn(repo, parent);
+function parentAgent(repo, parent, list) {
+  return mostRecentAgentOn(repo, parent, list);
 }
 function needsAttention(result) {
   return result.kind === "dispatch-failed" || result.kind === "undetermined" || result.kind === "parent-closed" || result.kind === "parent-busy" || result.kind === "parent-stopped";
@@ -5008,14 +5033,19 @@ function dispatchOrchestratorIfReady(opts) {
     console.error(`#${opts.closedNum} carries no agent's dispatch record, so #${opts.parent} is not woken for its completion`);
     return { kind: "not-attributed" };
   }
-  const count = () => countOpenSiblings({ repo: opts.repo, parent: opts.parent });
+  const siblings = () => openSiblings({ repo: opts.repo, parent: opts.parent });
+  const count = () => siblings().remaining;
   let remaining;
   try {
-    remaining = count();
+    let counted = siblings();
+    remaining = counted.remaining;
     if (opts.retry) {
       for (let attempt = 1;remaining > 0 && attempt < 4; attempt++) {
         Bun.sleepSync(2000 * attempt);
-        remaining = count();
+        if (counted.held === 0 && allStillOpen(opts.repo, counted.open))
+          continue;
+        counted = siblings();
+        remaining = counted.remaining;
       }
     }
   } catch (error) {
@@ -5036,9 +5066,11 @@ ${line}`));
     }
     return { kind: "waiting", remaining };
   }
+  let listed;
+  const parentComments = () => listed ??= listComments(opts.repo, opts.parent);
   const standing = readThreadStanding({
     readers,
-    thread: () => threadOrUnreadable(opts.repo, opts.parent),
+    thread: () => threadOrUnreadable(opts.repo, opts.parent, parentComments),
     stopRequested: (body) => STOP_TAG.hasProse(body)
   });
   if (!standing.readable) {
@@ -5056,14 +5088,14 @@ ${line}`));
     return stoppedParentNotice(opts, standing.standingStop.id);
   }
   try {
-    if (heldFromAutoWake(opts.repo, opts.parent))
+    if (heldFromAutoWake(opts.repo, opts.parent, parentComments))
       return { kind: "parent-held" };
   } catch (error) {
     const why = `could not read what #${opts.parent} waits for: ${error.message}`;
     console.error(why);
     return withNotice(opts, { kind: "undetermined", why });
   }
-  const agent = parentAgent(opts.repo, opts.parent);
+  const agent = parentAgent(opts.repo, opts.parent, parentComments);
   const markerLines = [
     AGGREGATED_TAG.write(opts.closedNum),
     `Atomaton: All sub-tasks completed (last: #${opts.closedNum}). Re-invoking the parent's agent for aggregation.`

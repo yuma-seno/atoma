@@ -9962,11 +9962,11 @@ function readTargetState(number, repo) {
 }
 
 // src/adapters/github/awaited-issues.ts
-function readWaits(repo, number) {
+function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
   let claimed = false;
   let unfixed = false;
-  for (const { body = "", user } of listComments(repo, number)) {
+  for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
     if (TOOK_TAG.readProse(body) !== undefined) {
@@ -10106,6 +10106,16 @@ function issueLinks(repo, number) {
     pullRequests: dedupeByNumber(declared, referenced)
   };
 }
+function issueLinksOnce() {
+  const kept = new Map;
+  return (repo, number) => {
+    const key = `${repo}#${number}`;
+    const links = kept.get(key) ?? issueLinks(repo, number);
+    if (links.unavailable === undefined)
+      kept.set(key, links);
+    return links;
+  };
+}
 
 // src/adapters/github/reopened.ts
 var QUERY2 = `
@@ -10200,8 +10210,8 @@ function shapeComment(comment) {
     at: comment.created_at
   };
 }
-function readRunWatchThread(repo, number) {
-  const listed = listComments(repo, number);
+function readRunWatchThread(repo, number, list = listComments) {
+  const listed = list(repo, number);
   const entries = listed.map((comment) => ({
     ...shapeComment(comment),
     createdAt: comment.created_at ?? "",
@@ -10213,9 +10223,9 @@ function readRunWatchThread(repo, number) {
     events: shapedThread(entries, readers).events
   };
 }
-function threadOrUnreadable(repo, number) {
+function threadOrUnreadable(repo, number, list = listComments) {
   try {
-    return readRunWatchThread(repo, number).entries;
+    return readRunWatchThread(repo, number, list).entries;
   } catch (error) {
     console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
     return;
@@ -10536,8 +10546,8 @@ function heldLaunchTasks(repo, parent) {
 function startedOpenChildren(repo, children) {
   return children.filter((child) => child.state === "open" && wasLaunchedByAgentOn(repo, child.number)).map((child) => child.number);
 }
-function workingChildren(repo, parent) {
-  const links = issueLinks(repo, parent);
+function workingChildren(repo, parent, readLinks = issueLinks) {
+  const links = readLinks(repo, parent);
   if (links.unavailable)
     throw new Error(`could not read the sub-issues of #${parent}: ${links.unavailable}`);
   const started = startedOpenChildren(repo, links.children);
@@ -10679,7 +10689,7 @@ function newestRequest(comments, excludeCommentId) {
 }
 
 // src/adapters/github/busy-descendants.ts
-function busyDescendants(repo, root, ownRunId = askingRunId()) {
+function busyDescendants(repo, root, ownRunId = askingRunId(), readLinks = issueLinks) {
   try {
     let listing;
     const runs = () => listing ??= listLiveRuns(repo);
@@ -10688,7 +10698,7 @@ function busyDescendants(repo, root, ownRunId = askingRunId()) {
     const queue = [{ number: root, open: true }];
     for (let at = 0;at < queue.length; at += 1) {
       const node = queue[at];
-      const links = issueLinks(repo, node.number);
+      const links = readLinks(repo, node.number);
       if (links.unavailable !== undefined)
         throw new Error(`the links of #${node.number}: ${links.unavailable}`);
       if (node.open)
@@ -11386,7 +11396,7 @@ function refuseRejectedDispatch(d, markerId, failed) {
   gh("issue", "comment", String(d.number), ...d.repo ? ["--repo", d.repo] : [], "--body", body);
   return "failed";
 }
-function refuseWhileChildrenWork(d, chain, commandedByPerson) {
+function refuseWhileChildrenWork(d, chain, commandedByPerson, readLinks) {
   if (commandedByPerson || d.resumedByPerson === true)
     return;
   const target = Number(d.number);
@@ -11402,7 +11412,7 @@ function refuseWhileChildrenWork(d, chain, commandedByPerson) {
     const repo = d.repo ?? resolveRepoSlug();
     if (repo === undefined)
       throw new Error("no repository is named, so the sub-issues could not be read");
-    working = workingChildren(repo, above);
+    working = workingChildren(repo, above, readLinks);
   } catch (error) {
     const why = error.message;
     if (defers(d, why))
@@ -11440,11 +11450,12 @@ function dispatchRunner(d) {
     const state = { known: true, kind, state: verdict.reason === "merged" ? "done" : "abandoned" };
     return refuseClosedTarget(d, state, verdict, commandedByPerson);
   }
-  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson);
+  const readLinks = issueLinksOnce();
+  const refusedForChildren = refuseWhileChildrenWork(d, chain, commandedByPerson, readLinks);
   if (refusedForChildren !== undefined)
     return refusedForChildren;
   if (d.type === "issue") {
-    const under = busyDescendants(repoOf(d), target);
+    const under = busyDescendants(repoOf(d), target, undefined, readLinks);
     if (under.kind === "unreadable" && defers(d, under.why))
       return deferDispatch(d, under.why);
     if (under.kind !== "idle")
