@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T10:06:54.310Z",
+  "generatedAt": "2026-12-25T10:07:44.000Z",
   "fullReadAt": "2026-12-25T09:10:08.495Z",
+  "runNumber": "419",
   "truncated": [],
   "issues": [
     {
@@ -10,7 +11,7 @@
       "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
       "url": "https://github.com/yuma-seno/atoma/issues/349",
       "state": "open",
-      "subtreeState": "needs",
+      "subtreeState": "running",
       "labels": [],
       "author": {
         "login": "yuma-seno",
@@ -31,13 +32,13 @@
           "title": "Drop MCP tool patterns that RE2 cannot read",
           "url": "https://github.com/yuma-seno/atoma/pull/353",
           "state": "OPEN",
-          "turnState": "needs",
+          "turnState": "running",
           "draft": false,
           "checks": "SUCCESS",
           "labels": [
-            "atomaton/waiting-for-person"
+            "atomaton/in-progress"
           ],
-          "updatedAt": "2026-12-25T10:05:59Z",
+          "updatedAt": "2026-12-25T10:07:41Z",
           "author": {
             "login": "yuma-seno",
             "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -52,7 +53,6 @@
             "login": "yuma-seno",
             "at": "2026-12-25T10:05:59Z"
           },
-          "agent": "reviewer",
           "issues": [
             349
           ]
@@ -5755,13 +5755,31 @@
   ],
   "unlinkedPrs": [
     {
+      "number": 354,
+      "title": "release: declare 0.12.11",
+      "url": "https://github.com/yuma-seno/atoma/pull/354",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-25T10:07:09Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
+    {
       "number": 351,
       "title": "Fail the turn when agy reports an agent error as message text",
       "url": "https://github.com/yuma-seno/atoma/pull/351",
       "state": "MERGED",
       "turnState": "done",
       "draft": false,
-      "checks": "PENDING",
+      "checks": "SUCCESS",
       "labels": [],
       "updatedAt": "2026-12-25T10:06:46Z",
       "author": {
