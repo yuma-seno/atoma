@@ -5,7 +5,8 @@ use crate::domain::ports::{
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::acp::{
-    self, AcpLaunchConfig, McpToolLoading, StateSyncCallback, SystemPromptWiring, UsageReporting,
+    self, AcpLaunchConfig, McpToolLoading, StateSyncCallback, SystemPromptWiring,
+    TurnFailureReporting, UsageReporting,
 };
 use crate::infra::cli_env::{self, IsolatedHome};
 use crate::infra::credentials::Credentials;
@@ -45,6 +46,9 @@ const CONVERSATION_KEY: &str = "conversation_id";
 const COVERS_KEY: &str = "covers";
 const FILES_KEY: &str = "conversation_files";
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// How `agy` starts the message it streams when its agent fails, for example when a tool's
+/// schema does not load. It ends the turn with `end_turn` all the same.
+const EXECUTOR_ERROR_PREFIX: &str = "⚠ agent executor error:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Half {
@@ -331,6 +335,7 @@ impl AntigravityClient {
             new_session_meta: Map::new(),
             extra_config_options,
             usage_reporting: UsageReporting::PerTurn,
+            turn_failure_reporting: TurnFailureReporting::MessagePrefix(EXECUTOR_ERROR_PREFIX),
             tolerate_unlisted_model_option: false,
             isolated_home: Some(home),
             resume_session_id,
@@ -537,6 +542,13 @@ mod tests {
             config.mcp_tool_loading,
             McpToolLoading::MetaAntigravityEager
         );
+        // What `agy` streamed when a tool's schema did not load, before it ended the turn.
+        let streamed = "\n⚠ agent executor error: building toolbox: tool \"mcp_x_y\" advertises \
+                        an invalid parameter schema\n";
+        let TurnFailureReporting::MessagePrefix(prefix) = config.turn_failure_reporting else {
+            panic!("agy reports a failure as message text");
+        };
+        assert!(streamed.trim().starts_with(prefix));
 
         let home = config.isolated_home.as_ref().unwrap().path();
         let agent =

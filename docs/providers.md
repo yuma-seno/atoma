@@ -98,7 +98,9 @@ machine).
 
 Every run gets an isolated home or config directory, so your personal `CLAUDE.md`, hooks,
 plugins, `config.toml` and MCP servers do not leak into it. Only the credential file is copied
-in, and a token the CLI refreshes is written back to the file it came from.
+in, and a token the CLI refreshes is written back to the file it came from. `codex` also records
+the working directory as untrusted, so a repository's own `.codex/config.toml` is not loaded
+either: the MCP servers it declares would run outside Atoma's bridge.
 
 `codex` offers the model Atoma's tools and nothing of Codex's own. Codex grants most of its
 built-in tools (`apply_patch`, sub-agents, a clock, and a JavaScript `exec` that the other tools
