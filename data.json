@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T22:08:01.670Z",
-  "fullReadAt": "2026-12-25T22:08:01.670Z",
+  "generatedAt": "2026-12-25T23:07:53.062Z",
+  "fullReadAt": "2026-12-25T23:07:53.062Z",
   "truncated": [],
   "issues": [
     {
@@ -5752,6 +5752,24 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 361,
+      "title": "Take Atomaton v0.45.46 onto this tree",
+      "url": "https://github.com/yuma-seno/atoma/pull/361",
+      "state": "MERGED",
+      "turnState": "done",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-25T22:49:23Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 360,
       "title": "models.yaml：delegate も vision を有効にする",
