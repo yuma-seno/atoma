@@ -3618,10 +3618,10 @@ function stackedMergeOf(repo, body, baseRefName) {
   }
   return null;
 }
-function readValidationInFlight(repo, number) {
+function readValidationInFlight(repo, number, thread) {
   let comments;
   try {
-    comments = listComments(repo, number);
+    comments = thread();
   } catch (e) {
     log2(`WARN could not read the thread on #${number} to see whether a validation is in flight: ${e}`);
     return false;
@@ -3645,13 +3645,15 @@ function newestValidationHoldAt(comments) {
   return newest;
 }
 function gatherMergeSignals(repo, num, throwOnFailure) {
+  let comments;
+  const thread = () => comments ??= listComments(repo, num);
   const json = (...args) => {
     const { code, stdout, stderr } = ghRead(...args);
     if (code)
       throwOnFailure(`gh ${args.slice(0, 3).join(" ")}: ${stderr || stdout}`);
     return stdout ? JSON.parse(stdout) : null;
   };
-  const pr = readPullRequest(repo, num, [
+  const fields = [
     "isDraft",
     "author",
     "state",
@@ -3661,12 +3663,15 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
     "title",
     "labels",
     "body"
-  ]);
+  ];
+  let pr = readPullRequest(repo, num, [...fields, "mergeStateStatus"]);
+  if (!pr.known)
+    pr = readPullRequest(repo, num, fields);
   if (!pr.known)
     return throwOnFailure(pr.why);
   const view = pr.value;
   const readMergeState = () => readPullRequest(repo, num, "mergeStateStatus");
-  let mergeState = readMergeState();
+  let mergeState = view.mergeStateStatus === undefined ? readMergeState() : { known: true, value: view };
   for (const delay of MERGE_STATE_RETRY_DELAY_MS) {
     if (view.state !== "OPEN" || !mergeState.known || mergeState.value.mergeStateStatus !== "UNKNOWN")
       break;
@@ -3708,7 +3713,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       checks,
       activeRuns,
       headStarted,
-      validationInFlight: headStarted ? false : readValidationInFlight(repo, num),
+      validationInFlight: headStarted ? false : readValidationInFlight(repo, num, thread),
       requiredChecks: required.known ? required.contexts : [],
       labels
     },
@@ -3726,7 +3731,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefOid: sha,
       body: view.body ?? ""
     },
-    headVerdictWritten
+    headVerdictWritten,
+    thread
   };
 }
 // src/domain/machinery/data-layout.ts
