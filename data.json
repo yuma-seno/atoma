@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T08:11:40.851Z",
+  "generatedAt": "2026-12-25T09:04:09.791Z",
   "fullReadAt": "2026-12-25T08:11:40.851Z",
+  "runNumber": "416",
   "truncated": [],
   "issues": [
     {
@@ -24,7 +25,55 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-25T06:05:45Z",
+      "updatedAt": "2026-12-25T08:46:39Z",
+      "prs": [
+        {
+          "number": 350,
+          "title": "Keep a repository's .codex/config.toml out of Codex sessions",
+          "url": "https://github.com/yuma-seno/atoma/pull/350",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [],
+          "updatedAt": "2026-12-25T08:47:43Z",
+          "author": {
+            "login": "yuma-seno",
+            "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+          },
+          "commenters": [
+            {
+              "login": "github-actions",
+              "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+            }
+          ],
+          "lastHumanComment": null,
+          "issues": [
+            346
+          ]
+        }
+      ]
+    },
+    {
+      "number": 349,
+      "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
+      "url": "https://github.com/yuma-seno/atoma/issues/349",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-25T08:45:59Z",
       "prs": []
     },
     {
@@ -5670,6 +5719,34 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 351,
+      "title": "Fail the turn when agy reports an agent error as message text",
+      "url": "https://github.com/yuma-seno/atoma/pull/351",
+      "state": "OPEN",
+      "turnState": "running",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "updatedAt": "2026-12-25T09:04:05Z",
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-25T09:01:59Z"
+      },
+      "issues": []
+    },
     {
       "number": 348,
       "title": "Take Atomaton v0.45.40 onto this tree",
