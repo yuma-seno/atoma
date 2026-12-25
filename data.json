@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T09:10:28.293Z",
+  "generatedAt": "2026-12-25T09:18:53.774Z",
   "fullReadAt": "2026-12-25T09:10:08.495Z",
-  "runNumber": "417",
+  "runNumber": "418",
   "truncated": [],
   "issues": [
     {
@@ -65,7 +65,7 @@
       "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
       "url": "https://github.com/yuma-seno/atoma/issues/349",
       "state": "open",
-      "subtreeState": "open",
+      "subtreeState": "running",
       "labels": [],
       "author": {
         "login": "yuma-seno",
@@ -79,8 +79,39 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-25T08:45:59Z",
-      "prs": []
+      "updatedAt": "2026-12-25T09:11:49Z",
+      "prs": [
+        {
+          "number": 353,
+          "title": "Drop MCP tool patterns that RE2 cannot read",
+          "url": "https://github.com/yuma-seno/atoma/pull/353",
+          "state": "OPEN",
+          "turnState": "running",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-25T09:18:50Z",
+          "author": {
+            "login": "yuma-seno",
+            "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+          },
+          "commenters": [
+            {
+              "login": "github-actions",
+              "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+            }
+          ],
+          "lastHumanComment": {
+            "login": "yuma-seno",
+            "at": "2026-12-25T09:12:03Z"
+          },
+          "issues": [
+            349
+          ]
+        }
+      ]
     },
     {
       "number": 342,
@@ -5729,12 +5760,12 @@
       "number": 352,
       "title": "Take Atomaton v0.45.41 onto this tree",
       "url": "https://github.com/yuma-seno/atoma/pull/352",
-      "state": "OPEN",
-      "turnState": "open",
+      "state": "MERGED",
+      "turnState": "done",
       "draft": false,
-      "checks": "PENDING",
+      "checks": "SUCCESS",
       "labels": [],
-      "updatedAt": "2026-12-25T09:08:42Z",
+      "updatedAt": "2026-12-25T09:14:18Z",
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
