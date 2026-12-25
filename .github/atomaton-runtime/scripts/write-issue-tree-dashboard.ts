@@ -2215,8 +2215,10 @@ function emptyState(repo) {
 }
 var timeOf = (iso) => iso === undefined ? Number.NEGATIVE_INFINITY : Date.parse(iso);
 var byNumber = (a, b) => a.number - b.number;
-function keptHumanComment(read, kept) {
-  const lastHumanComment = read.lastHumanComment === undefined ? kept?.lastHumanComment : read.lastHumanComment;
+function keptHumanComment(read, kept, readAtMs) {
+  const posted = timeOf(kept?.lastHumanComment?.at);
+  const unseen = posted >= Math.floor(readAtMs / 1000) * 1000 && posted > timeOf(read.lastHumanComment?.at);
+  const lastHumanComment = read.lastHumanComment === undefined || unseen ? kept?.lastHumanComment : read.lastHumanComment;
   return lastHumanComment === undefined ? {} : { lastHumanComment };
 }
 function applyReading(state, reading) {
@@ -2229,7 +2231,7 @@ function applyReading(state, reading) {
     const { parentNumber: _ignored, ...facts } = read;
     issues.set(read.number, {
       ...facts,
-      ...keptHumanComment(facts, kept),
+      ...keptHumanComment(facts, kept, at),
       readAt: reading.readAt,
       ...kept?.parentNumber === undefined ? {} : { parentNumber: kept.parentNumber },
       ...kept?.parentReadAt === undefined ? {} : { parentReadAt: kept.parentReadAt }
@@ -2247,7 +2249,7 @@ function applyReading(state, reading) {
     const kept = prs.get(read.number);
     if (kept && timeOf(kept.readAt) > at)
       continue;
-    prs.set(read.number, { ...read, ...keptHumanComment(read, kept), readAt: reading.readAt });
+    prs.set(read.number, { ...read, ...keptHumanComment(read, kept, at), readAt: reading.readAt });
   }
   if (reading.full) {
     const seenIssues = new Set(reading.issues.map((i) => i.number));
@@ -2272,6 +2274,17 @@ function applyReading(state, reading) {
     issues: [...issues.values()].sort(byNumber),
     prs: [...prs.values()].sort(byNumber)
   };
+}
+function applyHumanComment(state, number, comment) {
+  let changed = false;
+  const land = (item) => {
+    if (item.number !== number || timeOf(comment.at) <= timeOf(item.lastHumanComment?.at))
+      return item;
+    changed = true;
+    return { ...item, lastHumanComment: comment };
+  };
+  const next = { ...state, issues: state.issues.map(land), prs: state.prs.map(land) };
+  return changed ? next : undefined;
 }
 function snapshotOf(state) {
   return {
@@ -2614,13 +2627,15 @@ function readAround(coords, node, state, readAt, read = ghGraphqlReadLookups) {
 function log(message) {
   console.error(`[dashboard] ${message}`);
 }
-function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math.floor(Math.random() * PUSH_WAIT_MAX_MS))) {
+function publishDashboard(build, repoDir = ".", pause = () => Bun.sleepSync(Math.floor(Math.random() * PUSH_WAIT_MAX_MS)), { createBranch = true } = {}) {
   const worktreeDir = mkdtempSync(`${tmpdir()}/atomaton-dashboard-wt-`);
   const inRepo = (...args) => gitRun("-C", repoDir, ...args);
   const inTree = (...args) => gitRun("-C", worktreeDir, ...args);
   try {
     const listed = inRepo("ls-remote", "--exit-code", "origin", DASHBOARD_BRANCH);
     if (listed.code === 2) {
+      if (!createBranch)
+        return;
       inRepo("config", "user.email", "action@github.com");
       inRepo("config", "user.name", "GitHub Actions");
       const treeCommit = inRepo("commit-tree", "4b825dc642cb6eb9a060e54bf8d69288fbee4904", "-m", `init: ${DASHBOARD_BRANCH} dashboard`);
@@ -2687,6 +2702,10 @@ function dataFile(data) {
   return `${JSON.stringify(data, null, 2)}
 `;
 }
+function filesOf(state, data) {
+  return { [PAGE_PATH]: renderDashboardPage(logo_default, data), [DASHBOARD_DATA_PATH]: dataFile(data), [STATE_PATH]: `${JSON.stringify(state, null, 2)}
+` };
+}
 function writeDashboard(options) {
   const { repo, runNumber, node, rebuildIfStale = false, read = ghGraphqlReadLookups, clock = Date.now } = options;
   if (rebuildIfStale === (node !== undefined))
@@ -2718,15 +2737,22 @@ function writeDashboard(options) {
     count = snapshot.issues.length;
     const data = renderData(snapshot, repo, runNumber, Date.parse(reading.readAt), next.fullReadAt);
     const message = runNumber === undefined ? `dashboard: between runs (${count} issues)` : `dashboard: after run ${runNumber} (${count} issues)`;
-    return {
-      files: { [PAGE_PATH]: renderDashboardPage(logo_default, data), [DASHBOARD_DATA_PATH]: dataFile(data), [STATE_PATH]: `${JSON.stringify(next, null, 2)}
-` },
-      message
-    };
+    return { files: filesOf(next, data), message };
   }, options.repoDir, options.pause);
   if (!why)
     log(`wrote ${DASHBOARD_BRANCH} (${count} issues)`);
   return why;
+}
+function writeHumanComment(options) {
+  const { repo, node, comment, clock = Date.now } = options;
+  return publishDashboard((published) => {
+    const state = parseState(published(STATE_PATH), repo);
+    const next = state && applyHumanComment(state, node, comment);
+    if (!next)
+      return;
+    const data = renderData(snapshotOf(next), repo, undefined, clock(), next.fullReadAt);
+    return { files: filesOf(next, data), message: `dashboard: a comment on #${node}` };
+  }, options.repoDir, options.pause, { createBranch: false });
 }
 async function main() {
   const { values } = parseArgs({
@@ -2735,6 +2761,8 @@ async function main() {
       repo: { type: "string" },
       "run-number": { type: "string" },
       node: { type: "string" },
+      "comment-by": { type: "string" },
+      "comment-at": { type: "string" },
       "rebuild-if-stale": { type: "boolean", default: false },
       stdout: { type: "boolean", default: false },
       json: { type: "boolean", default: false }
@@ -2753,7 +2781,8 @@ async function main() {
   const node = values.node === undefined || values.node === "" ? undefined : Number(values.node);
   if (node !== undefined && !(Number.isInteger(node) && node > 0))
     throw new Error(`--node must be an issue number, got ${values.node}`);
-  const why = writeDashboard({ repo, runNumber, node, rebuildIfStale: values["rebuild-if-stale"] });
+  const { "comment-by": login, "comment-at": at } = values;
+  const why = login && at && node !== undefined ? writeHumanComment({ repo, node, comment: { login, at } }) : writeDashboard({ repo, runNumber, node, rebuildIfStale: values["rebuild-if-stale"] });
   if (why) {
     console.log(`::warning::Issue tree dashboard not written: ${why}`);
     log(`not written: ${why}`);
@@ -2784,5 +2813,6 @@ export {
   readEverything,
   ref,
   repoCoordinates,
-  writeDashboard
+  writeDashboard,
+  writeHumanComment
 };

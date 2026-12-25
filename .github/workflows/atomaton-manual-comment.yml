@@ -223,6 +223,17 @@ jobs:
         run: |
           bun run "./.github/atomaton-runtime/scripts/dispatch-pr-validation.ts" --repo "${REPO}" --number "${NUMBER}" --commenter "${COMMENTER}" --asked-by-person "true" --ask "${ASK}"
         if: steps.dispatch.outputs.agent != '' && steps.target.outputs.type == 'pr' && steps.guard.outputs.blocked != 'true' && steps.closed-guard.outputs.blocked != 'true'
+      - name: Write the person's comment time on the issue tree dashboard
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        env:
+          NUMBER: ${{ github.event.issue.number }}
+          COMMENT_BY: ${{ github.event.comment.user.login }}
+          COMMENT_AT: ${{ github.event.comment.created_at }}
+        run: |
+          bun run "./.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts" --node "${NUMBER}" --comment-by "${COMMENT_BY}" --comment-at "${COMMENT_AT}"
+        if: github.event.comment.user.type == 'User' && steps.guard.outputs.blocked != 'true'
       - name: Total this job's gh calls
         continue-on-error: true
         timeout-minutes: 2
