@@ -18525,7 +18525,8 @@ function log(msg) {
 function fail(message) {
   throw new Error(message);
 }
-var EXTERNAL_REPO_ARG = stringType().regex(/^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/, "must be an owner/name pair, such as microsoft/TypeScript").describe("The repository to read, as `owner/name` \u2014 for example `microsoft/TypeScript`. " + "Another repository, not the one this run is working on.");
+var NOT_A_REPO = "must be an owner/name pair, such as microsoft/TypeScript";
+var EXTERNAL_REPO_ARG = stringType().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, NOT_A_REPO).refine((repo) => !/\/\.\.?$/.test(repo), NOT_A_REPO).describe("The repository to read, as `owner/name` \u2014 for example `microsoft/TypeScript`. " + "Another repository, not the one this run is working on.");
 var WRITE_FLAGS = ["-X", "--method", "-f", "--raw-field", "--field", "-F", "--input", "--field-file"];
 function refuseWrite(argv) {
   const [command, path, ...rest] = argv;

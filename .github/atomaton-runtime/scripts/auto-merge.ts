@@ -3114,8 +3114,8 @@ function shapeComment(comment) {
     at: comment.created_at
   };
 }
-function readRunWatchThread(repo, number) {
-  const listed = listComments(repo, number);
+function readRunWatchThread(repo, number, list = listComments) {
+  const listed = list(repo, number);
   const entries = listed.map((comment) => ({
     ...shapeComment(comment),
     createdAt: comment.created_at ?? "",
@@ -3127,9 +3127,9 @@ function readRunWatchThread(repo, number) {
     events: shapedThread(entries, readers).events
   };
 }
-function threadOrUnreadable(repo, number) {
+function threadOrUnreadable(repo, number, list = listComments) {
   try {
-    return readRunWatchThread(repo, number).entries;
+    return readRunWatchThread(repo, number, list).entries;
   } catch (error) {
     console.error(`::warning::could not read the thread on #${number}: ${error.message}`);
     return;

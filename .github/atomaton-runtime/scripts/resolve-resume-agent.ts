@@ -1528,9 +1528,9 @@ function mostRecentAgent(comments, canWrite) {
   }
   return "";
 }
-function mostRecentAgentOn(repo, number) {
+function mostRecentAgentOn(repo, number, list = listComments) {
   try {
-    return mostRecentAgent(listComments(repo, number), (login) => authorCanWrite(repo, login));
+    return mostRecentAgent(list(repo, number), (login) => authorCanWrite(repo, login));
   } catch {
     return "";
   }
