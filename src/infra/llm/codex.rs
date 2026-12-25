@@ -115,8 +115,15 @@ impl CodexClient {
     /// (`tool_mode` nests every tool, MCP included, inside a JavaScript `exec` tool, and
     /// `apply_patch`, the clock and the sub-agent tools follow the entry too), so the
     /// session also points Codex at `catalog`, written by [`direct_tool_catalog`].
-    fn codex_config_json(catalog: &Path) -> Value {
+    ///
+    /// `cwd` is recorded untrusted. Codex loads a trusted project's
+    /// `.codex/config.toml` as a config layer, and `codex-acp` trusts the session's
+    /// directory unless the host has recorded a trust level for it. That layer can
+    /// declare MCP servers: one under a new name starts a command outside Atoma's
+    /// bridge, and one named like Atoma's replaces it.
+    fn codex_config_json(catalog: &Path, cwd: &Path) -> Value {
         json!({
+            "projects": { cwd.to_string_lossy(): { "trust_level": "untrusted" } },
             "sandbox_mode": "read-only",
             "web_search": "disabled",
             "model_auto_compact_token_limit": 999_999_999u64,
@@ -206,7 +213,7 @@ impl CodexClient {
         cli_env::write_private(&catalog_path, &catalog)?;
         env.insert(
             "CODEX_CONFIG".to_string(),
-            Self::codex_config_json(&catalog_path).to_string(),
+            Self::codex_config_json(&catalog_path, &cwd).to_string(),
         );
 
         let mut allowed_credentials = Vec::new();
@@ -417,7 +424,7 @@ mod tests {
     #[test]
     fn codex_config_disables_builtin_execution_and_autocompact() {
         let catalog = Path::new("home").join(MODEL_CATALOG_FILE);
-        let cfg = CodexClient::codex_config_json(&catalog);
+        let cfg = CodexClient::codex_config_json(&catalog, Path::new("/work/repo"));
         assert_eq!(cfg["sandbox_mode"], "read-only");
         assert_eq!(cfg["web_search"], "disabled");
         assert_eq!(
@@ -488,5 +495,13 @@ mod tests {
         ] {
             assert!(direct_tool_catalog(raw.as_bytes()).is_err(), "{raw}");
         }
+    }
+
+    #[test]
+    fn codex_config_records_the_working_directory_untrusted() {
+        let catalog = Path::new("home").join(MODEL_CATALOG_FILE);
+        let cfg = CodexClient::codex_config_json(&catalog, Path::new("/work/repo"));
+        assert_eq!(cfg["projects"]["/work/repo"]["trust_level"], "untrusted");
+        assert_eq!(cfg["projects"].as_object().map(|o| o.len()), Some(1));
     }
 }
