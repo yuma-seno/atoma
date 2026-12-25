@@ -1,1 +1,0 @@
-{"runId":"51821779226","attempt":"1","workflow":"Atomaton PR Closed","job":"strip-turn-labels","at":"2026-12-25T17:27:06.941Z","counts":{"api repos/:repo/issues/:n":1,"pr view":1,"api repos/:repo/rules/branches/main":1,"api repos/:repo/commits/f3ce1c11ef8c7b50226a80678c92ce2346aa0326/check-runs":1}}
