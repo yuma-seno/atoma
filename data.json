@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T10:09:29.998Z",
+  "generatedAt": "2026-12-25T10:09:48.428Z",
   "fullReadAt": "2026-12-25T10:09:29.998Z",
+  "runNumber": "419",
   "truncated": [],
   "issues": [
     {
@@ -10,7 +11,7 @@
       "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
       "url": "https://github.com/yuma-seno/atoma/issues/349",
       "state": "open",
-      "subtreeState": "running",
+      "subtreeState": "needs",
       "labels": [],
       "author": {
         "login": "yuma-seno",
@@ -31,13 +32,13 @@
           "title": "Drop MCP tool patterns that RE2 cannot read",
           "url": "https://github.com/yuma-seno/atoma/pull/353",
           "state": "OPEN",
-          "turnState": "running",
+          "turnState": "needs",
           "draft": false,
           "checks": "SUCCESS",
           "labels": [
-            "atomaton/in-progress"
+            "atomaton/waiting-for-person"
           ],
-          "updatedAt": "2026-12-25T10:09:23Z",
+          "updatedAt": "2026-12-25T10:09:45Z",
           "author": {
             "login": "yuma-seno",
             "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
