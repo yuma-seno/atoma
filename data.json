@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T04:10:53.068Z",
-  "fullReadAt": "2026-12-25T04:10:53.068Z",
+  "generatedAt": "2026-12-25T05:09:48.691Z",
+  "fullReadAt": "2026-12-25T05:09:48.691Z",
   "truncated": [],
   "issues": [
     {
@@ -24,7 +24,55 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-25T04:06:23Z",
+      "updatedAt": "2026-12-25T04:55:10Z",
+      "prs": [
+        {
+          "number": 343,
+          "title": "antigravity: 組込の道具を外し、atoma の MCP の道具で作業させる (#341)",
+          "url": "https://github.com/yuma-seno/atoma/pull/343",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "SUCCESS",
+          "labels": [],
+          "updatedAt": "2026-12-25T04:57:36Z",
+          "author": {
+            "login": "yuma-seno",
+            "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+          },
+          "commenters": [
+            {
+              "login": "github-actions",
+              "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+            }
+          ],
+          "lastHumanComment": null,
+          "issues": [
+            341
+          ]
+        }
+      ]
+    },
+    {
+      "number": 342,
+      "title": "実行体を Codex にすると、Codex 本体の道具（apply_patch・ほかの Codex を立てる道具など）がモデルに見えたままになる",
+      "url": "https://github.com/yuma-seno/atoma/issues/342",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-25T04:42:17Z",
       "prs": []
     },
     {
