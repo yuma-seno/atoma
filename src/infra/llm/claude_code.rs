@@ -6,7 +6,7 @@ use crate::domain::ports::{
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::acp::{
-    self, AcpLaunchConfig, StateSyncCallback, SystemPromptWiring, UsageReporting,
+    self, AcpLaunchConfig, McpToolLoading, StateSyncCallback, SystemPromptWiring, UsageReporting,
 };
 use crate::infra::cli_env::{self, IsolatedHome};
 use crate::infra::credentials::Credentials;
@@ -220,6 +220,7 @@ impl ClaudeCodeClient {
             extra_env: env,
             cwd,
             system_prompt_wiring: SystemPromptWiring::Override,
+            mcp_tool_loading: McpToolLoading::AgentDefault,
             new_session_meta: meta,
             extra_config_options: vec![("mode".to_string(), BYPASS_MODE.to_string())],
             usage_reporting: UsageReporting::PerTurn,

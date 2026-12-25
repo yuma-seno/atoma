@@ -58,6 +58,17 @@ pub enum SystemPromptWiring {
     None,
 }
 
+/// How a CLI provider is told to put Atoma's MCP tools in front of the model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpToolLoading {
+    /// The agent lists every client MCP tool on its own.
+    AgentDefault,
+    /// Antigravity loads client MCP tools lazily behind `call_mcp_tool` unless the
+    /// servers are named in `_meta.antigravity.eagerMcpServers`; a lazy tool is not
+    /// in the model's tool list, so the model reaches for its built-in tools instead.
+    MetaAntigravityEager,
+}
+
 /// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
 /// running cumulative total across turns within the same session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +92,7 @@ pub struct AcpLaunchConfig {
     pub extra_env: HashMap<String, String>,
     pub cwd: PathBuf,
     pub system_prompt_wiring: SystemPromptWiring,
+    pub mcp_tool_loading: McpToolLoading,
     /// Extra `_meta` entries merged into `NewSessionRequest._meta`.
     pub new_session_meta: Meta,
     /// Additional session config options (e.g. `thought_level`, `mode`) applied if
@@ -279,11 +291,13 @@ pub async fn connect_over_transport<T>(
 where
     T: ConnectTo<Client> + Send + 'static,
 {
-    let allowed_servers: HashSet<String> = bridge
+    let server_names: Vec<String> = bridge
         .endpoints()
         .iter()
         .map(|ep| ep.display_name.clone())
         .collect();
+    let allowed_servers: HashSet<String> = server_names.iter().cloned().collect();
+    let flat_tool_names = flat_mcp_tool_names(config.mcp_tool_loading, bridge.endpoints());
     let mcp_servers = build_mcp_servers(bridge.endpoints(), bridge.bearer_token());
     let cwd = cli_env::strip_unc_prefix(&config.cwd);
 
@@ -292,7 +306,11 @@ where
 
     let provider_name = config.provider_name;
     let system_prompt_wiring = config.system_prompt_wiring;
-    let new_session_meta = config.new_session_meta.clone();
+    let new_session_meta = with_mcp_tool_loading(
+        config.mcp_tool_loading,
+        &server_names,
+        config.new_session_meta.clone(),
+    );
     let extra_config_options = config.extra_config_options.clone();
     let usage_reporting = config.usage_reporting;
     let tolerate_unlisted_model = config.tolerate_unlisted_model_option;
@@ -318,6 +336,7 @@ where
                     let allowed = is_mcp_permission_allowed(
                         &req,
                         &allowed_for_perm,
+                        &flat_tool_names,
                         correlated_server.as_deref(),
                     );
                     if !allowed {
@@ -619,6 +638,24 @@ fn to_acp_block(block: AcpPromptBlock) -> ContentBlock {
     }
 }
 
+/// The names Antigravity gives eagerly loaded MCP tools, `mcp_<server>_<tool>`, built from
+/// the bridge's own tool list. A permission request is matched against the whole name and
+/// never split: a server name may hold `_`, so splitting would let a foreign server
+/// `files_x` pass as a tool of `files`. Empty for providers that never use the form.
+fn flat_mcp_tool_names(loading: McpToolLoading, endpoints: &[BridgeEndpoint]) -> HashSet<String> {
+    match loading {
+        McpToolLoading::AgentDefault => HashSet::new(),
+        McpToolLoading::MetaAntigravityEager => endpoints
+            .iter()
+            .flat_map(|ep| {
+                ep.tool_names
+                    .iter()
+                    .map(move |tool| format!("mcp_{}_{tool}", ep.display_name))
+            })
+            .collect(),
+    }
+}
+
 fn build_mcp_servers(endpoints: &[BridgeEndpoint], bearer_token: &str) -> Vec<McpServer> {
     let auth_header = HttpHeader::new("Authorization", format!("Bearer {bearer_token}"));
     endpoints
@@ -629,6 +666,28 @@ fn build_mcp_servers(endpoints: &[BridgeEndpoint], bearer_token: &str) -> Vec<Mc
             )
         })
         .collect()
+}
+
+/// Adds what `loading` needs to `meta`, so every session-opening request names
+/// Atoma's servers the same way.
+fn with_mcp_tool_loading(loading: McpToolLoading, server_names: &[String], mut meta: Meta) -> Meta {
+    match loading {
+        McpToolLoading::AgentDefault => {}
+        McpToolLoading::MetaAntigravityEager => {
+            if !server_names.is_empty() {
+                let entry = meta
+                    .entry("antigravity".to_string())
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(obj) = entry.as_object_mut() {
+                    obj.insert(
+                        "eagerMcpServers".to_string(),
+                        serde_json::json!(server_names),
+                    );
+                }
+            }
+        }
+    }
+    meta
 }
 
 /// Builds the system prompt and `_meta` that every session-opening request
@@ -1098,11 +1157,13 @@ fn normalize_usage(
 }
 
 /// Fail-closed check verifying that an incoming ACP permission request targets an
-/// allowed MCP server either from fields on the permission request itself or via a
-/// `toolCallId` previously announced by an MCP `SessionUpdate::ToolCall`.
+/// allowed MCP server either from fields on the permission request itself, via a
+/// `toolCallId` previously announced by an MCP `SessionUpdate::ToolCall`, or, failing
+/// both, by its name being one of `flat_tool_names`.
 pub fn is_mcp_permission_allowed(
     req: &RequestPermissionRequest,
     allowed_servers: &HashSet<String>,
+    flat_tool_names: &HashSet<String>,
     correlated_server: Option<&str>,
 ) -> bool {
     if allowed_servers.is_empty() {
@@ -1121,7 +1182,11 @@ pub fn is_mcp_permission_allowed(
         return allowed_servers.contains(server);
     }
 
-    false
+    req.tool_call
+        .fields
+        .name
+        .as_deref()
+        .is_some_and(|name| flat_tool_names.contains(name))
 }
 
 fn extract_mcp_server_from_fields(
@@ -1229,6 +1294,29 @@ mod tests {
     use agent_client_protocol::Agent;
 
     #[test]
+    fn eager_mcp_loading_names_every_server_and_keeps_other_meta() {
+        let names = vec!["files".to_string(), "shell".to_string()];
+        let mut meta = Meta::new();
+        meta.insert(
+            "antigravity".to_string(),
+            serde_json::json!({"systemPrompt": {"append": "x"}}),
+        );
+
+        let eager =
+            with_mcp_tool_loading(McpToolLoading::MetaAntigravityEager, &names, meta.clone());
+        assert_eq!(
+            eager["antigravity"],
+            serde_json::json!({"systemPrompt": {"append": "x"}, "eagerMcpServers": ["files", "shell"]})
+        );
+
+        let untouched = with_mcp_tool_loading(McpToolLoading::AgentDefault, &names, meta.clone());
+        assert_eq!(untouched, meta);
+        let no_servers =
+            with_mcp_tool_loading(McpToolLoading::MetaAntigravityEager, &[], meta.clone());
+        assert_eq!(no_servers, meta);
+    }
+
+    #[test]
     fn summary_text_omits_base64_images() {
         let content = serde_json::json!([
             {"type": "text", "text": "look at this"},
@@ -1332,6 +1420,7 @@ mod tests {
             extra_env: HashMap::new(),
             cwd: std::env::current_dir().unwrap(),
             system_prompt_wiring: SystemPromptWiring::Append,
+            mcp_tool_loading: McpToolLoading::AgentDefault,
             new_session_meta: serde_json::Map::new(),
             extra_config_options: vec![],
             usage_reporting: UsageReporting::PerTurn,
@@ -1417,9 +1506,11 @@ mod tests {
     #[test]
     fn permission_filter_allows_registered_mcp_and_rejects_builtins() {
         let allowed = HashSet::from(["builtin".to_string(), "filesystem".to_string()]);
+        let flat = HashSet::from(["mcp_filesystem_read_file".to_string()]);
         assert!(is_mcp_permission_allowed(
             &perm_req(Some("mcp__filesystem__read_file"), None),
             &allowed,
+            &flat,
             None
         ));
         assert!(is_mcp_permission_allowed(
@@ -1428,31 +1519,65 @@ mod tests {
                 Some(serde_json::json!({ "ServerName": "builtin", "ToolName": "load_skill" }))
             ),
             &allowed,
+            &flat,
             None
         ));
         assert!(!is_mcp_permission_allowed(
             &perm_req(Some("mcp__rogue__exec"), None),
             &allowed,
+            &flat,
             None
         ));
         assert!(!is_mcp_permission_allowed(
             &perm_req(Some("Bash"), None),
             &allowed,
+            &flat,
             None
         ));
         assert!(!is_mcp_permission_allowed(
             &perm_req(Some("read_file"), None),
             &allowed,
+            &flat,
             None
         ));
         assert!(is_mcp_permission_allowed(
+            &perm_req(Some("mcp_filesystem_read_file"), None),
+            &allowed,
+            &flat,
+            None
+        ));
+        for name in [
+            "mcp_filesystem_shadow_exec",
+            "mcp_filesystem_write_file",
+            "mcp_rogue_exec",
+            "mcp_filesystem_",
+            "mcp_filesystemx_read",
+            "call_mcp_tool",
+        ] {
+            assert!(
+                !is_mcp_permission_allowed(&perm_req(Some(name), None), &allowed, &flat, None),
+                "{name} must be rejected"
+            );
+        }
+        assert!(
+            !is_mcp_permission_allowed(
+                &perm_req(Some("mcp_filesystem_read_file"), None),
+                &allowed,
+                &flat,
+                Some("rogue")
+            ),
+            "a call traced to a foreign server is refused whatever its name"
+        );
+        assert!(is_mcp_permission_allowed(
             &perm_req(None, None),
             &allowed,
+            &flat,
             Some("filesystem")
         ));
         assert!(!is_mcp_permission_allowed(
             &perm_req(None, None),
             &allowed,
+            &flat,
             Some("rogue")
         ));
     }
@@ -1599,6 +1724,7 @@ mod tests {
             extra_env: HashMap::new(),
             cwd: std::env::current_dir().unwrap(),
             system_prompt_wiring: SystemPromptWiring::Append,
+            mcp_tool_loading: McpToolLoading::AgentDefault,
             new_session_meta: serde_json::Map::new(),
             extra_config_options: vec![],
             usage_reporting: UsageReporting::PerTurn,
@@ -1732,20 +1858,28 @@ mod tests {
         }
     }
 
+    /// What the mock saw on open: system prompt sent, `_meta` sent, eager servers named.
+    type Opened = (bool, bool, Option<Value>);
+
     /// Runs one prompt against a mock agent resumed from "sess-old". The
     /// agent replays "前の返事" on `session/load`, as the ACP spec says it
     /// must. Returns the turn text, observed deltas and the session methods
     /// the client called, and for each of those requests whether it carried a
-    /// system prompt and `_meta`.
+    /// system prompt and `_meta` and which eager MCP servers it named.
     async fn resume_with_mock(
         supports_resume: bool,
-    ) -> (String, Vec<String>, Vec<&'static str>, Vec<(bool, bool)>) {
+    ) -> (String, Vec<String>, Vec<&'static str>, Vec<Opened>) {
         use agent_client_protocol::v1::schema::{
             LoadSessionRequest as LoadReq, LoadSessionResponse, ResumeSessionRequest as ResumeReq,
             ResumeSessionResponse, SessionCapabilities, SessionResumeCapabilities,
         };
         let calls: Arc<std::sync::Mutex<Vec<&'static str>>> = Default::default();
-        let opened: Arc<std::sync::Mutex<Vec<(bool, bool)>>> = Default::default();
+        let opened: Arc<std::sync::Mutex<Vec<Opened>>> = Default::default();
+        let eager = |meta: Option<&Meta>| {
+            meta.and_then(|m| m.get("antigravity"))
+                .and_then(|a| a.get("eagerMcpServers"))
+                .cloned()
+        };
         let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
         let (c_read, c_write) = tokio::io::split(client_io);
         let (a_read, a_write) = tokio::io::split(agent_io);
@@ -1777,10 +1911,11 @@ mod tests {
                 .on_receive_request(
                     async move |req: LoadReq, responder, cx| {
                         c_load.lock().unwrap().push("load");
-                        o_load
-                            .lock()
-                            .unwrap()
-                            .push((req.system_prompt.is_some(), req.meta.is_some()));
+                        o_load.lock().unwrap().push((
+                            req.system_prompt.is_some(),
+                            req.meta.is_some(),
+                            eager(req.meta.as_ref()),
+                        ));
                         let _ = cx.send_notification(SessionNotification::new(
                             req.session_id.clone(),
                             SessionUpdate::UserMessageChunk(ContentChunk::new(ContentBlock::from(
@@ -1800,10 +1935,11 @@ mod tests {
                 .on_receive_request(
                     async move |req: ResumeReq, responder, _cx| {
                         c_resume.lock().unwrap().push("resume");
-                        o_resume
-                            .lock()
-                            .unwrap()
-                            .push((req.system_prompt.is_some(), req.meta.is_some()));
+                        o_resume.lock().unwrap().push((
+                            req.system_prompt.is_some(),
+                            req.meta.is_some(),
+                            eager(req.meta.as_ref()),
+                        ));
                         responder.respond(ResumeSessionResponse::new())
                     },
                     agent_client_protocol::on_receive_request!(),
@@ -1836,6 +1972,7 @@ mod tests {
             extra_env: HashMap::new(),
             cwd: std::env::current_dir().unwrap(),
             system_prompt_wiring: SystemPromptWiring::Append,
+            mcp_tool_loading: McpToolLoading::MetaAntigravityEager,
             new_session_meta: serde_json::json!({ "disableBuiltInTools": true })
                 .as_object()
                 .unwrap()
@@ -1888,8 +2025,8 @@ mod tests {
         assert_eq!(text, "新しい返事");
         assert_eq!(deltas, vec!["新しい返事"]);
         // Without the prompt and `_meta`, the agent falls back to its own
-        // defaults, so the loaded session must carry both.
-        assert_eq!(carried, vec![(true, true)]);
+        // defaults, so the loaded session must carry both, eager servers included.
+        assert_eq!(carried, vec![(true, true, Some(serde_json::json!(["fs"])))]);
     }
 
     #[tokio::test]
@@ -1898,6 +2035,29 @@ mod tests {
         assert_eq!(calls, vec!["resume"]);
         assert_eq!(text, "新しい返事");
         assert_eq!(deltas, vec!["新しい返事"]);
-        assert_eq!(carried, vec![(true, true)]);
+        assert_eq!(carried, vec![(true, true, Some(serde_json::json!(["fs"])))]);
+    }
+
+    #[test]
+    fn flat_tool_names_cover_every_bridged_tool_only_for_eager_loading() {
+        let endpoint = |display: &str, tools: &[&str]| BridgeEndpoint {
+            server_name: Some(display.to_string()),
+            display_name: display.to_string(),
+            url: String::new(),
+            tool_names: tools.iter().map(|t| t.to_string()).collect(),
+        };
+        let endpoints = [
+            endpoint("builtin", &["load_skill"]),
+            endpoint("files", &["read", "edit"]),
+        ];
+        assert_eq!(
+            flat_mcp_tool_names(McpToolLoading::MetaAntigravityEager, &endpoints),
+            HashSet::from([
+                "mcp_builtin_load_skill".to_string(),
+                "mcp_files_read".to_string(),
+                "mcp_files_edit".to_string(),
+            ])
+        );
+        assert!(flat_mcp_tool_names(McpToolLoading::AgentDefault, &endpoints).is_empty());
     }
 }

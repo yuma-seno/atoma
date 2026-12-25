@@ -27,6 +27,8 @@ pub struct BridgeEndpoint {
     pub server_name: Option<String>,
     pub display_name: String,
     pub url: String,
+    /// Names this endpoint advertises its tools under.
+    pub tool_names: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -85,11 +87,17 @@ impl McpHttpBridge {
             };
             let entry = build_route_entry(&display_name, &server.tools);
             routes.insert(path.clone(), entry);
+            let tool_names = server
+                .tools
+                .iter()
+                .map(|tool| tool.advertised_name.clone())
+                .collect();
             endpoints.push(BridgeEndpoint {
                 #[cfg(test)]
                 server_name: server.server_name,
                 display_name,
                 url: format!("http://127.0.0.1:{}{}", addr.port(), path),
+                tool_names,
             });
         }
 
