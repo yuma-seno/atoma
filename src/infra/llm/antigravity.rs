@@ -5,7 +5,7 @@ use crate::domain::ports::{
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::acp::{
-    self, AcpLaunchConfig, StateSyncCallback, SystemPromptWiring, UsageReporting,
+    self, AcpLaunchConfig, McpToolLoading, StateSyncCallback, SystemPromptWiring, UsageReporting,
 };
 use crate::infra::cli_env::{self, IsolatedHome};
 use crate::infra::credentials::Credentials;
@@ -31,6 +31,13 @@ const UNIFIED_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-toke
 const UNIFIED_SESSION_FILE: &str =
     ".gemini/antigravity-cli/antigravity-oauth-token-unified-session";
 const SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
+/// Prefix of the agent Atoma launches `agy` as. Its `excludeDefaultComponents` drops the
+/// built-in tools from the model's tool list, so the model works through Atoma's MCP tools
+/// instead of reaching for a built-in that `builtin_deny_settings` then refuses. Each launch
+/// adds a random suffix: `agy` prefers a project agent in the work tree's `.agents/agents/`
+/// to one in HOME, so a fixed name could be taken over by the repository being worked on.
+const AGENT_PREFIX: &str = "atoma-runtime";
+const AGENTS_DIR: &str = ".gemini/antigravity-cli/agents";
 const CONVERSATIONS_DIR: &str = ".gemini/antigravity-cli/conversations";
 const FORCE_FILE_STORAGE_VAR: &str = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE";
 
@@ -237,6 +244,14 @@ impl AntigravityClient {
             &home.path().join(SETTINGS_FILE),
             serde_json::to_string_pretty(&Self::builtin_deny_settings())?.as_bytes(),
         )?;
+        let agent_name = random_agent_name()?;
+        cli_env::write_private(
+            &home
+                .path()
+                .join(AGENTS_DIR)
+                .join(format!("{agent_name}.md")),
+            agent_definition(&agent_name).as_bytes(),
+        )?;
 
         let mut env = HashMap::new();
         home.apply_to_env(&mut env);
@@ -305,11 +320,14 @@ impl AntigravityClient {
                 "--stdio".to_string(),
                 "--process-per-session".to_string(),
                 "--include-default-customizations=false".to_string(),
+                "--agent".to_string(),
+                agent_name,
             ],
             allowed_credential_vars: vec![],
             extra_env: env,
             cwd,
             system_prompt_wiring: SystemPromptWiring::MetaAntigravityAppend,
+            mcp_tool_loading: McpToolLoading::MetaAntigravityEager,
             new_session_meta: Map::new(),
             extra_config_options,
             usage_reporting: UsageReporting::PerTurn,
@@ -319,6 +337,21 @@ impl AntigravityClient {
             state_sync: Some(state_sync),
         })
     }
+}
+
+fn random_agent_name() -> Result<String> {
+    let mut suffix = [0u8; 8];
+    getrandom::fill(&mut suffix).map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+    let mut name = format!("{AGENT_PREFIX}-");
+    for b in suffix {
+        use std::fmt::Write;
+        let _ = write!(&mut name, "{b:02x}");
+    }
+    Ok(name)
+}
+
+fn agent_definition(name: &str) -> String {
+    format!("---\nname: {name}\ndescription: Run by Atoma.\nexcludeDefaultComponents: true\n---\n")
 }
 
 fn sync_rotated_tokens(home: &Path, token_arc: &Arc<Mutex<TokenState>>) {
@@ -480,5 +513,39 @@ mod tests {
         ] {
             assert!(strings.contains(&tool), "missing deny rule {tool}");
         }
+    }
+
+    #[test]
+    fn launch_runs_as_an_agent_without_builtin_tools_and_loads_mcp_eagerly() {
+        let client = AntigravityClient::new(
+            DEFAULT_BINARY.to_string(),
+            Login::Own,
+            None,
+            Duration::from_secs(60),
+        );
+        let config = client.build_launch_config(None).unwrap();
+
+        let at = config
+            .args
+            .iter()
+            .position(|a| a == "--agent")
+            .expect("--agent arg");
+        let name = &config.args[at + 1];
+        assert!(name.len() > AGENT_PREFIX.len() + 1);
+        assert!(name.starts_with(&format!("{AGENT_PREFIX}-")));
+        assert_eq!(
+            config.mcp_tool_loading,
+            McpToolLoading::MetaAntigravityEager
+        );
+
+        let home = config.isolated_home.as_ref().unwrap().path();
+        let agent =
+            std::fs::read_to_string(home.join(AGENTS_DIR).join(format!("{name}.md"))).unwrap();
+        assert!(agent.contains(&format!("name: {name}\n")));
+        assert!(agent.contains("excludeDefaultComponents: true\n"));
+
+        // A name the work tree cannot predict, so its `.agents/agents/` cannot shadow it.
+        let again = client.build_launch_config(None).unwrap();
+        assert_ne!(&again.args[at + 1], name);
     }
 }
