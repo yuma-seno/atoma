@@ -6580,10 +6580,10 @@ function stackedMergeOf(repo, body, baseRefName) {
   }
   return null;
 }
-function readValidationInFlight(repo, number) {
+function readValidationInFlight(repo, number, thread) {
   let comments;
   try {
-    comments = listComments(repo, number);
+    comments = thread();
   } catch (e) {
     log6(`WARN could not read the thread on #${number} to see whether a validation is in flight: ${e}`);
     return false;
@@ -6607,13 +6607,15 @@ function newestValidationHoldAt(comments) {
   return newest;
 }
 function gatherMergeSignals(repo, num, throwOnFailure) {
+  let comments;
+  const thread = () => comments ??= listComments(repo, num);
   const json = (...args) => {
     const { code, stdout, stderr } = ghRead(...args);
     if (code)
       throwOnFailure(`gh ${args.slice(0, 3).join(" ")}: ${stderr || stdout}`);
     return stdout ? JSON.parse(stdout) : null;
   };
-  const pr = readPullRequest(repo, num, [
+  const fields = [
     "isDraft",
     "author",
     "state",
@@ -6623,12 +6625,15 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
     "title",
     "labels",
     "body"
-  ]);
+  ];
+  let pr = readPullRequest(repo, num, [...fields, "mergeStateStatus"]);
+  if (!pr.known)
+    pr = readPullRequest(repo, num, fields);
   if (!pr.known)
     return throwOnFailure(pr.why);
   const view = pr.value;
   const readMergeState = () => readPullRequest(repo, num, "mergeStateStatus");
-  let mergeState = readMergeState();
+  let mergeState = view.mergeStateStatus === undefined ? readMergeState() : { known: true, value: view };
   for (const delay of MERGE_STATE_RETRY_DELAY_MS) {
     if (view.state !== "OPEN" || !mergeState.known || mergeState.value.mergeStateStatus !== "UNKNOWN")
       break;
@@ -6670,7 +6675,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       checks,
       activeRuns,
       headStarted,
-      validationInFlight: headStarted ? false : readValidationInFlight(repo, num),
+      validationInFlight: headStarted ? false : readValidationInFlight(repo, num, thread),
       requiredChecks: required.known ? required.contexts : [],
       labels
     },
@@ -6688,7 +6693,8 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
       headRefOid: sha,
       body: view.body ?? ""
     },
-    headVerdictWritten
+    headVerdictWritten,
+    thread
   };
 }
 var STATUS_MAP, NOT_A_CHANGE, MERGE_STATE_RETRY_DELAY_MS, MERGE_VERDICTS, NO_CI_RUNS;
@@ -6733,16 +6739,18 @@ var init_merge_signals = __esm(() => {
 
 // src/adapters/github/merge-standing.ts
 function mergeInputOn(repo, number, throwOnFailure) {
-  const { standing, declared, refs } = gatherMergeSignals(repo, number, throwOnFailure);
+  const { standing, declared, refs, thread } = gatherMergeSignals(repo, number, throwOnFailure);
   const signals = standing;
+  let comments;
   return {
     standing: readThreadStanding({
       readers,
-      thread: () => threadOrUnreadable(repo, number),
+      thread: () => threadOrUnreadable(repo, number, () => comments = thread()),
       mergeSignals: () => ({ source: "merge-signals", read: true, signals })
     }),
     declared,
-    refs
+    refs,
+    ...comments === undefined ? {} : { comments }
   };
 }
 var init_merge_standing = __esm(() => {
@@ -6763,7 +6771,7 @@ function verdictOn(standing) {
 }
 function executeMerge(request) {
   const { repo, number, actor, token } = request;
-  const { standing, declared, refs } = mergeInputOn(repo, number, request.throwOnFailure);
+  const { standing, declared, refs, comments } = mergeInputOn(repo, number, request.throwOnFailure);
   const verdict = verdictOn(standing);
   const readiness = decideMergeReadiness(standing, declared, actor);
   if (request.expectedHead !== undefined && refs.headRefOid !== request.expectedHead) {
@@ -6813,7 +6821,7 @@ function executeMerge(request) {
   }
   if (token === undefined)
     dispatchCd(refs.baseRefName);
-  return { standing, declared, refs, readiness, stage: "merged", detail: "", ...branchRemains ? { branchRemains } : {} };
+  return { standing, declared, refs, readiness, stage: "merged", detail: "", ...comments ? { comments } : {}, ...branchRemains ? { branchRemains } : {} };
 }
 function machineryMayMerge(signals, refs, provenance, mergingAs) {
   if (signals === undefined) {
@@ -7351,7 +7359,7 @@ function log8(message) {
 }
 async function handOffAfterMerge(request) {
   const { repo, number } = request;
-  const word = mergedNodeOn(repo, number, (why) => {
+  const word = request.read ? mergedNodeWord(handoffBodies(request.read.comments, request.read.body)) : mergedNodeOn(repo, number, (why) => {
     throw new Error(why);
   });
   const parentState = word.parentIssue === undefined ? undefined : readTargetState(word.parentIssue, repo);
