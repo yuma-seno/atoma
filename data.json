@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T06:08:32.932Z",
-  "fullReadAt": "2026-12-25T05:09:48.691Z",
+  "generatedAt": "2026-12-25T06:15:01.411Z",
+  "fullReadAt": "2026-12-25T06:15:01.411Z",
   "truncated": [],
   "issues": [
     {
@@ -5670,6 +5670,24 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 347,
+      "title": "release: declare 0.12.10",
+      "url": "https://github.com/yuma-seno/atoma/pull/347",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "PENDING",
+      "labels": [],
+      "updatedAt": "2026-12-25T06:12:40Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 344,
       "title": "release: declare 0.12.9",
