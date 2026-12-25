@@ -1,9 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T09:21:18.342Z",
+  "generatedAt": "2026-12-25T10:06:54.310Z",
   "fullReadAt": "2026-12-25T09:10:08.495Z",
-  "runNumber": "418",
   "truncated": [],
   "issues": [
     {
@@ -38,7 +37,7 @@
           "labels": [
             "atomaton/waiting-for-person"
           ],
-          "updatedAt": "2026-12-25T09:21:14Z",
+          "updatedAt": "2026-12-25T10:05:59Z",
           "author": {
             "login": "yuma-seno",
             "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -51,7 +50,7 @@
           ],
           "lastHumanComment": {
             "login": "yuma-seno",
-            "at": "2026-12-25T09:12:03Z"
+            "at": "2026-12-25T10:05:59Z"
           },
           "agent": "reviewer",
           "issues": [
@@ -64,8 +63,8 @@
       "number": 346,
       "title": "実行体を Codex にすると、作業するリポジトリの .codex/config.toml に書いた MCP サーバーが起動され、atoma の道具の管理の外で動く",
       "url": "https://github.com/yuma-seno/atoma/issues/346",
-      "state": "open",
-      "subtreeState": "needs",
+      "state": "done",
+      "subtreeState": "done",
       "labels": [],
       "author": {
         "login": "yuma-seno",
@@ -79,20 +78,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-25T08:46:39Z",
+      "updatedAt": "2026-12-25T10:06:06Z",
       "prs": [
         {
           "number": 350,
           "title": "Keep a repository's .codex/config.toml out of Codex sessions",
           "url": "https://github.com/yuma-seno/atoma/pull/350",
-          "state": "OPEN",
-          "turnState": "needs",
+          "state": "MERGED",
+          "turnState": "done",
           "draft": false,
           "checks": "SUCCESS",
-          "labels": [
-            "atomaton/waiting-for-person"
-          ],
-          "updatedAt": "2026-12-25T09:10:25Z",
+          "labels": [],
+          "updatedAt": "2026-12-25T10:06:18Z",
           "author": {
             "login": "yuma-seno",
             "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -5758,35 +5755,15 @@
   ],
   "unlinkedPrs": [
     {
-      "number": 352,
-      "title": "Take Atomaton v0.45.41 onto this tree",
-      "url": "https://github.com/yuma-seno/atoma/pull/352",
-      "state": "MERGED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "SUCCESS",
-      "labels": [],
-      "updatedAt": "2026-12-25T09:14:18Z",
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "issues": []
-    },
-    {
       "number": 351,
       "title": "Fail the turn when agy reports an agent error as message text",
       "url": "https://github.com/yuma-seno/atoma/pull/351",
-      "state": "OPEN",
-      "turnState": "needs",
+      "state": "MERGED",
+      "turnState": "done",
       "draft": false,
-      "checks": "SUCCESS",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
-      "updatedAt": "2026-12-25T09:06:13Z",
+      "checks": "PENDING",
+      "labels": [],
+      "updatedAt": "2026-12-25T10:06:46Z",
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -5802,6 +5779,24 @@
         "at": "2026-12-25T09:01:59Z"
       },
       "agent": "reviewer",
+      "issues": []
+    },
+    {
+      "number": 352,
+      "title": "Take Atomaton v0.45.41 onto this tree",
+      "url": "https://github.com/yuma-seno/atoma/pull/352",
+      "state": "MERGED",
+      "turnState": "done",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-25T09:14:18Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
       "issues": []
     },
     {
