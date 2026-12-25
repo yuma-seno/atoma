@@ -93,6 +93,22 @@ fn split_content(result: &Value) -> (String, Vec<Value>) {
 /// them is data and stays as it is.
 const INSTANCE_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
 
+/// Keywords whose value maps names of the author's choosing to schemas. A key under
+/// them is a name -- a property called `default` is still a property -- so the walk
+/// goes straight to the schemas they hold.
+const SCHEMA_MAPS: [&str; 6] = [
+    "properties",
+    "patternProperties",
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependencies",
+];
+
+/// The most copies of one thing a Go regex may ask for, counting nested repetitions
+/// together (`syntax.ErrInvalidRepeatSize`).
+const RE2_MAX_REPEAT: u32 = 1000;
+
 /// Removes from `schema` every `pattern` the RE2 family of regex engines cannot read,
 /// and returns the removed patterns.
 ///
@@ -100,8 +116,7 @@ const INSTANCE_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
 /// `regexp` (RE2): one lookahead in one tool stops the whole run before it starts. The
 /// schema is what the model is told, not what keeps the argument honest -- the server
 /// checks that on each call -- so the pattern is dropped for every provider alike rather
-/// than for one. Rust's regex syntax is the measure: it is RE2's family, and refuses
-/// lookaround and backreferences as Go does.
+/// than for one. See [`re2_reads`] for what counts as readable.
 fn drop_unportable_patterns(schema: &mut Value) -> Vec<String> {
     let mut dropped = Vec::new();
     drop_unportable_patterns_into(schema, &mut dropped);
@@ -111,17 +126,20 @@ fn drop_unportable_patterns(schema: &mut Value) -> Vec<String> {
 fn drop_unportable_patterns_into(value: &mut Value, dropped: &mut Vec<String>) {
     match value {
         Value::Object(map) => {
-            let unreadable = matches!(
-                map.get("pattern"),
-                Some(Value::String(p)) if regex_syntax::ast::parse::Parser::new().parse(p).is_err()
-            );
+            let unreadable = matches!(map.get("pattern"), Some(Value::String(p)) if !re2_reads(p));
             if unreadable {
                 if let Some(Value::String(p)) = map.remove("pattern") {
                     dropped.push(p);
                 }
             }
             for (key, child) in map.iter_mut() {
-                if !INSTANCE_KEYWORDS.contains(&key.as_str()) {
+                if SCHEMA_MAPS.contains(&key.as_str()) {
+                    if let Value::Object(named) = child {
+                        for schema in named.values_mut() {
+                            drop_unportable_patterns_into(schema, dropped);
+                        }
+                    }
+                } else if !INSTANCE_KEYWORDS.contains(&key.as_str()) {
                     drop_unportable_patterns_into(child, dropped);
                 }
             }
@@ -132,6 +150,147 @@ fn drop_unportable_patterns_into(value: &mut Value, dropped: &mut Vec<String>) {
             }
         }
         _ => {}
+    }
+}
+
+/// Whether Go's `regexp` can read `pattern`, judged by Rust's regex syntax -- RE2's
+/// family, which refuses lookaround and backreferences as Go does -- plus what Rust
+/// reads and Go does not: `\u` escapes, more than [`RE2_MAX_REPEAT`] copies, a
+/// repetition of a repetition (`a**`, `a{2}{3}`), the `u`, `R` and `x` flags, `--` in
+/// a class, and `\p{name=value}`. Checked against Go 1.27's `regexp.Compile`.
+///
+/// Approximate the other way: Go reads some patterns this refuses -- a bare `{`
+/// (`^{name}$`, `x{,5}`), a `[` inside a class (`^[^[]+$`), `[!--]`, `\Q...\E`, octal
+/// `\0` -- so those are dropped although Go could read them, and a Unicode class name
+/// Rust knows and Go does not (`\p{L&}`) is kept. Both only matter to what the model is
+/// told, never to what the server accepts.
+fn re2_reads(pattern: &str) -> bool {
+    match regex_syntax::ast::parse::Parser::new().parse(pattern) {
+        Ok(ast) => regex_syntax::ast::visit(&ast, Re2Only::default()).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Fails the walk at the first piece of syntax Go does not have. `budgets` holds, for
+/// each repetition being walked, how many copies the ones inside it may still ask for.
+#[derive(Default)]
+struct Re2Only {
+    budgets: Vec<u32>,
+}
+
+impl Re2Only {
+    fn literal(literal: &regex_syntax::ast::Literal) -> Result<(), ()> {
+        use regex_syntax::ast::{HexLiteralKind, LiteralKind};
+        match &literal.kind {
+            LiteralKind::HexFixed(HexLiteralKind::X) | LiteralKind::HexBrace(HexLiteralKind::X) => {
+                Ok(())
+            }
+            LiteralKind::HexFixed(_) | LiteralKind::HexBrace(_) => Err(()),
+            _ => Ok(()),
+        }
+    }
+
+    fn unicode(class: &regex_syntax::ast::ClassUnicode) -> Result<(), ()> {
+        match class.kind {
+            regex_syntax::ast::ClassUnicodeKind::NamedValue { .. } => Err(()),
+            _ => Ok(()),
+        }
+    }
+
+    fn flags(flags: &regex_syntax::ast::Flags) -> Result<(), ()> {
+        use regex_syntax::ast::{Flag, FlagsItemKind};
+        let go_has = |item: &regex_syntax::ast::FlagsItem| match item.kind {
+            FlagsItemKind::Negation => true,
+            FlagsItemKind::Flag(flag) => matches!(
+                flag,
+                Flag::CaseInsensitive | Flag::MultiLine | Flag::DotMatchesNewLine | Flag::SwapGreed
+            ),
+        };
+        if flags.items.iter().all(go_has) {
+            Ok(())
+        } else {
+            Err(())
+        }
+    }
+}
+
+impl regex_syntax::ast::Visitor for Re2Only {
+    type Output = ();
+    type Err = ();
+
+    fn finish(self) -> Result<(), ()> {
+        Ok(())
+    }
+
+    fn visit_pre(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), ()> {
+        use regex_syntax::ast::{Ast, GroupKind, RepetitionKind, RepetitionRange};
+        match ast {
+            Ast::Literal(literal) => Self::literal(literal),
+            Ast::ClassUnicode(class) => Self::unicode(class),
+            Ast::Flags(set) => Self::flags(&set.flags),
+            Ast::Group(group) => match &group.kind {
+                GroupKind::NonCapturing(flags) => Self::flags(flags),
+                _ => Ok(()),
+            },
+            Ast::Repetition(repetition) => {
+                // Go wants a group between two repetition operators.
+                if let Ast::Repetition(_) = *repetition.ast {
+                    return Err(());
+                }
+                // Go's `repeatIsValid`: the copies a counted repetition asks for, its
+                // maximum or else its minimum, divide what the ones inside may ask for.
+                let budget = self.budgets.last().copied().unwrap_or(RE2_MAX_REPEAT);
+                let copies = match &repetition.op.kind {
+                    RepetitionKind::Range(RepetitionRange::Exactly(n))
+                    | RepetitionKind::Range(RepetitionRange::AtLeast(n)) => Some(*n),
+                    RepetitionKind::Range(RepetitionRange::Bounded(_, max)) => Some(*max),
+                    _ => None,
+                };
+                let inner = match copies {
+                    Some(n) if n > budget => return Err(()),
+                    Some(n) if n > 0 => budget / n,
+                    _ => budget,
+                };
+                self.budgets.push(inner);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn visit_post(&mut self, ast: &regex_syntax::ast::Ast) -> Result<(), ()> {
+        if let regex_syntax::ast::Ast::Repetition(_) = ast {
+            self.budgets.pop();
+        }
+        Ok(())
+    }
+
+    fn visit_class_set_binary_op_pre(
+        &mut self,
+        op: &regex_syntax::ast::ClassSetBinaryOp,
+    ) -> Result<(), ()> {
+        // Go reads `&&` and `~~` as characters, and `--` as a range that ends in `-`,
+        // which is a range only when what comes before sorts below `-`.
+        match op.kind {
+            regex_syntax::ast::ClassSetBinaryOpKind::Difference => Err(()),
+            _ => Ok(()),
+        }
+    }
+
+    fn visit_class_set_item_pre(
+        &mut self,
+        item: &regex_syntax::ast::ClassSetItem,
+    ) -> Result<(), ()> {
+        use regex_syntax::ast::ClassSetItem;
+        match item {
+            ClassSetItem::Literal(literal) => Self::literal(literal),
+            ClassSetItem::Range(range) => {
+                Self::literal(&range.start)?;
+                Self::literal(&range.end)
+            }
+            ClassSetItem::Unicode(class) => Self::unicode(class),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -1790,63 +1949,171 @@ impl crate::domain::ports::McpFactory for McpRegistryFactory {
 
 #[cfg(test)]
 mod unportable_pattern_tests {
-    use super::drop_unportable_patterns;
-    use serde_json::json;
+    use super::McpConnection;
+    use crate::domain::tool::{Hooks, ToolDef};
+    use serde_json::{json, Value};
+    use std::collections::HashMap;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    use tokio::net::{TcpListener, TcpStream};
 
-    /// The pattern that stopped an `agy` run: a lookahead, nested under `properties`.
-    #[test]
-    fn a_lookahead_pattern_is_dropped_and_reported() {
-        let lookahead = r"^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$";
-        let mut schema = json!({
-            "type": "object",
-            "properties": {
-                "repo": {"type": "string", "pattern": lookahead, "minLength": 1},
-                "refs": {"type": "array", "items": {"type": "string", "pattern": r"^(a)\1$"}}
+    /// The `inputSchema` `list_tools` hands every provider, for a tool an MCP server
+    /// over HTTP lists with `input_schema`.
+    async fn listed_input_schema(input_schema: Value) -> Value {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+        let tools = json!([{"name": "probe", "description": "", "inputSchema": input_schema}]);
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(answer(stream, tools.clone()));
             }
         });
 
-        let dropped = drop_unportable_patterns(&mut schema);
-
-        assert_eq!(dropped, vec![lookahead.to_string(), r"^(a)\1$".to_string()]);
-        assert_eq!(
-            schema["properties"]["repo"],
-            json!({"type": "string", "minLength": 1})
-        );
-        assert_eq!(
-            schema["properties"]["refs"]["items"],
-            json!({"type": "string"})
-        );
+        let mut connection = McpConnection::connect(&ToolDef {
+            name: "fake".to_string(),
+            command: String::new(),
+            args: Vec::new(),
+            env: HashMap::new(),
+            url: Some(url),
+            headers: HashMap::new(),
+            hooks: Hooks::default(),
+            unprefixed: true,
+            max_output_chars: None,
+            request_timeout_secs: Some(10),
+            guess_severity_from_output: false,
+        })
+        .await
+        .unwrap();
+        let mut listed = connection.list_tools().await.unwrap();
+        assert_eq!(listed.len(), 1);
+        listed.remove(0).schema["inputSchema"].take()
     }
 
-    /// What RE2 reads goes through untouched, escaped slash and Unicode class included.
-    #[test]
-    fn a_readable_pattern_is_kept() {
-        let mut schema = json!({
+    /// Answers one connection's JSON-RPC requests: `initialize`, then `tools/list`.
+    async fn answer(stream: TcpStream, tools: Value) {
+        let mut stream = BufReader::new(stream);
+        loop {
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    }
+                }
+            }
+            let mut body = vec![0; length];
+            stream.read_exact(&mut body).await.unwrap();
+            let message: Value = serde_json::from_slice(&body).unwrap();
+            let response = match message.get("id") {
+                None => "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\n\r\n".to_string(),
+                Some(id) => {
+                    let result = match message["method"].as_str() {
+                        Some("initialize") => json!({
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "fake", "version": "0"}
+                        }),
+                        Some("tools/list") => json!({"tools": tools}),
+                        _ => json!({}),
+                    };
+                    let body = json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                         content-length: {}\r\n\r\n{body}",
+                        body.len()
+                    )
+                }
+            };
+            stream
+                .get_mut()
+                .write_all(response.as_bytes())
+                .await
+                .unwrap();
+        }
+    }
+
+    /// A string schema carrying `pattern`.
+    fn with(pattern: &str) -> Value {
+        json!({"type": "string", "pattern": pattern})
+    }
+
+    /// Each pattern here is one Go's `regexp` refuses -- the first is the lookahead that
+    /// stopped an `agy` run -- and the schemas holding them are where the walk has to
+    /// tell a name from a keyword: a property called `default`, a definition called
+    /// `enum`.
+    #[tokio::test]
+    async fn patterns_go_cannot_read_are_left_out_of_the_listed_schema() {
+        let refused = [
+            r"^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$",
+            r"^(a)\1$",
+            r"^\u0041$",
+            r"^\U00000041$",
+            r"^[\u0041-Z]$",
+            r"^[_\u0041]$",
+            r"^.{1,2000}$",
+            r"^.{1001}$",
+            r"^(?:a{50}){50}$",
+            r"(?x)^a b$",
+            r"^a{2}*$",
+            r"^a**$",
+            r"^[\w--\d]$",
+            r"\p{Script=Greek}",
+        ];
+        let mut properties: serde_json::Map<String, Value> = refused
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (format!("p{i}"), with(p)))
+            .collect();
+        properties.insert("default".to_string(), with("(?<=x)y"));
+        let schema = json!({
+            "type": "object",
+            "properties": properties,
+            "$defs": {"enum": with("(?!x)")},
+            "patternProperties": {"^x-": {"items": with("(?=x)")}}
+        });
+
+        let listed = listed_input_schema(schema).await;
+
+        let string = json!({"type": "string"});
+        for (i, _) in refused.iter().enumerate() {
+            assert_eq!(listed["properties"][format!("p{i}")], string, "p{i}");
+        }
+        assert_eq!(listed["properties"]["default"], string);
+        assert_eq!(listed["$defs"]["enum"], string);
+        assert_eq!(listed["patternProperties"]["^x-"]["items"], string);
+    }
+
+    /// What Go reads goes through untouched, up to exactly 1000 copies, `\b{end}` included
+    /// (Go reads it, if differently); and a `pattern`
+    /// key inside `default` or `examples` is data, whatever it says.
+    #[tokio::test]
+    async fn patterns_go_reads_and_data_that_looks_like_one_are_kept() {
+        let schema = json!({
             "type": "object",
             "properties": {
-                "repo": {"type": "string", "pattern": r"^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$"},
-                "name": {"type": "string", "pattern": r"^\p{L}[\w ]*\d?$"},
-                "choice": {"anyOf": [{"type": "string", "pattern": "^x+$"}]}
-            }
+                "repo": with(r"^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$"),
+                "name": with(r"^\p{L}[\w ]*\d?$"),
+                "hex": with(r"^\x41\x{42}[\x{43}-Z]$"),
+                "long": with(r"^.{1,1000}$"),
+                "nested": with(r"^(?:a{10}){100}$"),
+                "flags": with(r"(?i)^a(?sm:.)$"),
+                "lazy": with(r"^(?:a{2})*?b+?$"),
+                "boundary": with(r"\b{end}"),
+                "choice": {"anyOf": [with("^x+$")]},
+                "pattern": {"type": "string"}
+            },
+            "default": {"pattern": "(?!x)"},
+            "examples": [{"pattern": "(?!x)"}]
         });
-        let before = schema.clone();
 
-        assert!(drop_unportable_patterns(&mut schema).is_empty());
-        assert_eq!(schema, before);
-    }
-
-    /// A property named `pattern` is a schema, and a `pattern` key inside `default` is data.
-    #[test]
-    fn only_the_pattern_keyword_is_touched() {
-        let mut schema = json!({
-            "type": "object",
-            "properties": {"pattern": {"type": "string"}},
-            "default": {"pattern": "(?!x)"}
-        });
-        let before = schema.clone();
-
-        assert!(drop_unportable_patterns(&mut schema).is_empty());
-        assert_eq!(schema, before);
+        assert_eq!(listed_input_schema(schema.clone()).await, schema);
     }
 }
 
