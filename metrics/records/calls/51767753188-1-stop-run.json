@@ -1,1 +1,0 @@
-{"runId":"51767753188","attempt":"1","workflow":"Atomaton Sub-Issue Closed","job":"stop-run","at":"2026-12-25T10:07:00.497Z","counts":{"api repos/:repo/issues/:n":2,"api repos/:repo/issues/:n/comments":2,"api graphql":3,"pr list":1,"api repos/:repo/collaborators/yuma-seno/permission":1}}
