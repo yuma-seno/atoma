@@ -19434,7 +19434,7 @@ function decideMergeReadiness(standing, declared, actor) {
         detail: "GitHub could not compute a merge state for this pull request; retry shortly"
       });
   }
-  if (actor === "agent" && signals.verdict !== "behind") {
+  if (signals.verdict !== "behind") {
     if (signals.behindBy === undefined) {
       blockers.push(behindBlocker("the difference from the base could not be checked (\u5411\u304D\u5148\u3068\u306E\u5DEE\u3092\u78BA\u304B\u3081\u3089\u308C\u306A\u304B\u3063\u305F)"));
     } else if (signals.behindBy > 0) {
@@ -23811,21 +23811,25 @@ function refuseUnidentified(d, why) {
 }
 function startRun(d, args) {
   const log = d.log ?? ((message) => console.error(message));
+  let maybeStarted = false;
   const result = dispatchWorkflowRetrying(d.context, runnerWorkflow(), args, {
     ...d.log !== undefined ? { log: d.log } : {},
-    onRefused: ({ attempt, rejection }) => logOp("dispatch-attempt", {
-      target: d.type,
-      agent: d.agent,
-      number: Number(d.number),
-      attempt,
-      rejection
-    })
+    onRefused: ({ attempt, rejection, error }) => {
+      maybeStarted ||= dispatchOutcomeUnknown(error);
+      logOp("dispatch-attempt", {
+        target: d.type,
+        agent: d.agent,
+        number: Number(d.number),
+        attempt,
+        rejection
+      });
+    }
   });
   if (result.started)
     return result;
   d.onStartFailed?.(result.cause);
   log(`${d.context}: GitHub rejected the dispatch of ${d.agent} on #${d.number} ` + `(${result.rejection === "permanent" ? "permanently" : `still, after ${result.attempts} attempts`}), so nothing was started`);
-  return { started: false, cause: result.cause, attempts: result.attempts };
+  return { started: false, cause: result.cause, attempts: result.attempts, maybeStarted };
 }
 function settleHandover(d, ending) {
   const log = d.log ?? ((message) => console.error(message));
@@ -23984,7 +23988,12 @@ function dispatchRunner(d) {
   ];
   const start = startRun(d, args);
   if (!start.started) {
-    return defers(d, start.cause) ? deferDispatch(d, start.cause) : refuseRejectedDispatch(d, markerId, start);
+    if (!defers(d, start.cause))
+      return refuseRejectedDispatch(d, markerId, start);
+    if (d.restart !== undefined && markerId !== undefined && !start.maybeStarted) {
+      gh("api", "--method", "DELETE", `repos/${repoOf(d)}/issues/comments/${markerId}`);
+    }
+    return deferDispatch(d, start.cause);
   }
   const here = nodeNumber();
   const elsewhere = d.continuesChain !== true && here !== undefined && String(d.number) !== String(here);
@@ -24282,7 +24291,7 @@ function log7(message) {
 }
 function noBranchMessage() {
   const state = "This run is on a detached checkout with no local branch, so there is no branch to push";
-  return runIssueNumber() === undefined ? `${state}: commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.` : `${state} yet: commit_and_push creates one with its first commit. Call it first.`;
+  return runIssueNumber() === undefined ? `${state}: commit_and_push and create_pr cannot publish this run's work. Report the work on the issue instead.` : `${state} yet. Call commit_and_push first: it creates and pushes this issue's branch, even with nothing to commit.`;
 }
 function resolveBranch() {
   const fromEnv = (process.env.BRANCH ?? "").trim();
@@ -27804,7 +27813,9 @@ function openPullsOf(repo, base) {
       head: p.head.sha,
       branch: p.head.ref,
       base: p.base.ref,
-      body: p.body ?? ""
+      body: p.body ?? "",
+      authoredByBot: p.user?.type === "Bot",
+      intoDefaultBranch: p.base.ref === p.base.repo?.default_branch
     }));
   } catch {
     return;
@@ -27818,6 +27829,14 @@ function readMergeQueue(repo, base, except) {
     const thread = readQueueThread(repo, p.number);
     return { number: p.number, base: p.base, head: p.head, turnTakenAt: thread?.turnTakenAt, records: thread?.records };
   }));
+}
+function holdForQueue(repo, number) {
+  return ({ blockers, refs, validationInFlight }) => {
+    const alone = mergeRoute({ blockers, validationInFlight, queue: [] });
+    if (alone !== "merge")
+      return alone === "enqueue";
+    return mergeRoute({ blockers, validationInFlight, queue: readMergeQueue(repo, refs.baseRefName, number) }) === "enqueue";
+  };
 }
 
 // src/adapters/github/merge-execution.ts
@@ -27847,6 +27866,13 @@ function executeMerge(request) {
   if (red !== undefined && !queueBlockers.some((b) => b.kind === "checks-failing")) {
     queueBlockers.push({ kind: "checks-failing", detail: `required check "${red}" is failing on the head` });
   }
+  if (actor === "machinery" && (readiness.ready || request.hold !== undefined)) {
+    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), token === undefined ? "workflow" : "update");
+    if (!permission.ok) {
+      log11(`refusing #${number} for the machinery: ${permission.detail}`);
+      return { standing, declared, refs, readiness, stage: "refused", detail: permission.detail };
+    }
+  }
   if (request.hold?.({ blockers: queueBlockers, refs, validationInFlight })) {
     log11(`holding #${number} for the merge queue`);
     return { standing, declared, refs, readiness, stage: "held", detail: formatBlockers(readiness.blockers) };
@@ -27854,13 +27880,6 @@ function executeMerge(request) {
   if (!readiness.ready) {
     log11(`refusing #${number} (as ${actor}): ${readiness.blockers.map((b) => b.kind).join(", ")}`);
     return { standing, declared, refs, readiness, queueBlockers, stage: "not-ready", detail: formatBlockers(readiness.blockers) };
-  }
-  if (actor === "machinery") {
-    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), token === undefined ? "workflow" : "update");
-    if (!permission.ok) {
-      log11(`refusing #${number} for the machinery: ${permission.detail}`);
-      return { standing, declared, refs, readiness, stage: "refused", detail: permission.detail };
-    }
   }
   const argv = ["pr", "merge", String(number), "--repo", repo, "--merge", "--match-head-commit", refs.headRefOid];
   const result = token === undefined ? gh(...argv) : ghAs(token, ...argv);
@@ -28137,12 +28156,7 @@ async function mergePr(args = {}) {
     number: num,
     actor: "agent",
     throwOnFailure: mcpFail,
-    hold: ({ blockers, refs, validationInFlight }) => {
-      const alone = mergeRoute({ blockers, validationInFlight, queue: [] });
-      if (alone !== "merge")
-        return alone === "enqueue";
-      return mergeRoute({ blockers, validationInFlight, queue: readMergeQueue(REPO, refs.baseRefName, num) }) === "enqueue";
-    }
+    hold: holdForQueue(REPO, num)
   });
   const { declared } = execution;
   const readiness = execution.readiness;

@@ -2118,8 +2118,9 @@ function restartDecision(facts) {
   }
   if (facts.attempts >= PATROL_ATTEMPT_LIMIT)
     return { action: "person", why: "attempts" };
-  if (facts.askAgeMs >= PATROL_STALL_MS)
-    return { action: "person", why: "stalled" };
+  if (facts.askAgeMs >= PATROL_STALL_MS) {
+    return facts.attempts === 0 ? { action: "restart", overdue: true } : { action: "person", why: "stalled" };
+  }
   return { action: "restart" };
 }
 
@@ -6739,7 +6740,7 @@ function validate(values) {
     outcome = id === null ? decideValidationOutcome({ ...decisionInput, repairCalled: true }) : { ...outcome, next: { agent: outcome.repair, claim: { kind: "comment", id } } };
   }
   let autoMerge = false;
-  if (contextsPassed(outcome.verdict)) {
+  if (contextsPassed(outcome.verdict) && !queued) {
     const eligibility = autoMergeEligibilityOn(repo, {
       body: prBody,
       authoredByBot: bodyRead.known && actorOfIsBot(bodyRead.value.author?.is_bot) === "machinery",

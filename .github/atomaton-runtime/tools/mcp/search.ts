@@ -19334,6 +19334,9 @@ class CallCounter {
 function parseCoreRateLimit(response) {
   return parseBucket(response, "core");
 }
+function parseGraphqlRateLimit(response) {
+  return parseBucket(response, "graphql");
+}
 function parseBucket(response, name) {
   const bucket = response?.resources?.[name];
   if (bucket === undefined || bucket === null)
@@ -19800,15 +19803,18 @@ function deferReason(what) {
   const threshold = getDeferBelow();
   if (threshold === 0)
     return;
-  let core;
+  let response;
   try {
-    core = parseCoreRateLimit(ghJson("api", "rate_limit"));
+    response = ghJson("api", "rate_limit");
   } catch {
     return;
   }
-  if (core === null || !quotaLow(core, threshold))
-    return;
-  return `${what} skipped: core.remaining=${core.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(core.reset * 1000).toISOString()})`;
+  for (const [name, bucket] of [["core", parseCoreRateLimit(response)], ["graphql", parseGraphqlRateLimit(response)]]) {
+    if (bucket !== null && quotaLow(bucket, threshold)) {
+      return `${what} skipped: ${name}.remaining=${bucket.remaining} is below api_quota.defer_below=${threshold} (resets ${new Date(bucket.reset * 1000).toISOString()})`;
+    }
+  }
+  return;
 }
 
 // src/domain/work/addressee.ts

@@ -2445,7 +2445,7 @@ function decideMergeReadiness(standing, declared, actor) {
         detail: "GitHub could not compute a merge state for this pull request; retry shortly"
       });
   }
-  if (actor === "agent" && signals.verdict !== "behind") {
+  if (signals.verdict !== "behind") {
     if (signals.behindBy === undefined) {
       blockers.push(behindBlocker("the difference from the base could not be checked (\u5411\u304D\u5148\u3068\u306E\u5DEE\u3092\u78BA\u304B\u3081\u3089\u308C\u306A\u304B\u3063\u305F)"));
     } else if (signals.behindBy > 0) {
@@ -5554,21 +5554,25 @@ function refuseUnidentified(d, why) {
 }
 function startRun(d, args) {
   const log = d.log ?? ((message) => console.error(message));
+  let maybeStarted = false;
   const result = dispatchWorkflowRetrying(d.context, runnerWorkflow(), args, {
     ...d.log !== undefined ? { log: d.log } : {},
-    onRefused: ({ attempt, rejection }) => logOp("dispatch-attempt", {
-      target: d.type,
-      agent: d.agent,
-      number: Number(d.number),
-      attempt,
-      rejection
-    })
+    onRefused: ({ attempt, rejection, error }) => {
+      maybeStarted ||= dispatchOutcomeUnknown(error);
+      logOp("dispatch-attempt", {
+        target: d.type,
+        agent: d.agent,
+        number: Number(d.number),
+        attempt,
+        rejection
+      });
+    }
   });
   if (result.started)
     return result;
   d.onStartFailed?.(result.cause);
   log(`${d.context}: GitHub rejected the dispatch of ${d.agent} on #${d.number} ` + `(${result.rejection === "permanent" ? "permanently" : `still, after ${result.attempts} attempts`}), so nothing was started`);
-  return { started: false, cause: result.cause, attempts: result.attempts };
+  return { started: false, cause: result.cause, attempts: result.attempts, maybeStarted };
 }
 function settleHandover(d, ending) {
   const log = d.log ?? ((message) => console.error(message));
@@ -5727,7 +5731,12 @@ function dispatchRunner(d) {
   ];
   const start = startRun(d, args);
   if (!start.started) {
-    return defers(d, start.cause) ? deferDispatch(d, start.cause) : refuseRejectedDispatch(d, markerId, start);
+    if (!defers(d, start.cause))
+      return refuseRejectedDispatch(d, markerId, start);
+    if (d.restart !== undefined && markerId !== undefined && !start.maybeStarted) {
+      gh("api", "--method", "DELETE", `repos/${repoOf(d)}/issues/comments/${markerId}`);
+    }
+    return deferDispatch(d, start.cause);
   }
   const here = nodeNumber();
   const elsewhere = d.continuesChain !== true && here !== undefined && String(d.number) !== String(here);
@@ -6215,6 +6224,23 @@ function autoMergeEligibility(facts) {
   }
   return { ok: true, kind: kindName, token };
 }
+function provenanceCarries(head) {
+  const { kind, own, broughtIn } = head;
+  if (!Object.hasOwn(AUTO_MERGE_KINDS, kind))
+    return `no condition is known for the kind \`${kind}\``;
+  if (!head.intoDefaultBranch)
+    return "its base is not the default branch";
+  const unread = "the changed files could not be read in full";
+  if (own === undefined)
+    return unread;
+  if (kind === "release") {
+    return own.length > 0 && own.every((path) => path === "package.json") ? undefined : "a release changes `package.json` and nothing else";
+  }
+  if (broughtIn === undefined)
+    return unread;
+  const both = broughtIn.filter((path) => own.includes(path));
+  return both.length === 0 ? undefined : `the base changed ${both.map((path) => `\`${path}\``).join(", ")}, which the update also changes`;
+}
 var PROVENANCE_CONTEXT = "atomaton/auto-merge", PROVENANCE_CREATOR = "github-actions[bot]", AUTO_MERGE_KINDS;
 var init_auto_merge = __esm(() => {
   AUTO_MERGE_KINDS = {
@@ -6258,7 +6284,9 @@ function openPullsOf(repo, base) {
       head: p.head.sha,
       branch: p.head.ref,
       base: p.base.ref,
-      body: p.body ?? ""
+      body: p.body ?? "",
+      authoredByBot: p.user?.type === "Bot",
+      intoDefaultBranch: p.base.ref === p.base.repo?.default_branch
     }));
   } catch {
     return;
@@ -6724,6 +6752,13 @@ function executeMerge(request) {
   if (red !== undefined && !queueBlockers.some((b) => b.kind === "checks-failing")) {
     queueBlockers.push({ kind: "checks-failing", detail: `required check "${red}" is failing on the head` });
   }
+  if (actor === "machinery" && (readiness.ready || request.hold !== undefined)) {
+    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), token === undefined ? "workflow" : "update");
+    if (!permission.ok) {
+      log7(`refusing #${number} for the machinery: ${permission.detail}`);
+      return { standing, declared, refs, readiness, stage: "refused", detail: permission.detail };
+    }
+  }
   if (request.hold?.({ blockers: queueBlockers, refs, validationInFlight })) {
     log7(`holding #${number} for the merge queue`);
     return { standing, declared, refs, readiness, stage: "held", detail: formatBlockers(readiness.blockers) };
@@ -6731,13 +6766,6 @@ function executeMerge(request) {
   if (!readiness.ready) {
     log7(`refusing #${number} (as ${actor}): ${readiness.blockers.map((b) => b.kind).join(", ")}`);
     return { standing, declared, refs, readiness, queueBlockers, stage: "not-ready", detail: formatBlockers(readiness.blockers) };
-  }
-  if (actor === "machinery") {
-    const permission = machineryMayMerge(verdict, refs, readProvenance(repo, refs.headRefOid), token === undefined ? "workflow" : "update");
-    if (!permission.ok) {
-      log7(`refusing #${number} for the machinery: ${permission.detail}`);
-      return { standing, declared, refs, readiness, stage: "refused", detail: permission.detail };
-    }
   }
   const argv = ["pr", "merge", String(number), "--repo", repo, "--merge", "--match-head-commit", refs.headRefOid];
   const result = token === undefined ? gh(...argv) : ghAs(token, ...argv);
@@ -6806,6 +6834,12 @@ function readProvenance(repo, sha) {
     return;
   }
 }
+function writeProvenance(repo, sha, description) {
+  const { code, stderr, stdout } = gh("api", "-X", "POST", `repos/${repo}/statuses/${sha}`, "-f", "state=success", "-f", `context=${PROVENANCE_CONTEXT}`, "-f", `description=${description}`);
+  if (code)
+    log7(`WARN could not write the ${PROVENANCE_CONTEXT} status on ${sha}: ${stderr || stdout}`);
+  return code === 0;
+}
 function deleteMergedBranch(repo, branch) {
   if (!branch)
     return true;
@@ -6843,6 +6877,14 @@ function turnCommentBody(h) {
 var init_turn_comment = __esm(() => {
   init_tags();
 });
+
+// src/adapters/github/update-token.ts
+function updateTokenFromEnv(env = process.env) {
+  const secret = (env.ATOMATON_UPDATE_TOKEN ?? "").trim();
+  if (secret === "")
+    return null;
+  return secret;
+}
 
 // src/adapters/github/agent-on-issue.ts
 function agentNamedBy(entry, canWrite) {
@@ -7768,6 +7810,27 @@ var init_resume_waiting_issue = __esm(() => {
 });
 
 // src/entrypoints/machinery/lib/merge-queue-ports.ts
+function changedBetween(repo, from, to) {
+  const read = ghRead("api", `repos/${repo}/compare/${from}...${to}`, "--jq", "{count: (.files | length), paths: [.files[] | .filename, .previous_filename // empty]}");
+  if (read.code)
+    return;
+  try {
+    const { count, paths } = JSON.parse(read.stdout);
+    return count < COMPARE_FILES_MAX ? paths : undefined;
+  } catch {
+    return;
+  }
+}
+function vouchedHead(repo, body, authoredByBot, head) {
+  const markerKind = AUTO_MERGE_TAG.readProse(body);
+  if (markerKind === undefined)
+    return;
+  const statuses = readProvenance(repo, head);
+  if (statuses === undefined)
+    throw new Error(`could not read the statuses on ${head}`);
+  const eligibility = autoMergeEligibility({ markerKind, authoredByBot, headSha: head, statuses });
+  return eligibility.ok ? eligibility : undefined;
+}
 function githubQueuePorts(repo) {
   const handToPerson = (number, why) => {
     const body = turnCommentBody({
@@ -7792,11 +7855,35 @@ function githubQueuePorts(repo) {
         throw new Error(`could not record the queue mark on #${number}`);
       }
     },
+    vouched: (pull) => vouchedHead(repo, pull.body, pull.authoredByBot, pull.head)?.kind,
+    carryProvenance: (pull, kind, head) => {
+      const why = provenanceCarries({
+        kind,
+        intoDefaultBranch: pull.intoDefaultBranch,
+        own: changedBetween(repo, pull.base, head),
+        ...kind === "update" ? { broughtIn: changedBetween(repo, pull.head, head) } : {}
+      });
+      if (why !== undefined)
+        return why;
+      return writeProvenance(repo, head, "Carried by the merge queue") ? undefined : "the auto-merge status could not be written";
+    },
     merge: (number, head) => {
+      const read = readPullRequest(repo, number, "body");
+      if (!read.known)
+        throw new Error(`could not read #${number}: ${read.why}`);
+      const vouched = vouchedHead(repo, read.value.body ?? "", true, head);
+      let token;
+      if (vouched?.token === "update") {
+        token = updateTokenFromEnv() ?? undefined;
+        if (token === undefined) {
+          return { kind: "refused", detail: "an update merges with `ATOMATON_UPDATE_TOKEN`, and this repository has not set it" };
+        }
+      }
       const execution = executeMerge({
         repo,
         number,
-        actor: "agent",
+        actor: vouched === undefined ? "agent" : "machinery",
+        ...token === undefined ? {} : { token },
         expectedHead: head,
         throwOnFailure: (message) => {
           throw new Error(message);
@@ -7849,7 +7936,7 @@ Atomaton: the base branch was merged in and CI is running.`);
     handToPerson
   };
 }
-var OPENED_BY;
+var OPENED_BY, COMPARE_FILES_MAX = 300;
 var init_merge_queue_ports = __esm(() => {
   init_dispatch_targets();
   init_comments();
@@ -7857,10 +7944,12 @@ var init_merge_queue_ports = __esm(() => {
   init_merge_queue_thread();
   init_merge_execution();
   init_notify();
+  init_pull_request();
   init_tags();
   init_turn_comment();
   init_post_merge();
   init_agent_definitions();
+  init_auto_merge();
   init_addressee();
   init_mention();
   init_resume_waiting_issue();
@@ -7909,8 +7998,8 @@ async function step(ports, pull, approval) {
   if (attempt.blockers.some((b) => b.kind === "not-open"))
     return true;
   const why = attempt.blockers.map((b) => b.kind).join(", ");
-  const sendBack = (reason) => returnToAuthor(ports, pull, reason);
   const toPerson = (reason) => leaveToPerson(ports, pull.number, reason);
+  const sendBack = (reason) => ports.vouched(pull) === undefined ? returnToAuthor(ports, pull, reason) : toPerson(reason);
   switch (headAction(attempt.blockers, attempt.validationInFlight)) {
     case "wait":
       return false;
@@ -7919,6 +8008,7 @@ async function step(ports, pull, approval) {
     case "hand-to-person":
       return toPerson(why);
     case "update": {
+      const kind = ports.vouched(pull);
       const next = afterBaseMerge(approval, pull.head, ports.mergeBase(pull.branch, pull.base));
       switch (next.kind) {
         case "return-to-author":
@@ -7928,6 +8018,10 @@ async function step(ports, pull, approval) {
         case "drop":
           return toPerson("the branch moved while its base was being merged in");
         case "carry": {
+          const notCarried = kind === undefined ? undefined : ports.carryProvenance(pull, kind, next.approval.head);
+          if (notCarried !== undefined) {
+            return toPerson(`${notCarried}; start "Atomaton Validate PR" on the new head before merging`);
+          }
           ports.record(pull.number, { kind: "entered", ...next.approval }, "Atomaton: the base branch was merged in; still queued.");
           ports.validate(pull.number, next.approval.head, pull.branch);
           return false;

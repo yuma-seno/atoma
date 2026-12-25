@@ -1200,8 +1200,9 @@ function restartDecision(facts) {
   }
   if (facts.attempts >= PATROL_ATTEMPT_LIMIT)
     return { action: "person", why: "attempts" };
-  if (facts.askAgeMs >= PATROL_STALL_MS)
-    return { action: "person", why: "stalled" };
+  if (facts.askAgeMs >= PATROL_STALL_MS) {
+    return facts.attempts === 0 ? { action: "restart", overdue: true } : { action: "person", why: "stalled" };
+  }
   return { action: "restart" };
 }
 
