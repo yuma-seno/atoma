@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T09:06:17.928Z",
+  "generatedAt": "2026-12-25T09:07:49.852Z",
   "fullReadAt": "2026-12-25T08:11:40.851Z",
-  "runNumber": "416",
+  "runNumber": "417",
   "truncated": [],
   "issues": [
     {
@@ -11,7 +11,7 @@
       "title": "実行体を Codex にすると、作業するリポジトリの .codex/config.toml に書いた MCP サーバーが起動され、atoma の道具の管理の外で動く",
       "url": "https://github.com/yuma-seno/atoma/issues/346",
       "state": "open",
-      "subtreeState": "open",
+      "subtreeState": "running",
       "labels": [],
       "author": {
         "login": "yuma-seno",
@@ -32,11 +32,13 @@
           "title": "Keep a repository's .codex/config.toml out of Codex sessions",
           "url": "https://github.com/yuma-seno/atoma/pull/350",
           "state": "OPEN",
-          "turnState": "open",
+          "turnState": "running",
           "draft": false,
           "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-25T09:06:02Z",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-25T09:07:46Z",
           "author": {
             "login": "yuma-seno",
             "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
