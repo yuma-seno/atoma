@@ -6,7 +6,8 @@ use crate::domain::ports::{
 };
 use crate::domain::session::{Message, ProviderSession};
 use crate::infra::acp::{
-    self, AcpLaunchConfig, McpToolLoading, StateSyncCallback, SystemPromptWiring, UsageReporting,
+    self, AcpLaunchConfig, McpToolLoading, StateSyncCallback, SystemPromptWiring,
+    TurnFailureReporting, UsageReporting,
 };
 use crate::infra::cli_env::{self, IsolatedHome};
 use crate::infra::credentials::Credentials;
@@ -223,6 +224,7 @@ impl ClaudeCodeClient {
             mcp_tool_loading: McpToolLoading::AgentDefault,
             new_session_meta: meta,
             extra_config_options: vec![("mode".to_string(), BYPASS_MODE.to_string())],
+            turn_failure_reporting: TurnFailureReporting::RpcError,
             usage_reporting: UsageReporting::PerTurn,
             tolerate_unlisted_model_option: custom_gateway,
             isolated_home: Some(home),

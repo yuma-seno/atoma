@@ -69,6 +69,17 @@ pub enum McpToolLoading {
     MetaAntigravityEager,
 }
 
+/// How a CLI provider tells Atoma that a turn failed inside the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnFailureReporting {
+    /// The agent answers `session/prompt` with a JSON-RPC error.
+    RpcError,
+    /// The agent streams the failure as an agent message chunk that starts with this
+    /// text, then ends the turn as usual. Read as an answer, the failure would end the
+    /// run as completed.
+    MessagePrefix(&'static str),
+}
+
 /// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
 /// running cumulative total across turns within the same session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +110,7 @@ pub struct AcpLaunchConfig {
     /// advertised in the agent's `configOptions`.
     pub extra_config_options: Vec<(String, String)>,
     pub usage_reporting: UsageReporting,
+    pub turn_failure_reporting: TurnFailureReporting,
     /// Whether a provider's env/`_meta` already handles custom gateway model IDs
     /// so an unrecognized `"model"` config option error is logged rather than fatal.
     pub tolerate_unlisted_model_option: bool,
@@ -313,6 +325,7 @@ where
     );
     let extra_config_options = config.extra_config_options.clone();
     let usage_reporting = config.usage_reporting;
+    let turn_failure_reporting = config.turn_failure_reporting;
     let tolerate_unlisted_model = config.tolerate_unlisted_model_option;
     let resume_session_id = config.resume_session_id.clone();
 
@@ -392,6 +405,7 @@ where
                                 } => {
                                     let mut turn_ctx = TurnContext {
                                         usage_reporting,
+                                        turn_failure_reporting,
                                         cum_baseline: &mut cum_baseline,
                                         tool_call_servers: &tool_call_servers,
                                     };
@@ -926,6 +940,7 @@ struct CumUsageBaseline {
 
 struct TurnContext<'a> {
     usage_reporting: UsageReporting,
+    turn_failure_reporting: TurnFailureReporting,
     cum_baseline: &'a mut CumUsageBaseline,
     tool_call_servers: &'a std::sync::Mutex<HashMap<String, String>>,
 }
@@ -971,6 +986,7 @@ async fn execute_prompt_turn(
         .map_err(|e| anyhow::anyhow!("Failed to send ACP prompt: {e}"))?;
 
     let mut text = String::new();
+    let mut agent_failure: Option<String> = None;
     let mut saw_tool_activity_since_round = false;
     // Set when a round has started since the last text chunk, so that chunk is
     // set off from the text before it (see `separate_model_round`).
@@ -1004,6 +1020,15 @@ async fn execute_prompt_turn(
                                 content: ContentBlock::Text(t),
                                 ..
                             }) => {
+                                if let TurnFailureReporting::MessagePrefix(prefix) =
+                                    turn_ctx.turn_failure_reporting
+                                {
+                                    let chunk = t.text.trim();
+                                    if chunk.starts_with(prefix) {
+                                        agent_failure = Some(chunk.to_string());
+                                        return Ok(());
+                                    }
+                                }
                                 if saw_tool_activity_since_round {
                                     saw_tool_activity_since_round = false;
                                     round_break = true;
@@ -1092,6 +1117,10 @@ async fn execute_prompt_turn(
                         text,
                         usage: llm_usage,
                     });
+                }
+
+                if let Some(failure) = agent_failure {
+                    anyhow::bail!("ACP prompt failed: {failure}");
                 }
 
                 let finish_reason = match stop_reason {
@@ -1424,6 +1453,7 @@ mod tests {
             new_session_meta: serde_json::Map::new(),
             extra_config_options: vec![],
             usage_reporting: UsageReporting::PerTurn,
+            turn_failure_reporting: TurnFailureReporting::RpcError,
             tolerate_unlisted_model_option: true,
             isolated_home: None,
             resume_session_id: None,
@@ -1652,7 +1682,8 @@ mod tests {
     /// Runs one prompt against a mock agent that streams `updates` in order, then ends the turn
     /// with `EndTurn` and usage. Returns the turn outcome and what the observer saw.
     async fn run_prompt_on_mock(updates: Vec<SessionUpdate>) -> (AcpTurnOutcome, StubObserver) {
-        let (outcome, observer) = run_prompt_answered(updates, None).await;
+        let (outcome, observer) =
+            run_prompt_answered(updates, None, TurnFailureReporting::RpcError).await;
         (outcome.unwrap(), observer)
     }
 
@@ -1660,6 +1691,7 @@ mod tests {
     async fn run_prompt_answered(
         updates: Vec<SessionUpdate>,
         refusal: Option<agent_client_protocol::Error>,
+        turn_failure_reporting: TurnFailureReporting,
     ) -> (Result<AcpTurnOutcome>, StubObserver) {
         let (client_io, agent_io) = tokio::io::duplex(64 * 1024);
         let (c_read, c_write) = tokio::io::split(client_io);
@@ -1728,6 +1760,7 @@ mod tests {
             new_session_meta: serde_json::Map::new(),
             extra_config_options: vec![],
             usage_reporting: UsageReporting::PerTurn,
+            turn_failure_reporting,
             tolerate_unlisted_model_option: true,
             isolated_home: None,
             resume_session_id: None,
@@ -1767,7 +1800,8 @@ mod tests {
     }
 
     async fn is_too_long(error: agent_client_protocol::Error) -> bool {
-        let (outcome, _) = run_prompt_answered(vec![], Some(error)).await;
+        let (outcome, _) =
+            run_prompt_answered(vec![], Some(error), TurnFailureReporting::RpcError).await;
         outcome
             .expect_err("the agent refused")
             .downcast_ref::<crate::domain::ports::PromptTooLong>()
@@ -1790,6 +1824,46 @@ mod tests {
 
     fn text_chunk(text: &str) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
+    }
+
+    const FAILURE_PREFIX: &str = "! agent failed:";
+
+    /// A failure the agent reports as message text ends the turn in an error, not an answer.
+    #[tokio::test]
+    async fn a_failure_reported_as_a_message_chunk_fails_the_turn() {
+        let (outcome, observer) = run_prompt_answered(
+            vec![
+                text_chunk("Looking. "),
+                text_chunk("\n! agent failed: building toolbox: bad schema\n"),
+            ],
+            None,
+            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+        )
+        .await;
+
+        let error = outcome.expect_err("the agent reported a failure");
+        assert!(
+            error.to_string().contains("building toolbox: bad schema"),
+            "{error}"
+        );
+        assert_eq!(observer.deltas, vec!["Looking. "]);
+    }
+
+    /// The prefix only counts at the start of a chunk: an answer that mentions it is an answer.
+    #[tokio::test]
+    async fn an_answer_quoting_the_failure_prefix_still_completes() {
+        let quoted = format!("The log said {FAILURE_PREFIX} nothing.");
+        let (outcome, _) = run_prompt_answered(
+            vec![text_chunk(&quoted)],
+            None,
+            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+        )
+        .await;
+
+        match outcome.unwrap() {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, quoted),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
     }
 
     /// A tool call that finished without going through atoma, so no atoma tool call marks the
@@ -1979,6 +2053,7 @@ mod tests {
                 .clone(),
             extra_config_options: vec![],
             usage_reporting: UsageReporting::PerTurn,
+            turn_failure_reporting: TurnFailureReporting::RpcError,
             tolerate_unlisted_model_option: true,
             isolated_home: None,
             resume_session_id: Some("sess-old".into()),
