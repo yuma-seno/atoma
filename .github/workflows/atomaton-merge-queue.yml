@@ -24,7 +24,7 @@ permissions:
   pull-requests: write
   checks: read
   actions: write
-  statuses: read
+  statuses: write
 jobs:
   advance:
     runs-on: ${{ fromJSON(github.event.repository.private && vars.ATOMATON_RUNS_ON || '["ubuntu-latest"]') }}
@@ -80,6 +80,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          ATOMATON_UPDATE_TOKEN: ${{ secrets.ATOMATON_UPDATE_TOKEN }}
           REPO: ${{ github.repository }}
           BASE: ${{ inputs.base }}
         run: |

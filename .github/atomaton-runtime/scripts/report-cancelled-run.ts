@@ -4345,7 +4345,6 @@ var init_merge_execution = __esm(() => {
   init_auto_merge();
   init_merge_readiness();
 });
-
 // src/adapters/aggregation.ts
 var init_aggregation = __esm(() => {
   init_gh();
@@ -4444,10 +4443,12 @@ var init_merge_queue_ports = __esm(() => {
   init_merge_queue_thread();
   init_merge_execution();
   init_notify();
+  init_pull_request();
   init_tags();
   init_turn_comment();
   init_post_merge();
   init_agent_definitions();
+  init_auto_merge();
   init_addressee();
   init_mention();
   init_resume_waiting_issue();
@@ -4783,6 +4784,52 @@ init_declared_config();
 init_shipped_workflows();
 init_thread();
 init_turn_comment();
+
+// src/entrypoints/machinery/resolve-entry-agent.ts
+init_agent_name();
+init_tags();
+
+// src/adapters/github/node-body.ts
+init_gh();
+
+// src/entrypoints/machinery/resolve-entry-agent.ts
+init_author_can_write();
+init_script_ref();
+
+// src/entrypoints/machinery/lib/step-output.ts
+import { appendFileSync as appendFileSync2 } from "fs";
+function stepOutputPath() {
+  return process.env.GITHUB_OUTPUT;
+}
+function writeStepOutput(outputs, options = {}) {
+  let text = "";
+  for (const [name, value] of Object.entries(outputs)) {
+    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
+`;
+  }
+  const path = stepOutputPath();
+  if (path)
+    appendFileSync2(path, text);
+  else if (options.stdout)
+    process.stdout.write(text);
+}
+function block(name, value) {
+  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
+  const body = value === "" || value.endsWith(`
+`) ? value : `${value}
+`;
+  return `${name}<<${delimiter}
+${body}${delimiter}
+`;
+}
+
+// src/entrypoints/machinery/resolve-entry-agent.ts
+var ref4 = defineScript(import.meta.url);
+var BARE_COMMAND = new RegExp(`^/(${AGENT_NAME_PATTERN})$`);
+if (false)
+  ;
+
+// src/entrypoints/machinery/patrol-turns.ts
 init_patrol_restart();
 
 // src/domain/work/patrol-sweep.ts
@@ -4817,13 +4864,14 @@ init_actor();
 init_gh();
 init_tags();
 init_script_ref();
-var ref4 = defineScript(import.meta.url);
+var ref5 = defineScript(import.meta.url);
 if (false)
   ;
 
 // src/entrypoints/machinery/patrol-turns.ts
-var ref5 = defineScript(import.meta.url);
+var ref6 = defineScript(import.meta.url);
 var STOP_OVERDUE_MS = 15 * 60000;
+var ENTRY_GRACE_MS = 10 * 60000;
 if (false)
   ;
 
@@ -4837,7 +4885,7 @@ function runUrlOf(runId, env = process.env) {
 }
 
 // src/entrypoints/machinery/reconcile-run-ending.ts
-var ref6 = defineScript(import.meta.url);
+var ref7 = defineScript(import.meta.url);
 function notifyOn(repo, number) {
   try {
     return resolveNotify(repo, number);
@@ -4869,36 +4917,7 @@ if (false)
 // src/entrypoints/machinery/report-cancelled-run.ts
 init_comment_command();
 init_script_ref();
-
-// src/entrypoints/machinery/lib/step-output.ts
-import { appendFileSync as appendFileSync2 } from "fs";
-function stepOutputPath() {
-  return process.env.GITHUB_OUTPUT;
-}
-function writeStepOutput(outputs, options = {}) {
-  let text = "";
-  for (const [name, value] of Object.entries(outputs)) {
-    text += typeof value === "object" ? block(name, value.multiline) : `${name}=${value}
-`;
-  }
-  const path = stepOutputPath();
-  if (path)
-    appendFileSync2(path, text);
-  else if (options.stdout)
-    process.stdout.write(text);
-}
-function block(name, value) {
-  const delimiter = Array.from(crypto.getRandomValues(new Uint8Array(15))).map((b) => b.toString(16).padStart(2, "0")).join("");
-  const body = value === "" || value.endsWith(`
-`) ? value : `${value}
-`;
-  return `${name}<<${delimiter}
-${body}${delimiter}
-`;
-}
-
-// src/entrypoints/machinery/report-cancelled-run.ts
-var ref7 = defineScript(import.meta.url);
+var ref8 = defineScript(import.meta.url);
 function cancelledNotice(agent) {
   return [
     "Atomaton: this run was stopped \u2014 cancelled from outside \u2014 and it posted no report.",
@@ -4981,5 +5000,5 @@ if (import.meta.main)
   main();
 export {
   cancelledNotice,
-  ref7 as ref
+  ref8 as ref
 };

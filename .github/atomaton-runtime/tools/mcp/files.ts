@@ -18369,9 +18369,9 @@ function grepFiles(a) {
   if (a.context)
     args.push(`-C${a.context}`);
   if (glob && !pathGlob)
-    args.push(`--include=${glob}`);
+    args.push(...Bun.$.braces(glob).map((one) => `--include=${one}`));
   if (!pathGlob) {
-    for (const skip of skips) {
+    for (const skip of skips.flatMap((one) => Bun.$.braces(one))) {
       args.push(`--exclude=${skip}`, `--exclude-dir=${skip}`);
     }
   }

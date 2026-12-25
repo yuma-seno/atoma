@@ -915,8 +915,6 @@ function main() {
   if (!read.known) {
     throw new Error(`could not read issue ${number} to find the command in it: ${read.why}`);
   }
-  const body = proseOnly(read.body);
-  const lines = proseLines(body);
   const emit = (agent) => {
     const author = readIssueAuthor(number, repo);
     if (!author.known) {
@@ -928,26 +926,31 @@ function main() {
     }
     writeStepOutput({ agent, number, type: "issue", notify: sender });
   };
+  const agent = agentNamedInBody(read.body);
+  if (agent !== undefined)
+    emit(agent);
+}
+function agentNamedInBody(text) {
+  const lines = proseLines(proseOnly(text));
   const first = lines[0] ?? "";
   if (first.startsWith("/")) {
     const agent = first.slice(1).trim();
     if (agent && !isAgentName(agent)) {
       console.error(`::warning::Ignoring '/${agent}': an agent command must be a bare name on its own line ` + `(for example '/engineer'), with any instructions on the lines after it.`);
     } else if (agent) {
-      emit(agent);
-      return;
+      return agent;
     }
   }
   for (const line of lines.slice(1)) {
     const agent = bareCommand(line);
-    if (agent !== undefined) {
-      emit(agent);
-      return;
-    }
+    if (agent !== undefined)
+      return agent;
   }
+  return;
 }
 if (import.meta.main)
   main();
 export {
+  agentNamedInBody,
   ref
 };

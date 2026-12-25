@@ -1169,16 +1169,25 @@ function baseBranch2(env, projectBase) {
   const fromEvent = (env.GITHUB_BASE_REF ?? "").trim();
   if (fromEvent)
     return { known: true, branch: fromEvent };
-  return projectBase();
+  const project = projectBase();
+  const fromWorkflow = (env.ATOMATON_DEFAULT_BRANCH ?? "").trim();
+  if (!project.known && fromWorkflow)
+    return { known: true, branch: fromWorkflow };
+  return project;
 }
 function branchRange(base, git) {
   git("fetch", "--quiet", "--unshallow", "origin");
   if (!base.known)
     return { known: false, why: base.why };
+  let tip = "FETCH_HEAD";
   if (git("fetch", "--quiet", "origin", base.branch).code !== 0) {
-    return { known: false, why: `could not fetch '${base.branch}' from origin, so there is no range to scan` };
+    tip = `refs/remotes/origin/${base.branch}`;
+    const complete = git("rev-parse", "--is-shallow-repository").stdout.trim() === "false";
+    if (!complete || git("rev-parse", "--verify", "--quiet", tip).code !== 0) {
+      return { known: false, why: `could not fetch '${base.branch}' from origin, so there is no range to scan` };
+    }
   }
-  const mergeBase = git("merge-base", "FETCH_HEAD", "HEAD");
+  const mergeBase = git("merge-base", tip, "HEAD");
   if (mergeBase.code !== 0 || !mergeBase.stdout.trim()) {
     return { known: false, why: `git found no merge base with '${base.branch}', so there is no range to scan` };
   }

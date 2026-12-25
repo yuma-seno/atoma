@@ -1304,8 +1304,9 @@ function restartDecision(facts) {
   }
   if (facts.attempts >= PATROL_ATTEMPT_LIMIT)
     return { action: "person", why: "attempts" };
-  if (facts.askAgeMs >= PATROL_STALL_MS)
-    return { action: "person", why: "stalled" };
+  if (facts.askAgeMs >= PATROL_STALL_MS) {
+    return facts.attempts === 0 ? { action: "restart", overdue: true } : { action: "person", why: "stalled" };
+  }
   return { action: "restart" };
 }
 var PATROL_ATTEMPT_LIMIT = 3, PATROL_STALL_MS;
@@ -5267,7 +5268,6 @@ var init_merge_execution = __esm(() => {
   init_auto_merge();
   init_merge_readiness();
 });
-
 // src/adapters/aggregation.ts
 var init_aggregation = __esm(() => {
   init_gh();
@@ -5366,10 +5366,12 @@ var init_merge_queue_ports = __esm(() => {
   init_merge_queue_thread();
   init_merge_execution();
   init_notify();
+  init_pull_request();
   init_tags();
   init_turn_comment();
   init_post_merge();
   init_agent_definitions();
+  init_auto_merge();
   init_addressee();
   init_mention();
   init_resume_waiting_issue();
@@ -5763,6 +5765,23 @@ init_declared_config();
 init_shipped_workflows();
 init_thread();
 init_turn_comment();
+
+// src/entrypoints/machinery/resolve-entry-agent.ts
+init_agent_name();
+init_tags();
+
+// src/adapters/github/node-body.ts
+init_gh();
+
+// src/entrypoints/machinery/resolve-entry-agent.ts
+init_author_can_write();
+init_script_ref();
+var ref4 = defineScript(import.meta.url);
+var BARE_COMMAND = new RegExp(`^/(${AGENT_NAME_PATTERN})$`);
+if (false)
+  ;
+
+// src/entrypoints/machinery/patrol-turns.ts
 init_patrol_restart();
 
 // src/domain/work/patrol-sweep.ts
@@ -5797,12 +5816,12 @@ init_actor();
 init_gh();
 init_tags();
 init_script_ref();
-var ref4 = defineScript(import.meta.url);
+var ref5 = defineScript(import.meta.url);
 if (false)
   ;
 
 // src/entrypoints/machinery/patrol-turns.ts
-var ref5 = defineScript(import.meta.url);
+var ref6 = defineScript(import.meta.url);
 var REFUSAL_FENCE = /```text\n([\s\S]*?)\n```/;
 function patrolRecords(comments) {
   let attempts = 0;
@@ -5879,7 +5898,7 @@ function strandedAsk(repo, node, standing, runs) {
   const entry = commentEntry(repo, number, ask);
   if (entry === undefined)
     return "skipped";
-  const agent = readers.requestedAgent(entry.body);
+  const agent = waiting?.addressee ?? readers.requestedAgent(entry.body);
   if (!agent)
     return "skipped";
   if (entry.isHuman && !authorCanWrite(repo, entry.authorLogin))
@@ -5927,6 +5946,7 @@ function expiredWaitingRequest(repo, number, runs) {
     return "skipped";
   return live.live ? "skipped" : request;
 }
+var ENTRY_GRACE_MS = 10 * 60000;
 function strandedRetryFacts(repo, node, standing, runs) {
   if (standing.nodeClosed || standing.holder === "person" || getPatrolMode() === PATROL_OFF)
     return;
@@ -5992,7 +6012,7 @@ function runUrlOf(runId, env = process.env) {
 }
 
 // src/entrypoints/machinery/reconcile-run-ending.ts
-var ref6 = defineScript(import.meta.url);
+var ref7 = defineScript(import.meta.url);
 function notifyOn(repo, number) {
   try {
     return resolveNotify(repo, number);
@@ -6178,5 +6198,5 @@ if (import.meta.main)
 export {
   missingEndingNotice,
   notifyOn,
-  ref6 as ref
+  ref7 as ref
 };
