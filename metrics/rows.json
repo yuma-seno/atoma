@@ -18897,6 +18897,59 @@
       ]
     },
     {
+      "path": "sessions/pr-350/reviewer.json",
+      "agent": "reviewer",
+      "messages": 52,
+      "calls": 23,
+      "failed": 1,
+      "refused": 0,
+      "skills": [
+        "testing",
+        "japanese"
+      ],
+      "reported": true,
+      "tools": {
+        "read": 3,
+        "load_skill": 2,
+        "get_issue": 1,
+        "get_issue_comments": 1,
+        "grep": 7,
+        "check_merge_readiness": 1,
+        "delegate_readonly_large": 1,
+        "fetch": 7
+      },
+      "acts": {},
+      "runs": [
+        {
+          "started": "2026-12-25T09:08:27Z",
+          "ended": "2026-12-25T09:09:40Z",
+          "seconds": 73,
+          "ended_because": "completed",
+          "messages": 52,
+          "compactions": 0,
+          "iterations": 15,
+          "server_calls": {
+            "delegate_readonly": {
+              "delegate_readonly_large": 1
+            },
+            "files_readonly": {
+              "grep": 7,
+              "read": 3
+            },
+            "github": {
+              "check_merge_readiness": 1,
+              "get_issue": 1,
+              "get_issue_comments": 1
+            },
+            "web": {
+              "fetch": 7
+            }
+          },
+          "loop_recoveries": 0
+        }
+      ]
+    },
+    {
       "path": "sessions/pr-351/reviewer.json",
       "agent": "reviewer",
       "messages": 30,
