@@ -47,6 +47,12 @@ agent-client-protocol = { version = "5.9", features = ["unstable_end_turn_token_
 # in the tree transitively via `agent-client-protocol` / `uuid`.
 getrandom = "0.4"
 
+# Parses the `pattern`s in MCP tool schemas to drop the ones the RE2 family of regex
+# engines cannot read (see `drop_unportable_patterns` in infra/mcp.rs). Only the
+# syntax parser is used, so no Unicode tables are built. Already in the tree
+# transitively via tracing-subscriber's `env-filter`.
+regex-syntax = { version = "0.8", default-features = false, features = ["std"] }
+
 # Linux only, and only for `prctl(PR_SET_DUMPABLE)` -- see
 # infra/process_protection.rs. Target-scoped so a macOS or Windows build does not
 # carry it; already in the tree transitively via tokio, so the dependency graph
