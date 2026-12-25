@@ -1,10 +1,32 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T03:10:46.191Z",
-  "fullReadAt": "2026-12-25T03:10:46.191Z",
+  "generatedAt": "2026-12-25T04:10:53.068Z",
+  "fullReadAt": "2026-12-25T04:10:53.068Z",
   "truncated": [],
   "issues": [
+    {
+      "number": 341,
+      "title": "実行体を Antigravity にすると、組込ツールが拒否されたまま MCP のツールが使われず、何もできずに終わる",
+      "url": "https://github.com/yuma-seno/atoma/issues/341",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-25T04:06:23Z",
+      "prs": []
+    },
     {
       "number": 328,
       "title": "claude-code: 再開した session が、作ったときの道具の定義を持ち続ける",
