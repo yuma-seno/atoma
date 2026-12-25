@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T09:04:09.791Z",
+  "generatedAt": "2026-12-25T09:06:17.928Z",
   "fullReadAt": "2026-12-25T08:11:40.851Z",
   "runNumber": "416",
   "truncated": [],
@@ -36,7 +36,7 @@
           "draft": false,
           "checks": "SUCCESS",
           "labels": [],
-          "updatedAt": "2026-12-25T08:47:43Z",
+          "updatedAt": "2026-12-25T09:06:02Z",
           "author": {
             "login": "yuma-seno",
             "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -47,7 +47,10 @@
               "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
             }
           ],
-          "lastHumanComment": null,
+          "lastHumanComment": {
+            "login": "yuma-seno",
+            "at": "2026-12-25T09:06:02Z"
+          },
           "issues": [
             346
           ]
@@ -5724,13 +5727,13 @@
       "title": "Fail the turn when agy reports an agent error as message text",
       "url": "https://github.com/yuma-seno/atoma/pull/351",
       "state": "OPEN",
-      "turnState": "running",
+      "turnState": "needs",
       "draft": false,
       "checks": "SUCCESS",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
-      "updatedAt": "2026-12-25T09:04:05Z",
+      "updatedAt": "2026-12-25T09:06:13Z",
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -5745,6 +5748,7 @@
         "login": "yuma-seno",
         "at": "2026-12-25T09:01:59Z"
       },
+      "agent": "reviewer",
       "issues": []
     },
     {
