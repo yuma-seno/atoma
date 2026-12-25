@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-25T12:12:22.466Z",
-  "fullReadAt": "2026-12-25T12:12:22.466Z",
+  "generatedAt": "2026-12-25T13:08:59.730Z",
+  "fullReadAt": "2026-12-25T13:08:59.730Z",
   "truncated": [],
   "issues": [
     {
@@ -5752,6 +5752,24 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 356,
+      "title": "Take Atomaton v0.45.42 onto this tree",
+      "url": "https://github.com/yuma-seno/atoma/pull/356",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "PENDING",
+      "labels": [],
+      "updatedAt": "2026-12-25T13:07:40Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 355,
       "title": "release: declare 0.12.12",
