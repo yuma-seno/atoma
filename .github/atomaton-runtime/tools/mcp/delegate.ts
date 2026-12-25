@@ -18698,8 +18698,11 @@ async function handleDelegateRun(def, args) {
 function delegateDescription(def, shared) {
   return "Do one small piece of work in a separate run and return what it found. Use it for the " + "reading you will not use again \u2014 the transcript you do not want in this session. It is for " + "a large file, or several, opened for one thing you will not edit (a signature, a config " + "value, a line); for candidate files opened in turn to narrow down, when only the last one " + "is kept; for grep hits you would otherwise read one by one, when the few that match are " + "enough; and for a question whose answer is one line, such as whether something still " + "exists. What it saves is the transcript: what you read here is resent on every later turn, " + "and one report comes back. The file you are about to edit, and anything you will consult " + "again during this run, stay here. " + "It has its own `grep`, `glob` and `read`, and no memory of this conversation: put everything " + "it needs in `task` and `context`, name the files you know and the ground to cover, and say " + "what a useful answer looks like. " + "It CANNOT reach GitHub, dispatch an agent, or delegate again. " + (def.canWrite ? "It can also change files in the same tree, so what it writes is what you commit. " : "It CANNOT change anything: a change it was asked to make comes back as a description, " + "not an edit. ") + (def.hasShell ? "It can also run one command to answer a question \u2014 a measurement no reading can give you. " : "It CANNOT run commands: no shell, so a measurement \u2014 stdout, an exit code, a test run \u2014 " + "comes back as a reading. Ask a run with a shell, or a person, for that. ") + "Ten minutes, one report, no session: if the task is larger, or needs a decision, do it here." + shared;
 }
-function tierText(row) {
-  return isFree(row) ? " This one is FREE, and its request limit is shared with every other agent using that tier " + "\u2014 so the way to find out whether a task fits is to try it. A refusal before you get an " + "answer means the task was too large for the tier, not that the task was wrong: ask for " + "less, or do the work here instead. When the shared allowance itself is used up, the " + "refusal says so (a 402 that names the exhausted free allowance) and no task fits: send " + "the task to one of the paid delegates in your tool list instead, or do the work here." : " This one is PAID, so reach for the free delegate first and come here when it has said the " + "task is too large or its allowance is used up \u2014 or when the task is obviously big enough " + "that the refusal is certain.";
+function tierText(row, hasFreeInRoster) {
+  if (isFree(row)) {
+    return " This one is FREE, and its request limit is shared with every other agent using that tier " + "\u2014 so the way to find out whether a task fits is to try it. A refusal before you get an " + "answer means the task was too large for the tier, not that the task was wrong: ask for " + "less, or do the work here instead. When the shared allowance itself is used up, the " + "refusal says so (a 402 that names the exhausted free allowance) and no task fits: send " + "the task to one of the paid delegates in your tool list instead, or do the work here.";
+  }
+  return hasFreeInRoster ? " This one is PAID, so reach for the free delegate first and come here when it has said the " + "task is too large or its allowance is used up \u2014 or when the task is obviously big enough " + "that the refusal is certain." : " This one is PAID.";
 }
 function distinguishingText(role) {
   const firstParagraph = role.split(/\n\s*\n/)[0]?.trim() ?? "";
@@ -18718,10 +18721,12 @@ function listedRow(name) {
     process.exit(2);
   }
 }
+var listedRows = new Map(DEFAULTS.map((def) => [def.name, listedRow(def.name)]));
+var hasFreeInRoster = [...listedRows.values()].some(isFree);
 function definitionTool(def) {
   return defineMcpTool({
     name: def.name,
-    description: delegateDescription(def, distinguishingText(def.role) + tierText(listedRow(def.name))),
+    description: delegateDescription(def, distinguishingText(def.role) + tierText(listedRows.get(def.name), hasFreeInRoster)),
     schema: DELEGATE_RUN_SCHEMA,
     handler: (args) => handleDelegateRun(def, args)
   });
