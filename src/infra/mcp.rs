@@ -89,6 +89,52 @@ fn split_content(result: &Value) -> (String, Vec<Value>) {
     (parts.join("\n"), images)
 }
 
+/// Keywords whose values are instances rather than schemas, so a `pattern` key inside
+/// them is data and stays as it is.
+const INSTANCE_KEYWORDS: [&str; 4] = ["const", "default", "enum", "examples"];
+
+/// Removes from `schema` every `pattern` the RE2 family of regex engines cannot read,
+/// and returns the removed patterns.
+///
+/// JSON Schema's patterns are ECMA-262, and `agy` checks every tool's schema with Go's
+/// `regexp` (RE2): one lookahead in one tool stops the whole run before it starts. The
+/// schema is what the model is told, not what keeps the argument honest -- the server
+/// checks that on each call -- so the pattern is dropped for every provider alike rather
+/// than for one. Rust's regex syntax is the measure: it is RE2's family, and refuses
+/// lookaround and backreferences as Go does.
+fn drop_unportable_patterns(schema: &mut Value) -> Vec<String> {
+    let mut dropped = Vec::new();
+    drop_unportable_patterns_into(schema, &mut dropped);
+    dropped
+}
+
+fn drop_unportable_patterns_into(value: &mut Value, dropped: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            let unreadable = matches!(
+                map.get("pattern"),
+                Some(Value::String(p)) if regex_syntax::ast::parse::Parser::new().parse(p).is_err()
+            );
+            if unreadable {
+                if let Some(Value::String(p)) = map.remove("pattern") {
+                    dropped.push(p);
+                }
+            }
+            for (key, child) in map.iter_mut() {
+                if !INSTANCE_KEYWORDS.contains(&key.as_str()) {
+                    drop_unportable_patterns_into(child, dropped);
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                drop_unportable_patterns_into(item, dropped);
+            }
+        }
+        _ => {}
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RegisteredTool {
     /// The name the model calls it by: `server__tool`, or `tool` when the server
@@ -426,10 +472,23 @@ impl McpConnection {
                 } else {
                     format!("{}__{}", self.name, tool_name)
                 };
+                let mut schema = tool.clone();
+                if let Some(input) = schema.get_mut("inputSchema") {
+                    for pattern in drop_unportable_patterns(input) {
+                        tracing::warn!(
+                            "MCP tool '{}' declares the pattern {:?}, which RE2-based regex \
+                             engines cannot read; it is left out of the schema every \
+                             provider sees. The server's own check of the argument is \
+                             unchanged.",
+                            prefixed,
+                            pattern
+                        );
+                    }
+                }
                 Ok(RegisteredTool {
                     prefixed_name: prefixed,
                     tool_name,
-                    schema: tool.clone(),
+                    schema,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -1726,6 +1785,68 @@ impl crate::domain::ports::McpFactory for McpRegistryFactory {
     ) -> anyhow::Result<Box<dyn crate::domain::ports::ToolPort>> {
         let registry = McpRegistry::from_configs(tool_defs, self.fail_on_findings).await?;
         Ok(Box::new(registry))
+    }
+}
+
+#[cfg(test)]
+mod unportable_pattern_tests {
+    use super::drop_unportable_patterns;
+    use serde_json::json;
+
+    /// The pattern that stopped an `agy` run: a lookahead, nested under `properties`.
+    #[test]
+    fn a_lookahead_pattern_is_dropped_and_reported() {
+        let lookahead = r"^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$";
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "pattern": lookahead, "minLength": 1},
+                "refs": {"type": "array", "items": {"type": "string", "pattern": r"^(a)\1$"}}
+            }
+        });
+
+        let dropped = drop_unportable_patterns(&mut schema);
+
+        assert_eq!(dropped, vec![lookahead.to_string(), r"^(a)\1$".to_string()]);
+        assert_eq!(
+            schema["properties"]["repo"],
+            json!({"type": "string", "minLength": 1})
+        );
+        assert_eq!(
+            schema["properties"]["refs"]["items"],
+            json!({"type": "string"})
+        );
+    }
+
+    /// What RE2 reads goes through untouched, escaped slash and Unicode class included.
+    #[test]
+    fn a_readable_pattern_is_kept() {
+        let mut schema = json!({
+            "type": "object",
+            "properties": {
+                "repo": {"type": "string", "pattern": r"^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$"},
+                "name": {"type": "string", "pattern": r"^\p{L}[\w ]*\d?$"},
+                "choice": {"anyOf": [{"type": "string", "pattern": "^x+$"}]}
+            }
+        });
+        let before = schema.clone();
+
+        assert!(drop_unportable_patterns(&mut schema).is_empty());
+        assert_eq!(schema, before);
+    }
+
+    /// A property named `pattern` is a schema, and a `pattern` key inside `default` is data.
+    #[test]
+    fn only_the_pattern_keyword_is_touched() {
+        let mut schema = json!({
+            "type": "object",
+            "properties": {"pattern": {"type": "string"}},
+            "default": {"pattern": "(?!x)"}
+        });
+        let before = schema.clone();
+
+        assert!(drop_unportable_patterns(&mut schema).is_empty());
+        assert_eq!(schema, before);
     }
 }
 
