@@ -8,6 +8,7 @@
 //! are ever permitted, tracks context fill & token usage, and enforces cancellation
 //! via `session/cancel`.
 
+use crate::domain::inference_failure::{FailureKind, InferenceFailure, ProviderError};
 use crate::domain::ports::{
     separate_model_round, AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec,
     AcpToolHost, AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice,
@@ -79,6 +80,8 @@ pub enum TurnFailureReporting {
     MessageText {
         /// A chunk that starts with one of these is a failure wherever it comes in the turn.
         prefixes: &'static [&'static str],
+        /// The one of `prefixes` that says the account's allowance is used up.
+        quota_prefix: &'static str,
         /// Judges the whole text of a turn that called no tool, for failures whose opening
         /// words are not known. Not per chunk: an answer's first line can arrive alone.
         is_toolless_failure: fn(&str) -> bool,
@@ -926,7 +929,7 @@ async fn initialize_and_open_session<'a>(
         )
         .block_task()
         .await
-        .map_err(|e| anyhow::anyhow!("ACP initialize failed: {e}"))?;
+        .map_err(|e| rpc_error("ACP initialize failed", e))?;
 
     // The same prompt and `_meta` go to all three session-opening requests. An
     // agent that is not sent them falls back to its own defaults, so a resumed
@@ -1027,7 +1030,7 @@ async fn initialize_and_open_session<'a>(
         .block_task()
         .start_session()
         .await
-        .map_err(|e| anyhow::anyhow!("ACP session/new failed: {e}"))?;
+        .map_err(|e| rpc_error("ACP session/new failed", e))?;
 
     apply_session_config(
         cx,
@@ -1125,13 +1128,40 @@ fn track_tool_call_server(
 /// A failed `session/prompt` as an error. `codex-acp` names an exceeded context
 /// window in the error's `data`; the other adapters name nothing that does.
 fn prompt_error(error: agent_client_protocol::Error) -> anyhow::Error {
-    let report = format!("ACP prompt failed: {error}");
     let info = error.data.as_ref().and_then(|d| d.get("codexErrorInfo"));
     if info.and_then(serde_json::Value::as_str) == Some("contextWindowExceeded") {
-        PromptTooLong(report).into()
+        PromptTooLong(format!("ACP prompt failed: {error}")).into()
     } else {
-        anyhow::anyhow!(report)
+        rpc_error("ACP prompt failed", error)
     }
+}
+
+/// A JSON-RPC error from an adapter, classified by what it carries: `-32000` is ACP's
+/// "authentication required", `-32003` the adapters' "quota exceeded",
+/// `claude-agent-acp` names the reason in `data.errorKind`, and `codex-acp` in
+/// `data.codexErrorInfo` -- a word, or `{word: {httpStatusCode}}`.
+fn rpc_error(what: &str, error: agent_client_protocol::Error) -> anyhow::Error {
+    let report = format!("{what}: {error}");
+    let data = |key: &str| error.data.as_ref().and_then(|data| data.get(key));
+    let codex = data("codexErrorInfo");
+    let structured = codex
+        .and_then(serde_json::Value::as_object)
+        .and_then(|info| info.iter().next());
+    let status = structured
+        .and_then(|(_, detail)| detail.get("httpStatusCode"))
+        .and_then(serde_json::Value::as_u64)
+        .and_then(|status| u16::try_from(status).ok());
+    let name = data("errorKind")
+        .or(codex)
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| structured.map(|(name, _)| name.as_str()));
+    let mut failure = InferenceFailure::classify(status, name);
+    match i32::from(error.code) {
+        -32000 => failure.kind = FailureKind::Auth,
+        -32003 => failure.kind = FailureKind::Quota,
+        _ => {}
+    }
+    ProviderError { report, failure }.into()
 }
 
 async fn execute_prompt_turn(
@@ -1300,7 +1330,19 @@ async fn execute_prompt_turn(
                 }
 
                 if let Some(failure) = agent_failure {
-                    anyhow::bail!("ACP prompt failed: {failure}");
+                    let report = format!("ACP prompt failed: {failure}");
+                    return Err(match turn_ctx.turn_failure_reporting {
+                        TurnFailureReporting::MessageText { quota_prefix, .. }
+                            if failure.starts_with(quota_prefix) =>
+                        {
+                            ProviderError {
+                                report,
+                                failure: InferenceFailure::of_kind(FailureKind::Quota),
+                            }
+                            .into()
+                        }
+                        _ => anyhow::anyhow!(report),
+                    });
                 }
 
                 let finish_reason = match stop_reason {
@@ -2108,6 +2150,37 @@ pub(crate) mod tests {
             .is_some()
     }
 
+    #[test]
+    fn an_rpc_error_is_classified_by_its_code_and_data() {
+        use crate::domain::inference_failure::{FailureKind::*, InferenceFailure};
+        let cases = [
+            (
+                serde_json::json!({"codexErrorInfo": "usageLimitExceeded"}),
+                Quota,
+            ),
+            (
+                serde_json::json!({"codexErrorInfo": "serverOverloaded"}),
+                Transient,
+            ),
+            (
+                serde_json::json!({"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 503}}}),
+                Transient,
+            ),
+            (
+                serde_json::json!({"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": null}}}),
+                Provider,
+            ),
+            (serde_json::json!({"errorKind": "billing_error"}), Quota),
+            (serde_json::json!({"errorKind": "invalid_request"}), Request),
+        ];
+        for (data, kind) in cases {
+            let error = rpc_error("x", refused_with(data.clone()));
+            assert_eq!(InferenceFailure::of(&error).kind, kind, "{data}");
+        }
+        let quota = agent_client_protocol::Error::new(-32003, "Quota exceeded");
+        assert_eq!(InferenceFailure::of(&rpc_error("x", quota)).kind, Quota);
+    }
+
     /// `codex-acp` names the reason in the error's `data`.
     #[tokio::test]
     async fn a_prompt_error_naming_an_exceeded_context_window_is_recognised() {
@@ -2167,6 +2240,7 @@ pub(crate) mod tests {
     const FAILURE_PREFIX: &str = "! agent failed:";
     const FAILURE_REPORTING: TurnFailureReporting = TurnFailureReporting::MessageText {
         prefixes: &[FAILURE_PREFIX],
+        quota_prefix: "quota:",
         is_toolless_failure: |_| false,
     };
 

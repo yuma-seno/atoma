@@ -1,3 +1,4 @@
+use crate::domain::inference_failure::{InferenceFailure, ProviderError};
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde::Deserialize;
@@ -75,12 +76,17 @@ async fn exchange_copilot_token(client: &reqwest::Client, github_token: &str) ->
             // 404 and 403 are the two a person will actually meet here, and they have
             // different causes: no Copilot subscription, or a GitHub token without the
             // scope. The status is kept so the sentence can say which.
-            anyhow::bail!(
+            let report = format!(
                 "Failed to obtain GitHub Copilot token ({}): {}\n\
                  Ensure your GitHub token has the 'copilot' scope and a Copilot subscription is active.",
                 status,
                 error_text
             );
+            return Err(ProviderError {
+                report,
+                failure: InferenceFailure::classify(Some(status.as_u16()), []),
+            }
+            .into());
         }
 
         return match response.json::<TokenResponse>().await {

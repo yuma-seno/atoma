@@ -20,13 +20,14 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::domain::inference_failure::{InferenceFailure, ProviderError};
 use crate::domain::ports::{
     DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage, PromptTooLong,
 };
 use crate::domain::session::{provider_item_owner, Message, ToolCall, ToolCallFunction};
 use crate::infra::llm::shared::{
-    is_too_long_code, merge_extra_body, report_unread_usage, send_json_with_retry,
-    send_sse_with_retry, tool_function, ProviderReply,
+    is_too_long_code, merge_extra_body, provider_refusal, report_unread_usage,
+    send_json_with_retry, send_sse_with_retry, tool_function, ProviderReply,
 };
 
 pub struct OpenAIResponsesClient {
@@ -135,6 +136,15 @@ impl LlmPort for OpenAIResponsesClient {
                 let event: Value = serde_json::from_str(payload).map_err(|e| {
                     anyhow::anyhow!("Failed to parse a Responses stream event: {e}")
                 })?;
+                // Not `response.failed`: a bare event carrying `code` at the top level,
+                // whose own `type` is only the word "error".
+                if event["type"] == "error" {
+                    return Err(provider_refusal(
+                        format!("the Responses API stream reported an error: {event}"),
+                        None,
+                        Some(&serde_json::json!({ "code": event["code"] })),
+                    ));
+                }
                 if let Some(added) = accumulator.absorb(&event) {
                     on_delta(&added)?;
                 }
@@ -391,7 +401,12 @@ fn failed_response(
             if codes.any(is_too_long_code) {
                 PromptTooLong(report).into()
             } else {
-                anyhow::anyhow!(report)
+                let names = [error_type, error.code.as_deref()].into_iter().flatten();
+                ProviderError {
+                    report,
+                    failure: InferenceFailure::classify(None, names),
+                }
+                .into()
             }
         }
         None => anyhow::anyhow!(

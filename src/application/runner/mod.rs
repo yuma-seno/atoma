@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::application::tools::RuntimeTools;
+use crate::domain::inference_failure::InferenceFailure;
 use crate::domain::ports::{
     AgentDefPort, LlmPort, McpFactory, PromptContext, SessionPort, SkillPort, TemplatePort,
     ToolDefPort, ToolPort,
@@ -198,6 +199,9 @@ pub struct RunRecord {
     /// zero is the honest answer.
     #[serde(default)]
     pub loop_recoveries: u8,
+    /// Why inference failed, when that is how this run ended. A caller reads `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_failure: Option<InferenceFailure>,
 }
 
 /// Append this run to the session's own record of its runs.
@@ -231,6 +235,7 @@ fn record_run(session: &mut Session, facts: &RunFacts) {
         server_calls: facts.server_calls.clone(),
         loop_abort: facts.loop_abort.clone(),
         loop_recoveries: facts.loop_recoveries,
+        inference_failure: facts.inference_failure.clone(),
     };
     match serde_json::to_value(&record) {
         Ok(value) => runs.push(value),
@@ -650,6 +655,11 @@ async fn run_inner(
                 tracing::error!("Run failed: {}", e);
             }
             facts.conclude(ending_of(&e));
+            // Every error that leaves either loop is inference failing, except a
+            // deliberate stop and the loop guard's verdict.
+            if facts.ended_because == "failed" && facts.loop_abort.is_none() {
+                facts.inference_failure = Some(InferenceFailure::of(&e));
+            }
             save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
             return Err(e);
         }
