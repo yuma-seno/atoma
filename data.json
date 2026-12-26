@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T09:09:18.735Z",
+  "generatedAt": "2026-12-26T09:14:01.527Z",
   "fullReadAt": "2026-12-26T09:09:18.735Z",
+  "runNumber": "428",
   "truncated": [],
   "issues": [
     {
@@ -42,11 +43,13 @@
           "title": "antigravity: 知らない形の失敗の 1 行を失敗として扱う",
           "url": "https://github.com/yuma-seno/atoma/pull/369",
           "state": "OPEN",
-          "turnState": "open",
+          "turnState": "running",
           "draft": false,
-          "checks": "PENDING",
-          "labels": [],
-          "updatedAt": "2026-12-26T09:08:40Z",
+          "checks": "FAILURE",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-26T09:13:43Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
