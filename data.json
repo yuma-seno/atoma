@@ -1,10 +1,43 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T08:10:32.594Z",
+  "generatedAt": "2026-12-26T09:04:03.638Z",
   "fullReadAt": "2026-12-26T08:10:32.594Z",
+  "runNumber": "196",
   "truncated": [],
   "issues": [
+    {
+      "number": 368,
+      "title": "agy が「⚠ failed to construct executor」で落ちても、atoma が成功として扱う",
+      "url": "https://github.com/yuma-seno/atoma/issues/368",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-26T09:02:49Z"
+      },
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-26T09:03:59Z",
+      "prs": []
+    },
     {
       "number": 362,
       "title": "antigravity の上限切れを失敗として扱い、次の行に回す",
