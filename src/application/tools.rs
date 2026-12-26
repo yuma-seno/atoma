@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::domain::ports::{ToolCallResult, ToolPort};
-use crate::domain::skill::{skill_called_as_tool_message, SkillCatalog};
+use crate::domain::skill::{loaded_skill_text, skill_called_as_tool_message, SkillCatalog};
 
 pub use crate::domain::skill::{LOAD_SKILL_ARGUMENT, LOAD_SKILL_TOOL};
 const BUILTIN_PREFIX: &str = "builtin__";
@@ -228,7 +228,7 @@ impl ToolPort for RuntimeTools {
                 .get(skill_name)
                 .ok_or_else(|| anyhow::anyhow!(unknown_skill_message(skill_name, &available)))?;
             return Ok(ToolCallResult {
-                content: format!("# Skill: {}\n\n{}", skill.metadata.name, skill.instructions),
+                content: loaded_skill_text(&skill.metadata.name, &skill.instructions),
                 ..Default::default()
             });
         }

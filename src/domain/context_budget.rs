@@ -27,6 +27,14 @@
 //! without its report contract and dispatch rules (#436). It stays at the head of
 //! the replacement, and the summary is told it is preserved.
 //!
+//! Nor are the skills the run loaded. A skill is a rule the agent was told to follow,
+//! loaded once with `load_skill`, and its answer sat in the history like any tool
+//! result -- so a compaction summarized it away, and the run went on without the rule
+//! unless it thought to load it again. Measured on one review: five skills, loaded
+//! again after each of four compactions. Each skill the replaced part loaded, and the
+//! kept part did not, follows the summary as the call and the answer that loaded it,
+//! verbatim -- the same shape, so the next compaction finds it again.
+//!
 //! # Turn boundaries only
 //!
 //! The check runs at the top of the inference loop's iteration, beside the three
@@ -53,9 +61,12 @@
 //! A compaction starts at [`TRIGGER_SHARE`] of the window, not at the window's edge.
 //! At the edge the summary request itself is the prompt that overflows, and a
 //! session with a single large exchange has nothing to shed but that exchange.
+use std::collections::{HashMap, HashSet};
+
 use serde_json::Value;
 
-use crate::domain::session::Message;
+use crate::domain::session::{Message, ToolCall, ToolCallFunction};
+use crate::domain::skill::{LOADED_SKILL_HEADING, LOAD_SKILL_ARGUMENT, LOAD_SKILL_TOOL};
 
 /// Four ASCII characters to a token -- the estimate the delivery template
 /// measured with, and the scale a message's size is measured on.
@@ -160,17 +171,125 @@ pub fn compaction_notice(dropped_messages: usize, kept_messages: usize) -> Strin
 /// prompt survives (so it need not restate the role) and the final `kept_messages`
 /// are carried verbatim (so it need not summarize them). The number is measured by
 /// [`select`] before this is asked, which is why the request can say it exactly.
-pub fn summary_prompt(kept_messages: usize) -> String {
+///
+/// The skills it loaded are carried over too ([`Selection::carried_skills`]), and the
+/// request names them, so the summary does not spend words restating them either.
+pub fn summary_prompt(kept_messages: usize, carried_skills: &[&str]) -> String {
+    let skills = if carried_skills.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " The skills it loaded ({}) are carried verbatim after your summary as well, \
+             so do not restate them.",
+            carried_skills.join(", ")
+        )
+    };
     format!(
         "The conversation above is about to be compacted: everything before your answer \
          will be replaced by your summary, and the run continues from it. The agent's \
-         system prompt is preserved, so do not restate the role or its instructions. \
+         system prompt is preserved, so do not restate the role or its instructions.{skills} \
          The final {kept_messages} messages are not shown here; they continue verbatim \
          after your summary. Write the state of the work: what the work is, what has \
          been decided and why, what is done, what is still open, and anything a \
          continuing run must not redo or must not forget. Do not narrate the transcript; \
          write the state of the work."
     )
+}
+
+/// What the summary message adds when skills follow it.
+fn carried_skills_note(names: &[&str]) -> String {
+    format!(
+        "[the skills loaded before this compaction follow, as they were loaded: {}. \
+         They are still in force; there is no need to load them again.]",
+        names.join(", ")
+    )
+}
+
+/// A skill a compaction carries over: its name and the answer that loaded it.
+struct CarriedSkill<'a> {
+    name: String,
+    text: &'a str,
+}
+
+/// The skills `messages` loaded, in the order they were answered: each `load_skill`
+/// call whose answer is a loaded skill. An answer that is an error loaded nothing.
+fn loaded_skills(messages: &[Message]) -> Vec<CarriedSkill<'_>> {
+    let mut called: HashMap<&str, String> = HashMap::new();
+    let mut loaded = Vec::new();
+    for message in messages {
+        for call in message.tool_calls.iter().flatten() {
+            if call.function.name != LOAD_SKILL_TOOL {
+                continue;
+            }
+            let name = serde_json::from_str::<Value>(&call.function.arguments)
+                .ok()
+                .and_then(|args| Some(args.get(LOAD_SKILL_ARGUMENT)?.as_str()?.to_string()));
+            if let Some(name) = name {
+                called.insert(call.id.as_str(), name);
+            }
+        }
+        let (Some(id), Some(Value::String(text))) = (&message.tool_call_id, &message.content)
+        else {
+            continue;
+        };
+        if message.role != "tool" || !text.starts_with(LOADED_SKILL_HEADING) {
+            continue;
+        }
+        if let Some(name) = called.get(id.as_str()) {
+            loaded.push(CarriedSkill {
+                name: name.clone(),
+                text,
+            });
+        }
+    }
+    loaded
+}
+
+/// The skills a compaction carries over: those the replaced part loaded and the kept
+/// part does not, each once with its latest answer, in the order of those answers.
+fn skills_in_force<'a>(replaced: &'a [Message], kept: &[Message]) -> Vec<CarriedSkill<'a>> {
+    let in_kept: HashSet<String> = loaded_skills(kept).into_iter().map(|s| s.name).collect();
+    let mut carried: Vec<CarriedSkill<'a>> = Vec::new();
+    for skill in loaded_skills(replaced) {
+        if in_kept.contains(&skill.name) {
+            continue;
+        }
+        carried.retain(|c| c.name != skill.name);
+        carried.push(skill);
+    }
+    carried
+}
+
+/// The carried skills as the call and the answers that load them.
+///
+/// The shape a run produces when it loads them itself, so a model reads them as loaded,
+/// and the next compaction finds them by the same rule as any other load. The ids are
+/// this compaction's own: the calls they would collide with are the replaced ones.
+fn carried_skill_messages(skills: &[CarriedSkill<'_>]) -> Vec<Message> {
+    if skills.is_empty() {
+        return Vec::new();
+    }
+    let id = |i: usize| format!("carried_skill_{i}");
+    let calls = skills
+        .iter()
+        .enumerate()
+        .map(|(i, skill)| ToolCall {
+            id: id(i),
+            type_: "function".to_string(),
+            function: ToolCallFunction {
+                name: LOAD_SKILL_TOOL.to_string(),
+                arguments: serde_json::json!({ LOAD_SKILL_ARGUMENT: skill.name }).to_string(),
+            },
+        })
+        .collect();
+    let mut out = vec![Message::assistant(None, Some(calls))];
+    out.extend(
+        skills
+            .iter()
+            .enumerate()
+            .map(|(i, skill)| Message::tool(&id(i), skill.text)),
+    );
+    out
 }
 
 /// One compacted session, ready to save over the old one.
@@ -196,6 +315,8 @@ pub struct Selection<'a> {
     kept: &'a [Message],
     /// The kept tail's size, in the units [`message_units`] counts.
     kept_units: usize,
+    /// The skills the replaced part loaded that must survive it.
+    skills: Vec<CarriedSkill<'a>>,
 }
 
 impl<'a> Selection<'a> {
@@ -219,6 +340,11 @@ impl<'a> Selection<'a> {
     /// them -- it survives, so counting it would misreport what was lost.
     pub fn dropped_messages(&self) -> usize {
         self.replaced.len()
+    }
+
+    /// The names of the skills that follow the summary, loaded as they were.
+    pub fn carried_skills(&self) -> Vec<&str> {
+        self.skills.iter().map(|s| s.name.as_str()).collect()
     }
 }
 
@@ -297,19 +423,22 @@ pub fn select(
         return None;
     }
 
+    let replaced = &body[..keep_from];
+    let kept = &body[keep_from..];
     Some(Selection {
         system,
-        replaced: &body[..keep_from],
-        kept: &body[keep_from..],
+        replaced,
+        kept,
         kept_units,
+        skills: skills_in_force(replaced, kept),
     })
 }
 
 /// Build the replacement session around `summary`.
 ///
 /// `selection` was chosen before the summary was asked for. The replacement keeps
-/// the system prompt at its head, then the notice and the summary, then the kept
-/// tail verbatim.
+/// the system prompt at its head, then the notice and the summary, then the skills
+/// the replaced part loaded, then the kept tail verbatim.
 ///
 /// Returns `None` when the replacement would not fit the window: the summary is
 /// the model's output, so its size is not ours to assume, and a summary paid for
@@ -330,22 +459,27 @@ pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) -> 
     // and a summary written in Japanese cost a token a character too, and a fit
     // check that judged them by their characters would be the looser of two
     // measurements of one window.
+    // The carried skills count the same way: they are part of the replacement.
     const NOTICE_JOINER: &str = "\n\n---\n\n";
-    if system_units
-        + text_units(&notice)
-        + text_units(summary)
-        + text_units(NOTICE_JOINER)
-        + selection.kept_units
-        > limit_units
+    let mut summary_text = format!("{notice}{NOTICE_JOINER}{summary}");
+    if !selection.skills.is_empty() {
+        let note = carried_skills_note(&selection.carried_skills());
+        summary_text.push_str(NOTICE_JOINER);
+        summary_text.push_str(&note);
+    }
+    let carried = carried_skill_messages(&selection.skills);
+    let carried_units: usize = carried.iter().map(message_units).sum();
+    if system_units + text_units(&summary_text) + carried_units + selection.kept_units > limit_units
     {
         return None;
     }
 
-    let mut out = Vec::with_capacity(kept.len() + 2);
+    let mut out = Vec::with_capacity(kept.len() + carried.len() + 2);
     if let Some(system) = selection.system {
         out.push(system.clone());
     }
-    out.push(Message::user(&format!("{notice}{NOTICE_JOINER}{summary}")));
+    out.push(Message::user(&summary_text));
+    out.extend(carried);
     out.extend(kept.iter().cloned());
     Some(Compacted {
         messages: out,
@@ -607,11 +741,156 @@ mod tests {
         assert!(notice.contains("the work so far"));
     }
 
+    /// One `load_skill` exchange: the call and its answer.
+    fn load(id: &str, name: &str, answer: &str) -> Vec<Message> {
+        vec![
+            Message::assistant(
+                None,
+                Some(vec![crate::domain::session::ToolCall {
+                    id: id.to_string(),
+                    type_: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: LOAD_SKILL_TOOL.to_string(),
+                        arguments: format!("{{\"{LOAD_SKILL_ARGUMENT}\":\"{name}\"}}"),
+                    },
+                }]),
+            ),
+            tool(id, answer),
+        ]
+    }
+
+    fn skill(name: &str, rule: &str) -> String {
+        crate::domain::skill::loaded_skill_text(name, rule)
+    }
+
+    /// A session that loads `early` skills first and then works long enough that
+    /// a 100k-token compaction replaces them: 100 turns of 2,000 characters.
+    fn session_loading(early: &[Vec<Message>]) -> Vec<Message> {
+        let mut messages = vec![Message::system("the role"), user("the task")];
+        for exchange in early {
+            messages.extend(exchange.iter().cloned());
+        }
+        for i in 0..100 {
+            messages.extend(turn(i, 2_000));
+        }
+        messages
+    }
+
+    /// The skill answers that follow a compacted session's summary, in order.
+    fn carried_answers(compacted: &Compacted) -> Vec<String> {
+        let after_summary = &compacted.messages[2..];
+        let Some(call) = after_summary.first().and_then(|m| m.tool_calls.as_ref()) else {
+            return Vec::new();
+        };
+        assert!(call.iter().all(|c| c.function.name == LOAD_SKILL_TOOL));
+        after_summary[1..=call.len()]
+            .iter()
+            .map(|m| m.content.as_ref().unwrap().as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A skill is a rule the agent must keep following, so a compaction does not
+    /// summarize it away: it follows the summary as the call and the answer that
+    /// loaded it, and the summary says so.
+    #[test]
+    fn a_skill_loaded_before_the_cut_follows_the_summary_verbatim() {
+        let messages =
+            session_loading(&[load("s1", "conventions", &skill("conventions", "RULE-1"))]);
+        let out = compact(&messages, "the work so far", 100_000).expect("compacts");
+
+        assert_eq!(out.messages[0].role, "system");
+        let summary = out.messages[1].content.as_ref().unwrap().as_str().unwrap();
+        assert!(summary.contains("the skills loaded before this compaction follow"));
+        assert!(summary.contains("conventions"));
+        assert_eq!(carried_answers(&out), vec![skill("conventions", "RULE-1")]);
+        let call = &out.messages[2].tool_calls.as_ref().unwrap()[0];
+        assert_eq!(call.function.arguments, r#"{"skill_name":"conventions"}"#);
+        assert_eq!(
+            out.messages[3].tool_call_id.as_deref(),
+            Some(call.id.as_str())
+        );
+    }
+
+    /// A skill loaded twice is carried once, as it was last loaded.
+    #[test]
+    fn a_skill_loaded_twice_is_carried_once_as_last_loaded() {
+        let messages = session_loading(&[
+            load("s1", "conventions", &skill("conventions", "OLD")),
+            load("s2", "testing", &skill("testing", "T")),
+            load("s3", "conventions", &skill("conventions", "NEW")),
+        ]);
+        let out = compact(&messages, "summary", 100_000).expect("compacts");
+
+        assert_eq!(
+            carried_answers(&out),
+            vec![skill("testing", "T"), skill("conventions", "NEW")]
+        );
+    }
+
+    /// A skill the kept turns loaded is already there verbatim; an answer that is
+    /// an error loaded nothing. Neither is carried.
+    #[test]
+    fn a_skill_still_in_the_kept_turns_or_never_loaded_is_not_carried() {
+        let mut messages = session_loading(&[
+            load("s1", "conventions", &skill("conventions", "RULE-1")),
+            load("s2", "missing", "Error: unknown skill 'missing'"),
+        ]);
+        messages.extend(load("s3", "conventions", &skill("conventions", "RULE-1")));
+        let out = compact(&messages, "summary", 100_000).expect("compacts");
+
+        assert!(
+            carried_answers(&out).is_empty(),
+            "{:?}",
+            carried_answers(&out)
+        );
+        let summary = out.messages[1].content.as_ref().unwrap().as_str().unwrap();
+        assert!(!summary.contains("the skills loaded before this compaction"));
+    }
+
+    /// A carried skill survives the next compaction too: it has the shape of a load.
+    #[test]
+    fn a_carried_skill_survives_the_next_compaction() {
+        let messages =
+            session_loading(&[load("s1", "conventions", &skill("conventions", "RULE-1"))]);
+        let mut once = compact(&messages, "first", 100_000)
+            .expect("compacts")
+            .messages;
+        for i in 100..200 {
+            once.extend(turn(i, 2_000));
+        }
+        let twice = compact(&once, "second", 100_000).expect("compacts again");
+
+        assert_eq!(
+            carried_answers(&twice),
+            vec![skill("conventions", "RULE-1")]
+        );
+    }
+
+    /// The carried skills are part of the replacement, so they count toward whether it fits.
+    #[test]
+    fn carried_skills_count_toward_the_fit() {
+        let messages = session_loading(&[load("s1", "big", &skill("big", &"r".repeat(300_000)))]);
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        assert_eq!(selection.carried_skills(), vec!["big"]);
+        assert!(
+            assemble(selection, "summary", 100_000).is_none(),
+            "a replacement over the window is refused, carried skills and all"
+        );
+    }
+
+    /// The summary request names the carried skills, so the summary does not restate them.
+    #[test]
+    fn the_summary_prompt_names_the_carried_skills() {
+        let prompt = summary_prompt(3, &["conventions", "testing"]);
+        assert!(prompt.contains("(conventions, testing) are carried verbatim"));
+        assert!(!summary_prompt(3, &[]).contains("carried verbatim"));
+    }
+
     /// The summary prompt names the kept count, which is only knowable because the
     /// selection is made before the summary is asked for (#436).
     #[test]
     fn the_summary_prompt_names_the_kept_count() {
-        let prompt = summary_prompt(7);
+        let prompt = summary_prompt(7, &[]);
         assert!(prompt.contains("The final 7 messages"));
         assert!(prompt.contains("system prompt is preserved"));
     }

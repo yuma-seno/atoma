@@ -68,6 +68,7 @@ impl MockLlmClient {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         };
         let response = LlmResponse {
             session_ended: false,

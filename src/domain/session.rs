@@ -82,6 +82,17 @@ pub struct Message {
     /// only a continuation stitched on after a dropped stream.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finish_reason: Option<FinishReason>,
+    /// What an executor streamed as its thinking before this message, kept for the
+    /// summary of a compaction and for nothing else.
+    ///
+    /// An ACP executor can send its thinking apart from its answer, and some send
+    /// nearly everything there: a model told to think silently writes its notes on
+    /// what it has read and what is next as thinking, not as text. Dropping it left a
+    /// compaction's summary without those notes, and the run read again what it had
+    /// already read. Never sent to a provider -- unlike `reasoning_content`, no API
+    /// asked for it back -- and not counted in a prompt's size for the same reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
 }
 
 /// The key an item in [`Message::provider_items`] uses to say which provider wrote it.
@@ -149,6 +160,7 @@ impl Message {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         }
     }
 
@@ -163,6 +175,7 @@ impl Message {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         }
     }
 
@@ -177,6 +190,7 @@ impl Message {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         }
     }
 
@@ -202,6 +216,7 @@ impl Message {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         }
     }
 
@@ -224,6 +239,7 @@ impl Message {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         }
     }
 
@@ -267,6 +283,7 @@ impl Message {
         if let Some(obj) = val.as_object_mut() {
             obj.remove("atoma_metadata");
             obj.remove("finish_reason");
+            obj.remove("thought");
             if let Some(items) = obj.get_mut("provider_items").and_then(Value::as_array_mut) {
                 items.retain(|item| provider_item_owner(item).is_none());
                 if items.is_empty() {
