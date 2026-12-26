@@ -14158,9 +14158,9 @@
     {
       "path": "sessions/issue-362/engineer.json",
       "agent": "engineer",
-      "messages": 102,
-      "calls": 43,
-      "failed": 0,
+      "messages": 120,
+      "calls": 50,
+      "failed": 4,
       "refused": 0,
       "skills": [
         "testing",
@@ -14183,12 +14183,17 @@
         "delegate": 1,
         "commit_and_push": 3,
         "create_pr": 1,
-        "merge_base_into_branch": 1,
-        "bash": 2,
-        "update_pr": 2
+        "merge_base_into_branch": 2,
+        "bash": 4,
+        "update_pr": 2,
+        "search_public_issues": 1,
+        "read_public_thread": 1,
+        "fetch": 1,
+        "request_close_issue": 1
       },
       "acts": {
-        "edit": 2
+        "edit": 2,
+        "other": 2
       },
       "runs": [
         {
@@ -14261,6 +14266,32 @@
             },
             "shell": {
               "bash": 1
+            }
+          },
+          "loop_recoveries": 0
+        },
+        {
+          "started": "2026-12-26T04:19:15Z",
+          "ended": "2026-12-26T04:20:46Z",
+          "seconds": 91,
+          "ended_because": "completed",
+          "messages": 120,
+          "compactions": 0,
+          "iterations": 7,
+          "server_calls": {
+            "github": {
+              "merge_base_into_branch": 1,
+              "request_close_issue": 1
+            },
+            "github_public": {
+              "read_public_thread": 1,
+              "search_public_issues": 1
+            },
+            "shell": {
+              "bash": 2
+            },
+            "web": {
+              "fetch": 1
             }
           },
           "loop_recoveries": 0
