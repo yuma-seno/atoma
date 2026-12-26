@@ -19,6 +19,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::domain::inference_failure::InferenceFailure;
 use crate::domain::ports::LlmUsage;
 use crate::domain::tool_loop::LoopVerdict;
 
@@ -111,6 +112,8 @@ pub struct RunFacts {
     /// turn needs the rule, the call that repeated and where the run was, and reading
     /// those out of a sentence is parsing prose.
     pub loop_abort: Option<LoopVerdict>,
+    /// Set when the run `failed` because inference did, and on no other ending.
+    pub inference_failure: Option<InferenceFailure>,
     /// How many times this run was handed a loop-guard recovery note (#45).
     ///
     /// Zero is the ordinary run. A count rather than a flag, and beside `loop_abort`,
@@ -157,6 +160,7 @@ impl Default for RunFacts {
             last_prompt_tokens: None,
             compactions: 0,
             loop_abort: None,
+            inference_failure: None,
             loop_recoveries: 0,
             session_path: None,
         }
@@ -233,6 +237,7 @@ pub fn envelope(facts: &RunFacts, outcome: Option<&RunOutcome>) -> Value {
         // `response` is null for the endings with no response: a stable key set is
         // what makes the envelope machine-readable.
         "loop_abort": facts.loop_abort,
+        "inference_failure": facts.inference_failure,
         // Next to the verdict and zero on an ordinary run: the pair is what says
         // whether recovery avoided an abort or merely preceded one.
         "loop_recoveries": facts.loop_recoveries,
@@ -344,6 +349,7 @@ mod tests {
             last_prompt_tokens: Some(100),
             compactions: 0,
             loop_abort: None,
+            inference_failure: None,
             loop_recoveries: 0,
             session_path: Some(PathBuf::from("/tmp/session.json")),
         }

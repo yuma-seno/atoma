@@ -866,6 +866,11 @@ async fn test_repeated_identical_reads_abort_naming_the_file() {
         .cloned()
         .expect("the session records why the guard stopped the run");
     assert_eq!(recorded["rule"], "identical_answers");
+    assert_eq!(
+        session.extra["atoma_runs"][0].get("inference_failure"),
+        None,
+        "the guard stopped the run; inference did not fail"
+    );
 
     // Nothing was offered before it: recovery is behind `--loop-retries`, and this run
     // did not ask for it.
