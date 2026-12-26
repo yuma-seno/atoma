@@ -1,0 +1,114 @@
+diff --git a/src/infra/acp.rs b/src/infra/acp.rs
+index 205b70d9..8284c2c5 100644
+--- a/src/infra/acp.rs
++++ b/src/infra/acp.rs
+@@ -1312,7 +1312,7 @@ impl<W: AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioWriteCompat<W>
+ }
+ 
+ #[cfg(test)]
+-mod tests {
++pub(crate) mod tests {
+     use super::*;
+     use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
+     use agent_client_protocol::v1::schema::{
+@@ -1660,8 +1660,8 @@ mod tests {
+         fn on_response_flushed(&self, _remaining: usize) {}
+     }
+ 
+-    struct StubObserver {
+-        deltas: Vec<String>,
++    pub(crate) struct StubObserver {
++        pub(crate) deltas: Vec<String>,
+         rounds: usize,
+         last_context: Option<u64>,
+     }
+@@ -1688,7 +1688,7 @@ mod tests {
+     }
+ 
+     /// `refusal` makes the agent answer the prompt with that JSON-RPC error.
+-    async fn run_prompt_answered(
++    pub(crate) async fn run_prompt_answered(
+         updates: Vec<SessionUpdate>,
+         refusal: Option<agent_client_protocol::Error>,
+         turn_failure_reporting: TurnFailureReporting,
+@@ -1822,7 +1822,7 @@ mod tests {
+         assert!(!is_too_long(refused_with(data)).await);
+     }
+ 
+-    fn text_chunk(text: &str) -> SessionUpdate {
++    pub(crate) fn text_chunk(text: &str) -> SessionUpdate {
+         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
+     }
+ 
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index 701371a5..0f36963a 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -496,6 +496,8 @@ impl LlmPort for AntigravityClient {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use crate::domain::ports::AcpTurnOutcome;
++    use crate::infra::acp::tests::{run_prompt_answered, text_chunk, StubObserver};
+ 
+     #[test]
+     fn effort_rejects_unknown_levels() {
+@@ -542,13 +544,6 @@ mod tests {
+             config.mcp_tool_loading,
+             McpToolLoading::MetaAntigravityEager
+         );
+-        // What `agy` streamed when a tool's schema did not load, before it ended the turn.
+-        let streamed = "\n⚠ agent executor error: building toolbox: tool \"mcp_x_y\" advertises \
+-                        an invalid parameter schema\n";
+-        let TurnFailureReporting::MessagePrefix(prefix) = config.turn_failure_reporting else {
+-            panic!("agy reports a failure as message text");
+-        };
+-        assert!(streamed.trim().starts_with(prefix));
+ 
+         let home = config.isolated_home.as_ref().unwrap().path();
+         let agent =
+@@ -560,4 +555,44 @@ mod tests {
+         let again = client.build_launch_config(None).unwrap();
+         assert_ne!(&again.args[at + 1], name);
+     }
++
++    /// Runs one turn in which the agent streams `text`, read the way this provider is launched.
++    async fn turn_streaming(text: &str) -> (anyhow::Result<AcpTurnOutcome>, StubObserver) {
++        let client = AntigravityClient::new(
++            DEFAULT_BINARY.to_string(),
++            Login::Own,
++            None,
++            Duration::from_secs(60),
++        );
++        let config = client.build_launch_config(None).unwrap();
++        run_prompt_answered(vec![text_chunk(text)], None, config.turn_failure_reporting).await
++    }
++
++    #[tokio::test]
++    async fn a_failure_agy_streams_as_text_fails_the_turn() {
++        for streamed in [
++            "\n⚠ agent executor error: building toolbox: tool \"mcp_x_y\" advertises \
++             an invalid parameter schema\n",
++            "\n⚠ Individual quota reached. Please upgrade your subscription to increase your \
++             limits. Resets in 1h5m10s.\n",
++        ] {
++            let (outcome, observer) = turn_streaming(streamed).await;
++
++            let error = outcome.expect_err(streamed);
++            assert!(error.to_string().contains(streamed.trim()), "{error}");
++            assert!(observer.deltas.is_empty(), "{:?}", observer.deltas);
++        }
++    }
++
++    #[tokio::test]
++    async fn an_answer_starting_with_a_warning_mark_completes() {
++        let answer = "⚠ 注意: 変更前に確認してください。";
++
++        let (outcome, _) = turn_streaming(answer).await;
++
++        match outcome.unwrap() {
++            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
++            other => panic!("unexpected outcome: {other:?}"),
++        }
++    }
+ }
