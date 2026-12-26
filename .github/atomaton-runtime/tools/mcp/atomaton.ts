@@ -9820,8 +9820,7 @@ function commitCiStranded(repo, sha, nowMs = Date.now()) {
   });
 }
 var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
-var RUNNER_WORKFLOW2 = "atomaton-runner.yml";
-var TURN_WORKFLOWS = [RUNNER_WORKFLOW2, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
+var TURN_WORKFLOWS = [RUNNER_WORKFLOW, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
 function askingRunId() {
   const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
@@ -11531,6 +11530,36 @@ function dispatchRunner(d) {
   return "dispatched";
 }
 
+// src/entrypoints/tools/lib/child-run.ts
+function readChildRun(repo, issue) {
+  try {
+    const entries = listComments(repo, issue).map((comment) => ({ id: comment.id, ...shapeComment(comment) }));
+    const shaped = shapedThread(entries, readers);
+    const newestAsk = shaped.comments.findLast((entry) => !entry.quoted && isRequest(entry.body, readers));
+    const launched = shaped.holder !== "person" && newestAsk !== undefined && !newestAsk.isHuman && DISPATCH_TAG.hasProse(newestAsk.body);
+    const presence = liveRunForNode(repo, issue, askingRunId(), listLiveRuns(repo, [RUNNER_WORKFLOW]));
+    if (!presence.read)
+      return { read: false, why: presence.why };
+    if (presence.live)
+      return { read: true, running: true, launched };
+    if (launched && shaped.holder === "machine") {
+      const { standing, verdict } = standingAskVerdict(repo, issue, { source: "run-infrastructure", node: presence });
+      if (standing !== undefined && !standing.claimed && !standing.answered && verdict !== "release") {
+        return { read: true, running: true, launched };
+      }
+    }
+    const claim = shaped.openClaim;
+    if (claim === undefined || claim.run <= 0)
+      return { read: true, running: false, launched };
+    const status = readRunStatus(repo, claim.run);
+    if (!status.read)
+      return { read: false, why: status.why };
+    return { read: true, running: !status.finished, launched };
+  } catch (error) {
+    return { read: false, why: error.message };
+  }
+}
+
 // src/entrypoints/tools/lib/dispatch-sub-agent.ts
 function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env.AGENT ?? "").trim()) {
   if (!Number.isInteger(issue) || issue <= 0) {
@@ -11539,6 +11568,16 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
   const name = addresseeName(agent);
   if (!isAgentName(name)) {
     throw new Error(`agent must be a valid lowercase agent name, got: ${name}`);
+  }
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  const before = readChildRun(repo, issue);
+  if (!before.read) {
+    throw new Error(`${name} was not started on #${issue}: whether a run is already working on it could not be read (${before.why}). ` + "Try the launch again after a while.");
+  }
+  if (before.running) {
+    if (before.launched)
+      return { issue, agent: name, alreadyStarted: true };
+    throw new Error(`${name} was not started on #${issue}: a run that no launch started is already working on it. ` + "Wait for that run to end.");
   }
   const outcome = dispatchRunner({
     context: `${name} was to be started on sub-issue #${issue}`,
@@ -11572,7 +11611,7 @@ function dispatchSubAgent(issue, agent, notify = "", dispatchedBy = (process.env
   if (labelCode !== 0) {
     console.error(`Warning: failed to add '${launchedLabel}' label to #${issue}`);
   }
-  return { issue, agent: name };
+  return { issue, agent: name, alreadyStarted: false };
 }
 
 // src/domain/work/pr-validation.ts
@@ -23064,8 +23103,8 @@ function handleLaunchSubAgent(args) {
       const addressee = acceptedAddressee(resolution);
       if (addressee === undefined)
         throw new Error(`agent must be a valid lowercase agent name, got: ${agent}`);
-      dispatchSubAgent(issue, addressee, notify);
-      dispatched.push(`#${issue}\u2192${agent}`);
+      const { alreadyStarted } = dispatchSubAgent(issue, addressee, notify);
+      dispatched.push(alreadyStarted ? `#${issue} (already started; ${agent} was not started again)` : `#${issue}\u2192${agent}`);
     } catch (e) {
       const message = e.message ?? String(e);
       log3(`dispatchSubAgent failed for #${issue}: ${message}`);

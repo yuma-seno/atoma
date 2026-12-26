@@ -2328,8 +2328,7 @@ function judgeRun(run, jobs, nowMs = Date.now(), queuedMinutes = QUEUED_ALERT_MI
   return read.hasJobs ? { kind: "alive" } : { kind: "dead", why: `queued ${queuedMinutes}+ minutes with no jobs`, stranded: true };
 }
 var VALIDATION_WORKFLOW = "atomaton-validate-pr.yml";
-var RUNNER_WORKFLOW2 = "atomaton-runner.yml";
-var TURN_WORKFLOWS = [RUNNER_WORKFLOW2, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
+var TURN_WORKFLOWS = [RUNNER_WORKFLOW, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
 function askingRunId() {
   const parsed = Number((process.env.GITHUB_RUN_ID ?? "").trim());
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;

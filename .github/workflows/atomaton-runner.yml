@@ -673,6 +673,34 @@ jobs:
           ATOMATON_EXTRAS: ${{ steps.environment-extras.outputs.names }}
         run: |
           bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts"
+      - name: Restore fonts
+        id: fonts-restore
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/atomaton-fonts
+          key: atomaton-fonts-45457669adb398006c68667025eec4f2
+        uses: actions/cache/restore@v4
+      - name: Fetch fonts
+        id: fonts-fetch
+        timeout-minutes: 3
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/fetch-fonts.ts" --dir "${RUNNER_TEMP}/atomaton-fonts"
+      - name: Save fonts
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/atomaton-fonts
+          key: atomaton-fonts-45457669adb398006c68667025eec4f2
+        uses: actions/cache/save@v4
+        if: ((steps.fonts-restore.outcome == 'success') && (steps.fonts-restore.outputs.cache-hit != 'true')) && (steps.fonts-fetch.outputs.complete == 'true')
+      - name: Install fonts
+        continue-on-error: true
+        shell: bash
+        run: |
+          bun run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/install-fonts.ts" --from "${RUNNER_TEMP}/atomaton-fonts" --session "${RUNNER_TEMP}/atomaton-run/session.json"
       - name: Clone declared repositories
         shell: bash
         run: |

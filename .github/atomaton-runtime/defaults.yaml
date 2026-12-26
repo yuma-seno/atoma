@@ -187,6 +187,10 @@ tools:
         - "${ATOMATON_MACHINERY_ROOT:-.}/.github/atomaton-runtime/tools/mcp/atomaton.ts"
       env:
         GH_TOKEN: "${GH_TOKEN}"
+      # A launch of several children has outlasted the 60-second default, and a call
+      # cut off there still runs to the end: the caller reads a failure for children
+      # that did start.
+      request_timeout_secs: 600
       hooks:
         {}
     # Where a file a person attached to an issue comes in, and where one a run

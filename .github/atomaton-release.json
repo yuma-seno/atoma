@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.49",
+  "version": "v0.45.50",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -32,6 +32,7 @@
     ".github/atomaton-runtime/scripts/dispatch-update.ts",
     ".github/atomaton-runtime/scripts/expire-checks-wait.ts",
     ".github/atomaton-runtime/scripts/fetch-events.ts",
+    ".github/atomaton-runtime/scripts/fetch-fonts.ts",
     ".github/atomaton-runtime/scripts/grant-tool-traversal.ts",
     ".github/atomaton-runtime/scripts/guard-command-on-closed.ts",
     ".github/atomaton-runtime/scripts/guard-comment-during-run.ts",
@@ -40,6 +41,7 @@
     ".github/atomaton-runtime/scripts/inject-ending-rejection.ts",
     ".github/atomaton-runtime/scripts/inject-loop-continuation.ts",
     ".github/atomaton-runtime/scripts/inject-uncommitted-notice.ts",
+    ".github/atomaton-runtime/scripts/install-fonts.ts",
     ".github/atomaton-runtime/scripts/launch-atoma.ts",
     ".github/atomaton-runtime/scripts/launch-gate-waiting.ts",
     ".github/atomaton-runtime/scripts/launch-gate.ts",
