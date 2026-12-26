@@ -2567,7 +2567,10 @@
       "parentReadAt": "2026-12-26T03:10:13.380Z"
     },
     {
-      "lastHumanComment": null,
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-26T03:40:09Z"
+      },
       "number": 362,
       "title": "antigravity の上限切れを失敗として扱い、次の行に回す",
       "labels": [
