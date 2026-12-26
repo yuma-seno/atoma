@@ -401,6 +401,20 @@ impl Session {
 mod tests {
     use super::*;
 
+    /// An executor's thinking is kept for the compaction summary only: the message
+    /// sent to a provider does not carry it.
+    #[test]
+    fn thinking_is_never_sent_to_a_provider() {
+        let message = Message {
+            thought: Some("NOTE: f1 is read".into()),
+            ..Message::assistant(Some("reading f2"), None)
+        };
+        let sent = message.to_llm_value();
+        assert!(sent.get("thought").is_none(), "{sent}");
+        assert!(!sent.to_string().contains("NOTE: f1 is read"));
+        assert_eq!(sent["content"], "reading f2");
+    }
+
     fn call(id: &str) -> ToolCall {
         ToolCall {
             id: id.to_string(),

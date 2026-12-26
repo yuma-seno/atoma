@@ -1255,3 +1255,31 @@ async fn drive_acp_turns(
         });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transcript a restarted ACP session is sent carries the calls and the answers,
+    /// never the thinking kept for the summary.
+    #[test]
+    fn the_restart_transcript_leaves_the_thinking_out() {
+        let messages = vec![
+            Message::user("review the PR"),
+            Message {
+                thought: Some("NOTE: f1 is read".into()),
+                ..Message::assistant(Some("reading f2"), None)
+            },
+            Message::user("go on"),
+        ];
+        let text: String = format_prompt_from_slice(&messages, false)
+            .into_iter()
+            .filter_map(|block| match block {
+                AcpPromptBlock::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("reading f2"), "{text}");
+        assert!(!text.contains("NOTE: f1 is read"), "{text}");
+    }
+}

@@ -614,7 +614,7 @@ async fn summarize_and_replace(
     if let Some(system) = selection.system() {
         summary_request.push(system.clone());
     }
-    summary_request.extend(selection.replaced().iter().cloned());
+    summary_request.extend(selection.replaced_for_summary());
     summary_request.push(Message::user(&context_budget::summary_prompt(
         selection.kept_messages(),
         &selection.carried_skills(),
