@@ -1,7 +1,36 @@
 diff --git a/src/infra/acp.rs b/src/infra/acp.rs
-index 205b70d9..8284c2c5 100644
+index 205b70d9..f988db5b 100644
 --- a/src/infra/acp.rs
 +++ b/src/infra/acp.rs
+@@ -74,10 +74,10 @@ pub enum McpToolLoading {
+ pub enum TurnFailureReporting {
+     /// The agent answers `session/prompt` with a JSON-RPC error.
+     RpcError,
+-    /// The agent streams the failure as an agent message chunk that starts with this
+-    /// text, then ends the turn as usual. Read as an answer, the failure would end the
+-    /// run as completed.
+-    MessagePrefix(&'static str),
++    /// The agent streams the failure as an agent message chunk that starts with one of
++    /// these texts, then ends the turn as usual. Read as an answer, the failure would end
++    /// the run as completed.
++    MessagePrefixes(&'static [&'static str]),
+ }
+ 
+ /// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
+@@ -1020,11 +1020,11 @@ async fn execute_prompt_turn(
+                                 content: ContentBlock::Text(t),
+                                 ..
+                             }) => {
+-                                if let TurnFailureReporting::MessagePrefix(prefix) =
++                                if let TurnFailureReporting::MessagePrefixes(prefixes) =
+                                     turn_ctx.turn_failure_reporting
+                                 {
+                                     let chunk = t.text.trim();
+-                                    if chunk.starts_with(prefix) {
++                                    if prefixes.iter().any(|p| chunk.starts_with(p)) {
+                                         agent_failure = Some(chunk.to_string());
+                                         return Ok(());
+                                     }
 @@ -1312,7 +1312,7 @@ impl<W: AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioWriteCompat<W>
  }
  
@@ -40,11 +69,51 @@ index 205b70d9..8284c2c5 100644
          SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
      }
  
+@@ -1837,7 +1837,7 @@ mod tests {
+                 text_chunk("\n! agent failed: building toolbox: bad schema\n"),
+             ],
+             None,
+-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
++            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
+         )
+         .await;
+ 
+@@ -1856,7 +1856,7 @@ mod tests {
+         let (outcome, _) = run_prompt_answered(
+             vec![text_chunk(&quoted)],
+             None,
+-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
++            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
+         )
+         .await;
+ 
 diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
-index 701371a5..0f36963a 100644
+index 701371a5..3ddba2e4 100644
 --- a/src/infra/llm/antigravity.rs
 +++ b/src/infra/llm/antigravity.rs
-@@ -496,6 +496,8 @@ impl LlmPort for AntigravityClient {
+@@ -49,6 +49,9 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+ /// How `agy` starts the message it streams when its agent fails, for example when a tool's
+ /// schema does not load. It ends the turn with `end_turn` all the same.
+ const EXECUTOR_ERROR_PREFIX: &str = "⚠ agent executor error:";
++/// How `agy` starts the message it streams when the account's quota is used up, also ending
++/// the turn with `end_turn`.
++const QUOTA_REACHED_PREFIX: &str = "⚠ Individual quota reached.";
+ 
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Half {
+@@ -335,7 +338,10 @@ impl AntigravityClient {
+             new_session_meta: Map::new(),
+             extra_config_options,
+             usage_reporting: UsageReporting::PerTurn,
+-            turn_failure_reporting: TurnFailureReporting::MessagePrefix(EXECUTOR_ERROR_PREFIX),
++            turn_failure_reporting: TurnFailureReporting::MessagePrefixes(&[
++                EXECUTOR_ERROR_PREFIX,
++                QUOTA_REACHED_PREFIX,
++            ]),
+             tolerate_unlisted_model_option: false,
+             isolated_home: Some(home),
+             resume_session_id,
+@@ -496,6 +502,8 @@ impl LlmPort for AntigravityClient {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -53,7 +122,7 @@ index 701371a5..0f36963a 100644
  
      #[test]
      fn effort_rejects_unknown_levels() {
-@@ -542,13 +544,6 @@ mod tests {
+@@ -542,13 +550,6 @@ mod tests {
              config.mcp_tool_loading,
              McpToolLoading::MetaAntigravityEager
          );
@@ -67,7 +136,7 @@ index 701371a5..0f36963a 100644
  
          let home = config.isolated_home.as_ref().unwrap().path();
          let agent =
-@@ -560,4 +555,44 @@ mod tests {
+@@ -560,4 +561,44 @@ mod tests {
          let again = client.build_launch_config(None).unwrap();
          assert_ne!(&again.args[at + 1], name);
      }
