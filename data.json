@@ -1,19 +1,19 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T16:31:26.098Z",
+  "generatedAt": "2026-12-26T16:34:26.936Z",
   "fullReadAt": "2026-12-26T16:10:37.708Z",
-  "runNumber": "439",
+  "runNumber": "440",
   "truncated": [],
   "issues": [
     {
       "number": 376,
       "title": "推論の失敗で終わった run の session に、失敗の種類を記録する",
       "url": "https://github.com/yuma-seno/atoma/issues/376",
-      "state": "running",
-      "subtreeState": "running",
+      "state": "needs",
+      "subtreeState": "needs",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
       "author": {
         "login": "yuma-seno",
@@ -36,7 +36,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T16:31:17Z",
+      "updatedAt": "2026-12-26T16:34:25Z",
       "prs": [
         {
           "number": 377,
