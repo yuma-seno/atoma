@@ -156,7 +156,7 @@ agent need not load them again. They are paid from the share of the window kept 
 recent turns, up to half of it; a skill too large for that is summarized like any other
 message. Thinking an ACP executor streams is given to the summarizing inference along
 with the messages it preceded, the newest first, within what the request leaves below the
-compaction trigger (counted at a token and a half a non-ASCII character), and is never sent back to the model otherwise. When compaction is not possible — only one exchange in the session,
+compaction trigger (counted at a token and a half a non-ASCII character), and is never sent back to the model otherwise. An ACP executor gets the summary request as one text block, the request first and the system prompt left out; for `antigravity`, whose CLI cuts a prompt after about 190 KB, it is held to 160,000 bytes by shortening the older tool results first, then leaving out the oldest messages after the first. When compaction is not possible — only one exchange in the session,
 the result would still not fit, or the summarizing inference failed — and the prompt is at or past
 the limit itself, the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:

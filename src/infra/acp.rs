@@ -234,25 +234,165 @@ fn summary_text(content: &Value) -> String {
     lines.join("\n")
 }
 
-/// The whole summary request as one text block.
+/// What a summary request opens with after the request itself. The summarizing
+/// session has none of the agent's tools, and a model that takes the transcript for
+/// its own turn answers as the agent would: with a report that it could not work.
+const SUMMARY_FRAMING: &str = "Answer with that summary and nothing else: do not continue \
+     the work, and call no tool. The conversation to summarize follows.";
+
+/// How much of a tool result an older message keeps when the request has to shrink.
+const SHORTENED_TOOL_RESULT_BYTES: usize = 400;
+
+/// One message's part of the summary request: its thinking or its content.
+struct SummaryBlock {
+    /// The index of the message it came from, among the rendered messages.
+    message: usize,
+    text: String,
+    /// A tool result, which an older message gives up first.
+    tool_result: bool,
+}
+
+/// The whole summary request as one text block, within `limit` bytes when one is
+/// given.
+///
+/// `messages` is a summary request as the runner builds it: the system prompt, the
+/// replaced messages, and the request itself last. The request comes FIRST here: an
+/// executor that cuts a long prompt keeps its beginning, and a request at the end is
+/// the first thing such a cut drops. The system prompt is left out: the session keeps
+/// it, so the summary is told not to restate it, and in one text block it would read
+/// as the summarizer's own role.
 ///
 /// A message's thinking comes before its content, in the order the executor sent
 /// them: it is where a model that thinks silently keeps its notes on what it has done
 /// and what is next, which is what the summary is asked to keep (`Message::thought`).
-fn summary_prompt_text(messages: &[Message]) -> String {
-    let mut prompt_text = String::new();
-    for msg in messages {
+///
+/// When the text is over `limit`, the older tool results are shortened first, oldest
+/// first: what a turn read is the bulk of a transcript, and the turns' own text and
+/// thinking say what was read and found. If that is not enough, the oldest messages
+/// go, except the first, which is the task or the previous summary. The newest
+/// messages and their thinking are the last to go: they say how far the work got.
+fn summary_prompt_text(messages: &[Message], limit: Option<usize>) -> String {
+    let (request, transcript) = match messages.split_last() {
+        Some((last, rest)) if last.role == "user" => (Some(last), rest),
+        _ => (None, messages),
+    };
+    let mut head = String::new();
+    if let Some(body) = request
+        .and_then(|m| m.content.as_ref())
+        .map(summary_text)
+        .filter(|b| !b.trim().is_empty())
+    {
+        head.push_str(&format!("{body}\n\n{SUMMARY_FRAMING}\n\n"));
+    }
+
+    let mut blocks = Vec::new();
+    for (index, msg) in transcript.iter().filter(|m| m.role != "system").enumerate() {
         if let Some(thought) = msg.thought.as_deref().filter(|t| !t.trim().is_empty()) {
-            prompt_text.push_str(&format!("[{} thinking]\n{}\n\n", msg.role, thought));
+            blocks.push(SummaryBlock {
+                message: index,
+                text: format!("[{} thinking]\n{}\n\n", msg.role, thought),
+                tool_result: false,
+            });
         }
         if let Some(content) = &msg.content {
             let body = summary_text(content);
             if !body.trim().is_empty() {
-                prompt_text.push_str(&format!("[{}]\n{}\n\n", msg.role, body));
+                blocks.push(SummaryBlock {
+                    message: index,
+                    text: format!("[{}]\n{}\n\n", msg.role, body),
+                    tool_result: msg.role == "tool",
+                });
             }
         }
     }
+
+    if let Some(limit) = limit {
+        fit_summary_blocks(&mut blocks, limit.saturating_sub(head.len()));
+    }
+    let mut prompt_text = head;
+    for block in blocks {
+        prompt_text.push_str(&block.text);
+    }
+    if let Some(limit) = limit {
+        // Only a first or newest message larger than the whole budget gets here.
+        let end = head_within(&prompt_text, limit).len();
+        prompt_text.truncate(end);
+    }
     prompt_text
+}
+
+/// Room kept for the line that says how many messages were left out.
+const LEFT_OUT_NOTE_ROOM: usize = 64;
+
+/// Shrink `blocks` toward `budget` bytes: older tool results first, then the oldest
+/// messages after the first (see [`summary_prompt_text`]).
+fn fit_summary_blocks(blocks: &mut Vec<SummaryBlock>, budget: usize) {
+    let mut size: usize = blocks.iter().map(|b| b.text.len()).sum();
+    let newest = blocks.last().map_or(0, |b| b.message);
+    for block in blocks.iter_mut() {
+        if size <= budget {
+            return;
+        }
+        if !block.tool_result || block.message == newest {
+            continue;
+        }
+        let kept = head_within(&block.text, SHORTENED_TOOL_RESULT_BYTES);
+        let left_out = block.text.len() - kept.len();
+        let shortened = format!("{kept}\n[{left_out} more bytes of this tool result left out]\n\n");
+        if shortened.len() < block.text.len() {
+            size = size - block.text.len() + shortened.len();
+            block.text = shortened;
+        }
+    }
+    if size <= budget {
+        return;
+    }
+
+    let first = blocks.first().map(|b| b.message);
+    let budget = budget.saturating_sub(LEFT_OUT_NOTE_ROOM);
+    let mut dropped = 0usize;
+    while size > budget {
+        let Some(at) = blocks.iter().position(|b| Some(b.message) != first) else {
+            break;
+        };
+        let message = blocks[at].message;
+        if message == newest {
+            break;
+        }
+        size -= blocks
+            .iter()
+            .filter(|b| b.message == message)
+            .map(|b| b.text.len())
+            .sum::<usize>();
+        blocks.retain(|b| b.message != message);
+        dropped += 1;
+    }
+    if dropped > 0 {
+        let at = blocks
+            .iter()
+            .position(|b| Some(b.message) != first)
+            .unwrap_or(blocks.len());
+        blocks.insert(
+            at,
+            SummaryBlock {
+                message: usize::MAX,
+                text: format!("[{dropped} older messages left out here]\n\n"),
+                tool_result: false,
+            },
+        );
+    }
+}
+
+/// The longest start of `text` within `bytes`, on a character boundary.
+fn head_within(text: &str, bytes: usize) -> &str {
+    if text.len() <= bytes {
+        return text;
+    }
+    let mut end = bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// Execute a stateless, tool-less ACP turn (used for `compact_session` summaries).
@@ -260,6 +400,7 @@ pub async fn summarize_outside_session(
     config: AcpLaunchConfig,
     model: &str,
     messages: &[Message],
+    prompt_limit: Option<usize>,
 ) -> Result<LlmResponse> {
     let handle = start_subprocess_session(
         config,
@@ -271,7 +412,7 @@ pub async fn summarize_outside_session(
         Arc::new(NoopHost),
     )
     .await?;
-    summarize_on(handle, messages).await
+    summarize_on(handle, messages, prompt_limit).await
 }
 
 /// The summary turn on an already-open session. Split from the spawn so a test can
@@ -279,8 +420,9 @@ pub async fn summarize_outside_session(
 async fn summarize_on(
     mut handle: Box<dyn AcpSessionHandle>,
     messages: &[Message],
+    prompt_limit: Option<usize>,
 ) -> Result<LlmResponse> {
-    let prompt_text = summary_prompt_text(messages);
+    let prompt_text = summary_prompt_text(messages, prompt_limit);
 
     let (_tx, rx) = watch::channel(false);
     let mut obs = SummaryObserver;
@@ -1406,7 +1548,7 @@ pub(crate) mod tests {
                 ..Message::assistant(Some("reading f2"), None)
             },
         ];
-        let text = summary_prompt_text(&messages);
+        let text = summary_prompt_text(&messages, None);
         let thinking = text
             .find("[assistant thinking]\nf1 is read; f2 is next")
             .expect("the thinking is in the request");
@@ -1414,6 +1556,100 @@ pub(crate) mod tests {
             .find("[assistant]\nreading f2")
             .expect("so is the content");
         assert!(thinking < content, "{text}");
+    }
+
+    /// The request leads and the system prompt is not there: an executor that cuts a
+    /// long prompt keeps its start, and a system prompt in the text reads as the
+    /// summarizer's own role.
+    #[test]
+    fn the_summary_request_leads_and_the_system_prompt_is_left_out() {
+        let messages = vec![
+            Message::system("You are the reviewer"),
+            Message::user("review the PR"),
+            Message::assistant(Some("reading f1"), None),
+            Message::user("SUMMARIZE NOW"),
+        ];
+        let text = summary_prompt_text(&messages, None);
+        assert!(text.starts_with("SUMMARIZE NOW\n\n"), "{text}");
+        assert!(text.contains(SUMMARY_FRAMING), "{text}");
+        assert!(!text.contains("You are the reviewer"), "{text}");
+        let task = text.find("[user]\nreview the PR").expect("the task");
+        let turn = text.find("[assistant]\nreading f1").expect("the turn");
+        assert!(task < turn, "{text}");
+    }
+
+    /// A transcript of `batches` reads: each a thinking note, a call and a large result.
+    fn reads(batches: usize, result_bytes: usize) -> Vec<Message> {
+        let mut messages = vec![Message::user("review the PR")];
+        for i in 0..batches {
+            messages.push(Message {
+                thought: Some(format!("note {i}: f{i} is next")),
+                ..Message::assistant(Some(&format!("reading f{i}")), None)
+            });
+            let body = format!("f{i} lines 1-500\n{}END-OF-F{i}", "x".repeat(result_bytes));
+            messages.push(Message::tool(&format!("call_{i}"), &body));
+        }
+        messages.push(Message::user("SUMMARIZE NOW"));
+        messages
+    }
+
+    /// Over the limit, the older tool results are shortened first, and the turns'
+    /// own text, their thinking and the newest result stay whole.
+    #[test]
+    fn a_long_request_shortens_the_older_tool_results_first() {
+        let messages = reads(10, 20_000);
+        assert!(summary_prompt_text(&messages, None).len() > 200_000);
+
+        let text = summary_prompt_text(&messages, Some(100_000));
+        assert!(text.len() <= 100_000, "{} bytes", text.len());
+        assert!(text.starts_with("SUMMARIZE NOW"));
+        assert!(text.contains("[user]\nreview the PR"));
+        for i in 0..10 {
+            assert!(
+                text.contains(&format!("note {i}: f{i} is next")),
+                "note {i}"
+            );
+            assert!(text.contains(&format!("reading f{i}")), "turn {i}");
+            assert!(text.contains(&format!("f{i} lines 1-500")), "header {i}");
+        }
+        assert!(text.contains("END-OF-F9"), "the newest result is whole");
+        assert!(!text.contains("END-OF-F0"));
+        assert!(text.contains("more bytes of this tool result left out"));
+        assert!(!text.contains("older messages left out"));
+
+        // Too tight even with every older result shortened: older messages go, and
+        // the newest result is still whole.
+        let text = summary_prompt_text(&messages, Some(23_000));
+        assert!(text.len() <= 23_000, "{} bytes", text.len());
+        assert!(text.contains("END-OF-F9"), "the newest result is whole");
+        assert!(text.contains("[user]\nreview the PR"));
+        assert!(text.contains("note 8: f8 is next"));
+        assert!(text.contains("older messages left out here]"));
+    }
+
+    /// When shortening the results is not enough, the oldest messages go, but not
+    /// the first (the task or the previous summary) and not the newest.
+    #[test]
+    fn when_shortening_is_not_enough_the_oldest_messages_go_but_not_the_first() {
+        let mut messages = vec![Message::user("review the PR")];
+        for i in 0..30 {
+            messages.push(Message::assistant(
+                Some(&format!("turn {i} {}", "y".repeat(10_000))),
+                None,
+            ));
+        }
+        messages.push(Message::user("SUMMARIZE NOW"));
+
+        let text = summary_prompt_text(&messages, Some(50_000));
+        assert!(text.len() <= 50_000, "{} bytes", text.len());
+        assert!(text.starts_with("SUMMARIZE NOW"));
+        let task = text.find("[user]\nreview the PR").expect("the first stays");
+        let note = text
+            .find("older messages left out here]")
+            .expect("the note");
+        assert!(task < note);
+        assert!(text.contains("turn 29 "), "the newest stays");
+        assert!(!text.contains("turn 0 "), "the oldest went");
     }
 
     #[test]
@@ -1430,7 +1666,7 @@ pub(crate) mod tests {
                 ..Message::user("")
             },
         ];
-        let text = summary_prompt_text(&messages);
+        let text = summary_prompt_text(&messages, None);
         assert!(text.len() < 1000, "summary request is {} bytes", text.len());
         assert!(!text.contains("AAAAAAAAAAAAAAAA"));
         assert!(text.contains("[2 image(s)]"));
@@ -1527,7 +1763,7 @@ pub(crate) mod tests {
         let handle = connect_over_transport(config, spec, bridge, None, transport)
             .await
             .unwrap();
-        let result = summarize_on(handle, messages).await;
+        let result = summarize_on(handle, messages, None).await;
         let _ = agent_task.await;
         let seen = seen.lock().unwrap().clone();
         (result, seen)

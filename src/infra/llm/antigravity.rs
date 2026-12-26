@@ -32,6 +32,10 @@ const UNIFIED_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-toke
 const UNIFIED_SESSION_FILE: &str =
     ".gemini/antigravity-cli/antigravity-oauth-token-unified-session";
 const SETTINGS_FILE: &str = ".gemini/antigravity-cli/settings.json";
+/// The most a compaction's summary request may be. `agy` keeps the first 191,584 bytes of
+/// a prompt and replaces the rest with `<truncated N bytes>` (measured on 1.6.4, at
+/// 230 KB and 300 KB alike); the margin is for a later `agy` that keeps less.
+const SUMMARY_PROMPT_LIMIT_BYTES: usize = 160_000;
 /// Prefix of the agent Atoma launches `agy` as. Its `excludeDefaultComponents` drops the
 /// built-in tools from the model's tool list, so the model works through Atoma's MCP tools
 /// instead of reaching for a built-in that `builtin_deny_settings` then refuses. Each launch
@@ -466,7 +470,7 @@ impl AcpAgentPort for AntigravityClient {
     async fn summarize_compaction(&self, model: &str, messages: &[Message]) -> Result<LlmResponse> {
         let mut cfg = self.build_launch_config(None)?;
         cfg.system_prompt_wiring = SystemPromptWiring::None;
-        acp::summarize_outside_session(cfg, model, messages).await
+        acp::summarize_outside_session(cfg, model, messages, Some(SUMMARY_PROMPT_LIMIT_BYTES)).await
     }
 }
 
