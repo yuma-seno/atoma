@@ -49,6 +49,9 @@ const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// How `agy` starts the message it streams when its agent fails, for example when a tool's
 /// schema does not load. It ends the turn with `end_turn` all the same.
 const EXECUTOR_ERROR_PREFIX: &str = "⚠ agent executor error:";
+/// How `agy` starts the message it streams when the account's quota is used up, also ending
+/// the turn with `end_turn`.
+const QUOTA_REACHED_PREFIX: &str = "⚠ Individual quota reached.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Half {
@@ -335,7 +338,10 @@ impl AntigravityClient {
             new_session_meta: Map::new(),
             extra_config_options,
             usage_reporting: UsageReporting::PerTurn,
-            turn_failure_reporting: TurnFailureReporting::MessagePrefix(EXECUTOR_ERROR_PREFIX),
+            turn_failure_reporting: TurnFailureReporting::MessagePrefixes(&[
+                EXECUTOR_ERROR_PREFIX,
+                QUOTA_REACHED_PREFIX,
+            ]),
             tolerate_unlisted_model_option: false,
             isolated_home: Some(home),
             resume_session_id,

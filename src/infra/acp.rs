@@ -74,10 +74,10 @@ pub enum McpToolLoading {
 pub enum TurnFailureReporting {
     /// The agent answers `session/prompt` with a JSON-RPC error.
     RpcError,
-    /// The agent streams the failure as an agent message chunk that starts with this
-    /// text, then ends the turn as usual. Read as an answer, the failure would end the
-    /// run as completed.
-    MessagePrefix(&'static str),
+    /// The agent streams the failure as an agent message chunk that starts with one of
+    /// these texts, then ends the turn as usual. Read as an answer, the failure would end
+    /// the run as completed.
+    MessagePrefixes(&'static [&'static str]),
 }
 
 /// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
@@ -1020,11 +1020,11 @@ async fn execute_prompt_turn(
                                 content: ContentBlock::Text(t),
                                 ..
                             }) => {
-                                if let TurnFailureReporting::MessagePrefix(prefix) =
+                                if let TurnFailureReporting::MessagePrefixes(prefixes) =
                                     turn_ctx.turn_failure_reporting
                                 {
                                     let chunk = t.text.trim();
-                                    if chunk.starts_with(prefix) {
+                                    if prefixes.iter().any(|p| chunk.starts_with(p)) {
                                         agent_failure = Some(chunk.to_string());
                                         return Ok(());
                                     }
@@ -1837,7 +1837,7 @@ pub(crate) mod tests {
                 text_chunk("\n! agent failed: building toolbox: bad schema\n"),
             ],
             None,
-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
         )
         .await;
 
@@ -1856,7 +1856,7 @@ pub(crate) mod tests {
         let (outcome, _) = run_prompt_answered(
             vec![text_chunk(&quoted)],
             None,
-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
         )
         .await;
 
