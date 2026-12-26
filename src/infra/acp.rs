@@ -74,10 +74,10 @@ pub enum McpToolLoading {
 pub enum TurnFailureReporting {
     /// The agent answers `session/prompt` with a JSON-RPC error.
     RpcError,
-    /// The agent streams the failure as an agent message chunk that starts with this
-    /// text, then ends the turn as usual. Read as an answer, the failure would end the
-    /// run as completed.
-    MessagePrefix(&'static str),
+    /// The agent streams the failure as an agent message chunk that starts with one of
+    /// these texts, then ends the turn as usual. Read as an answer, the failure would end
+    /// the run as completed.
+    MessagePrefixes(&'static [&'static str]),
 }
 
 /// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
@@ -1020,11 +1020,11 @@ async fn execute_prompt_turn(
                                 content: ContentBlock::Text(t),
                                 ..
                             }) => {
-                                if let TurnFailureReporting::MessagePrefix(prefix) =
+                                if let TurnFailureReporting::MessagePrefixes(prefixes) =
                                     turn_ctx.turn_failure_reporting
                                 {
                                     let chunk = t.text.trim();
-                                    if chunk.starts_with(prefix) {
+                                    if prefixes.iter().any(|p| chunk.starts_with(p)) {
                                         agent_failure = Some(chunk.to_string());
                                         return Ok(());
                                     }
@@ -1312,7 +1312,7 @@ impl<W: AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioWriteCompat<W>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
     use agent_client_protocol::v1::schema::{
@@ -1660,8 +1660,8 @@ mod tests {
         fn on_response_flushed(&self, _remaining: usize) {}
     }
 
-    struct StubObserver {
-        deltas: Vec<String>,
+    pub(crate) struct StubObserver {
+        pub(crate) deltas: Vec<String>,
         rounds: usize,
         last_context: Option<u64>,
     }
@@ -1688,7 +1688,7 @@ mod tests {
     }
 
     /// `refusal` makes the agent answer the prompt with that JSON-RPC error.
-    async fn run_prompt_answered(
+    pub(crate) async fn run_prompt_answered(
         updates: Vec<SessionUpdate>,
         refusal: Option<agent_client_protocol::Error>,
         turn_failure_reporting: TurnFailureReporting,
@@ -1822,7 +1822,7 @@ mod tests {
         assert!(!is_too_long(refused_with(data)).await);
     }
 
-    fn text_chunk(text: &str) -> SessionUpdate {
+    pub(crate) fn text_chunk(text: &str) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
     }
 
@@ -1837,7 +1837,7 @@ mod tests {
                 text_chunk("\n! agent failed: building toolbox: bad schema\n"),
             ],
             None,
-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
         )
         .await;
 
@@ -1856,7 +1856,7 @@ mod tests {
         let (outcome, _) = run_prompt_answered(
             vec![text_chunk(&quoted)],
             None,
-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
         )
         .await;
 
