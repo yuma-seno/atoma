@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T03:43:56.351Z",
+  "generatedAt": "2026-12-26T03:48:42.190Z",
   "fullReadAt": "2026-12-26T03:10:13.380Z",
   "runNumber": "420",
   "truncated": [],
@@ -29,15 +29,36 @@
         "login": "yuma-seno",
         "at": "2026-12-26T03:40:09Z"
       },
-      "agent": "atomaton",
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T03:43:46Z",
-      "prs": []
+      "updatedAt": "2026-12-26T03:48:24Z",
+      "prs": [
+        {
+          "number": 364,
+          "title": "Fail the turn when agy reports quota reached as message text",
+          "url": "https://github.com/yuma-seno/atoma/pull/364",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "NONE",
+          "labels": [],
+          "updatedAt": "2026-12-26T03:48:20Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "lastHumanComment": null,
+          "issues": [
+            362
+          ]
+        }
+      ]
     },
     {
       "number": 349,
@@ -5790,12 +5811,12 @@
       "number": 363,
       "title": "models.yaml の context_limit を全行 200000 にそろえる",
       "url": "https://github.com/yuma-seno/atoma/pull/363",
-      "state": "OPEN",
-      "turnState": "open",
+      "state": "MERGED",
+      "turnState": "done",
       "draft": false,
-      "checks": "PENDING",
+      "checks": "SUCCESS",
       "labels": [],
-      "updatedAt": "2026-12-26T03:43:14Z",
+      "updatedAt": "2026-12-26T03:47:36Z",
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
