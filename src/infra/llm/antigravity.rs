@@ -560,4 +560,41 @@ mod tests {
         let again = client.build_launch_config(None).unwrap();
         assert_ne!(&again.args[at + 1], name);
     }
+
+    #[test]
+    fn turn_failure_reporting_matches_quota_reached_and_not_ordinary_warning() {
+        let client = AntigravityClient::new(
+            DEFAULT_BINARY.to_string(),
+            Login::Own,
+            None,
+            Duration::from_secs(60),
+        );
+        let config = client.build_launch_config(None).unwrap();
+        let TurnFailureReporting::MessagePrefix(prefix) = config.turn_failure_reporting else {
+            panic!("agy reports a failure as message text");
+        };
+
+        let executor_error = concat!(
+            "\n⚠ agent executor error: building toolbox: ",
+            "tool \"mcp_x_y\" advertises an invalid parameter schema\n",
+        );
+        let quota_reached = concat!(
+            "\n⚠ Individual quota reached. ",
+            "Please upgrade your subscription to increase your limits. Resets in 1h5m10s.\n",
+        );
+        let ordinary_warning = "⚠ 注意: 変更前に確認してください。";
+
+        assert!(
+            executor_error.trim().starts_with(prefix),
+            "executor error should match failure prefix"
+        );
+        assert!(
+            quota_reached.trim().starts_with(prefix),
+            "quota reached message should match failure prefix"
+        );
+        assert!(
+            !ordinary_warning.trim().starts_with(prefix),
+            "ordinary warning should not match failure prefix"
+        );
+    }
 }

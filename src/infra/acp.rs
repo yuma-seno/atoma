@@ -1866,6 +1866,23 @@ mod tests {
         }
     }
 
+    /// An ordinary answer that starts with a warning mark still completes.
+    #[tokio::test]
+    async fn an_answer_starting_with_a_warning_mark_still_completes() {
+        let answer = "⚠ Note: check the diff before merging.";
+        let (outcome, _) = run_prompt_answered(
+            vec![text_chunk(answer)],
+            None,
+            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
+        )
+        .await;
+
+        match outcome.unwrap() {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
     /// A tool call that finished without going through atoma, so no atoma tool call marks the
     /// round boundary.
     fn finished_tool_call() -> SessionUpdate {
