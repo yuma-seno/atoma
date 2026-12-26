@@ -458,6 +458,38 @@ index b9f70c7f..3083ce5f 100644
          is_toolless_failure: |_| false,
      };
  
+diff --git a/src/infra/llm/anthropic.rs b/src/infra/llm/anthropic.rs
+index f37f2f4f..f13e7ce0 100644
+--- a/src/infra/llm/anthropic.rs
++++ b/src/infra/llm/anthropic.rs
+@@ -6,8 +6,9 @@ use serde_json::Value;
+ use crate::domain::ports::{DeltaHandler, LlmPort, LlmResponse};
+ use crate::domain::session::{Message, ToolCall, ToolCallFunction};
+ use crate::infra::llm::shared::{
+-    chat_response_to_llm, send_json_with_retry, send_sse_with_retry, tool_function, ChatChoice,
+-    ChatResponse, PromptTokensDetails, ProviderReply, Usage, RESERVED_KEYS,
++    chat_response_to_llm, provider_refusal, send_json_with_retry, send_sse_with_retry,
++    tool_function, ChatChoice, ChatResponse, PromptTokensDetails, ProviderReply, Usage,
++    RESERVED_KEYS,
+ };
+ 
+ const ANTHROPIC_API_VERSION: &str = "2023-06-01";
+@@ -134,6 +135,15 @@ impl LlmPort for AnthropicClient {
+                 let event: Value = serde_json::from_str(payload).map_err(|e| {
+                     anyhow::anyhow!("Failed to parse an Anthropic stream event: {e}")
+                 })?;
++                // Sent under HTTP 200, after which the stream just closes: unread, it
++                // passes for a finished answer.
++                if event["type"] == "error" {
++                    return Err(provider_refusal(
++                        format!("the Anthropic stream reported an error: {event}"),
++                        None,
++                        event.get("error"),
++                    ));
++                }
+                 if let Some(added) = accumulator.absorb(&event) {
+                     on_delta(&added)?;
+                 }
 diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
 index 12285cc9..1d8e6b56 100644
 --- a/src/infra/llm/antigravity.rs
@@ -499,10 +531,10 @@ index dd36a646..79382e14 100644
  
          return match response.json::<TokenResponse>().await {
 diff --git a/src/infra/llm/openai_responses.rs b/src/infra/llm/openai_responses.rs
-index 3923cded..437a68fd 100644
+index 3923cded..e86c173f 100644
 --- a/src/infra/llm/openai_responses.rs
 +++ b/src/infra/llm/openai_responses.rs
-@@ -20,6 +20,7 @@ use async_trait::async_trait;
+@@ -20,13 +20,14 @@ use async_trait::async_trait;
  use serde::Deserialize;
  use serde_json::Value;
  
@@ -510,7 +542,32 @@ index 3923cded..437a68fd 100644
  use crate::domain::ports::{
      DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage, PromptTooLong,
  };
-@@ -391,7 +392,12 @@ fn failed_response(
+ use crate::domain::session::{provider_item_owner, Message, ToolCall, ToolCallFunction};
+ use crate::infra::llm::shared::{
+-    is_too_long_code, merge_extra_body, report_unread_usage, send_json_with_retry,
+-    send_sse_with_retry, tool_function, ProviderReply,
++    is_too_long_code, merge_extra_body, provider_refusal, report_unread_usage,
++    send_json_with_retry, send_sse_with_retry, tool_function, ProviderReply,
+ };
+ 
+ pub struct OpenAIResponsesClient {
+@@ -135,6 +136,15 @@ impl LlmPort for OpenAIResponsesClient {
+                 let event: Value = serde_json::from_str(payload).map_err(|e| {
+                     anyhow::anyhow!("Failed to parse a Responses stream event: {e}")
+                 })?;
++                // Not `response.failed`: a bare event carrying `code` at the top level,
++                // whose own `type` is only the word "error".
++                if event["type"] == "error" {
++                    return Err(provider_refusal(
++                        format!("the Responses API stream reported an error: {event}"),
++                        None,
++                        Some(&serde_json::json!({ "code": event["code"] })),
++                    ));
++                }
+                 if let Some(added) = accumulator.absorb(&event) {
+                     on_delta(&added)?;
+                 }
+@@ -391,7 +401,12 @@ fn failed_response(
              if codes.any(is_too_long_code) {
                  PromptTooLong(report).into()
              } else {
@@ -525,7 +582,7 @@ index 3923cded..437a68fd 100644
          }
          None => anyhow::anyhow!(
 diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
-index 77d54101..00f192dd 100644
+index 77d54101..fb03225b 100644
 --- a/src/infra/llm/shared.rs
 +++ b/src/infra/llm/shared.rs
 @@ -6,6 +6,7 @@ use serde_json::Value;
@@ -536,7 +593,13 @@ index 77d54101..00f192dd 100644
  use crate::domain::ports::{
      DeltaHandler, FinishReason, LlmChoice, LlmResponse, LlmUsage, PromptTooLong,
  };
-@@ -476,19 +477,37 @@ fn provider_refusal(
+@@ -471,24 +472,42 @@ pub(crate) fn is_too_long_code(code: &str) -> bool {
+ 
+ /// A provider's refusal as an error: [`PromptTooLong`] when its structure says the
+ /// prompt did not fit, an ordinary one otherwise. The message text is never read.
+-fn provider_refusal(
++pub(crate) fn provider_refusal(
+     report: String,
      status: Option<reqwest::StatusCode>,
      error_obj: Option<&Value>,
  ) -> anyhow::Error {
@@ -621,14 +684,14 @@ index 00000000..4309d0be
 +done
 diff --git a/tests/inference_failure_test.rs b/tests/inference_failure_test.rs
 new file mode 100644
-index 00000000..4b2cd578
+index 00000000..dc160e8d
 --- /dev/null
 +++ b/tests/inference_failure_test.rs
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,254 @@
 +//! What a session records when inference fails, through the real providers: an HTTP
 +//! server for the API ones and a stand-in subprocess for an ACP one.
 +//!
-+//! Its own test binary, and one test per provider variable, because the providers read
++//! Its own test binary, and one test per address variable, because the providers read
 +//! their address from the process environment.
 +
 +use std::collections::HashMap;
@@ -655,7 +718,7 @@ index 00000000..4b2cd578
 +    let session = dir.path().join("session.json");
 +    let credentials = file(
 +        "credentials.json",
-+        r#"{"ATOMA_OPENAI_API_KEY":"k","OPENAI_API_KEY":"k","ANTIGRAVITY_OAUTH_TOKEN_FILE":"t"}"#,
++        r#"{"ATOMA_OPENAI_API_KEY":"k","OPENAI_API_KEY":"k","ANTHROPIC_API_KEY":"k","ANTIGRAVITY_OAUTH_TOKEN_FILE":"t"}"#,
 +    );
 +    let credentials = infra::credentials::Credentials::from_file(&credentials).unwrap();
 +    let llm = infra::llm::build_llm_client(Some(provider), &credentials, &HashMap::new())
@@ -744,6 +807,32 @@ index 00000000..4b2cd578
 +    reply(status, "application/json", &body)
 +}
 +
++/// A stream that starts under HTTP 200 and carries `events`.
++fn stream_reply(events: &[Value]) -> String {
++    let body: String = events
++        .iter()
++        .map(|event| format!("data: {event}\n\n"))
++        .collect();
++    reply("200 OK", "text/event-stream", &body)
++}
++
++#[tokio::test]
++async fn an_anthropic_error_event_after_partial_text_is_a_failure() {
++    let response = stream_reply(&[
++        json!({"type": "content_block_delta", "index": 0,
++               "delta": {"type": "text_delta", "text": "half an ans"}}),
++        json!({"type": "error",
++               "error": {"type": "overloaded_error", "message": "Overloaded"}}),
++    ]);
++    std::env::set_var("ANTHROPIC_BASE_URL", serve(response).await);
++    let record = last_run("anthropic", "hello", 5).await;
++    assert_eq!(record["ended_because"], "failed");
++    assert_eq!(
++        record["inference_failure"],
++        json!({"kind": "transient", "type": "overloaded_error"})
++    );
++}
++
 +#[tokio::test]
 +async fn an_api_failure_is_recorded_with_its_kind() {
 +    let cases = [
@@ -785,6 +874,36 @@ index 00000000..4b2cd578
 +        assert_eq!(record["ended_because"], "failed", "{expected}");
 +        assert_eq!(record["inference_failure"], expected);
 +    }
++
++    // The Responses API names the reason in the event itself.
++    let partial = json!({"type": "response.output_text.delta", "delta": "half an ans"});
++    let error = |code: &str| {
++        stream_reply(&[
++            partial.clone(),
++            json!({"type": "error", "code": code, "message": "no"}),
++        ])
++    };
++    for (code, kind) in [
++        ("rate_limit_exceeded", "transient"),
++        ("insufficient_quota", "quota"),
++        ("server_error", "provider"),
++    ] {
++        std::env::set_var("OPENAI_BASE_URL", serve(error(code)).await);
++        let record = last_run("openai-responses", "hello", 5).await;
++        assert_eq!(record["ended_because"], "failed", "{code}");
++        assert_eq!(
++            record["inference_failure"],
++            json!({"kind": kind, "type": code})
++        );
++    }
++    // A prompt that does not fit is a soft stop here as it is everywhere else.
++    std::env::set_var(
++        "OPENAI_BASE_URL",
++        serve(error("context_length_exceeded")).await,
++    );
++    let record = last_run("openai-responses", "hello", 5).await;
++    assert_eq!(record["ended_because"], "context_limit");
++    assert_eq!(record.get("inference_failure"), None);
 +
 +    let answer = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\
 +                  \"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
