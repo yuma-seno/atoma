@@ -369,7 +369,7 @@ impl AcpAgentPort for CodexClient {
     async fn summarize_compaction(&self, model: &str, messages: &[Message]) -> Result<LlmResponse> {
         let mut cfg = self.build_launch_config(None).await?;
         cfg.system_prompt_wiring = SystemPromptWiring::None;
-        acp::summarize_outside_session(cfg, model, messages).await
+        acp::summarize_outside_session(cfg, model, messages, None).await
     }
 }
 

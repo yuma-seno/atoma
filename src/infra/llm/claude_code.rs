@@ -311,7 +311,7 @@ impl AcpAgentPort for ClaudeCodeClient {
         // A summary offers no tools and its session is not saved.
         let mut cfg = self.build_launch_config(model, None, String::new())?;
         cfg.system_prompt_wiring = SystemPromptWiring::None;
-        acp::summarize_outside_session(cfg, model, messages).await
+        acp::summarize_outside_session(cfg, model, messages, None).await
     }
 }
 

@@ -188,7 +188,7 @@ pub fn summary_prompt(kept_messages: usize, carried_skills: &[&str]) -> String {
         )
     };
     format!(
-        "The conversation above is about to be compacted: everything before your answer \
+        "This conversation is about to be compacted: everything before your answer \
          will be replaced by your summary, and the run continues from it. The agent's \
          system prompt is preserved, so do not restate the role or its instructions.{skills} \
          The final {kept_messages} messages are not shown here; they continue verbatim \
