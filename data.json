@@ -1,18 +1,19 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T03:40:39.215Z",
+  "generatedAt": "2026-12-26T03:41:29.074Z",
   "fullReadAt": "2026-12-26T03:10:13.380Z",
+  "runNumber": "192",
   "truncated": [],
   "issues": [
     {
       "number": 362,
       "title": "antigravity の上限切れを失敗として扱い、次の行に回す",
       "url": "https://github.com/yuma-seno/atoma/issues/362",
-      "state": "needs",
-      "subtreeState": "needs",
+      "state": "running",
+      "subtreeState": "running",
       "labels": [
-        "atomaton/waiting-for-person"
+        "atomaton/in-progress"
       ],
       "author": {
         "login": "yuma-seno",
@@ -35,7 +36,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T03:36:21Z",
+      "updatedAt": "2026-12-26T03:41:26Z",
       "prs": []
     },
     {
