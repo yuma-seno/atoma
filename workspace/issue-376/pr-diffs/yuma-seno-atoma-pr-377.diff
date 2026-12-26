@@ -1,0 +1,841 @@
+diff --git a/docs/runtime.md b/docs/runtime.md
+index 3da2a214..2300690f 100644
+--- a/docs/runtime.md
++++ b/docs/runtime.md
+@@ -336,6 +336,7 @@ the same on all of them.
+ | `session_path` | string \| null | Where the session is written, when `--in-session` or `--out-session` asked for one. |
+ | `ended_because` | string | Why the run ended: one of the seven words below. |
+ | `loop_abort` | object \| null | The tool-call guard's verdict, `null` when it did not stop this run. `rule`, `tool`, `arguments` (shortened, with the real size when cut), `count`, `call` (which tool call of the run, from 1), `capped` (the repeated answer was itself truncated by the output cap) and, for `identical_failures`, `last_error`. |
++| `inference_failure` | object \| null | Why inference failed, `null` on every other ending. See [Inference failures](#inference-failures). |
+ | `loop_recoveries` | number | How many guard recovery notes this run was handed: 0 or 1, and only under `--loop-retries`. A run that was caught, told, and went on reports `1` here and `null` in `loop_abort`. |
+ | `seconds` | number | Wall clock for the whole run, including parsing the agent definition and starting every tool server. |
+ | `iterations` | number | Round trips the inference loop made, counted as each response arrives, so a re-requested contentless completion counts. A compaction's summarizing inference is in `usage` but not in this count. |
+@@ -374,6 +375,34 @@ object there, and a run it caught and recovered carries `loop_recoveries: 1` ins
+ The envelope describes one run and is printed whenever `--output json` is set; `atoma_runs`
+ is the history and exists only when a session file is written.
+ 
++### Inference failures
++
++A run that ends `failed` because inference did carries `inference_failure`, in the
++envelope and in its `atoma_runs` record. No other ending has it in the record: not a
++success, not a soft stop, not a loop-guard verdict, and not a setup error, which saves
++no session at all.
++
++```json
++{ "ended_because": "failed",
++  "inference_failure": { "kind": "transient", "code": 529, "type": "overloaded_error" } }
++```
++
++| `kind` | What the provider's structure said |
++| --- | --- |
++| `quota` | the allowance is used up: status or code 402, `insufficient_quota`, `billing_error`, `codex-acp`'s usage and spend limits, `agy`'s "Individual quota reached", ACP error `-32003` |
++| `auth` | 401, 403, an authentication or permission error type, ACP error `-32000` |
++| `transient` | 429, 502, 503, 504, 529, or a rate-limit or overload error type |
++| `request` | 400, 404, 413, 422, or an invalid-request or unknown-model error type |
++| `provider` | everything else: 500, a dropped connection, a blocked or contentless answer, and anything with no structure to read |
++
++The rows are tried in this order, so a 429 naming `insufficient_quota` is `quota`.
++`code` is the HTTP status, or the provider's numeric code where there is no status, and
++`type` is the provider's own identifier; either is absent when there is none. Branch on
++`kind` alone. A compaction summary that fails is not an inference failure here: the run
++ends `context_limit`.
++
++`atoma_runs` has no length limit.
++
+ ## Machine-readable lines
+ 
+ Four lines go to the log (stderr) addressed to the environment rather than to a person.
+diff --git a/src/application/runner/mod.rs b/src/application/runner/mod.rs
+index b236f43b..a8037426 100644
+--- a/src/application/runner/mod.rs
++++ b/src/application/runner/mod.rs
+@@ -12,6 +12,7 @@ use std::path::PathBuf;
+ use std::time::Duration;
+ 
+ use crate::application::tools::RuntimeTools;
++use crate::domain::inference_failure::InferenceFailure;
+ use crate::domain::ports::{
+     AgentDefPort, LlmPort, McpFactory, PromptContext, SessionPort, SkillPort, TemplatePort,
+     ToolDefPort, ToolPort,
+@@ -198,6 +199,9 @@ pub struct RunRecord {
+     /// zero is the honest answer.
+     #[serde(default)]
+     pub loop_recoveries: u8,
++    /// Why inference failed, when that is how this run ended. A caller reads `kind`.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub inference_failure: Option<InferenceFailure>,
+ }
+ 
+ /// Append this run to the session's own record of its runs.
+@@ -231,6 +235,7 @@ fn record_run(session: &mut Session, facts: &RunFacts) {
+         server_calls: facts.server_calls.clone(),
+         loop_abort: facts.loop_abort.clone(),
+         loop_recoveries: facts.loop_recoveries,
++        inference_failure: facts.inference_failure.clone(),
+     };
+     match serde_json::to_value(&record) {
+         Ok(value) => runs.push(value),
+@@ -650,6 +655,11 @@ async fn run_inner(
+                 tracing::error!("Run failed: {}", e);
+             }
+             facts.conclude(ending_of(&e));
++            // Every error that leaves either loop is inference failing, except a
++            // deliberate stop and the loop guard's verdict.
++            if facts.ended_because == "failed" && facts.loop_abort.is_none() {
++                facts.inference_failure = Some(InferenceFailure::of(&e));
++            }
+             save_whatever_was_reached(&mut session, out_path.as_deref(), deps.session, facts);
+             return Err(e);
+         }
+diff --git a/src/application/runner/report.rs b/src/application/runner/report.rs
+index f151800d..a2ed9157 100644
+--- a/src/application/runner/report.rs
++++ b/src/application/runner/report.rs
+@@ -19,6 +19,7 @@ use serde_json::Value;
+ use std::collections::BTreeMap;
+ use std::path::PathBuf;
+ 
++use crate::domain::inference_failure::InferenceFailure;
+ use crate::domain::ports::LlmUsage;
+ use crate::domain::tool_loop::LoopVerdict;
+ 
+@@ -111,6 +112,8 @@ pub struct RunFacts {
+     /// turn needs the rule, the call that repeated and where the run was, and reading
+     /// those out of a sentence is parsing prose.
+     pub loop_abort: Option<LoopVerdict>,
++    /// Set when the run `failed` because inference did, and on no other ending.
++    pub inference_failure: Option<InferenceFailure>,
+     /// How many times this run was handed a loop-guard recovery note (#45).
+     ///
+     /// Zero is the ordinary run. A count rather than a flag, and beside `loop_abort`,
+@@ -157,6 +160,7 @@ impl Default for RunFacts {
+             last_prompt_tokens: None,
+             compactions: 0,
+             loop_abort: None,
++            inference_failure: None,
+             loop_recoveries: 0,
+             session_path: None,
+         }
+@@ -233,6 +237,7 @@ pub fn envelope(facts: &RunFacts, outcome: Option<&RunOutcome>) -> Value {
+         // `response` is null for the endings with no response: a stable key set is
+         // what makes the envelope machine-readable.
+         "loop_abort": facts.loop_abort,
++        "inference_failure": facts.inference_failure,
+         // Next to the verdict and zero on an ordinary run: the pair is what says
+         // whether recovery avoided an abort or merely preceded one.
+         "loop_recoveries": facts.loop_recoveries,
+@@ -344,6 +349,7 @@ mod tests {
+             last_prompt_tokens: Some(100),
+             compactions: 0,
+             loop_abort: None,
++            inference_failure: None,
+             loop_recoveries: 0,
+             session_path: Some(PathBuf::from("/tmp/session.json")),
+         }
+diff --git a/src/domain/inference_failure.rs b/src/domain/inference_failure.rs
+new file mode 100644
+index 00000000..175b3aae
+--- /dev/null
++++ b/src/domain/inference_failure.rs
+@@ -0,0 +1,157 @@
++//! Why a run's inference failed, as the session and the `--output json` envelope record it.
++//!
++//! A caller reads `kind` to decide what to do next; `code` and `type` are what the
++//! provider said, kept for display. Only structure is read -- a status, an error code, an
++//! identifier -- never the sentence beside it, so what cannot be told apart is `provider`.
++
++use serde::{Deserialize, Serialize};
++
++#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
++#[serde(rename_all = "lowercase")]
++pub enum FailureKind {
++    /// Rate limit or overload: the same request can succeed later.
++    Transient,
++    /// The account's allowance is used up.
++    Quota,
++    /// The credential was refused.
++    Auth,
++    /// The provider refused what was sent.
++    Request,
++    /// Everything else, a dropped connection included.
++    #[default]
++    Provider,
++}
++
++#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
++pub struct InferenceFailure {
++    pub kind: FailureKind,
++    /// The HTTP status, or the provider's own numeric code.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub code: Option<u16>,
++    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
++    pub error_type: Option<String>,
++}
++
++/// Identifiers for a used-up allowance. Read before the status: OpenAI sends
++/// `insufficient_quota` as a 429, which waiting does not fix.
++const QUOTA_NAMES: &[&str] = &[
++    "insufficient_quota",
++    "billing_error",
++    "usageLimitExceeded",
++    "apiKeySpendLimitExceeded",
++    "projectSpendLimitExceeded",
++    "organizationSpendLimitExceeded",
++    "sessionBudgetExceeded",
++];
++const AUTH_NAMES: &[&str] = &[
++    "authentication_error",
++    "permission_error",
++    "authentication_failed",
++    "oauth_org_not_allowed",
++    "account_on_hold",
++    "verification_required",
++    "cloud_credential_error",
++    "unauthorized",
++];
++const TRANSIENT_NAMES: &[&str] = &[
++    "overloaded_error",
++    "rate_limit_error",
++    "rate_limit_exceeded",
++    "overloaded",
++    "rate_limit",
++    "rateLimitExceeded",
++    "serverOverloaded",
++];
++const REQUEST_NAMES: &[&str] = &[
++    "invalid_request_error",
++    "invalid_request",
++    "model_not_found",
++    "badRequest",
++    "modelNotFound",
++];
++
++impl InferenceFailure {
++    /// A failure known only by its kind.
++    pub fn of_kind(kind: FailureKind) -> Self {
++        Self {
++            kind,
++            ..Self::default()
++        }
++    }
++
++    /// `names` are the identifiers the provider gave, the one to display first.
++    pub fn classify<'a>(code: Option<u16>, names: impl IntoIterator<Item = &'a str>) -> Self {
++        let names: Vec<&str> = names.into_iter().collect();
++        let named = |list: &[&str]| names.iter().any(|name| list.contains(name));
++        let kind = if code == Some(402) || named(QUOTA_NAMES) {
++            FailureKind::Quota
++        } else if matches!(code, Some(401 | 403)) || named(AUTH_NAMES) {
++            FailureKind::Auth
++        } else if matches!(code, Some(429 | 502 | 503 | 504 | 529)) || named(TRANSIENT_NAMES) {
++            FailureKind::Transient
++        } else if matches!(code, Some(400 | 404 | 413 | 422)) || named(REQUEST_NAMES) {
++            FailureKind::Request
++        } else {
++            FailureKind::Provider
++        };
++        Self {
++            kind,
++            code,
++            error_type: names.first().map(|name| name.to_string()),
++        }
++    }
++
++    /// What `error` says about itself; `provider` when it carries no structure.
++    pub fn of(error: &anyhow::Error) -> Self {
++        error
++            .downcast_ref::<ProviderError>()
++            .map(|e| e.failure.clone())
++            .unwrap_or_default()
++    }
++}
++
++/// A provider's failure that still carries what its structure said. Reads as `report`.
++#[derive(Debug)]
++pub struct ProviderError {
++    pub report: String,
++    pub failure: InferenceFailure,
++}
++
++impl std::fmt::Display for ProviderError {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(&self.report)
++    }
++}
++
++impl std::error::Error for ProviderError {}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_status_or_an_identifier_decides_the_kind() {
++        use FailureKind::*;
++        let cases: &[(Option<u16>, &[&str], FailureKind)] = &[
++            (Some(429), &[], Transient),
++            (Some(502), &[], Transient),
++            (Some(503), &[], Transient),
++            (Some(504), &[], Transient),
++            (Some(529), &[], Transient),
++            (None, &["overloaded_error"], Transient),
++            (None, &["rate_limit_error"], Transient),
++            (Some(429), &["insufficient_quota"], Quota),
++            (Some(402), &[], Quota),
++            (Some(401), &[], Auth),
++            (Some(403), &[], Auth),
++            (Some(400), &[], Request),
++            (None, &["invalid_request_error"], Request),
++            (Some(500), &[], Provider),
++            (None, &[], Provider),
++        ];
++        for (code, names, kind) in cases {
++            let failure = InferenceFailure::classify(*code, names.iter().copied());
++            assert_eq!(failure.kind, *kind, "{code:?} {names:?}");
++        }
++    }
++}
+diff --git a/src/domain/mod.rs b/src/domain/mod.rs
+index 01b105eb..4d59ef2b 100644
+--- a/src/domain/mod.rs
++++ b/src/domain/mod.rs
+@@ -1,5 +1,6 @@
+ pub mod agent;
+ pub mod context_budget;
++pub mod inference_failure;
+ pub mod ports;
+ pub mod repetition;
+ pub mod session;
+diff --git a/src/infra/acp.rs b/src/infra/acp.rs
+index b9f70c7f..3083ce5f 100644
+--- a/src/infra/acp.rs
++++ b/src/infra/acp.rs
+@@ -8,6 +8,7 @@
+ //! are ever permitted, tracks context fill & token usage, and enforces cancellation
+ //! via `session/cancel`.
+ 
++use crate::domain::inference_failure::{FailureKind, InferenceFailure, ProviderError};
+ use crate::domain::ports::{
+     separate_model_round, AcpExposedServer, AcpPromptBlock, AcpSessionHandle, AcpSessionSpec,
+     AcpToolHost, AcpTurnObserver, AcpTurnOutcome, BridgedToolResult, FinishReason, LlmChoice,
+@@ -79,6 +80,8 @@ pub enum TurnFailureReporting {
+     MessageText {
+         /// A chunk that starts with one of these is a failure wherever it comes in the turn.
+         prefixes: &'static [&'static str],
++        /// The one of `prefixes` that says the account's allowance is used up.
++        quota_prefix: &'static str,
+         /// Judges the whole text of a turn that called no tool, for failures whose opening
+         /// words are not known. Not per chunk: an answer's first line can arrive alone.
+         is_toolless_failure: fn(&str) -> bool,
+@@ -926,7 +929,7 @@ async fn initialize_and_open_session<'a>(
+         )
+         .block_task()
+         .await
+-        .map_err(|e| anyhow::anyhow!("ACP initialize failed: {e}"))?;
++        .map_err(|e| rpc_error("ACP initialize failed", e))?;
+ 
+     // The same prompt and `_meta` go to all three session-opening requests. An
+     // agent that is not sent them falls back to its own defaults, so a resumed
+@@ -1027,7 +1030,7 @@ async fn initialize_and_open_session<'a>(
+         .block_task()
+         .start_session()
+         .await
+-        .map_err(|e| anyhow::anyhow!("ACP session/new failed: {e}"))?;
++        .map_err(|e| rpc_error("ACP session/new failed", e))?;
+ 
+     apply_session_config(
+         cx,
+@@ -1125,15 +1128,42 @@ fn track_tool_call_server(
+ /// A failed `session/prompt` as an error. `codex-acp` names an exceeded context
+ /// window in the error's `data`; the other adapters name nothing that does.
+ fn prompt_error(error: agent_client_protocol::Error) -> anyhow::Error {
+-    let report = format!("ACP prompt failed: {error}");
+     let info = error.data.as_ref().and_then(|d| d.get("codexErrorInfo"));
+     if info.and_then(serde_json::Value::as_str) == Some("contextWindowExceeded") {
+-        PromptTooLong(report).into()
++        PromptTooLong(format!("ACP prompt failed: {error}")).into()
+     } else {
+-        anyhow::anyhow!(report)
++        rpc_error("ACP prompt failed", error)
+     }
+ }
+ 
++/// A JSON-RPC error from an adapter, classified by what it carries: `-32000` is ACP's
++/// "authentication required", `-32003` the adapters' "quota exceeded",
++/// `claude-agent-acp` names the reason in `data.errorKind`, and `codex-acp` in
++/// `data.codexErrorInfo` -- a word, or `{word: {httpStatusCode}}`.
++fn rpc_error(what: &str, error: agent_client_protocol::Error) -> anyhow::Error {
++    let report = format!("{what}: {error}");
++    let data = |key: &str| error.data.as_ref().and_then(|data| data.get(key));
++    let codex = data("codexErrorInfo");
++    let structured = codex
++        .and_then(serde_json::Value::as_object)
++        .and_then(|info| info.iter().next());
++    let status = structured
++        .and_then(|(_, detail)| detail.get("httpStatusCode"))
++        .and_then(serde_json::Value::as_u64)
++        .and_then(|status| u16::try_from(status).ok());
++    let name = data("errorKind")
++        .or(codex)
++        .and_then(serde_json::Value::as_str)
++        .or_else(|| structured.map(|(name, _)| name.as_str()));
++    let mut failure = InferenceFailure::classify(status, name);
++    match i32::from(error.code) {
++        -32000 => failure.kind = FailureKind::Auth,
++        -32003 => failure.kind = FailureKind::Quota,
++        _ => {}
++    }
++    ProviderError { report, failure }.into()
++}
++
+ async fn execute_prompt_turn(
+     cx: &ConnectionTo<Agent>,
+     session: &mut ActiveSession<'_, Agent>,
+@@ -1300,7 +1330,19 @@ async fn execute_prompt_turn(
+                 }
+ 
+                 if let Some(failure) = agent_failure {
+-                    anyhow::bail!("ACP prompt failed: {failure}");
++                    let report = format!("ACP prompt failed: {failure}");
++                    return Err(match turn_ctx.turn_failure_reporting {
++                        TurnFailureReporting::MessageText { quota_prefix, .. }
++                            if failure.starts_with(quota_prefix) =>
++                        {
++                            ProviderError {
++                                report,
++                                failure: InferenceFailure::of_kind(FailureKind::Quota),
++                            }
++                            .into()
++                        }
++                        _ => anyhow::anyhow!(report),
++                    });
+                 }
+ 
+                 let finish_reason = match stop_reason {
+@@ -2108,6 +2150,37 @@ pub(crate) mod tests {
+             .is_some()
+     }
+ 
++    #[test]
++    fn an_rpc_error_is_classified_by_its_code_and_data() {
++        use crate::domain::inference_failure::{FailureKind::*, InferenceFailure};
++        let cases = [
++            (
++                serde_json::json!({"codexErrorInfo": "usageLimitExceeded"}),
++                Quota,
++            ),
++            (
++                serde_json::json!({"codexErrorInfo": "serverOverloaded"}),
++                Transient,
++            ),
++            (
++                serde_json::json!({"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": 503}}}),
++                Transient,
++            ),
++            (
++                serde_json::json!({"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": null}}}),
++                Provider,
++            ),
++            (serde_json::json!({"errorKind": "billing_error"}), Quota),
++            (serde_json::json!({"errorKind": "invalid_request"}), Request),
++        ];
++        for (data, kind) in cases {
++            let error = rpc_error("x", refused_with(data.clone()));
++            assert_eq!(InferenceFailure::of(&error).kind, kind, "{data}");
++        }
++        let quota = agent_client_protocol::Error::new(-32003, "Quota exceeded");
++        assert_eq!(InferenceFailure::of(&rpc_error("x", quota)).kind, Quota);
++    }
++
+     /// `codex-acp` names the reason in the error's `data`.
+     #[tokio::test]
+     async fn a_prompt_error_naming_an_exceeded_context_window_is_recognised() {
+@@ -2167,6 +2240,7 @@ pub(crate) mod tests {
+     const FAILURE_PREFIX: &str = "! agent failed:";
+     const FAILURE_REPORTING: TurnFailureReporting = TurnFailureReporting::MessageText {
+         prefixes: &[FAILURE_PREFIX],
++        quota_prefix: "quota:",
+         is_toolless_failure: |_| false,
+     };
+ 
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index 12285cc9..1d8e6b56 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -344,6 +344,7 @@ impl AntigravityClient {
+             usage_reporting: UsageReporting::PerTurn,
+             turn_failure_reporting: TurnFailureReporting::MessageText {
+                 prefixes: &[EXECUTOR_ERROR_PREFIX, QUOTA_REACHED_PREFIX],
++                quota_prefix: QUOTA_REACHED_PREFIX,
+                 is_toolless_failure: is_lone_warning_line,
+             },
+             tolerate_unlisted_model_option: false,
+diff --git a/src/infra/llm/copilot.rs b/src/infra/llm/copilot.rs
+index dd36a646..79382e14 100644
+--- a/src/infra/llm/copilot.rs
++++ b/src/infra/llm/copilot.rs
+@@ -1,3 +1,4 @@
++use crate::domain::inference_failure::{InferenceFailure, ProviderError};
+ use anyhow::{Context, Result};
+ use async_trait::async_trait;
+ use serde::Deserialize;
+@@ -75,12 +76,17 @@ async fn exchange_copilot_token(client: &reqwest::Client, github_token: &str) ->
+             // 404 and 403 are the two a person will actually meet here, and they have
+             // different causes: no Copilot subscription, or a GitHub token without the
+             // scope. The status is kept so the sentence can say which.
+-            anyhow::bail!(
++            let report = format!(
+                 "Failed to obtain GitHub Copilot token ({}): {}\n\
+                  Ensure your GitHub token has the 'copilot' scope and a Copilot subscription is active.",
+                 status,
+                 error_text
+             );
++            return Err(ProviderError {
++                report,
++                failure: InferenceFailure::classify(Some(status.as_u16()), []),
++            }
++            .into());
+         }
+ 
+         return match response.json::<TokenResponse>().await {
+diff --git a/src/infra/llm/openai_responses.rs b/src/infra/llm/openai_responses.rs
+index 3923cded..437a68fd 100644
+--- a/src/infra/llm/openai_responses.rs
++++ b/src/infra/llm/openai_responses.rs
+@@ -20,6 +20,7 @@ use async_trait::async_trait;
+ use serde::Deserialize;
+ use serde_json::Value;
+ 
++use crate::domain::inference_failure::{InferenceFailure, ProviderError};
+ use crate::domain::ports::{
+     DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage, PromptTooLong,
+ };
+@@ -391,7 +392,12 @@ fn failed_response(
+             if codes.any(is_too_long_code) {
+                 PromptTooLong(report).into()
+             } else {
+-                anyhow::anyhow!(report)
++                let names = [error_type, error.code.as_deref()].into_iter().flatten();
++                ProviderError {
++                    report,
++                    failure: InferenceFailure::classify(None, names),
++                }
++                .into()
+             }
+         }
+         None => anyhow::anyhow!(
+diff --git a/src/infra/llm/shared.rs b/src/infra/llm/shared.rs
+index 77d54101..00f192dd 100644
+--- a/src/infra/llm/shared.rs
++++ b/src/infra/llm/shared.rs
+@@ -6,6 +6,7 @@ use serde_json::Value;
+ use std::collections::BTreeMap;
+ use std::time::Duration;
+ 
++use crate::domain::inference_failure::{InferenceFailure, ProviderError};
+ use crate::domain::ports::{
+     DeltaHandler, FinishReason, LlmChoice, LlmResponse, LlmUsage, PromptTooLong,
+ };
+@@ -476,19 +477,37 @@ fn provider_refusal(
+     status: Option<reqwest::StatusCode>,
+     error_obj: Option<&Value>,
+ ) -> anyhow::Error {
+-    let codes = error_obj
+-        .into_iter()
+-        .flat_map(|error| [error.get("code"), error.pointer("/metadata/error_type")]);
++    let field = |pointer: &str| error_obj.and_then(|error| error.pointer(pointer));
++    let codes = [field("/code"), field("/metadata/error_type")];
+     if status == Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE)
+         || codes
++            .into_iter()
+             .flatten()
+             .filter_map(Value::as_str)
+             .any(is_too_long_code)
+     {
+-        PromptTooLong(report).into()
+-    } else {
+-        anyhow::anyhow!(report)
+-    }
++        return PromptTooLong(report).into();
++    }
++    // Under HTTP 200 and mid-stream there is no status, and some providers put one in
++    // `code` instead.
++    let code = status.map(|status| status.as_u16()).or_else(|| {
++        field("/code")
++            .and_then(Value::as_u64)
++            .and_then(|code| u16::try_from(code).ok())
++    });
++    let names = [
++        field("/type"),
++        field("/metadata/error_type"),
++        field("/code"),
++    ]
++    .into_iter()
++    .flatten()
++    .filter_map(Value::as_str);
++    ProviderError {
++        report,
++        failure: InferenceFailure::classify(code, names),
++    }
++    .into()
+ }
+ 
+ /// [`provider_refusal`] for a non-2xx reply, whose `error` object is in the body.
+diff --git a/tests/fixtures/fake_agy_acp.sh b/tests/fixtures/fake_agy_acp.sh
+new file mode 100755
+index 00000000..4309d0be
+--- /dev/null
++++ b/tests/fixtures/fake_agy_acp.sh
+@@ -0,0 +1,32 @@
++#!/bin/sh
++# Stand-in for `agy acp`: opens a session and fails the prompt the way its words ask for.
++while IFS= read -r line; do
++  id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\("[^"]*"\|[0-9][0-9]*\).*/\1/p')
++  reply='"result":{}'
++  case "$line" in
++    *'"method":"initialize"'*)
++      reply='"result":{"protocolVersion":1,"agentCapabilities":{"mcpCapabilities":{"http":true}}}'
++      ;;
++    *'"method":"session/new"'*)
++      reply='"result":{"sessionId":"fake-session"}'
++      ;;
++    *'"method":"session/prompt"'*)
++      case "$line" in
++        *'fail: quota'*)
++          printf '{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fake-session","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"\\n⚠ Individual quota reached. Resets in 1h."}}}}\n'
++          reply='"result":{"stopReason":"end_turn"}'
++          ;;
++        *'fail: overloaded'*)
++          reply='"error":{"code":-32603,"message":"Internal error","data":{"errorKind":"overloaded"}}'
++          ;;
++        *'fail: signed out'*)
++          reply='"error":{"code":-32000,"message":"Authentication required"}'
++          ;;
++        *'fail: unnamed'*)
++          reply='"error":{"code":-32603,"message":"Internal error"}'
++          ;;
++      esac
++      ;;
++  esac
++  [ -n "$id" ] && printf '{"jsonrpc":"2.0","id":%s,%s}\n' "$id" "$reply"
++done
+diff --git a/tests/inference_failure_test.rs b/tests/inference_failure_test.rs
+new file mode 100644
+index 00000000..4b2cd578
+--- /dev/null
++++ b/tests/inference_failure_test.rs
+@@ -0,0 +1,198 @@
++//! What a session records when inference fails, through the real providers: an HTTP
++//! server for the API ones and a stand-in subprocess for an ACP one.
++//!
++//! Its own test binary, and one test per provider variable, because the providers read
++//! their address from the process environment.
++
++use std::collections::HashMap;
++use std::path::Path;
++
++use atoma::application::runner::{run, RunDeps, RunFacts, RunSettings};
++use atoma::infra;
++use serde_json::{json, Value};
++use tokio::io::{AsyncReadExt, AsyncWriteExt};
++
++/// Run `prompt` once on `provider` and return the session's last run record.
++async fn last_run(provider: &str, prompt: &str, max_iterations: u32) -> Value {
++    let dir = tempfile::tempdir().unwrap();
++    let file = |name: &str, text: &str| {
++        let path = dir.path().join(name);
++        std::fs::write(&path, text).unwrap();
++        path
++    };
++    let agent = file(
++        "agent.md",
++        "---\nname: t\ndescription: t\nmodel: ''\n---\nbody\n",
++    );
++    let prompt = file("prompt.md", prompt);
++    let session = dir.path().join("session.json");
++    let credentials = file(
++        "credentials.json",
++        r#"{"ATOMA_OPENAI_API_KEY":"k","OPENAI_API_KEY":"k","ANTIGRAVITY_OAUTH_TOKEN_FILE":"t"}"#,
++    );
++    let credentials = infra::credentials::Credentials::from_file(&credentials).unwrap();
++    let llm = infra::llm::build_llm_client(Some(provider), &credentials, &HashMap::new())
++        .await
++        .unwrap();
++    let _ = run(
++        RunSettings {
++            agent_def_path: agent,
++            in_session: None,
++            prompt_file: Some(prompt),
++            out_session: Some(session.clone()),
++            template_path: None,
++            tools_file: None,
++            skills_dir: None,
++            max_iterations: Some(max_iterations),
++            max_runtime: None,
++            stop_file: None,
++            loop_retries: false,
++        },
++        RunDeps {
++            llm: llm.as_ref(),
++            agent_def: &infra::persistence::agent_def::FileAgentDefAdapter,
++            session: &infra::persistence::session::FileSessionAdapter,
++            tool_def: &infra::persistence::tool_def::FileToolDefAdapter::default(),
++            skill: &infra::persistence::skill::FileSkillAdapter,
++            template: &infra::template::FileTemplateAdapter,
++            mcp_factory: &infra::mcp::McpRegistryFactory::new(false),
++        },
++        &mut RunFacts::default(),
++    )
++    .await;
++    saved_last_run(&session)
++}
++
++fn saved_last_run(session: &Path) -> Value {
++    let text = std::fs::read_to_string(session).expect("the run saved its session");
++    let session: Value = serde_json::from_str(&text).unwrap();
++    session["atoma_runs"]
++        .as_array()
++        .and_then(|runs| runs.last())
++        .expect("a run record")
++        .clone()
++}
++
++/// Answer every request with `response`, or hang up when it is empty.
++async fn serve(response: String) -> String {
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let url = format!("http://{}", listener.local_addr().unwrap());
++    tokio::spawn(async move {
++        loop {
++            let (mut socket, _) = listener.accept().await.unwrap();
++            let mut request = Vec::new();
++            let mut buffer = [0u8; 4096];
++            // The whole request, so that closing does not reset a client still sending.
++            loop {
++                let read = socket.read(&mut buffer).await.unwrap_or(0);
++                request.extend_from_slice(&buffer[..read]);
++                let text = String::from_utf8_lossy(&request);
++                let complete = text.split_once("\r\n\r\n").is_some_and(|(head, body)| {
++                    head.lines()
++                        .filter_map(|line| line.split_once(':'))
++                        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
++                        .and_then(|(_, value)| value.trim().parse::<usize>().ok())
++                        .is_some_and(|length| body.len() >= length)
++                });
++                if read == 0 || complete {
++                    break;
++                }
++            }
++            let _ = socket.write_all(response.as_bytes()).await;
++        }
++    });
++    url
++}
++
++fn reply(status: &str, content_type: &str, body: &str) -> String {
++    format!(
++        "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\nretry-after: 0\r\n\
++         content-length: {}\r\nconnection: close\r\n\r\n{body}",
++        body.len()
++    )
++}
++
++fn error_reply(status: &str, kind: &str) -> String {
++    let body = json!({"error": {"message": "no", "type": kind}}).to_string();
++    reply(status, "application/json", &body)
++}
++
++#[tokio::test]
++async fn an_api_failure_is_recorded_with_its_kind() {
++    let cases = [
++        (
++            error_reply("529 Overloaded", "overloaded_error"),
++            json!({"kind": "transient", "code": 529, "type": "overloaded_error"}),
++        ),
++        (
++            error_reply("429 Too Many Requests", "insufficient_quota"),
++            json!({"kind": "quota", "code": 429, "type": "insufficient_quota"}),
++        ),
++        (
++            error_reply("401 Unauthorized", "authentication_error"),
++            json!({"kind": "auth", "code": 401, "type": "authentication_error"}),
++        ),
++        (
++            error_reply("400 Bad Request", "invalid_request_error"),
++            json!({"kind": "request", "code": 400, "type": "invalid_request_error"}),
++        ),
++        (
++            error_reply("500 Internal Server Error", "api_error"),
++            json!({"kind": "provider", "code": 500, "type": "api_error"}),
++        ),
++        // Reported under HTTP 200, on the stream.
++        (
++            reply(
++                "200 OK",
++                "text/event-stream",
++                "data: {\"error\":{\"message\":\"no\",\"code\":502}}\n\n",
++            ),
++            json!({"kind": "transient", "code": 502}),
++        ),
++        // A dropped connection has no code.
++        (String::new(), json!({"kind": "provider"})),
++    ];
++    for (response, expected) in cases {
++        std::env::set_var("OPENAI_BASE_URL", serve(response).await);
++        let record = last_run("openai", "hello", 5).await;
++        assert_eq!(record["ended_because"], "failed", "{expected}");
++        assert_eq!(record["inference_failure"], expected);
++    }
++
++    let answer = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\
++                  \"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
++    std::env::set_var(
++        "OPENAI_BASE_URL",
++        serve(reply("200 OK", "text/event-stream", answer)).await,
++    );
++    for (max_iterations, ending) in [(5, "completed"), (0, "iterations")] {
++        let record = last_run("openai", "hello", max_iterations).await;
++        assert_eq!(record["ended_because"], ending);
++        assert_eq!(record.get("inference_failure"), None);
++    }
++}
++
++#[tokio::test]
++async fn an_acp_failure_is_recorded_with_its_kind() {
++    std::env::set_var(
++        "ATOMA_ANTIGRAVITY_BIN",
++        concat!(
++            env!("CARGO_MANIFEST_DIR"),
++            "/tests/fixtures/fake_agy_acp.sh"
++        ),
++    );
++    let cases = [
++        ("fail: quota", json!({"kind": "quota"})),
++        (
++            "fail: overloaded",
++            json!({"kind": "transient", "type": "overloaded"}),
++        ),
++        ("fail: signed out", json!({"kind": "auth"})),
++        ("fail: unnamed", json!({"kind": "provider"})),
++    ];
++    for (prompt, expected) in cases {
++        let record = last_run("antigravity", prompt, 5).await;
++        assert_eq!(record["ended_because"], "failed", "{prompt}");
++        assert_eq!(record["inference_failure"], expected, "{prompt}");
++    }
++}
+diff --git a/tests/integration_test.rs b/tests/integration_test.rs
+index 0c73ccef..9f8dcc06 100644
+--- a/tests/integration_test.rs
++++ b/tests/integration_test.rs
+@@ -866,6 +866,11 @@ async fn test_repeated_identical_reads_abort_naming_the_file() {
+         .cloned()
+         .expect("the session records why the guard stopped the run");
+     assert_eq!(recorded["rule"], "identical_answers");
++    assert_eq!(
++        session.extra["atoma_runs"][0].get("inference_failure"),
++        None,
++        "the guard stopped the run; inference did not fail"
++    );
+ 
+     // Nothing was offered before it: recovery is behind `--loop-retries`, and this run
+     // did not ask for it.
