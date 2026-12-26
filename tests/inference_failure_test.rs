@@ -1,7 +1,7 @@
 //! What a session records when inference fails, through the real providers: an HTTP
 //! server for the API ones and a stand-in subprocess for an ACP one.
 //!
-//! Its own test binary, and one test per provider variable, because the providers read
+//! Its own test binary, and one test per address variable, because the providers read
 //! their address from the process environment.
 
 use std::collections::HashMap;
@@ -28,7 +28,7 @@ async fn last_run(provider: &str, prompt: &str, max_iterations: u32) -> Value {
     let session = dir.path().join("session.json");
     let credentials = file(
         "credentials.json",
-        r#"{"ATOMA_OPENAI_API_KEY":"k","OPENAI_API_KEY":"k","ANTIGRAVITY_OAUTH_TOKEN_FILE":"t"}"#,
+        r#"{"ATOMA_OPENAI_API_KEY":"k","OPENAI_API_KEY":"k","ANTHROPIC_API_KEY":"k","ANTIGRAVITY_OAUTH_TOKEN_FILE":"t"}"#,
     );
     let credentials = infra::credentials::Credentials::from_file(&credentials).unwrap();
     let llm = infra::llm::build_llm_client(Some(provider), &credentials, &HashMap::new())
@@ -117,6 +117,32 @@ fn error_reply(status: &str, kind: &str) -> String {
     reply(status, "application/json", &body)
 }
 
+/// A stream that starts under HTTP 200 and carries `events`.
+fn stream_reply(events: &[Value]) -> String {
+    let body: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    reply("200 OK", "text/event-stream", &body)
+}
+
+#[tokio::test]
+async fn an_anthropic_error_event_after_partial_text_is_a_failure() {
+    let response = stream_reply(&[
+        json!({"type": "content_block_delta", "index": 0,
+               "delta": {"type": "text_delta", "text": "half an ans"}}),
+        json!({"type": "error",
+               "error": {"type": "overloaded_error", "message": "Overloaded"}}),
+    ]);
+    std::env::set_var("ANTHROPIC_BASE_URL", serve(response).await);
+    let record = last_run("anthropic", "hello", 5).await;
+    assert_eq!(record["ended_because"], "failed");
+    assert_eq!(
+        record["inference_failure"],
+        json!({"kind": "transient", "type": "overloaded_error"})
+    );
+}
+
 #[tokio::test]
 async fn an_api_failure_is_recorded_with_its_kind() {
     let cases = [
@@ -158,6 +184,36 @@ async fn an_api_failure_is_recorded_with_its_kind() {
         assert_eq!(record["ended_because"], "failed", "{expected}");
         assert_eq!(record["inference_failure"], expected);
     }
+
+    // The Responses API names the reason in the event itself.
+    let partial = json!({"type": "response.output_text.delta", "delta": "half an ans"});
+    let error = |code: &str| {
+        stream_reply(&[
+            partial.clone(),
+            json!({"type": "error", "code": code, "message": "no"}),
+        ])
+    };
+    for (code, kind) in [
+        ("rate_limit_exceeded", "transient"),
+        ("insufficient_quota", "quota"),
+        ("server_error", "provider"),
+    ] {
+        std::env::set_var("OPENAI_BASE_URL", serve(error(code)).await);
+        let record = last_run("openai-responses", "hello", 5).await;
+        assert_eq!(record["ended_because"], "failed", "{code}");
+        assert_eq!(
+            record["inference_failure"],
+            json!({"kind": kind, "type": code})
+        );
+    }
+    // A prompt that does not fit is a soft stop here as it is everywhere else.
+    std::env::set_var(
+        "OPENAI_BASE_URL",
+        serve(error("context_length_exceeded")).await,
+    );
+    let record = last_run("openai-responses", "hello", 5).await;
+    assert_eq!(record["ended_because"], "context_limit");
+    assert_eq!(record.get("inference_failure"), None);
 
     let answer = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\
                   \"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";

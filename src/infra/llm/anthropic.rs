@@ -6,8 +6,9 @@ use serde_json::Value;
 use crate::domain::ports::{DeltaHandler, LlmPort, LlmResponse};
 use crate::domain::session::{Message, ToolCall, ToolCallFunction};
 use crate::infra::llm::shared::{
-    chat_response_to_llm, send_json_with_retry, send_sse_with_retry, tool_function, ChatChoice,
-    ChatResponse, PromptTokensDetails, ProviderReply, Usage, RESERVED_KEYS,
+    chat_response_to_llm, provider_refusal, send_json_with_retry, send_sse_with_retry,
+    tool_function, ChatChoice, ChatResponse, PromptTokensDetails, ProviderReply, Usage,
+    RESERVED_KEYS,
 };
 
 const ANTHROPIC_API_VERSION: &str = "2023-06-01";
@@ -134,6 +135,15 @@ impl LlmPort for AnthropicClient {
                 let event: Value = serde_json::from_str(payload).map_err(|e| {
                     anyhow::anyhow!("Failed to parse an Anthropic stream event: {e}")
                 })?;
+                // Sent under HTTP 200, after which the stream just closes: unread, it
+                // passes for a finished answer.
+                if event["type"] == "error" {
+                    return Err(provider_refusal(
+                        format!("the Anthropic stream reported an error: {event}"),
+                        None,
+                        event.get("error"),
+                    ));
+                }
                 if let Some(added) = accumulator.absorb(&event) {
                     on_delta(&added)?;
                 }

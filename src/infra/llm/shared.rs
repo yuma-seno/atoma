@@ -472,7 +472,7 @@ pub(crate) fn is_too_long_code(code: &str) -> bool {
 
 /// A provider's refusal as an error: [`PromptTooLong`] when its structure says the
 /// prompt did not fit, an ordinary one otherwise. The message text is never read.
-fn provider_refusal(
+pub(crate) fn provider_refusal(
     report: String,
     status: Option<reqwest::StatusCode>,
     error_obj: Option<&Value>,
