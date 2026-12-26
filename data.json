@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T03:48:42.190Z",
+  "generatedAt": "2026-12-26T03:54:47.708Z",
   "fullReadAt": "2026-12-26T03:10:13.380Z",
-  "runNumber": "420",
+  "runNumber": "421",
   "truncated": [],
   "issues": [
     {
@@ -43,11 +43,13 @@
           "title": "Fail the turn when agy reports quota reached as message text",
           "url": "https://github.com/yuma-seno/atoma/pull/364",
           "state": "OPEN",
-          "turnState": "open",
+          "turnState": "running",
           "draft": false,
-          "checks": "NONE",
-          "labels": [],
-          "updatedAt": "2026-12-26T03:48:20Z",
+          "checks": "FAILURE",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-26T03:54:30Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
@@ -5807,6 +5809,27 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 365,
+      "title": "reviewer と engineer を Claude 先頭にする",
+      "url": "https://github.com/yuma-seno/atoma/pull/365",
+      "state": "CLOSED",
+      "turnState": "done",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-26T03:53:54Z",
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-26T03:53:54Z"
+      },
+      "issues": []
+    },
     {
       "number": 363,
       "title": "models.yaml の context_limit を全行 200000 にそろえる",
