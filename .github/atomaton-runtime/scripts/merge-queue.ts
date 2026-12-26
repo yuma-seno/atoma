@@ -1012,6 +1012,25 @@ var init_patrol_restart = __esm(() => {
   PATROL_STALL_MS = 6 * 3600000;
 });
 
+// src/domain/delivery/shipped-workflows.ts
+function dispatchableWorkflow(name) {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
+  }
+  return trimmed;
+}
+var DEFAULT_CI_WORKFLOW, DEFAULT_CD_WORKFLOW, RUNNER_WORKFLOW, PR_VALIDATION_WORKFLOW, ISSUE_CLOSED_WORKFLOW, MERGE_QUEUE_WORKFLOW, UPDATE_WORKFLOW;
+var init_shipped_workflows = __esm(() => {
+  DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
+  DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
+  RUNNER_WORKFLOW = dispatchableWorkflow("atomaton-runner.yml");
+  PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
+  ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
+  MERGE_QUEUE_WORKFLOW = dispatchableWorkflow("atomaton-merge-queue.yml");
+  UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
+});
+
 // src/adapters/github/run-status.ts
 function runFinished(status) {
   return status === FINISHED_STATUS;
@@ -1238,11 +1257,12 @@ function claimLivenessOn(repo, run) {
     claim: run > 0 ? readRunStatus(repo, run) : { read: false, why: "the claim names no run" }
   };
 }
-var FINISHED_STATUS = "completed", NO_VERDICT_CONCLUSIONS, VALIDATION_WORKFLOW = "atomaton-validate-pr.yml", RUNNER_WORKFLOW = "atomaton-runner.yml", TURN_WORKFLOWS;
+var FINISHED_STATUS = "completed", NO_VERDICT_CONCLUSIONS, VALIDATION_WORKFLOW = "atomaton-validate-pr.yml", TURN_WORKFLOWS;
 var init_run_status = __esm(() => {
   init_gh();
   init_runner_health();
   init_patrol_restart();
+  init_shipped_workflows();
   NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
   TURN_WORKFLOWS = [RUNNER_WORKFLOW, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
 });
@@ -3289,25 +3309,6 @@ var init_declared_config = __esm(() => {
   CHAIN_LABELS = ["in_progress", "waiting_for_person", "waiting_for_retry", "sub_issue", "launched"];
 });
 
-// src/domain/delivery/shipped-workflows.ts
-function dispatchableWorkflow(name) {
-  const trimmed = name.trim();
-  if (!trimmed) {
-    throw new Error("a workflow can only be dispatched by a name, and this one is empty");
-  }
-  return trimmed;
-}
-var DEFAULT_CI_WORKFLOW, DEFAULT_CD_WORKFLOW, RUNNER_WORKFLOW2, PR_VALIDATION_WORKFLOW, ISSUE_CLOSED_WORKFLOW, MERGE_QUEUE_WORKFLOW, UPDATE_WORKFLOW;
-var init_shipped_workflows = __esm(() => {
-  DEFAULT_CI_WORKFLOW = dispatchableWorkflow("atomaton-check.yml");
-  DEFAULT_CD_WORKFLOW = dispatchableWorkflow("atomaton-deploy.yml");
-  RUNNER_WORKFLOW2 = dispatchableWorkflow("atomaton-runner.yml");
-  PR_VALIDATION_WORKFLOW = dispatchableWorkflow("atomaton-validate-pr.yml");
-  ISSUE_CLOSED_WORKFLOW = dispatchableWorkflow("atomaton-sub-issue-closed.yml");
-  MERGE_QUEUE_WORKFLOW = dispatchableWorkflow("atomaton-merge-queue.yml");
-  UPDATE_WORKFLOW = dispatchableWorkflow("atomaton-update.yml");
-});
-
 // src/domain/delivery/deliverable-integrity.ts
 function publishedSchema() {
   const schema = structuredClone(CONFIG_SCHEMA);
@@ -5216,7 +5217,7 @@ var init_removed_comment = __esm(() => {
 
 // src/adapters/actions/dispatch.ts
 function runnerWorkflow() {
-  return dispatchableWorkflow(process.env.ATOMATON_DISPATCH_WORKFLOW || RUNNER_WORKFLOW2);
+  return dispatchableWorkflow(process.env.ATOMATON_DISPATCH_WORKFLOW || RUNNER_WORKFLOW);
 }
 function repoOf(d) {
   return d.repo ?? resolveRepoSlug() ?? "{owner}/{repo}";

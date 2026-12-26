@@ -2237,7 +2237,7 @@ function listLiveRuns(repo, workflows = TURN_WORKFLOWS) {
 function runOutcomeFor(listing, number, sinceMs) {
   if (!listing.read)
     return;
-  return runOutcomeSince(listing.ended.filter((run) => run.workflow !== VALIDATION_WORKFLOW), number, sinceMs, RUNNER_WORKFLOW2);
+  return runOutcomeSince(listing.ended.filter((run) => run.workflow !== VALIDATION_WORKFLOW), number, sinceMs, RUNNER_WORKFLOW);
 }
 function liveRunsFor(workflows, repo, number, ownRunId, listing) {
   const listed = listing ?? listLiveRuns(repo, workflows);
@@ -2258,13 +2258,14 @@ function claimLivenessOn(repo, run) {
     claim: run > 0 ? readRunStatus(repo, run) : { read: false, why: "the claim names no run" }
   };
 }
-var FINISHED_STATUS = "completed", NO_VERDICT_CONCLUSIONS, VALIDATION_WORKFLOW = "atomaton-validate-pr.yml", RUNNER_WORKFLOW2 = "atomaton-runner.yml", TURN_WORKFLOWS;
+var FINISHED_STATUS = "completed", NO_VERDICT_CONCLUSIONS, VALIDATION_WORKFLOW = "atomaton-validate-pr.yml", TURN_WORKFLOWS;
 var init_run_status = __esm(() => {
   init_gh();
   init_runner_health();
   init_patrol_restart();
+  init_shipped_workflows();
   NO_VERDICT_CONCLUSIONS = new Set(["cancelled", "startup_failure"]);
-  TURN_WORKFLOWS = [RUNNER_WORKFLOW2, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
+  TURN_WORKFLOWS = [RUNNER_WORKFLOW, "atomaton-entry.yml", "atomaton-manual-comment.yml", VALIDATION_WORKFLOW];
 });
 
 // src/domain/work/addressee.ts
@@ -5046,6 +5047,14 @@ init_addressee();
 init_agent_name();
 init_config();
 init_dispatch();
+
+// src/entrypoints/tools/lib/child-run.ts
+init_run_status();
+init_thread2();
+init_node_lock();
+init_tags();
+init_thread();
+init_shipped_workflows();
 
 // src/entrypoints/tools/lib/launch-readiness.ts
 init_thread_standing();
