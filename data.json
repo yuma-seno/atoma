@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T04:16:23.359Z",
+  "generatedAt": "2026-12-26T04:18:33.172Z",
   "fullReadAt": "2026-12-26T04:10:39.859Z",
   "runNumber": "426",
   "truncated": [],
@@ -36,20 +36,18 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T03:48:24Z",
+      "updatedAt": "2026-12-26T04:18:19Z",
       "prs": [
         {
           "number": 364,
           "title": "Fail the turn when agy reports quota reached as message text",
           "url": "https://github.com/yuma-seno/atoma/pull/364",
-          "state": "OPEN",
-          "turnState": "running",
+          "state": "MERGED",
+          "turnState": "done",
           "draft": false,
           "checks": "SUCCESS",
-          "labels": [
-            "atomaton/in-progress"
-          ],
-          "updatedAt": "2026-12-26T04:16:13Z",
+          "labels": [],
+          "updatedAt": "2026-12-26T04:18:28Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
