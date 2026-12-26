@@ -150,7 +150,13 @@ prompt at or above 80% of it (or, before the first inference of a resumed sessio
 session's estimated size does), Atoma compacts the session: older messages are replaced by a summary
 (one extra summarizing inference; `before_compaction` hooks from the tools file run
 first), logged as `ATOMA_COMPACTION: N of M messages replaced by a summary`, and
-counted in `compactions`. When compaction is not possible — only one exchange in the session,
+counted in `compactions`. Skills the agent loaded in the replaced messages are not
+summarized: they follow the summary verbatim, as the same `load_skill` exchange, so the
+agent need not load them again. They are paid from the share of the window kept for
+recent turns, up to half of it; a skill too large for that is summarized like any other
+message. Thinking an ACP executor streams is given to the summarizing inference along
+with the messages it preceded, the newest first, within what the request leaves below the
+compaction trigger (counted at a token and a half a non-ASCII character), and is never sent back to the model otherwise. When compaction is not possible — only one exchange in the session,
 the result would still not fit, or the summarizing inference failed — and the prompt is at or past
 the limit itself, the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:

@@ -31,6 +31,20 @@ pub const LOAD_SKILL_TOOL: &str = "load_skill";
 /// the skill, never the key. One constant is what makes the two agree.
 pub const LOAD_SKILL_ARGUMENT: &str = "skill_name";
 
+/// The start of the answer that loads a skill: this, the skill's name, then its
+/// instructions ([`loaded_skill_text`]).
+///
+/// Here rather than in `application` because a compaction reads it back
+/// (`domain::context_budget`): the skills a session has loaded are found there by their
+/// call and an answer of this shape, and an error answer -- a name the catalog does not
+/// have, a missing argument -- does not have it.
+pub const LOADED_SKILL_HEADING: &str = "# Skill: ";
+
+/// The answer that loads a skill.
+pub fn loaded_skill_text(name: &str, instructions: &str) -> String {
+    format!("{LOADED_SKILL_HEADING}{name}\n\n{instructions}")
+}
+
 /// What to say when a tool call names a skill instead of a tool.
 ///
 /// A reviewer called a skill as a tool and was told only "Invalid tool name format

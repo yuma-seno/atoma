@@ -27,6 +27,17 @@
 //! without its report contract and dispatch rules (#436). It stays at the head of
 //! the replacement, and the summary is told it is preserved.
 //!
+//! Nor are the skills the run loaded. A skill is a rule the agent was told to follow,
+//! loaded once with `load_skill`, and its answer sat in the history like any tool
+//! result -- so a compaction summarized it away, and the run went on without the rule
+//! unless it thought to load it again. Measured on one review: five skills, loaded
+//! again after each of four compactions. Each skill the replaced part loaded, and the
+//! kept part did not, follows the summary as the call and the answer that loaded it,
+//! verbatim -- the same shape, so the next compaction finds it again. The carried
+//! skills are paid from the recent-turns budget (up to half of it, never into the
+//! newest batch's share), so a compacted session is no larger than one without them;
+//! a skill that does not fit is left to the summary like any replaced message.
+//!
 //! # Turn boundaries only
 //!
 //! The check runs at the top of the inference loop's iteration, beside the three
@@ -53,9 +64,12 @@
 //! A compaction starts at [`TRIGGER_SHARE`] of the window, not at the window's edge.
 //! At the edge the summary request itself is the prompt that overflows, and a
 //! session with a single large exchange has nothing to shed but that exchange.
+use std::collections::{HashMap, HashSet};
+
 use serde_json::Value;
 
-use crate::domain::session::Message;
+use crate::domain::session::{Message, ToolCall, ToolCallFunction};
+use crate::domain::skill::{LOADED_SKILL_HEADING, LOAD_SKILL_ARGUMENT, LOAD_SKILL_TOOL};
 
 /// Four ASCII characters to a token -- the estimate the delivery template
 /// measured with, and the scale a message's size is measured on.
@@ -160,17 +174,136 @@ pub fn compaction_notice(dropped_messages: usize, kept_messages: usize) -> Strin
 /// prompt survives (so it need not restate the role) and the final `kept_messages`
 /// are carried verbatim (so it need not summarize them). The number is measured by
 /// [`select`] before this is asked, which is why the request can say it exactly.
-pub fn summary_prompt(kept_messages: usize) -> String {
+///
+/// The skills it loaded are carried over too ([`Selection::carried_skills`]), and the
+/// request names them, so the summary does not spend words restating them either.
+pub fn summary_prompt(kept_messages: usize, carried_skills: &[&str]) -> String {
+    let skills = if carried_skills.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " The skills it loaded ({}) are carried verbatim after your summary as well, \
+             so do not restate them.",
+            carried_skills.join(", ")
+        )
+    };
     format!(
         "The conversation above is about to be compacted: everything before your answer \
          will be replaced by your summary, and the run continues from it. The agent's \
-         system prompt is preserved, so do not restate the role or its instructions. \
+         system prompt is preserved, so do not restate the role or its instructions.{skills} \
          The final {kept_messages} messages are not shown here; they continue verbatim \
          after your summary. Write the state of the work: what the work is, what has \
          been decided and why, what is done, what is still open, and anything a \
          continuing run must not redo or must not forget. Do not narrate the transcript; \
          write the state of the work."
     )
+}
+
+/// What the summary message adds when skills follow it.
+fn carried_skills_note(names: &[&str]) -> String {
+    format!(
+        "[the skills loaded before this compaction follow, as they were loaded: {}. \
+         They are still in force; there is no need to load them again.]",
+        names.join(", ")
+    )
+}
+
+/// A skill a compaction carries over: its name and the answer that loaded it.
+struct CarriedSkill<'a> {
+    name: String,
+    text: &'a str,
+}
+
+/// The skills `messages` loaded, in the order they were answered: each `load_skill`
+/// call whose answer is a loaded skill. An answer that is an error loaded nothing.
+fn loaded_skills(messages: &[Message]) -> Vec<CarriedSkill<'_>> {
+    skill_loads(messages)
+        .into_iter()
+        .map(|(_, skill)| skill)
+        .collect()
+}
+
+/// [`loaded_skills`], each with the index of the answer that loaded it.
+fn skill_loads(messages: &[Message]) -> Vec<(usize, CarriedSkill<'_>)> {
+    let mut called: HashMap<&str, String> = HashMap::new();
+    let mut loaded = Vec::new();
+    for (index, message) in messages.iter().enumerate() {
+        for call in message.tool_calls.iter().flatten() {
+            if call.function.name != LOAD_SKILL_TOOL {
+                continue;
+            }
+            let name = serde_json::from_str::<Value>(&call.function.arguments)
+                .ok()
+                .and_then(|args| Some(args.get(LOAD_SKILL_ARGUMENT)?.as_str()?.to_string()));
+            if let Some(name) = name {
+                called.insert(call.id.as_str(), name);
+            }
+        }
+        let (Some(id), Some(Value::String(text))) = (&message.tool_call_id, &message.content)
+        else {
+            continue;
+        };
+        if message.role != "tool" || !text.starts_with(LOADED_SKILL_HEADING) {
+            continue;
+        }
+        if let Some(name) = called.get(id.as_str()) {
+            loaded.push((
+                index,
+                CarriedSkill {
+                    name: name.clone(),
+                    text,
+                },
+            ));
+        }
+    }
+    loaded
+}
+
+/// The skills a compaction carries over: those the replaced part loaded and the kept
+/// part does not, each once with its latest answer, in the order of those answers.
+fn skills_in_force<'a>(replaced: &'a [Message], kept: &[Message]) -> Vec<CarriedSkill<'a>> {
+    let in_kept: HashSet<String> = loaded_skills(kept).into_iter().map(|s| s.name).collect();
+    let mut carried: Vec<CarriedSkill<'a>> = Vec::new();
+    for skill in loaded_skills(replaced) {
+        if in_kept.contains(&skill.name) {
+            continue;
+        }
+        carried.retain(|c| c.name != skill.name);
+        carried.push(skill);
+    }
+    carried
+}
+
+/// The carried skills as the call and the answers that load them.
+///
+/// The shape a run produces when it loads them itself, so a model reads them as loaded,
+/// and the next compaction finds them by the same rule as any other load. The ids are
+/// this compaction's own: the calls they would collide with are the replaced ones.
+fn carried_skill_messages(skills: &[CarriedSkill<'_>]) -> Vec<Message> {
+    if skills.is_empty() {
+        return Vec::new();
+    }
+    let id = |i: usize| format!("carried_skill_{i}");
+    let calls = skills
+        .iter()
+        .enumerate()
+        .map(|(i, skill)| ToolCall {
+            id: id(i),
+            type_: "function".to_string(),
+            function: ToolCallFunction {
+                name: LOAD_SKILL_TOOL.to_string(),
+                arguments: serde_json::json!({ LOAD_SKILL_ARGUMENT: skill.name }).to_string(),
+            },
+        })
+        .collect();
+    let mut out = vec![Message::assistant(None, Some(calls))];
+    out.extend(
+        skills
+            .iter()
+            .enumerate()
+            .map(|(i, skill)| Message::tool(&id(i), skill.text)),
+    );
+    out
 }
 
 /// One compacted session, ready to save over the old one.
@@ -196,6 +329,12 @@ pub struct Selection<'a> {
     kept: &'a [Message],
     /// The kept tail's size, in the units [`message_units`] counts.
     kept_units: usize,
+    /// The skills the replaced part loaded that must survive it.
+    skills: Vec<CarriedSkill<'a>>,
+    /// What the summary request leaves below the trigger share of the window, in the
+    /// same units and counted at the dense end: the room for the thinking the replaced
+    /// messages carry.
+    thinking_room: usize,
 }
 
 impl<'a> Selection<'a> {
@@ -219,6 +358,39 @@ impl<'a> Selection<'a> {
     /// them -- it survives, so counting it would misreport what was lost.
     pub fn dropped_messages(&self) -> usize {
         self.replaced.len()
+    }
+
+    /// The names of the skills that follow the summary, loaded as they were.
+    pub fn carried_skills(&self) -> Vec<&str> {
+        self.skills.iter().map(|s| s.name.as_str()).collect()
+    }
+
+    /// The replaced messages as the summary request carries them.
+    ///
+    /// Their thinking is counted in no prompt size, so it is held to the room the
+    /// request leaves below the trigger: the newest first, because it is where a model
+    /// that thinks silently noted how far the work had got. The newest thinking that
+    /// does not fit whole keeps its end; any older is dropped.
+    pub fn replaced_for_summary(&self) -> Vec<Message> {
+        let mut out = self.replaced.to_vec();
+        let mut room = self.thinking_room;
+        for message in out.iter_mut().rev() {
+            let Some(thought) = message.thought.take() else {
+                continue;
+            };
+            let units = text_units(&thought);
+            if units <= room {
+                room -= units;
+                message.thought = Some(thought);
+                continue;
+            }
+            let tail = tail_within(&thought, room);
+            room = 0;
+            if !tail.trim().is_empty() {
+                message.thought = Some(tail.to_string());
+            }
+        }
+        out
     }
 }
 
@@ -259,7 +431,24 @@ pub fn select(
     // estimate ran below the provider's count. Never grown: keeping less is safe.
     let estimated = estimated_prompt_tokens(messages);
     let scale = (estimated as f64 / prompt_tokens.max(1) as f64).min(1.0);
+    let window_units = (limit_units as f64 * scale) as usize;
     let budget_units = (limit_units as f64 * RECENT_SHARE * scale) as usize;
+
+    // The skills the summary will not restate are spent from the same budget, so a
+    // compacted session is no larger than one without them and does not reach the
+    // trigger again at once. They come first, up to half of it and never into what
+    // the newest batch needs: a skill that does not fit is left to the summary, as
+    // any other replaced message. Only the skills a keep would carry are spent: one
+    // the kept turns load is there already, and counted as part of them.
+    let newest_units: usize = match body.len() {
+        0 => 0,
+        n => body[batch_start(body, n - 1)..]
+            .iter()
+            .map(message_units)
+            .sum(),
+    };
+    let skill_budget = (budget_units / 2).min(budget_units.saturating_sub(newest_units));
+    let loads = skill_loads(body);
 
     let mut keep_from = body.len();
     let mut kept_units = 0usize;
@@ -271,7 +460,8 @@ pub fn select(
         // exchange alone exceeds the budget has no smaller selection to offer.
         // Whether that selection can be compacted at all is the fit check in
         // `assemble`, not a reason to walk further back.
-        if batches > 0 && kept_units + batch_units > budget_units {
+        let (_, skill_units) = carried_within(&loads, start, skill_budget);
+        if batches > 0 && kept_units + batch_units + skill_units > budget_units {
             break;
         }
         keep_from = start;
@@ -297,19 +487,83 @@ pub fn select(
         return None;
     }
 
+    let replaced = &body[..keep_from];
+    let kept = &body[keep_from..];
+    let (carriable, _) = carried_within(&loads, keep_from, skill_budget);
+    let mut skills = skills_in_force(replaced, kept);
+    skills.retain(|skill| carriable.contains(&skill.name));
+    // The thinking the summary request carries is counted in no prompt size, so its
+    // room is what the request leaves below the trigger share of the window -- the
+    // rest is the summary's own output -- and it is measured at the dense end of a
+    // Japanese character, a token and a half (see `text_units`), so that thinking
+    // the estimate undercounts still leaves the request within that share.
+    let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
+    let request_units = system.map(message_units).unwrap_or(0)
+        + replaced.iter().map(message_units).sum::<usize>()
+        + text_units(&summary_prompt(kept.len(), &names));
+    let request_ceiling = (window_units as f64 * TRIGGER_SHARE) as usize;
     Some(Selection {
         system,
-        replaced: &body[..keep_from],
-        kept: &body[keep_from..],
+        replaced,
+        kept,
         kept_units,
+        skills,
+        thinking_room: request_ceiling.saturating_sub(request_units) * 2 / 3,
     })
+}
+
+/// The skills a keep of `body[keep_from..]` would carry within `budget`, and what
+/// carrying them costs: the ones `loads` answered before `keep_from` and not again
+/// after it, each as last loaded, the most recently loaded first.
+fn carried_within(
+    loads: &[(usize, CarriedSkill<'_>)],
+    keep_from: usize,
+    budget: usize,
+) -> (HashSet<String>, usize) {
+    let mut seen = HashSet::new();
+    let mut chosen = HashSet::new();
+    let mut used = 0usize;
+    for (index, skill) in loads.iter().rev() {
+        // The newest load of a name is the one that counts; if the kept turns hold
+        // it, the skill is there verbatim and nothing is carried.
+        if !seen.insert(skill.name.as_str()) || *index >= keep_from {
+            continue;
+        }
+        let units = carried_skill_units(skill);
+        if used + units <= budget {
+            used += units;
+            chosen.insert(skill.name.clone());
+        }
+    }
+    (chosen, used)
+}
+
+/// What one carried skill adds to the session: its call's arguments and its text.
+fn carried_skill_units(skill: &CarriedSkill<'_>) -> usize {
+    text_units(&serde_json::json!({ LOAD_SKILL_ARGUMENT: skill.name }).to_string())
+        + text_units(skill.text)
+}
+
+/// The end of `text` that fits `room` units: the part nearest what came next.
+fn tail_within(text: &str, room: usize) -> &str {
+    let mut used = 0usize;
+    let mut start = text.len();
+    for (index, c) in text.char_indices().rev() {
+        let units = if c.is_ascii() { 1 } else { CHARS_PER_TOKEN };
+        if used + units > room {
+            break;
+        }
+        used += units;
+        start = index;
+    }
+    &text[start..]
 }
 
 /// Build the replacement session around `summary`.
 ///
 /// `selection` was chosen before the summary was asked for. The replacement keeps
-/// the system prompt at its head, then the notice and the summary, then the kept
-/// tail verbatim.
+/// the system prompt at its head, then the notice and the summary, then the skills
+/// the replaced part loaded, then the kept tail verbatim.
 ///
 /// Returns `None` when the replacement would not fit the window: the summary is
 /// the model's output, so its size is not ours to assume, and a summary paid for
@@ -330,22 +584,27 @@ pub fn assemble(selection: Selection<'_>, summary: &str, context_limit: u64) -> 
     // and a summary written in Japanese cost a token a character too, and a fit
     // check that judged them by their characters would be the looser of two
     // measurements of one window.
+    // The carried skills count the same way: they are part of the replacement.
     const NOTICE_JOINER: &str = "\n\n---\n\n";
-    if system_units
-        + text_units(&notice)
-        + text_units(summary)
-        + text_units(NOTICE_JOINER)
-        + selection.kept_units
-        > limit_units
+    let mut summary_text = format!("{notice}{NOTICE_JOINER}{summary}");
+    if !selection.skills.is_empty() {
+        let note = carried_skills_note(&selection.carried_skills());
+        summary_text.push_str(NOTICE_JOINER);
+        summary_text.push_str(&note);
+    }
+    let carried = carried_skill_messages(&selection.skills);
+    let carried_units: usize = carried.iter().map(message_units).sum();
+    if system_units + text_units(&summary_text) + carried_units + selection.kept_units > limit_units
     {
         return None;
     }
 
-    let mut out = Vec::with_capacity(kept.len() + 2);
+    let mut out = Vec::with_capacity(kept.len() + carried.len() + 2);
     if let Some(system) = selection.system {
         out.push(system.clone());
     }
-    out.push(Message::user(&format!("{notice}{NOTICE_JOINER}{summary}")));
+    out.push(Message::user(&summary_text));
+    out.extend(carried);
     out.extend(kept.iter().cloned());
     Some(Compacted {
         messages: out,
@@ -607,11 +866,295 @@ mod tests {
         assert!(notice.contains("the work so far"));
     }
 
+    /// One `load_skill` exchange: the call and its answer.
+    fn load(id: &str, name: &str, answer: &str) -> Vec<Message> {
+        vec![
+            Message::assistant(
+                None,
+                Some(vec![crate::domain::session::ToolCall {
+                    id: id.to_string(),
+                    type_: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: LOAD_SKILL_TOOL.to_string(),
+                        arguments: format!("{{\"{LOAD_SKILL_ARGUMENT}\":\"{name}\"}}"),
+                    },
+                }]),
+            ),
+            tool(id, answer),
+        ]
+    }
+
+    fn skill(name: &str, rule: &str) -> String {
+        crate::domain::skill::loaded_skill_text(name, rule)
+    }
+
+    /// A session that loads `early` skills first and then works long enough that
+    /// a 100k-token compaction replaces them: 100 turns of 2,000 characters.
+    fn session_loading(early: &[Vec<Message>]) -> Vec<Message> {
+        let mut messages = vec![Message::system("the role"), user("the task")];
+        for exchange in early {
+            messages.extend(exchange.iter().cloned());
+        }
+        for i in 0..100 {
+            messages.extend(turn(i, 2_000));
+        }
+        messages
+    }
+
+    /// The skill answers that follow a compacted session's summary, in order.
+    fn carried_answers(compacted: &Compacted) -> Vec<String> {
+        let after_summary = &compacted.messages[2..];
+        let Some(call) = after_summary.first().and_then(|m| m.tool_calls.as_ref()) else {
+            return Vec::new();
+        };
+        assert!(call.iter().all(|c| c.function.name == LOAD_SKILL_TOOL));
+        after_summary[1..=call.len()]
+            .iter()
+            .map(|m| m.content.as_ref().unwrap().as_str().unwrap().to_string())
+            .collect()
+    }
+
+    /// A skill is a rule the agent must keep following, so a compaction does not
+    /// summarize it away: it follows the summary as the call and the answer that
+    /// loaded it, and the summary says so.
+    #[test]
+    fn a_skill_loaded_before_the_cut_follows_the_summary_verbatim() {
+        let messages =
+            session_loading(&[load("s1", "conventions", &skill("conventions", "RULE-1"))]);
+        let out = compact(&messages, "the work so far", 100_000).expect("compacts");
+
+        assert_eq!(out.messages[0].role, "system");
+        let summary = out.messages[1].content.as_ref().unwrap().as_str().unwrap();
+        assert!(summary.contains("the skills loaded before this compaction follow"));
+        assert!(summary.contains("conventions"));
+        assert_eq!(carried_answers(&out), vec![skill("conventions", "RULE-1")]);
+        let call = &out.messages[2].tool_calls.as_ref().unwrap()[0];
+        assert_eq!(call.function.arguments, r#"{"skill_name":"conventions"}"#);
+        assert_eq!(
+            out.messages[3].tool_call_id.as_deref(),
+            Some(call.id.as_str())
+        );
+    }
+
+    /// A skill loaded twice is carried once, as it was last loaded.
+    #[test]
+    fn a_skill_loaded_twice_is_carried_once_as_last_loaded() {
+        let messages = session_loading(&[
+            load("s1", "conventions", &skill("conventions", "OLD")),
+            load("s2", "testing", &skill("testing", "T")),
+            load("s3", "conventions", &skill("conventions", "NEW")),
+        ]);
+        let out = compact(&messages, "summary", 100_000).expect("compacts");
+
+        assert_eq!(
+            carried_answers(&out),
+            vec![skill("testing", "T"), skill("conventions", "NEW")]
+        );
+    }
+
+    /// A skill the kept turns loaded is already there verbatim; an answer that is
+    /// an error loaded nothing. Neither is carried.
+    #[test]
+    fn a_skill_still_in_the_kept_turns_or_never_loaded_is_not_carried() {
+        let mut messages = session_loading(&[
+            load("s1", "conventions", &skill("conventions", "RULE-1")),
+            load("s2", "missing", "Error: unknown skill 'missing'"),
+        ]);
+        messages.extend(load("s3", "conventions", &skill("conventions", "RULE-1")));
+        let out = compact(&messages, "summary", 100_000).expect("compacts");
+
+        assert!(
+            carried_answers(&out).is_empty(),
+            "{:?}",
+            carried_answers(&out)
+        );
+        let summary = out.messages[1].content.as_ref().unwrap().as_str().unwrap();
+        assert!(!summary.contains("the skills loaded before this compaction"));
+    }
+
+    /// A carried skill survives the next compaction too: it has the shape of a load.
+    #[test]
+    fn a_carried_skill_survives_the_next_compaction() {
+        let messages =
+            session_loading(&[load("s1", "conventions", &skill("conventions", "RULE-1"))]);
+        let mut once = compact(&messages, "first", 100_000)
+            .expect("compacts")
+            .messages;
+        for i in 100..200 {
+            once.extend(turn(i, 2_000));
+        }
+        let twice = compact(&once, "second", 100_000).expect("compacts again");
+
+        assert_eq!(
+            carried_answers(&twice),
+            vec![skill("conventions", "RULE-1")]
+        );
+    }
+
+    /// A carried skill is spent from the recent-turns budget, so the compacted session
+    /// is no larger than one that carried none and is not at the trigger again at once
+    /// (a 40k-character skill against a 100k-token window).
+    #[test]
+    fn carried_skills_shrink_the_kept_tail() {
+        let rule = "r".repeat(40_000);
+        let messages = session_loading(&[load("s1", "big", &skill("big", &rule))]);
+        let without = session_loading(&[]);
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        let plain = select(&without, 100_000, 0).expect("selects");
+        assert_eq!(selection.carried_skills(), vec!["big"]);
+        let budget = (100_000 * CHARS_PER_TOKEN) as f64 * RECENT_SHARE;
+        let skill_units: usize = selection.skills.iter().map(carried_skill_units).sum();
+        assert!((selection.kept_units + skill_units) as f64 <= budget);
+        assert!(selection.kept_units + skill_units <= plain.kept_units);
+
+        let out = assemble(selection, "summary", 100_000).expect("fits");
+        assert!(
+            (estimated_prompt_tokens(&out.messages) as f64) < 100_000.0 * TRIGGER_SHARE,
+            "the compacted session must not ask for the next compaction at once"
+        );
+    }
+
+    /// A skill larger than half the recent-turns budget is not carried: the summary
+    /// covers it as any other replaced message, and the compaction goes ahead instead
+    /// of being refused for not fitting.
+    #[test]
+    fn a_skill_too_large_to_carry_is_left_to_the_summary() {
+        let messages = session_loading(&[load("s1", "big", &skill("big", &"r".repeat(100_000)))]);
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        assert!(selection.carried_skills().is_empty());
+        let out = assemble(selection, "summary", 100_000).expect("compacts");
+        assert!(carried_answers(&out).is_empty());
+        let summary = out.messages[1].content.as_ref().unwrap().as_str().unwrap();
+        assert!(!summary.contains("the skills loaded before this compaction follow"));
+    }
+
+    /// The newest batch is kept whatever it costs; a skill is not carried into the room
+    /// that batch already takes.
+    #[test]
+    fn no_skill_is_carried_into_the_newest_batchs_room() {
+        let mut messages =
+            session_loading(&[load("s1", "conventions", &skill("conventions", "RULE-1"))]);
+        messages.extend(turn(999, 140_000));
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        assert!(selection.carried_skills().is_empty());
+    }
+
+    /// The thinking the summary request carries is held to the room the request leaves
+    /// of the window: the newest whole, the next cut to its end, older dropped.
+    #[test]
+    fn the_summary_request_holds_thinking_to_the_room_newest_first() {
+        let mut messages = session_loading(&[]);
+        let thoughts = [
+            (3, format!("OLDEST{}", "a".repeat(200_000))),
+            (6, format!("{}MIDDLE-END", "b".repeat(200_000))),
+            (9, format!("{}NEWEST", "c".repeat(150_000))),
+        ];
+        for (index, thought) in &thoughts {
+            assert!(messages[*index].tool_calls.is_some());
+            messages[*index].thought = Some(thought.clone());
+        }
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        let room = selection.thinking_room;
+        assert!(room > 150_006 && room < 350_000, "room {room}");
+        let request = selection.replaced_for_summary();
+        let carried: usize = request
+            .iter()
+            .filter_map(|m| m.thought.as_deref())
+            .map(text_units)
+            .sum();
+        assert!(carried <= room);
+        assert_eq!(
+            request[9 - 1].thought.as_deref(),
+            Some(thoughts[2].1.as_str())
+        );
+        let middle = request[6 - 1].thought.as_deref().expect("cut, not dropped");
+        assert!(middle.ends_with("MIDDLE-END") && middle.len() < thoughts[1].1.len());
+        assert_eq!(request[3 - 1].thought, None);
+    }
+
+    /// The room for thinking ends where the request, thinking counted at a token and a
+    /// half a character, reaches the trigger share: a thought of exactly the room is
+    /// carried whole, one character more is cut, and even Japanese thinking leaves the
+    /// summary's output its share of the window.
+    #[test]
+    fn the_thinking_room_stops_the_request_at_the_trigger() {
+        let messages = session_loading(&[]);
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        let request_units = message_units(&messages[0])
+            + selection.replaced.iter().map(message_units).sum::<usize>()
+            + text_units(&summary_prompt(selection.kept.len(), &[]));
+        let ceiling = (100_000.0 * CHARS_PER_TOKEN as f64 * TRIGGER_SHARE) as usize;
+        let room = selection.thinking_room;
+        assert_eq!(room, (ceiling - request_units) * 2 / 3);
+
+        let carried = |thought: String| {
+            let mut messages = messages.clone();
+            messages[3].thought = Some(thought);
+            let selection = select(&messages, 100_000, 0).expect("selects");
+            selection.replaced_for_summary()[3 - 1]
+                .thought
+                .clone()
+                .unwrap_or_default()
+        };
+        assert_eq!(carried("t".repeat(room)).len(), room);
+        assert_eq!(carried(format!("X{}", "t".repeat(room))), "t".repeat(room));
+
+        let japanese = carried("読".repeat(room));
+        let japanese_tokens = japanese.chars().count() as f64 * 1.5;
+        let request_tokens = request_units as f64 / CHARS_PER_TOKEN as f64 + japanese_tokens;
+        assert!(
+            request_tokens <= 100_000.0 * TRIGGER_SHARE,
+            "request {request_tokens}"
+        );
+    }
+
+    /// A skill the kept turns load takes nothing from the budget for carried skills:
+    /// it is counted once, as part of the turns that hold it, and the kept tail fills
+    /// the recent-turns share to within one turn.
+    #[test]
+    fn a_skill_in_the_kept_turns_is_not_counted_twice() {
+        let mut messages = session_loading(&[]);
+        messages.extend(load("s1", "big", &skill("big", &"r".repeat(40_000))));
+        messages.extend(turn(200, 2_000));
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        assert!(selection.carried_skills().is_empty());
+        assert!(
+            selection
+                .kept
+                .iter()
+                .any(|m| m.tool_call_id.as_deref() == Some("s1")),
+            "the load is kept"
+        );
+        let budget = ((100_000 * CHARS_PER_TOKEN) as f64 * RECENT_SHARE) as usize;
+        let one_turn: usize = turn(0, 2_000).iter().map(message_units).sum();
+        assert!(
+            selection.kept_units + one_turn > budget,
+            "kept {} of {budget}",
+            selection.kept_units
+        );
+    }
+
+    /// The end of a thought kept within a room counts a non-ASCII character as a token.
+    #[test]
+    fn a_thoughts_end_is_measured_like_the_window() {
+        assert_eq!(tail_within("abc読了def", 3), "def");
+        assert_eq!(tail_within("abc読了def", 7), "了def");
+        assert_eq!(tail_within("abc", 0), "");
+    }
+
+    /// The summary request names the carried skills, so the summary does not restate them.
+    #[test]
+    fn the_summary_prompt_names_the_carried_skills() {
+        let prompt = summary_prompt(3, &["conventions", "testing"]);
+        assert!(prompt.contains("(conventions, testing) are carried verbatim"));
+        assert!(!summary_prompt(3, &[]).contains("carried verbatim"));
+    }
+
     /// The summary prompt names the kept count, which is only knowable because the
     /// selection is made before the summary is asked for (#436).
     #[test]
     fn the_summary_prompt_names_the_kept_count() {
-        let prompt = summary_prompt(7);
+        let prompt = summary_prompt(7, &[]);
         assert!(prompt.contains("The final 7 messages"));
         assert!(prompt.contains("system prompt is preserved"));
     }

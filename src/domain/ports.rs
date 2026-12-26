@@ -478,6 +478,9 @@ pub trait AcpTurnObserver: Send {
     fn on_text_delta(&mut self, delta: &str) -> std::ops::ControlFlow<()>;
     fn on_context_usage(&mut self, used_prompt_tokens: u64);
     fn on_model_round_started(&mut self);
+    /// A piece of the thinking the executor streamed apart from its answer. Only some
+    /// executors send any; the default ignores it.
+    fn on_thought_delta(&mut self, _delta: &str) {}
 }
 
 /// Result of one ACP `session/prompt` turn.

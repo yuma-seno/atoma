@@ -133,6 +133,10 @@ struct PolicyHostState {
     /// next delta arrives, not when the round starts: no text may follow, and an atoma tool
     /// call may take `pending_text` in between, leaving nothing to separate.
     round_break: bool,
+    /// The thinking the executor streamed since the last message the turn recorded. It
+    /// rides on the next one (see `Message::thought`); thinking after which the turn
+    /// records nothing is dropped with the turn.
+    pending_thought: String,
     recorded_messages: Vec<Message>,
     server_calls: Vec<(Option<String>, String)>,
     call_seq: u64,
@@ -182,6 +186,7 @@ impl AcpPolicyHost {
             state: Mutex::new(PolicyHostState {
                 pending_text: String::new(),
                 round_break: false,
+                pending_thought: String::new(),
                 recorded_messages: Vec::new(),
                 server_calls: Vec::new(),
                 call_seq: 0,
@@ -226,6 +231,7 @@ impl AcpPolicyHost {
         let mut state = self.state.lock().unwrap();
         state.pending_stop = None;
         state.pending_text.clear();
+        state.pending_thought.clear();
         state.tools_called_this_turn = 0;
         let next_iter = state.iterations + 1;
         if let Some(max) = self.max_iterations {
@@ -264,11 +270,25 @@ impl AcpPolicyHost {
         self.state.lock().unwrap().pending_text = text;
     }
 
+    /// The thinking streamed since the last recorded message, taken out of the host;
+    /// `None` when there was none.
+    fn take_pending_thought(&self) -> Option<String> {
+        take_thought(&mut self.state.lock().unwrap())
+    }
+
+    fn restore_pending_thought(&self, thought: Option<String>) {
+        self.state.lock().unwrap().pending_thought = thought.unwrap_or_default();
+    }
+
     fn flush_partial_text(&self, session: &mut Session) {
         let mut state = self.state.lock().unwrap();
         let text = std::mem::take(&mut state.pending_text);
+        let thought = take_thought(&mut state);
         if !text.trim().is_empty() {
-            session.messages.push(Message::assistant(Some(&text), None));
+            session.messages.push(Message {
+                thought,
+                ..Message::assistant(Some(&text), None)
+            });
         }
     }
 
@@ -309,18 +329,22 @@ impl AcpToolHost for AcpPolicyHost {
             let t = std::mem::take(&mut state.pending_text);
             (!t.is_empty()).then_some(t)
         };
+        let thought = take_thought(&mut state);
 
-        let assistant_msg = Message::assistant(
-            pending_text.as_deref(),
-            Some(vec![ToolCall {
-                id: call_id.clone(),
-                type_: "function".to_string(),
-                function: ToolCallFunction {
-                    name: canonical_name.to_string(),
-                    arguments: canonical_args,
-                },
-            }]),
-        );
+        let assistant_msg = Message {
+            thought,
+            ..Message::assistant(
+                pending_text.as_deref(),
+                Some(vec![ToolCall {
+                    id: call_id.clone(),
+                    type_: "function".to_string(),
+                    function: ToolCallFunction {
+                        name: canonical_name.to_string(),
+                        arguments: canonical_args,
+                    },
+                }]),
+            )
+        };
         state.tools_called_this_turn += 1;
 
         match call_outcome {
@@ -481,6 +505,18 @@ impl AcpTurnObserver for TurnObserver<'_> {
         AcpPolicyHost::set_stop_if_higher(&mut state, PendingStop::ContextBudget(exceeded));
     }
 
+    fn on_thought_delta(&mut self, delta: &str) {
+        if self.host.session_ended() {
+            return;
+        }
+        self.host
+            .state
+            .lock()
+            .unwrap()
+            .pending_thought
+            .push_str(delta);
+    }
+
     fn on_model_round_started(&mut self) {
         let mut state = self.host.state.lock().unwrap();
         state.round_break = true;
@@ -494,6 +530,12 @@ impl AcpTurnObserver for TurnObserver<'_> {
         }
         state.iterations = next;
     }
+}
+
+/// The pending thinking, taken; `None` when it is only whitespace.
+fn take_thought(state: &mut PolicyHostState) -> Option<String> {
+    let thought = std::mem::take(&mut state.pending_thought);
+    (!thought.trim().is_empty()).then_some(thought)
 }
 
 fn extract_blocks_and_text(msg: &Message) -> Vec<AcpPromptBlock> {
@@ -1067,11 +1109,13 @@ async fn drive_acp_turns(
                 // summary covers it. A refusal takes it back out: the session is then as
                 // it was, and the turn's text is still the turn's to answer or resume.
                 let turn_text = host.take_pending_text();
+                let turn_thought = host.take_pending_thought();
                 let recorded = !turn_text.trim().is_empty();
                 if recorded {
-                    session
-                        .messages
-                        .push(Message::assistant(Some(&turn_text), None));
+                    session.messages.push(Message {
+                        thought: turn_thought.clone(),
+                        ..Message::assistant(Some(&turn_text), None)
+                    });
                 }
                 match compact_session(
                     session,
@@ -1109,6 +1153,7 @@ async fn drive_acp_turns(
                             session.messages.pop();
                         }
                         host.restore_pending_text(turn_text);
+                        host.restore_pending_thought(turn_thought);
                         compacted_without_progress = false;
                         compaction_refused = true;
                         if interrupted {
@@ -1149,6 +1194,7 @@ async fn drive_acp_turns(
             let mut st = host.state.lock().unwrap();
             std::mem::take(&mut st.pending_text)
         };
+        let trailing_thought = host.take_pending_thought();
         let answer_text = if host.tools_called_this_turn() > 0 {
             trailing_text
         } else {
@@ -1184,6 +1230,7 @@ async fn drive_acp_turns(
             consecutive_intros += 1;
             session.messages.push(Message {
                 finish_reason: Some(finish_reason),
+                thought: trailing_thought.clone(),
                 ..Message::assistant(Some(&answer_text), None)
             });
             let nudge = "You ended with an introductory statement without completing the work. Please proceed and finish the task.";
@@ -1194,6 +1241,7 @@ async fn drive_acp_turns(
 
         session.messages.push(Message {
             finish_reason: Some(finish_reason),
+            thought: trailing_thought,
             ..Message::assistant(Some(&answer_text), None)
         });
 
@@ -1205,5 +1253,33 @@ async fn drive_acp_turns(
             text: answer_text,
             reason,
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The transcript a restarted ACP session is sent carries the calls and the answers,
+    /// never the thinking kept for the summary.
+    #[test]
+    fn the_restart_transcript_leaves_the_thinking_out() {
+        let messages = vec![
+            Message::user("review the PR"),
+            Message {
+                thought: Some("NOTE: f1 is read".into()),
+                ..Message::assistant(Some("reading f2"), None)
+            },
+            Message::user("go on"),
+        ];
+        let text: String = format_prompt_from_slice(&messages, false)
+            .into_iter()
+            .filter_map(|block| match block {
+                AcpPromptBlock::Text(text) => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert!(text.contains("reading f2"), "{text}");
+        assert!(!text.contains("NOTE: f1 is read"), "{text}");
     }
 }

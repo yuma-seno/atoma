@@ -377,6 +377,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
                     provider_items: None,
                     reasoning_content: None,
                     finish_reason: None,
+                    thought: None,
                 }
             } else {
                 Message::assistant(Some("work continues"), None)
@@ -1415,4 +1416,215 @@ async fn an_acp_turn_that_stays_past_the_trigger_after_compaction_is_the_context
 
     assert!(is_soft_stop(&error), "{error:#}");
     assert_eq!(facts.compactions, 1);
+}
+
+// ── An executor's thinking reaches the compaction summary ────────────────────
+
+/// Thinks before each of two tool calls, then reports a prompt past the trigger; the
+/// next turn answers. Each tool answers with more than the recent-turns window, so
+/// only the newest call is kept and the first one is summarized.
+#[derive(Clone, Default)]
+struct ThinkingAcp {
+    turns: Arc<Mutex<u32>>,
+    summary_requests: Arc<Mutex<Vec<Vec<Message>>>>,
+    /// Think, answer and pass the trigger in one turn, and refuse the summary.
+    refuse_summary: bool,
+}
+
+struct ThinkingAcpSession {
+    agent: ThinkingAcp,
+    host: Arc<dyn AcpToolHost>,
+}
+
+#[async_trait]
+impl AcpSessionHandle for ThinkingAcpSession {
+    fn did_resume(&self) -> bool {
+        false
+    }
+
+    async fn run_prompt(
+        &mut self,
+        _prompt: Vec<AcpPromptBlock>,
+        observer: &mut dyn AcpTurnObserver,
+        _cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome> {
+        let turn = {
+            let mut turns = self.agent.turns.lock().unwrap();
+            *turns += 1;
+            *turns
+        };
+        if turn == 1 && self.agent.refuse_summary {
+            observer.on_thought_delta("NOTE-C: the answer is ready");
+            let _ = observer.on_text_delta("ANSWER");
+            observer.on_context_usage(33_000);
+            return Ok(AcpTurnOutcome::Completed {
+                text: "ANSWER".to_string(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            });
+        }
+        if turn == 1 {
+            for note in ["NOTE-A: f1 is read, f2 is next", "NOTE-B: f2 is read"] {
+                observer.on_thought_delta(note);
+                self.host
+                    .call_tool("stub__read", &serde_json::json!({}))
+                    .await;
+            }
+            observer.on_context_usage(33_000);
+        }
+        Ok(AcpTurnOutcome::Completed {
+            text: "done".to_string(),
+            finish_reason: FinishReason::Stop,
+            usage: None,
+        })
+    }
+
+    async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
+        None
+    }
+}
+
+#[async_trait]
+impl AcpAgentPort for ThinkingAcp {
+    fn provider_name(&self) -> &'static str {
+        "thinking"
+    }
+
+    async fn start_session(
+        &self,
+        _spec: AcpSessionSpec,
+        host: Arc<dyn AcpToolHost>,
+    ) -> Result<Box<dyn AcpSessionHandle>> {
+        Ok(Box::new(ThinkingAcpSession {
+            agent: self.clone(),
+            host,
+        }))
+    }
+
+    async fn summarize_compaction(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+    ) -> Result<LlmResponse> {
+        unreachable!("the runner summarizes through the LLM port")
+    }
+}
+
+#[async_trait]
+impl LlmPort for ThinkingAcp {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        self.summary_requests
+            .lock()
+            .unwrap()
+            .push(messages.to_vec());
+        if self.refuse_summary {
+            anyhow::bail!("the provider refused the summary request");
+        }
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("THE-SUMMARY"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+
+    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
+        Some(self)
+    }
+}
+
+struct BigReadMcpFactory;
+#[async_trait::async_trait]
+impl McpFactory for BigReadMcpFactory {
+    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
+        Ok(Box::new(
+            MockMcpRegistry::new()
+                .with_tool("stub__read", "read")
+                .with_response("stub__read", &"y".repeat(60_000)),
+        ))
+    }
+}
+
+/// A model told to think silently keeps its notes on what it has read in its thinking.
+/// The thinking before a tool call rides on that call's message, so the summary of the
+/// part a compaction replaces is asked with the notes, and the resumed run does not
+/// read again what it had read.
+#[tokio::test]
+async fn an_acp_executors_thinking_is_in_the_summary_request() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = ThinkingAcp::default();
+    let mut facts = RunFacts::default();
+    let outcome = run_with_tools(
+        &llm,
+        &SeededSessionPort::default(),
+        &BigReadMcpFactory,
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("the compaction made progress");
+
+    assert!(matches!(outcome, RunOutcome::Completed { .. }));
+    assert_eq!(facts.compactions, 1);
+    let requests = llm.summary_requests.lock().unwrap();
+    assert_eq!(requests.len(), 1, "one summary was asked");
+    let summarized = requests[0]
+        .iter()
+        .find(|m| m.thought.is_some())
+        .expect("a message the summary replaces carries its thinking");
+    assert_eq!(
+        summarized.thought.as_deref(),
+        Some("NOTE-A: f1 is read, f2 is next")
+    );
+    assert!(
+        summarized.tool_calls.is_some(),
+        "the thinking rides on the call it came before"
+    );
+}
+
+/// A refused summary gives the session back as it was, and the turn's thinking with
+/// it: the answer the turn then records still carries the thinking that came before it.
+#[tokio::test]
+async fn a_refused_summary_gives_the_thinking_back_to_the_turn() {
+    let dir = ::tempfile::tempdir().unwrap();
+    let llm = ThinkingAcp {
+        refuse_summary: true,
+        ..Default::default()
+    };
+    let session = SeededSessionPort::default();
+    let mut facts = RunFacts::default();
+    let outcome = run_with_tools(&llm, &session, &BigReadMcpFactory, 40_000, &dir, &mut facts)
+        .await
+        .expect("a refused compaction below the window does not end the run");
+
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        llm.summary_requests.lock().unwrap().len(),
+        1,
+        "asked and refused"
+    );
+    assert_eq!(facts.compactions, 0);
+    let saved = session.saved.lock().unwrap();
+    let last = saved
+        .last()
+        .and_then(|messages| messages.iter().rev().find(|m| m.role == "assistant"))
+        .expect("the run recorded an answer");
+    assert_eq!(
+        last.content.as_ref().and_then(|c| c.as_str()),
+        Some("ANSWER")
+    );
+    assert_eq!(last.thought.as_deref(), Some("NOTE-C: the answer is ready"));
 }

@@ -614,9 +614,10 @@ async fn summarize_and_replace(
     if let Some(system) = selection.system() {
         summary_request.push(system.clone());
     }
-    summary_request.extend(selection.replaced().iter().cloned());
+    summary_request.extend(selection.replaced_for_summary());
     summary_request.push(Message::user(&context_budget::summary_prompt(
         selection.kept_messages(),
+        &selection.carried_skills(),
     )));
     let mut detector = RepetitionDetector::new();
     let mut on_delta = |delta: &str| -> Result<()> {
@@ -1465,6 +1466,7 @@ mod tests {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         }
     }
 
@@ -1563,6 +1565,7 @@ mod tests {
             provider_items: None,
             reasoning_content: None,
             finish_reason: None,
+            thought: None,
         };
         let messages = [anthropic];
         let sent = messages_for_provider(&messages, false);

@@ -235,9 +235,16 @@ fn summary_text(content: &Value) -> String {
 }
 
 /// The whole summary request as one text block.
+///
+/// A message's thinking comes before its content, in the order the executor sent
+/// them: it is where a model that thinks silently keeps its notes on what it has done
+/// and what is next, which is what the summary is asked to keep (`Message::thought`).
 fn summary_prompt_text(messages: &[Message]) -> String {
     let mut prompt_text = String::new();
     for msg in messages {
+        if let Some(thought) = msg.thought.as_deref().filter(|t| !t.trim().is_empty()) {
+            prompt_text.push_str(&format!("[{} thinking]\n{}\n\n", msg.role, thought));
+        }
         if let Some(content) = &msg.content {
             let body = summary_text(content);
             if !body.trim().is_empty() {
@@ -521,6 +528,7 @@ impl ChildProcess {
 
 enum TurnStreamEvent {
     TextDelta(String),
+    ThoughtDelta(String),
     ContextUsage(u64),
     ModelRoundStarted,
 }
@@ -582,6 +590,9 @@ impl AcpSessionHandle for LiveAcpSession {
                                 let _ = combined_cancel_tx.send(true);
                             }
                         }
+                        Some(TurnStreamEvent::ThoughtDelta(chunk)) => {
+                            observer.on_thought_delta(&chunk);
+                        }
                         Some(TurnStreamEvent::ContextUsage(used)) => {
                             observer.on_context_usage(used);
                         }
@@ -606,6 +617,9 @@ impl AcpSessionHandle for LiveAcpSession {
                         match ev {
                             TurnStreamEvent::TextDelta(chunk) => {
                                 let _ = observer.on_text_delta(&chunk);
+                            }
+                            TurnStreamEvent::ThoughtDelta(chunk) => {
+                                observer.on_thought_delta(&chunk);
                             }
                             TurnStreamEvent::ContextUsage(used) => {
                                 observer.on_context_usage(used);
@@ -1047,12 +1061,17 @@ async fn execute_prompt_turn(
                                 text.push_str(&t.text);
                                 let _ = event_tx.send(TurnStreamEvent::TextDelta(t.text));
                             }
-                            SessionUpdate::AgentThoughtChunk(_)
-                                if saw_tool_activity_since_round =>
-                            {
-                                saw_tool_activity_since_round = false;
-                                round_break = true;
-                                let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
+                            SessionUpdate::AgentThoughtChunk(ContentChunk { content, .. }) => {
+                                if saw_tool_activity_since_round {
+                                    saw_tool_activity_since_round = false;
+                                    round_break = true;
+                                    let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
+                                }
+                                // Not the answer, so not `text`; handed on for the
+                                // compaction summary (see `Message::thought`).
+                                if let ContentBlock::Text(t) = content {
+                                    let _ = event_tx.send(TurnStreamEvent::ThoughtDelta(t.text));
+                                }
                             }
                             SessionUpdate::ToolCall(tc) => {
                                 called_tool = true;
@@ -1376,6 +1395,27 @@ pub(crate) mod tests {
         assert!(text.contains("look at this"));
     }
 
+    /// A message's thinking is in the summary request, before its content: a model
+    /// that thinks silently keeps its notes on what it has read there.
+    #[test]
+    fn summary_prompt_carries_thinking_before_the_content() {
+        let messages = vec![
+            Message::user("review the PR"),
+            Message {
+                thought: Some("f1 is read; f2 is next".into()),
+                ..Message::assistant(Some("reading f2"), None)
+            },
+        ];
+        let text = summary_prompt_text(&messages);
+        let thinking = text
+            .find("[assistant thinking]\nf1 is read; f2 is next")
+            .expect("the thinking is in the request");
+        let content = text
+            .find("[assistant]\nreading f2")
+            .expect("so is the content");
+        assert!(thinking < content, "{text}");
+    }
+
     #[test]
     fn summary_prompt_has_no_long_base64_run() {
         let big = "A".repeat(200_000);
@@ -1681,6 +1721,7 @@ pub(crate) mod tests {
 
     pub(crate) struct StubObserver {
         pub(crate) deltas: Vec<String>,
+        thoughts: Vec<String>,
         rounds: usize,
         last_context: Option<u64>,
     }
@@ -1695,6 +1736,9 @@ pub(crate) mod tests {
         }
         fn on_model_round_started(&mut self) {
             self.rounds += 1;
+        }
+        fn on_thought_delta(&mut self, delta: &str) {
+            self.thoughts.push(delta.to_string());
         }
     }
 
@@ -1798,6 +1842,7 @@ pub(crate) mod tests {
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let mut observer = StubObserver {
             deltas: vec![],
+            thoughts: vec![],
             rounds: 0,
             last_context: None,
         };
@@ -1843,6 +1888,44 @@ pub(crate) mod tests {
 
     pub(crate) fn text_chunk(text: &str) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
+    }
+
+    fn thought_chunk(text: &str) -> SessionUpdate {
+        SessionUpdate::AgentThoughtChunk(ContentChunk::new(ContentBlock::from(text)))
+    }
+
+    /// Thinking is handed on apart from the answer: it is not the turn's text, and it is
+    /// not dropped either, because a compaction's summary needs it (`Message::thought`).
+    #[tokio::test]
+    async fn thinking_is_handed_on_apart_from_the_answer() {
+        let (outcome, observer) = run_prompt_on_mock(vec![
+            thought_chunk("f1 is read; "),
+            thought_chunk("f2 is next"),
+            text_chunk("answer"),
+        ])
+        .await;
+
+        match outcome {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, "answer"),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+        assert_eq!(observer.thoughts, vec!["f1 is read; ", "f2 is next"]);
+        assert_eq!(observer.deltas, vec!["answer"]);
+    }
+
+    /// Thinking after a tool call still starts a new model round, as it did when the
+    /// thinking itself was dropped.
+    #[tokio::test]
+    async fn thinking_after_a_tool_call_starts_a_round() {
+        let (_outcome, observer) = run_prompt_on_mock(vec![
+            text_chunk("before"),
+            finished_tool_call(),
+            thought_chunk("next"),
+        ])
+        .await;
+
+        assert_eq!(observer.rounds, 1);
+        assert_eq!(observer.thoughts, vec!["next"]);
     }
 
     const FAILURE_PREFIX: &str = "! agent failed:";
@@ -2090,6 +2173,7 @@ pub(crate) mod tests {
         let (_cancel_tx, cancel_rx) = watch::channel(false);
         let mut observer = StubObserver {
             deltas: vec![],
+            thoughts: vec![],
             rounds: 0,
             last_context: None,
         };
