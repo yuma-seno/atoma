@@ -1,10 +1,40 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T03:10:13.380Z",
+  "generatedAt": "2026-12-26T03:33:00.138Z",
   "fullReadAt": "2026-12-26T03:10:13.380Z",
+  "runNumber": "55",
   "truncated": [],
   "issues": [
+    {
+      "number": 362,
+      "title": "antigravity の上限切れを失敗として扱い、次の行に回す",
+      "url": "https://github.com/yuma-seno/atoma/issues/362",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-26T03:32:58Z",
+      "prs": []
+    },
     {
       "number": 349,
       "title": "MCP の道具の定義から、RE2 で読めない pattern を外して渡す",
