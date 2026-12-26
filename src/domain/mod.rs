@@ -1,5 +1,6 @@
 pub mod agent;
 pub mod context_budget;
+pub mod inference_failure;
 pub mod ports;
 pub mod repetition;
 pub mod session;

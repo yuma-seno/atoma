@@ -344,6 +344,7 @@ impl AntigravityClient {
             usage_reporting: UsageReporting::PerTurn,
             turn_failure_reporting: TurnFailureReporting::MessageText {
                 prefixes: &[EXECUTOR_ERROR_PREFIX, QUOTA_REACHED_PREFIX],
+                quota_prefix: QUOTA_REACHED_PREFIX,
                 is_toolless_failure: is_lone_warning_line,
             },
             tolerate_unlisted_model_option: false,

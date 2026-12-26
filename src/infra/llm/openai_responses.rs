@@ -20,6 +20,7 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::domain::inference_failure::{InferenceFailure, ProviderError};
 use crate::domain::ports::{
     DeltaHandler, FinishReason, LlmChoice, LlmPort, LlmResponse, LlmUsage, PromptTooLong,
 };
@@ -391,7 +392,12 @@ fn failed_response(
             if codes.any(is_too_long_code) {
                 PromptTooLong(report).into()
             } else {
-                anyhow::anyhow!(report)
+                let names = [error_type, error.code.as_deref()].into_iter().flatten();
+                ProviderError {
+                    report,
+                    failure: InferenceFailure::classify(None, names),
+                }
+                .into()
             }
         }
         None => anyhow::anyhow!(

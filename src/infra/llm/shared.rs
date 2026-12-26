@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use crate::domain::inference_failure::{InferenceFailure, ProviderError};
 use crate::domain::ports::{
     DeltaHandler, FinishReason, LlmChoice, LlmResponse, LlmUsage, PromptTooLong,
 };
@@ -476,19 +477,37 @@ fn provider_refusal(
     status: Option<reqwest::StatusCode>,
     error_obj: Option<&Value>,
 ) -> anyhow::Error {
-    let codes = error_obj
-        .into_iter()
-        .flat_map(|error| [error.get("code"), error.pointer("/metadata/error_type")]);
+    let field = |pointer: &str| error_obj.and_then(|error| error.pointer(pointer));
+    let codes = [field("/code"), field("/metadata/error_type")];
     if status == Some(reqwest::StatusCode::PAYLOAD_TOO_LARGE)
         || codes
+            .into_iter()
             .flatten()
             .filter_map(Value::as_str)
             .any(is_too_long_code)
     {
-        PromptTooLong(report).into()
-    } else {
-        anyhow::anyhow!(report)
+        return PromptTooLong(report).into();
     }
+    // Under HTTP 200 and mid-stream there is no status, and some providers put one in
+    // `code` instead.
+    let code = status.map(|status| status.as_u16()).or_else(|| {
+        field("/code")
+            .and_then(Value::as_u64)
+            .and_then(|code| u16::try_from(code).ok())
+    });
+    let names = [
+        field("/type"),
+        field("/metadata/error_type"),
+        field("/code"),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(Value::as_str);
+    ProviderError {
+        report,
+        failure: InferenceFailure::classify(code, names),
+    }
+    .into()
 }
 
 /// [`provider_refusal`] for a non-2xx reply, whose `error` object is in the body.

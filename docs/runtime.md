@@ -336,6 +336,7 @@ the same on all of them.
 | `session_path` | string \| null | Where the session is written, when `--in-session` or `--out-session` asked for one. |
 | `ended_because` | string | Why the run ended: one of the seven words below. |
 | `loop_abort` | object \| null | The tool-call guard's verdict, `null` when it did not stop this run. `rule`, `tool`, `arguments` (shortened, with the real size when cut), `count`, `call` (which tool call of the run, from 1), `capped` (the repeated answer was itself truncated by the output cap) and, for `identical_failures`, `last_error`. |
+| `inference_failure` | object \| null | Why inference failed, `null` on every other ending. See [Inference failures](#inference-failures). |
 | `loop_recoveries` | number | How many guard recovery notes this run was handed: 0 or 1, and only under `--loop-retries`. A run that was caught, told, and went on reports `1` here and `null` in `loop_abort`. |
 | `seconds` | number | Wall clock for the whole run, including parsing the agent definition and starting every tool server. |
 | `iterations` | number | Round trips the inference loop made, counted as each response arrives, so a re-requested contentless completion counts. A compaction's summarizing inference is in `usage` but not in this count. |
@@ -373,6 +374,34 @@ every run that touched it. A run the guard stopped carries the same `loop_abort`
 object there, and a run it caught and recovered carries `loop_recoveries: 1` instead.
 The envelope describes one run and is printed whenever `--output json` is set; `atoma_runs`
 is the history and exists only when a session file is written.
+
+### Inference failures
+
+A run that ends `failed` because inference did carries `inference_failure`, in the
+envelope and in its `atoma_runs` record. No other ending has it in the record: not a
+success, not a soft stop, not a loop-guard verdict, and not a setup error, which saves
+no session at all.
+
+```json
+{ "ended_because": "failed",
+  "inference_failure": { "kind": "transient", "code": 529, "type": "overloaded_error" } }
+```
+
+| `kind` | What the provider's structure said |
+| --- | --- |
+| `quota` | the allowance is used up: status or code 402, `insufficient_quota`, `billing_error`, `codex-acp`'s usage and spend limits, `agy`'s "Individual quota reached", ACP error `-32003` |
+| `auth` | 401, 403, an authentication or permission error type, ACP error `-32000` |
+| `transient` | 429, 502, 503, 504, 529, or a rate-limit or overload error type |
+| `request` | 400, 404, 413, 422, or an invalid-request or unknown-model error type |
+| `provider` | everything else: 500, a dropped connection, a blocked or contentless answer, and anything with no structure to read |
+
+The rows are tried in this order, so a 429 naming `insufficient_quota` is `quota`.
+`code` is the HTTP status, or the provider's numeric code where there is no status, and
+`type` is the provider's own identifier; either is absent when there is none. Branch on
+`kind` alone. A compaction summary that fails is not an inference failure here: the run
+ends `context_limit`.
+
+`atoma_runs` has no length limit.
 
 ## Machine-readable lines
 
