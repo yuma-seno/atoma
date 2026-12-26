@@ -338,16 +338,26 @@ impl AntigravityClient {
             new_session_meta: Map::new(),
             extra_config_options,
             usage_reporting: UsageReporting::PerTurn,
-            turn_failure_reporting: TurnFailureReporting::MessagePrefixes(&[
-                EXECUTOR_ERROR_PREFIX,
-                QUOTA_REACHED_PREFIX,
-            ]),
+            turn_failure_reporting: TurnFailureReporting::MessageText {
+                prefixes: &[EXECUTOR_ERROR_PREFIX, QUOTA_REACHED_PREFIX],
+                is_toolless_failure: is_lone_warning_line,
+            },
             tolerate_unlisted_model_option: false,
             isolated_home: Some(home),
             resume_session_id,
             state_sync: Some(state_sync),
         })
     }
+}
+
+/// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
+/// English. Asking for the English letter lets a one-line warning in Japanese stand as an answer.
+fn is_lone_warning_line(answer: &str) -> bool {
+    let line = answer.trim();
+    !line.contains('\n')
+        && line
+            .strip_prefix("⚠ ")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
 fn random_agent_name() -> Result<String> {
@@ -504,6 +514,7 @@ mod tests {
     use super::*;
     use crate::domain::ports::AcpTurnOutcome;
     use crate::infra::acp::tests::{run_prompt_answered, text_chunk, StubObserver};
+    use agent_client_protocol::v1::schema::{SessionUpdate, ToolCall, ToolCallStatus};
 
     #[test]
     fn effort_rejects_unknown_levels() {
@@ -564,6 +575,12 @@ mod tests {
 
     /// Runs one turn in which the agent streams `text`, read the way this provider is launched.
     async fn turn_streaming(text: &str) -> (anyhow::Result<AcpTurnOutcome>, StubObserver) {
+        turn_sending(vec![text_chunk(text)]).await
+    }
+
+    async fn turn_sending(
+        updates: Vec<SessionUpdate>,
+    ) -> (anyhow::Result<AcpTurnOutcome>, StubObserver) {
         let client = AntigravityClient::new(
             DEFAULT_BINARY.to_string(),
             Login::Own,
@@ -571,7 +588,58 @@ mod tests {
             Duration::from_secs(60),
         );
         let config = client.build_launch_config(None).unwrap();
-        run_prompt_answered(vec![text_chunk(text)], None, config.turn_failure_reporting).await
+        run_prompt_answered(updates, None, config.turn_failure_reporting).await
+    }
+
+    fn assert_completed(outcome: anyhow::Result<AcpTurnOutcome>, answer: &str) {
+        match outcome.expect(answer) {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
+    /// `agy` has more failure messages than the ones known by their opening words.
+    #[tokio::test]
+    async fn a_lone_warning_line_without_a_tool_call_fails_the_turn() {
+        let streamed = "\n⚠ failed to construct executor: plan model not specified\n";
+
+        let (outcome, _) = turn_streaming(streamed).await;
+
+        let error = outcome.expect_err(streamed);
+        assert!(error.to_string().contains(streamed.trim()), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_going_on_after_a_warning_line_completes() {
+        let answer = "⚠ Breaking change ahead.\nRename the key before upgrading.";
+
+        let (outcome, _) = turn_streaming(answer).await;
+
+        assert_completed(outcome, answer);
+    }
+
+    #[tokio::test]
+    async fn an_answer_whose_warning_line_arrives_alone_completes() {
+        let chunks = [
+            "⚠ Breaking change ahead.\n",
+            "Rename the key before upgrading.",
+        ];
+
+        let (outcome, _) = turn_sending(chunks.map(text_chunk).to_vec()).await;
+
+        assert_completed(outcome, &chunks.concat());
+    }
+
+    #[tokio::test]
+    async fn a_lone_warning_line_after_a_tool_call_completes() {
+        let answer = "⚠ One test is still failing.";
+        let tool_call = SessionUpdate::ToolCall(
+            ToolCall::new("tc-1", "Run tests").status(ToolCallStatus::Completed),
+        );
+
+        let (outcome, _) = turn_sending(vec![tool_call, text_chunk(answer)]).await;
+
+        assert_completed(outcome, answer);
     }
 
     #[tokio::test]
@@ -596,9 +664,6 @@ mod tests {
 
         let (outcome, _) = turn_streaming(answer).await;
 
-        match outcome.unwrap() {
-            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
-            other => panic!("unexpected outcome: {other:?}"),
-        }
+        assert_completed(outcome, answer);
     }
 }
