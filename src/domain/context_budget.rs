@@ -217,9 +217,17 @@ struct CarriedSkill<'a> {
 /// The skills `messages` loaded, in the order they were answered: each `load_skill`
 /// call whose answer is a loaded skill. An answer that is an error loaded nothing.
 fn loaded_skills(messages: &[Message]) -> Vec<CarriedSkill<'_>> {
+    skill_loads(messages)
+        .into_iter()
+        .map(|(_, skill)| skill)
+        .collect()
+}
+
+/// [`loaded_skills`], each with the index of the answer that loaded it.
+fn skill_loads(messages: &[Message]) -> Vec<(usize, CarriedSkill<'_>)> {
     let mut called: HashMap<&str, String> = HashMap::new();
     let mut loaded = Vec::new();
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
         for call in message.tool_calls.iter().flatten() {
             if call.function.name != LOAD_SKILL_TOOL {
                 continue;
@@ -239,10 +247,13 @@ fn loaded_skills(messages: &[Message]) -> Vec<CarriedSkill<'_>> {
             continue;
         }
         if let Some(name) = called.get(id.as_str()) {
-            loaded.push(CarriedSkill {
-                name: name.clone(),
-                text,
-            });
+            loaded.push((
+                index,
+                CarriedSkill {
+                    name: name.clone(),
+                    text,
+                },
+            ));
         }
     }
     loaded
@@ -320,8 +331,9 @@ pub struct Selection<'a> {
     kept_units: usize,
     /// The skills the replaced part loaded that must survive it.
     skills: Vec<CarriedSkill<'a>>,
-    /// What the summary request leaves of the window, in the same units: the room for
-    /// the thinking the replaced messages carry.
+    /// What the summary request leaves below the trigger share of the window, in the
+    /// same units and counted at the dense end: the room for the thinking the replaced
+    /// messages carry.
     thinking_room: usize,
 }
 
@@ -356,7 +368,7 @@ impl<'a> Selection<'a> {
     /// The replaced messages as the summary request carries them.
     ///
     /// Their thinking is counted in no prompt size, so it is held to the room the
-    /// request leaves of the window: the newest first, because it is where a model
+    /// request leaves below the trigger: the newest first, because it is where a model
     /// that thinks silently noted how far the work had got. The newest thinking that
     /// does not fit whole keeps its end; any older is dropped.
     pub fn replaced_for_summary(&self) -> Vec<Message> {
@@ -426,7 +438,8 @@ pub fn select(
     // compacted session is no larger than one without them and does not reach the
     // trigger again at once. They come first, up to half of it and never into what
     // the newest batch needs: a skill that does not fit is left to the summary, as
-    // any other replaced message.
+    // any other replaced message. Only the skills a keep would carry are spent: one
+    // the kept turns load is there already, and counted as part of them.
     let newest_units: usize = match body.len() {
         0 => 0,
         n => body[batch_start(body, n - 1)..]
@@ -435,8 +448,7 @@ pub fn select(
             .sum(),
     };
     let skill_budget = (budget_units / 2).min(budget_units.saturating_sub(newest_units));
-    let (carriable, skill_units) = skills_within(body, skill_budget);
-    let budget_units = budget_units - skill_units;
+    let loads = skill_loads(body);
 
     let mut keep_from = body.len();
     let mut kept_units = 0usize;
@@ -448,7 +460,8 @@ pub fn select(
         // exchange alone exceeds the budget has no smaller selection to offer.
         // Whether that selection can be compacted at all is the fit check in
         // `assemble`, not a reason to walk further back.
-        if batches > 0 && kept_units + batch_units > budget_units {
+        let (_, skill_units) = carried_within(&loads, start, skill_budget);
+        if batches > 0 && kept_units + batch_units + skill_units > budget_units {
             break;
         }
         keep_from = start;
@@ -476,31 +489,46 @@ pub fn select(
 
     let replaced = &body[..keep_from];
     let kept = &body[keep_from..];
+    let (carriable, _) = carried_within(&loads, keep_from, skill_budget);
     let mut skills = skills_in_force(replaced, kept);
     skills.retain(|skill| carriable.contains(&skill.name));
-    // What the summary request leaves of the window is the room for the thinking it
-    // carries: the request is the system prompt, the replaced part and the prompt,
-    // and the thinking is counted nowhere else.
+    // The thinking the summary request carries is counted in no prompt size, so its
+    // room is what the request leaves below the trigger share of the window -- the
+    // rest is the summary's own output -- and it is measured at the dense end of a
+    // Japanese character, a token and a half (see `text_units`), so that thinking
+    // the estimate undercounts still leaves the request within that share.
     let names: Vec<&str> = skills.iter().map(|s| s.name.as_str()).collect();
     let request_units = system.map(message_units).unwrap_or(0)
         + replaced.iter().map(message_units).sum::<usize>()
         + text_units(&summary_prompt(kept.len(), &names));
+    let request_ceiling = (window_units as f64 * TRIGGER_SHARE) as usize;
     Some(Selection {
         system,
         replaced,
         kept,
         kept_units,
         skills,
-        thinking_room: window_units.saturating_sub(request_units),
+        thinking_room: request_ceiling.saturating_sub(request_units) * 2 / 3,
     })
 }
 
-/// The skills loaded in `messages` that fit `budget` when carried, the most recently
-/// loaded first, and what carrying them costs.
-fn skills_within(messages: &[Message], budget: usize) -> (HashSet<String>, usize) {
+/// The skills a keep of `body[keep_from..]` would carry within `budget`, and what
+/// carrying them costs: the ones `loads` answered before `keep_from` and not again
+/// after it, each as last loaded, the most recently loaded first.
+fn carried_within(
+    loads: &[(usize, CarriedSkill<'_>)],
+    keep_from: usize,
+    budget: usize,
+) -> (HashSet<String>, usize) {
+    let mut seen = HashSet::new();
     let mut chosen = HashSet::new();
     let mut used = 0usize;
-    for skill in skills_in_force(messages, &[]).iter().rev() {
+    for (index, skill) in loads.iter().rev() {
+        // The newest load of a name is the one that counts; if the kept turns hold
+        // it, the skill is there verbatim and nothing is carried.
+        if !seen.insert(skill.name.as_str()) || *index >= keep_from {
+            continue;
+        }
         let units = carried_skill_units(skill);
         if used + units <= budget {
             used += units;
@@ -1042,6 +1070,68 @@ mod tests {
         let middle = request[6 - 1].thought.as_deref().expect("cut, not dropped");
         assert!(middle.ends_with("MIDDLE-END") && middle.len() < thoughts[1].1.len());
         assert_eq!(request[3 - 1].thought, None);
+    }
+
+    /// The room for thinking ends where the request, thinking counted at a token and a
+    /// half a character, reaches the trigger share: a thought of exactly the room is
+    /// carried whole, one character more is cut, and even Japanese thinking leaves the
+    /// summary's output its share of the window.
+    #[test]
+    fn the_thinking_room_stops_the_request_at_the_trigger() {
+        let messages = session_loading(&[]);
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        let request_units = message_units(&messages[0])
+            + selection.replaced.iter().map(message_units).sum::<usize>()
+            + text_units(&summary_prompt(selection.kept.len(), &[]));
+        let ceiling = (100_000.0 * CHARS_PER_TOKEN as f64 * TRIGGER_SHARE) as usize;
+        let room = selection.thinking_room;
+        assert_eq!(room, (ceiling - request_units) * 2 / 3);
+
+        let carried = |thought: String| {
+            let mut messages = messages.clone();
+            messages[3].thought = Some(thought);
+            let selection = select(&messages, 100_000, 0).expect("selects");
+            selection.replaced_for_summary()[3 - 1]
+                .thought
+                .clone()
+                .unwrap_or_default()
+        };
+        assert_eq!(carried("t".repeat(room)).len(), room);
+        assert_eq!(carried(format!("X{}", "t".repeat(room))), "t".repeat(room));
+
+        let japanese = carried("読".repeat(room));
+        let japanese_tokens = japanese.chars().count() as f64 * 1.5;
+        let request_tokens = request_units as f64 / CHARS_PER_TOKEN as f64 + japanese_tokens;
+        assert!(
+            request_tokens <= 100_000.0 * TRIGGER_SHARE,
+            "request {request_tokens}"
+        );
+    }
+
+    /// A skill the kept turns load takes nothing from the budget for carried skills:
+    /// it is counted once, as part of the turns that hold it, and the kept tail fills
+    /// the recent-turns share to within one turn.
+    #[test]
+    fn a_skill_in_the_kept_turns_is_not_counted_twice() {
+        let mut messages = session_loading(&[]);
+        messages.extend(load("s1", "big", &skill("big", &"r".repeat(40_000))));
+        messages.extend(turn(200, 2_000));
+        let selection = select(&messages, 100_000, 0).expect("selects");
+        assert!(selection.carried_skills().is_empty());
+        assert!(
+            selection
+                .kept
+                .iter()
+                .any(|m| m.tool_call_id.as_deref() == Some("s1")),
+            "the load is kept"
+        );
+        let budget = ((100_000 * CHARS_PER_TOKEN) as f64 * RECENT_SHARE) as usize;
+        let one_turn: usize = turn(0, 2_000).iter().map(message_units).sum();
+        assert!(
+            selection.kept_units + one_turn > budget,
+            "kept {} of {budget}",
+            selection.kept_units
+        );
     }
 
     /// The end of a thought kept within a room counts a non-ASCII character as a token.

@@ -155,8 +155,8 @@ summarized: they follow the summary verbatim, as the same `load_skill` exchange,
 agent need not load them again. They are paid from the share of the window kept for
 recent turns, up to half of it; a skill too large for that is summarized like any other
 message. Thinking an ACP executor streams is given to the summarizing inference along
-with the messages it preceded, the newest first, within what the request leaves of the
-window, and is never sent back to the model otherwise. When compaction is not possible — only one exchange in the session,
+with the messages it preceded, the newest first, within what the request leaves below the
+compaction trigger (counted at a token and a half a non-ASCII character), and is never sent back to the model otherwise. When compaction is not possible — only one exchange in the session,
 the result would still not fit, or the summarizing inference failed — and the prompt is at or past
 the limit itself, the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:
