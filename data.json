@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T03:41:29.074Z",
+  "generatedAt": "2026-12-26T03:42:59.651Z",
   "fullReadAt": "2026-12-26T03:10:13.380Z",
   "runNumber": "192",
   "truncated": [],
@@ -36,7 +36,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T03:41:26Z",
+      "updatedAt": "2026-12-26T03:42:41Z",
       "prs": []
     },
     {
@@ -5786,6 +5786,24 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 363,
+      "title": "models.yaml の context_limit を全行 200000 にそろえる",
+      "url": "https://github.com/yuma-seno/atoma/pull/363",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-26T03:42:15Z",
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 361,
       "title": "Take Atomaton v0.45.46 onto this tree",
