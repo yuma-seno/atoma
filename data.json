@@ -1,9 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T04:21:15.756Z",
+  "generatedAt": "2026-12-26T04:21:34.799Z",
   "fullReadAt": "2026-12-26T04:10:39.859Z",
-  "runNumber": "427",
   "truncated": [],
   "issues": [
     {
@@ -27,7 +26,7 @@
       ],
       "lastHumanComment": {
         "login": "yuma-seno",
-        "at": "2026-12-26T03:40:09Z"
+        "at": "2026-12-26T04:21:17Z"
       },
       "agent": "engineer",
       "parent": null,

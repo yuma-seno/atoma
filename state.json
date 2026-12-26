@@ -2569,7 +2569,7 @@
     {
       "lastHumanComment": {
         "login": "yuma-seno",
-        "at": "2026-12-26T03:40:09Z"
+        "at": "2026-12-26T04:21:17Z"
       },
       "number": 362,
       "title": "antigravity の上限切れを失敗として扱い、次の行に回す",
