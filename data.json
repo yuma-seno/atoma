@@ -1,19 +1,19 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T09:29:10.825Z",
+  "generatedAt": "2026-12-26T09:30:22.413Z",
   "fullReadAt": "2026-12-26T09:09:18.735Z",
-  "runNumber": "432",
+  "runNumber": "433",
   "truncated": [],
   "issues": [
     {
       "number": 368,
       "title": "agy が「⚠ failed to construct executor」で落ちても、atoma が成功として扱う",
       "url": "https://github.com/yuma-seno/atoma/issues/368",
-      "state": "running",
-      "subtreeState": "running",
+      "state": "needs",
+      "subtreeState": "needs",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
       "author": {
         "login": "yuma-seno",
@@ -36,7 +36,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T09:27:28Z",
+      "updatedAt": "2026-12-26T09:30:20Z",
       "prs": [
         {
           "number": 369,
