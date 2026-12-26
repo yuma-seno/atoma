@@ -1,8 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T14:07:52.081Z",
+  "generatedAt": "2026-12-26T14:22:52.477Z",
   "fullReadAt": "2026-12-26T14:07:52.081Z",
+  "runNumber": "434",
   "truncated": [],
   "issues": [
     {
@@ -5858,6 +5859,34 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 373,
+      "title": "fix(compaction): ACP の要約の頼みを先頭に置き、agy が切る長さに収める",
+      "url": "https://github.com/yuma-seno/atoma/pull/373",
+      "state": "OPEN",
+      "turnState": "running",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "updatedAt": "2026-12-26T14:22:48Z",
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-26T14:18:31Z"
+      },
+      "issues": []
+    },
     {
       "number": 372,
       "title": "release: declare 0.12.15",
