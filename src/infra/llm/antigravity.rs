@@ -338,16 +338,26 @@ impl AntigravityClient {
             new_session_meta: Map::new(),
             extra_config_options,
             usage_reporting: UsageReporting::PerTurn,
-            turn_failure_reporting: TurnFailureReporting::MessagePrefixes(&[
-                EXECUTOR_ERROR_PREFIX,
-                QUOTA_REACHED_PREFIX,
-            ]),
+            turn_failure_reporting: TurnFailureReporting::MessageText {
+                prefixes: &[EXECUTOR_ERROR_PREFIX, QUOTA_REACHED_PREFIX],
+                is_toolless_failure: is_lone_warning_line,
+            },
             tolerate_unlisted_model_option: false,
             isolated_home: Some(home),
             resume_session_id,
             state_sync: Some(state_sync),
         })
     }
+}
+
+/// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
+/// English. Asking for the English letter lets a one-line warning in Japanese stand as an answer.
+fn is_lone_warning_line(answer: &str) -> bool {
+    let line = answer.trim();
+    !line.contains('\n')
+        && line
+            .strip_prefix("⚠ ")
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_alphabetic()))
 }
 
 fn random_agent_name() -> Result<String> {
@@ -606,6 +616,18 @@ mod tests {
         let (outcome, _) = turn_streaming(answer).await;
 
         assert_completed(outcome, answer);
+    }
+
+    #[tokio::test]
+    async fn an_answer_whose_warning_line_arrives_alone_completes() {
+        let chunks = [
+            "⚠ Breaking change ahead.\n",
+            "Rename the key before upgrading.",
+        ];
+
+        let (outcome, _) = turn_sending(chunks.map(text_chunk).to_vec()).await;
+
+        assert_completed(outcome, &chunks.concat());
     }
 
     #[tokio::test]

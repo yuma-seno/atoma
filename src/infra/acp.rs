@@ -70,14 +70,19 @@ pub enum McpToolLoading {
 }
 
 /// How a CLI provider tells Atoma that a turn failed inside the agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub enum TurnFailureReporting {
     /// The agent answers `session/prompt` with a JSON-RPC error.
     RpcError,
-    /// The agent streams the failure as an agent message chunk that starts with one of
-    /// these texts, then ends the turn as usual. Read as an answer, the failure would end
-    /// the run as completed.
-    MessagePrefixes(&'static [&'static str]),
+    /// The agent streams the failure as agent message text, then ends the turn as usual.
+    /// Read as an answer, the failure would end the run as completed.
+    MessageText {
+        /// A chunk that starts with one of these is a failure wherever it comes in the turn.
+        prefixes: &'static [&'static str],
+        /// Judges the whole text of a turn that called no tool, for failures whose opening
+        /// words are not known. Not per chunk: an answer's first line can arrive alone.
+        is_toolless_failure: fn(&str) -> bool,
+    },
 }
 
 /// Whether a provider's `PromptResponse.usage` reports per-turn deltas or a
@@ -988,6 +993,8 @@ async fn execute_prompt_turn(
     let mut text = String::new();
     let mut agent_failure: Option<String> = None;
     let mut saw_tool_activity_since_round = false;
+    // Unlike the flag above, never reset within the turn.
+    let mut called_tool = false;
     // Set when a round has started since the last text chunk, so that chunk is
     // set off from the text before it (see `separate_model_round`).
     let mut round_break = false;
@@ -1020,7 +1027,7 @@ async fn execute_prompt_turn(
                                 content: ContentBlock::Text(t),
                                 ..
                             }) => {
-                                if let TurnFailureReporting::MessagePrefixes(prefixes) =
+                                if let TurnFailureReporting::MessageText { prefixes, .. } =
                                     turn_ctx.turn_failure_reporting
                                 {
                                     let chunk = t.text.trim();
@@ -1048,6 +1055,7 @@ async fn execute_prompt_turn(
                                 let _ = event_tx.send(TurnStreamEvent::ModelRoundStarted);
                             }
                             SessionUpdate::ToolCall(tc) => {
+                                called_tool = true;
                                 let finished = matches!(
                                     tc.status,
                                     ToolCallStatus::Completed | ToolCallStatus::Failed
@@ -1068,6 +1076,7 @@ async fn execute_prompt_turn(
                                 }
                             }
                             SessionUpdate::ToolCallUpdate(update) => {
+                                called_tool = true;
                                 let finished = matches!(
                                     update.fields.status,
                                     Some(ToolCallStatus::Completed | ToolCallStatus::Failed)
@@ -1117,6 +1126,16 @@ async fn execute_prompt_turn(
                         text,
                         usage: llm_usage,
                     });
+                }
+
+                if let TurnFailureReporting::MessageText {
+                    is_toolless_failure,
+                    ..
+                } = turn_ctx.turn_failure_reporting
+                {
+                    if !called_tool && is_toolless_failure(&text) {
+                        agent_failure.get_or_insert_with(|| text.trim().to_string());
+                    }
                 }
 
                 if let Some(failure) = agent_failure {
@@ -1827,6 +1846,10 @@ pub(crate) mod tests {
     }
 
     const FAILURE_PREFIX: &str = "! agent failed:";
+    const FAILURE_REPORTING: TurnFailureReporting = TurnFailureReporting::MessageText {
+        prefixes: &[FAILURE_PREFIX],
+        is_toolless_failure: |_| false,
+    };
 
     /// A failure the agent reports as message text ends the turn in an error, not an answer.
     #[tokio::test]
@@ -1837,7 +1860,7 @@ pub(crate) mod tests {
                 text_chunk("\n! agent failed: building toolbox: bad schema\n"),
             ],
             None,
-            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
+            FAILURE_REPORTING,
         )
         .await;
 
@@ -1853,12 +1876,8 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn an_answer_quoting_the_failure_prefix_still_completes() {
         let quoted = format!("The log said {FAILURE_PREFIX} nothing.");
-        let (outcome, _) = run_prompt_answered(
-            vec![text_chunk(&quoted)],
-            None,
-            TurnFailureReporting::MessagePrefixes(&[FAILURE_PREFIX]),
-        )
-        .await;
+        let (outcome, _) =
+            run_prompt_answered(vec![text_chunk(&quoted)], None, FAILURE_REPORTING).await;
 
         match outcome.unwrap() {
             AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, quoted),
