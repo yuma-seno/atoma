@@ -377,6 +377,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
                     provider_items: None,
                     reasoning_content: None,
                     finish_reason: None,
+                    thought: None,
                 }
             } else {
                 Message::assistant(Some("work continues"), None)
