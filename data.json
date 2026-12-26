@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T16:35:27.905Z",
+  "generatedAt": "2026-12-26T16:38:19.637Z",
   "fullReadAt": "2026-12-26T16:10:37.708Z",
   "truncated": [],
   "issues": [
@@ -9,11 +9,9 @@
       "number": 376,
       "title": "推論の失敗で終わった run の session に、失敗の種類を記録する",
       "url": "https://github.com/yuma-seno/atoma/issues/376",
-      "state": "needs",
-      "subtreeState": "needs",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
+      "state": "done",
+      "subtreeState": "done",
+      "labels": [],
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -35,7 +33,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T16:34:25Z",
+      "updatedAt": "2026-12-26T16:35:14Z",
       "prs": [
         {
           "number": 377,
@@ -5913,6 +5911,24 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 378,
+      "title": "release: declare 0.12.17",
+      "url": "https://github.com/yuma-seno/atoma/pull/378",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2026-12-26T16:37:23Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 375,
       "title": "Take Atomaton v0.45.48 onto this tree",
