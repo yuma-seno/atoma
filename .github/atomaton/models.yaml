@@ -33,21 +33,21 @@ agents:
   architect:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-4-neon-high, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-4-neon-high, context_limit: 200000 }
       - { provider: claude-code, model: opus, context_limit: 200000 }
       - { provider: orcarouter, model: anthropic/claude-sonnet-5.6, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-architect } }
       - { provider: openrouter, model: anthropic/claude-sonnet-5.6, context_limit: 200000 }
   atomaton:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-high, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-high, context_limit: 200000 }
       - { provider: claude-code, model: sonnet, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-atomaton } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000 }
   auditor:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-high, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-high, context_limit: 200000 }
       - { provider: claude-code, model: sonnet, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, api: responses, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-auditor } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, api: responses, context_limit: 200000 }
@@ -61,7 +61,7 @@ agents:
   engineer:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-high, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-high, context_limit: 200000 }
       - { provider: claude-code, model: sonnet, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, api: responses, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-engineer } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, api: responses, context_limit: 200000 }
@@ -75,28 +75,28 @@ agents:
   delegate:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-medium, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
       - { provider: claude-code, model: haiku, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-delegate } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000 }
   delegate_large:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-medium, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
       - { provider: claude-code, model: haiku, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-delegate_large } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000 }
   delegate_readonly:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-medium, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
       - { provider: claude-code, model: haiku, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-delegate_readonly } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000 }
   delegate_readonly_large:
     vision: true
     models:
-      - { provider: antigravity, model: gemini-helium-medium, context_limit: 512000 }
+      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
       - { provider: claude-code, model: haiku, context_limit: 200000 }
       - { provider: orcarouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000, extra_headers: { X-OrcaRouter-Session-Id: atomaton-delegate_readonly_large } }
       - { provider: openrouter, model: deepseek/deepseek-v4.1-flash-1214, context_limit: 200000 }
