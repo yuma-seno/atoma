@@ -2593,7 +2593,7 @@
     {
       "lastHumanComment": {
         "login": "yuma-seno",
-        "at": "2026-12-26T09:02:49Z"
+        "at": "2026-12-26T09:30:43Z"
       },
       "number": 368,
       "title": "agy が「⚠ failed to construct executor」で落ちても、atoma が成功として扱う",
