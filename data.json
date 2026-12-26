@@ -1,10 +1,43 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T15:08:37.626Z",
+  "generatedAt": "2026-12-26T15:51:04.843Z",
   "fullReadAt": "2026-12-26T15:08:37.626Z",
+  "runNumber": "200",
   "truncated": [],
   "issues": [
+    {
+      "number": 376,
+      "title": "推論の失敗で終わった run の session に、失敗の種類を記録する",
+      "url": "https://github.com/yuma-seno/atoma/issues/376",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-26T15:49:40Z"
+      },
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-26T15:51:02Z",
+      "prs": []
+    },
     {
       "number": 368,
       "title": "agy が「⚠ failed to construct executor」で落ちても、atoma が成功として扱う",
@@ -5862,12 +5895,12 @@
       "number": 375,
       "title": "Take Atomaton v0.45.48 onto this tree",
       "url": "https://github.com/yuma-seno/atoma/pull/375",
-      "state": "OPEN",
-      "turnState": "open",
+      "state": "MERGED",
+      "turnState": "done",
       "draft": false,
       "checks": "SUCCESS",
       "labels": [],
-      "updatedAt": "2026-12-26T15:07:05Z",
+      "updatedAt": "2026-12-26T15:16:12Z",
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
