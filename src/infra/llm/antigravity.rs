@@ -504,6 +504,7 @@ mod tests {
     use super::*;
     use crate::domain::ports::AcpTurnOutcome;
     use crate::infra::acp::tests::{run_prompt_answered, text_chunk, StubObserver};
+    use agent_client_protocol::v1::schema::{SessionUpdate, ToolCall, ToolCallStatus};
 
     #[test]
     fn effort_rejects_unknown_levels() {
@@ -564,6 +565,12 @@ mod tests {
 
     /// Runs one turn in which the agent streams `text`, read the way this provider is launched.
     async fn turn_streaming(text: &str) -> (anyhow::Result<AcpTurnOutcome>, StubObserver) {
+        turn_sending(vec![text_chunk(text)]).await
+    }
+
+    async fn turn_sending(
+        updates: Vec<SessionUpdate>,
+    ) -> (anyhow::Result<AcpTurnOutcome>, StubObserver) {
         let client = AntigravityClient::new(
             DEFAULT_BINARY.to_string(),
             Login::Own,
@@ -571,7 +578,46 @@ mod tests {
             Duration::from_secs(60),
         );
         let config = client.build_launch_config(None).unwrap();
-        run_prompt_answered(vec![text_chunk(text)], None, config.turn_failure_reporting).await
+        run_prompt_answered(updates, None, config.turn_failure_reporting).await
+    }
+
+    fn assert_completed(outcome: anyhow::Result<AcpTurnOutcome>, answer: &str) {
+        match outcome.expect(answer) {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+
+    /// `agy` has more failure messages than the ones known by their opening words.
+    #[tokio::test]
+    async fn a_lone_warning_line_without_a_tool_call_fails_the_turn() {
+        let streamed = "\n⚠ failed to construct executor: plan model not specified\n";
+
+        let (outcome, _) = turn_streaming(streamed).await;
+
+        let error = outcome.expect_err(streamed);
+        assert!(error.to_string().contains(streamed.trim()), "{error}");
+    }
+
+    #[tokio::test]
+    async fn an_answer_going_on_after_a_warning_line_completes() {
+        let answer = "⚠ Breaking change ahead.\nRename the key before upgrading.";
+
+        let (outcome, _) = turn_streaming(answer).await;
+
+        assert_completed(outcome, answer);
+    }
+
+    #[tokio::test]
+    async fn a_lone_warning_line_after_a_tool_call_completes() {
+        let answer = "⚠ One test is still failing.";
+        let tool_call = SessionUpdate::ToolCall(
+            ToolCall::new("tc-1", "Run tests").status(ToolCallStatus::Completed),
+        );
+
+        let (outcome, _) = turn_sending(vec![tool_call, text_chunk(answer)]).await;
+
+        assert_completed(outcome, answer);
     }
 
     #[tokio::test]
@@ -596,9 +642,6 @@ mod tests {
 
         let (outcome, _) = turn_streaming(answer).await;
 
-        match outcome.unwrap() {
-            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
-            other => panic!("unexpected outcome: {other:?}"),
-        }
+        assert_completed(outcome, answer);
     }
 }
