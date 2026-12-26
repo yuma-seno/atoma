@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-26T09:04:03.638Z",
+  "generatedAt": "2026-12-26T09:09:08.017Z",
   "fullReadAt": "2026-12-26T08:10:32.594Z",
   "runNumber": "196",
   "truncated": [],
@@ -29,14 +29,36 @@
         "login": "yuma-seno",
         "at": "2026-12-26T09:02:49Z"
       },
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-26T09:03:59Z",
-      "prs": []
+      "updatedAt": "2026-12-26T09:08:45Z",
+      "prs": [
+        {
+          "number": 369,
+          "title": "antigravity: 知らない形の失敗の 1 行を失敗として扱う",
+          "url": "https://github.com/yuma-seno/atoma/pull/369",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "PENDING",
+          "labels": [],
+          "updatedAt": "2026-12-26T09:08:40Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "lastHumanComment": null,
+          "issues": [
+            368
+          ]
+        }
+      ]
     },
     {
       "number": 362,
