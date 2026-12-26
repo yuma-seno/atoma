@@ -1312,7 +1312,7 @@ impl<W: AsyncWrite + Unpin> futures_util::io::AsyncWrite for TokioWriteCompat<W>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::domain::ports::{AcpExposedServer, AcpExposedTool, BridgedToolResult};
     use agent_client_protocol::v1::schema::{
@@ -1660,8 +1660,8 @@ mod tests {
         fn on_response_flushed(&self, _remaining: usize) {}
     }
 
-    struct StubObserver {
-        deltas: Vec<String>,
+    pub(crate) struct StubObserver {
+        pub(crate) deltas: Vec<String>,
         rounds: usize,
         last_context: Option<u64>,
     }
@@ -1688,7 +1688,7 @@ mod tests {
     }
 
     /// `refusal` makes the agent answer the prompt with that JSON-RPC error.
-    async fn run_prompt_answered(
+    pub(crate) async fn run_prompt_answered(
         updates: Vec<SessionUpdate>,
         refusal: Option<agent_client_protocol::Error>,
         turn_failure_reporting: TurnFailureReporting,
@@ -1822,7 +1822,7 @@ mod tests {
         assert!(!is_too_long(refused_with(data)).await);
     }
 
-    fn text_chunk(text: &str) -> SessionUpdate {
+    pub(crate) fn text_chunk(text: &str) -> SessionUpdate {
         SessionUpdate::AgentMessageChunk(ContentChunk::new(ContentBlock::from(text)))
     }
 
@@ -1862,23 +1862,6 @@ mod tests {
 
         match outcome.unwrap() {
             AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, quoted),
-            other => panic!("unexpected outcome: {other:?}"),
-        }
-    }
-
-    /// An ordinary answer that starts with a warning mark still completes.
-    #[tokio::test]
-    async fn an_answer_starting_with_a_warning_mark_still_completes() {
-        let answer = "⚠ Note: check the diff before merging.";
-        let (outcome, _) = run_prompt_answered(
-            vec![text_chunk(answer)],
-            None,
-            TurnFailureReporting::MessagePrefix(FAILURE_PREFIX),
-        )
-        .await;
-
-        match outcome.unwrap() {
-            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
             other => panic!("unexpected outcome: {other:?}"),
         }
     }

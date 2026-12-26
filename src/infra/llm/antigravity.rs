@@ -496,6 +496,8 @@ impl LlmPort for AntigravityClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ports::AcpTurnOutcome;
+    use crate::infra::acp::tests::{run_prompt_answered, text_chunk, StubObserver};
 
     #[test]
     fn effort_rejects_unknown_levels() {
@@ -542,13 +544,6 @@ mod tests {
             config.mcp_tool_loading,
             McpToolLoading::MetaAntigravityEager
         );
-        // What `agy` streamed when a tool's schema did not load, before it ended the turn.
-        let streamed = "\n⚠ agent executor error: building toolbox: tool \"mcp_x_y\" advertises \
-                        an invalid parameter schema\n";
-        let TurnFailureReporting::MessagePrefix(prefix) = config.turn_failure_reporting else {
-            panic!("agy reports a failure as message text");
-        };
-        assert!(streamed.trim().starts_with(prefix));
 
         let home = config.isolated_home.as_ref().unwrap().path();
         let agent =
@@ -561,8 +556,8 @@ mod tests {
         assert_ne!(&again.args[at + 1], name);
     }
 
-    #[test]
-    fn turn_failure_reporting_matches_quota_reached_and_not_ordinary_warning() {
+    /// Runs one turn in which the agent streams `text`, read the way this provider is launched.
+    async fn turn_streaming(text: &str) -> (anyhow::Result<AcpTurnOutcome>, StubObserver) {
         let client = AntigravityClient::new(
             DEFAULT_BINARY.to_string(),
             Login::Own,
@@ -570,31 +565,34 @@ mod tests {
             Duration::from_secs(60),
         );
         let config = client.build_launch_config(None).unwrap();
-        let TurnFailureReporting::MessagePrefix(prefix) = config.turn_failure_reporting else {
-            panic!("agy reports a failure as message text");
-        };
+        run_prompt_answered(vec![text_chunk(text)], None, config.turn_failure_reporting).await
+    }
 
-        let executor_error = concat!(
-            "\n⚠ agent executor error: building toolbox: ",
-            "tool \"mcp_x_y\" advertises an invalid parameter schema\n",
-        );
-        let quota_reached = concat!(
-            "\n⚠ Individual quota reached. ",
-            "Please upgrade your subscription to increase your limits. Resets in 1h5m10s.\n",
-        );
-        let ordinary_warning = "⚠ 注意: 変更前に確認してください。";
+    #[tokio::test]
+    async fn a_failure_agy_streams_as_text_fails_the_turn() {
+        for streamed in [
+            "\n⚠ agent executor error: building toolbox: tool \"mcp_x_y\" advertises \
+             an invalid parameter schema\n",
+            "\n⚠ Individual quota reached. Please upgrade your subscription to increase your \
+             limits. Resets in 1h5m10s.\n",
+        ] {
+            let (outcome, observer) = turn_streaming(streamed).await;
 
-        assert!(
-            executor_error.trim().starts_with(prefix),
-            "executor error should match failure prefix"
-        );
-        assert!(
-            quota_reached.trim().starts_with(prefix),
-            "quota reached message should match failure prefix"
-        );
-        assert!(
-            !ordinary_warning.trim().starts_with(prefix),
-            "ordinary warning should not match failure prefix"
-        );
+            let error = outcome.expect_err(streamed);
+            assert!(error.to_string().contains(streamed.trim()), "{error}");
+            assert!(observer.deltas.is_empty(), "{:?}", observer.deltas);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_starting_with_a_warning_mark_completes() {
+        let answer = "⚠ 注意: 変更前に確認してください。";
+
+        let (outcome, _) = turn_streaming(answer).await;
+
+        match outcome.unwrap() {
+            AcpTurnOutcome::Completed { text, .. } => assert_eq!(text, answer),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
     }
 }
