@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-27T19:07:10.539Z",
-  "fullReadAt": "2026-12-27T19:07:10.539Z",
+  "generatedAt": "2026-12-27T20:08:41.743Z",
+  "fullReadAt": "2026-12-27T20:08:41.743Z",
   "truncated": [],
   "issues": [
     {
@@ -6100,44 +6100,6 @@
         }
       ],
       "lastHumanComment": null,
-      "issues": []
-    },
-    {
-      "number": 191,
-      "title": "Use `{{LOAD_SKILL_TOOL}}` in the deployed prompt's handoff paragraph",
-      "url": "https://github.com/yuma-seno/atoma/pull/191",
-      "state": "MERGED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "SUCCESS",
-      "labels": [],
-      "updatedAt": "2026-12-13T19:31:06Z",
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "agent": "reviewer",
-      "issues": []
-    },
-    {
-      "number": 190,
-      "title": "Use `{{LOAD_SKILL_TOOL}}` where the deployed prompt names the skill loader",
-      "url": "https://github.com/yuma-seno/atoma/pull/190",
-      "state": "MERGED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "SUCCESS",
-      "labels": [],
-      "updatedAt": "2026-12-13T19:25:58Z",
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "agent": "reviewer",
       "issues": []
     }
   ]
