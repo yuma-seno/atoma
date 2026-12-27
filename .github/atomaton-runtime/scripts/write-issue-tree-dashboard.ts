@@ -734,6 +734,7 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var LEFT_FOR_PATROL_TAG = makeCompoundTag("left-for-patrol answers", String.raw`(\d+) run=(\d+)`, (match) => ({ answers: Number(match[1]), run: Number(match[2]) }), ({ answers, run }) => `${answers} run=${run}`, () => "atomaton:left-for-patrol");
 var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
   const [, at, head, base] = match;
   if (at === undefined || head === undefined || base === undefined)
@@ -2134,6 +2135,7 @@ var CSS = String.raw`
 var DASHBOARD_DATA_SCHEMA_VERSION = 2;
 var DASHBOARD_BRANCH = "atomaton-dashboard";
 var DASHBOARD_DATA_PATH = "data.json";
+var KEPT_UNTOUCHED_MS = 14 * 24 * 60 * 60 * 1000;
 var newestFirst = (a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || b.number - a.number;
 function assembleSnapshot(snapshot) {
   const prsOf = new Map(snapshot.issues.map((i) => [i.number, []]));
@@ -2194,6 +2196,9 @@ function issueOf(node, repo) {
 }
 function renderDashboardData(snapshot, meta, generatedAt, fullReadAt) {
   const { issues, unlinked } = assembleSnapshot(snapshot);
+  const since = Date.parse(generatedAt) - KEPT_UNTOUCHED_MS;
+  const isCurrent = (item) => item.state === "OPEN" || Date.parse(item.updatedAt) >= since;
+  const holdsCurrent = ({ issue, children }) => isCurrent(issue) || issue.prs.some(isCurrent) || children.some(holdsCurrent);
   return {
     schemaVersion: DASHBOARD_DATA_SCHEMA_VERSION,
     repo: meta.repo,
@@ -2201,8 +2206,8 @@ function renderDashboardData(snapshot, meta, generatedAt, fullReadAt) {
     ...fullReadAt === undefined ? {} : { fullReadAt },
     ...meta.runNumber === undefined ? {} : { runNumber: meta.runNumber },
     truncated: snapshot.truncated,
-    issues: buildForest(issues).map((node) => issueOf(node, meta.repo)),
-    unlinkedPrs: unlinked.map((pr) => prOf(pr, meta.repo))
+    issues: buildForest(issues).filter(holdsCurrent).map((node) => issueOf(node, meta.repo)),
+    unlinkedPrs: unlinked.filter(isCurrent).map((pr) => prOf(pr, meta.repo))
   };
 }
 

@@ -870,6 +870,11 @@ function runVanishedAfter(ask) {
 function askFreshness(ask, nowMs) {
   if (ask.answered)
     return "fresh";
+  if (ask.leftForPatrol) {
+    if (!ask.run.read)
+      return "unknown";
+    return ask.run.live ? "fresh" : "stale";
+  }
   if (ask.claimed || ask.settled) {
     if (runVanishedAfter(ask))
       return "stale";
@@ -1226,6 +1231,10 @@ function decideValidationOutcome(input) {
   const turnIsOpen = input.hold?.kind === "free" || input.hold?.kind === "parked";
   const repair = turnIsOpen && !handedOn && input.updatePull === true && !input.repairCalled ? input.repairAgent : undefined;
   const repairNote = repair === undefined ? "" : `${addresseeName(repair)} was started to repair this update pull request.`;
+  const unfinished = (input.unfinished ?? "").trim();
+  if (unfinished) {
+    return { verdict: "deliverable-unchecked", summary: `${unfinished}. Nothing was dispatched.` };
+  }
   const cannotCheck = (input.cannotCheck ?? "").trim();
   if (cannotCheck) {
     return {
@@ -1400,6 +1409,7 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var LEFT_FOR_PATROL_TAG = makeCompoundTag("left-for-patrol answers", String.raw`(\d+) run=(\d+)`, (match) => ({ answers: Number(match[1]), run: Number(match[2]) }), ({ answers, run }) => `${answers} run=${run}`, () => "atomaton:left-for-patrol");
 var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
   const [, at, head, base] = match;
   if (at === undefined || head === undefined || base === undefined)
@@ -2681,6 +2691,7 @@ var AGENT_ENV_NAMES = [
   "PATH",
   "AGENT",
   "ATOMATON_UNTRUSTED_USER",
+  "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
   "BRANCH",
@@ -3853,6 +3864,10 @@ function holdHealed(repo, number, shaped, runListing) {
 }
 
 // src/adapters/github/merge-queue-thread.ts
+function queueRecordBody(record, body) {
+  return `${QUEUE_TAG.write(record)}
+${body}`;
+}
 function queueThreadOf(comments) {
   const records = comments.filter((c) => c.user?.login === PROVENANCE_CREATOR).map((c) => QUEUE_TAG.read((c.body ?? "").split(`
 `, 1)[0])).filter((r) => r !== undefined);
@@ -4630,6 +4645,66 @@ function readVerdictJob(repo, id) {
     return;
   }
 }
+function readRunJobs(repo, id) {
+  const read = ghRead("api", "--paginate", `repos/${repo}/actions/runs/${id}/jobs?per_page=100`, "--jq", ".jobs[] | {name, conclusion, steps: [.steps[]? | {name, conclusion}]}");
+  if (read.code)
+    return [];
+  try {
+    return read.stdout.split(`
+`).filter((line) => line.trim() !== "").map((line) => {
+      const job = JSON.parse(line);
+      return { ...job, steps: job.steps ?? [] };
+    });
+  } catch {
+    return [];
+  }
+}
+
+// src/domain/delivery/unfetched.ts
+var FETCH_STEPS = new Set([
+  "Restore Bun",
+  "Setup Bun",
+  "Restore Atoma CLI",
+  "Install Atoma CLI",
+  "Restore the environment extras' cache",
+  "Receive the release's program, extracted from its asset",
+  "Stop where the fetch for the update check did not finish"
+]);
+function isFetchStep(name) {
+  return name.startsWith("Checkout ") || FETCH_STEPS.has(name);
+}
+var STOPPED = new Set(["failure", "cancelled", "timed_out"]);
+var stopped = (conclusion) => STOPPED.has(conclusion ?? "");
+function fetchStopOf(job) {
+  const step = job.steps.find((candidate) => stopped(candidate.conclusion));
+  if (step === undefined || !isFetchStep(step.name))
+    return;
+  const how = step.conclusion === "failure" ? "failed" : "was cancelled";
+  return `the \`${step.name}\` step of the \`${job.name}\` job ${how}`;
+}
+var unfetched = (stop, rerun) => `CI did not run. The fetch did not finish: ${stop}. ${rerun} is expected to fix it`;
+function reportedStopWhy(stop) {
+  return unfetched(stop, "Re-running this validation");
+}
+function ownStopWhy(job, jobs) {
+  const found = jobs.find((candidate) => candidate.name === job);
+  const stop = found && fetchStopOf(found);
+  return stop === undefined ? undefined : unfetched(stop, "Re-running this validation");
+}
+function unfinishedStage(machinery, definitions) {
+  if (machinery !== "" && machinery !== "success")
+    return { job: "machinery", result: machinery };
+  if (!["", "success", "skipped"].includes(definitions))
+    return { job: "definitions", result: definitions };
+  return;
+}
+function ciFetchStopWhy(jobs, verdictJob) {
+  const stops = jobs.filter((job) => stopped(job.conclusion)).map((job) => ({ job, stop: fetchStopOf(job) })).filter(({ job, stop }) => stop !== undefined || job.name !== verdictJob);
+  const first = stops[0]?.stop;
+  if (first === undefined || stops.some(({ stop }) => stop === undefined))
+    return;
+  return unfetched(first, "Re-running the failed jobs of the CI run, then this validation,");
+}
 
 // src/domain/delivery/ci-wait.ts
 var PREFIX = "atomaton-ci-wait ";
@@ -4759,7 +4834,7 @@ function reconciled(standing, retry) {
   }
   switch (standing.holder) {
     case "machine":
-      return stopped(standing, retry) ?? {
+      return stopped2(standing, retry) ?? {
         write: true,
         phase: "running",
         why: "a request stands that no run has claimed yet, so a run is on its way (#965)"
@@ -4785,9 +4860,9 @@ function claimed(standing, retry) {
   if (!claim.finished) {
     return { write: true, phase: "running", why: "the run that claimed the turn is still running" };
   }
-  return stopped(standing, retry) ?? handedToPerson(standing, "the run that claimed the turn has finished, so nothing is working and the turn is a person's");
+  return stopped2(standing, retry) ?? handedToPerson(standing, "the run that claimed the turn has finished, so nothing is working and the turn is a person's");
 }
-function stopped(standing, retry) {
+function stopped2(standing, retry) {
   if (retry === undefined)
     return;
   const decision = restartDecision(retry);
@@ -5934,16 +6009,18 @@ function zipEntries(path) {
 // src/entrypoints/machinery/lib/release-files.ts
 var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
 var ASSET_NAME = "atomaton-delivery.zip";
+var NO_SUCH_ASSET = /release not found|no assets match|HTTP 404/i;
 function releaseFiles(tag) {
   const dir = mkdtempSync(join3(tmpdir(), "atomaton-release-"));
   try {
     const downloaded = ghRead("release", "download", tag, "-R", UPSTREAM_REPOSITORY, "-p", ASSET_NAME, "-D", dir);
     if (downloaded.code !== 0) {
-      return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
+      const said = downloaded.stderr.trim() || `gh exited ${downloaded.code}`;
+      return { why: `could not download ${tag}'s ${ASSET_NAME}: ${said}`, unfetched: !NO_SUCH_ASSET.test(said) };
     }
     const asset = join3(dir, ASSET_NAME);
     if (!existsSync4(asset)) {
-      return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
+      return { why: `${tag}'s download reported success but left no ${ASSET_NAME}`, unfetched: true };
     }
     const read = zipEntries(asset);
     if ("why" in read) {
@@ -6504,6 +6581,21 @@ function leaveUnstartedQueueToPerson(repo, number) {
   if (!posted.ok)
     throw new Error(`could not hand #${number} to a person: ${posted.stderr}`);
 }
+function leaveQueueUnfetched(repo, number) {
+  let mention = "";
+  try {
+    mention = mentionPrefix(resolveNotify(repo, Number(number)));
+  } catch (error) {
+    log10(`WARN could not resolve who to notify: ${error.message}`);
+  }
+  const posted = commentOnDetailed(repo, Number(number), queueRecordBody({ kind: "left" }, turnCommentBody({
+    ended: "done",
+    audience: "person",
+    body: `${mention}Atomaton: this pull request left the merge queue, because CI did not run. It is yours to take up.`
+  })));
+  if (!posted.ok)
+    throw new Error(`could not take #${number} out of the merge queue: ${posted.stderr}`);
+}
 function liftChecksPark(args) {
   const { repo, number, askId, standing } = args;
   if (!standing.readable) {
@@ -6572,8 +6664,11 @@ function main() {
       "cannot-check": { type: "string" },
       "update-report": { type: "string" },
       "update-exempt": { type: "string" },
+      "update-unfetched": { type: "string" },
       "head-tree": { type: "string" },
       "definitions-report": { type: "string" },
+      "machinery-result": { type: "string" },
+      "definitions-result": { type: "string" },
       "asked-by-person": { type: "string" },
       ask: { type: "string" },
       "ci-run": { type: "string" },
@@ -6604,7 +6699,7 @@ function validate(values) {
   const branch = values.branch ?? "";
   const defDir = values["def-dir"] ?? "";
   if (!repo || !branch || !defDir) {
-    console.error("usage: validate-pull-request.ts --repo owner/name --number N --branch B " + "--def-dir DIR --deliverable-report FILE --cannot-check FILE --head-tree DIR " + "--update-report FILE --update-exempt FILE --definitions-report FILE");
+    console.error("usage: validate-pull-request.ts --repo owner/name --number N --branch B " + "--def-dir DIR --deliverable-report FILE --cannot-check FILE --head-tree DIR " + "--update-report FILE --update-exempt FILE --update-unfetched FILE --definitions-report FILE");
     process.exit(1);
   }
   const workflow = getWorkflowName("ci", DEFAULT_CI_WORKFLOW);
@@ -6634,7 +6729,17 @@ function validate(values) {
   const updateExempt = readFileSync8(updateExemptPath, "utf8").trim();
   if (updateExempt !== "")
     log10(`the deliverable check does not apply: ${updateExempt}`);
-  const deliverableRan = machineryProblems.length === 0 && updateExempt === "";
+  const updateUnfetchedPath = values["update-unfetched"] ?? "";
+  if (!updateUnfetchedPath) {
+    console.error("usage: validate-pull-request.ts ... --update-unfetched FILE");
+    process.exit(1);
+  }
+  if (!existsSync5(updateUnfetchedPath)) {
+    log10(`cannot validate: no update fetch report at ${updateUnfetchedPath}`);
+    process.exit(1);
+  }
+  const updateUnfetched = readFileSync8(updateUnfetchedPath, "utf8").trim();
+  const deliverableRan = machineryProblems.length === 0 && updateExempt === "" && updateUnfetched === "";
   let deliverableProblems = [];
   let cannotCheck = "";
   if (deliverableRan) {
@@ -6688,6 +6793,18 @@ function validate(values) {
     log10(`the release's own check found the definitions inconsistent (${definitionsProblems.length} problem(s)); ` + "CI will not be dispatched");
     deliverableProblems.push(...definitionsProblems);
   }
+  let unfinished = "";
+  const stage = unfinishedStage(values["machinery-result"] ?? "", values["definitions-result"] ?? "");
+  if ((updateUnfetched !== "" || stage !== undefined) && machineryProblems.length === 0 && deliverableProblems.length === 0) {
+    const ownRun = Number(process.env.GITHUB_RUN_ID ?? "");
+    if (updateUnfetched !== "") {
+      unfinished = reportedStopWhy(updateUnfetched);
+    } else if (stage !== undefined) {
+      unfinished = ownStopWhy(stage.job, readRunJobs(repo, ownRun)) ?? `CI did not run: the \`${stage.job}\` job did not finish (${stage.result}), so the release's definitions were not judged`;
+    }
+    unfinished += `. [This validation](https://github.com/${repo}/actions/runs/${ownRun}) has the log`;
+    log10(unfinished);
+  }
   const prRead = readPullRequest(repo, Number(values.number), ["headRefOid", "baseRefName"]);
   if (!prRead.known)
     log10(prRead.why);
@@ -6715,13 +6832,21 @@ function validate(values) {
         cannotCheck = why;
     }
   }
-  const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]), (values.ask ?? "").trim(), Number((values["ci-run"] ?? "").trim()) || 0);
+  const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" || unfinished !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]), (values.ask ?? "").trim(), Number((values["ci-run"] ?? "").trim()) || 0);
   if (ci.parked) {
     log10(`waiting for CI on ${headSha.slice(0, 7)}; its last job starts the validation again`);
     writeStepOutput({ parked: true, next_agent: "", conclusion: "", hand_to_person: false, auto_merge: false });
     return;
   }
   const { conclusion, runId, runStatus, runUrl } = ci;
+  if (runId > 0 && conclusion !== "" && conclusion !== "success") {
+    const why = ciFetchStopWhy(readRunJobs(repo, runId), CHECK_JOB_NAME);
+    if (why !== undefined) {
+      const validation = `https://github.com/${repo}/actions/runs/${process.env.GITHUB_RUN_ID ?? ""}`;
+      unfinished = `${why}. [The CI run](${runUrl}), [this validation](${validation})`;
+      log10(unfinished);
+    }
+  }
   const runLabel = runStatusLabel(conclusion, runStatus);
   const askId = Number((values.ask ?? "").trim());
   let asked;
@@ -6754,6 +6879,7 @@ function validate(values) {
     machineryProblems,
     deliverableExempt: updateExempt,
     cannotCheck,
+    unfinished,
     dispatchRefused: ci.refused,
     ciRunStatus: runStatus,
     updatePull: updateExempt !== "",
@@ -6761,7 +6887,11 @@ function validate(values) {
     hold: latest?.hold ?? { kind: "unreadable" },
     repairCalled: updateExempt !== "" && repairAlreadyCalled(repo, values.number ?? "")
   };
-  const queued = conclusion !== "" && !isTrue(values["asked-by-person"]) && queuedApproval(repo, Number(values.number), baseRef, headSha) !== undefined;
+  const nothingJudged = unfinished !== "";
+  const approved = (nothingJudged || conclusion !== "" && !isTrue(values["asked-by-person"])) && queuedApproval(repo, Number(values.number), baseRef, headSha) !== undefined;
+  const queued = approved && !nothingJudged;
+  if (approved && nothingJudged)
+    leaveQueueUnfetched(repo, values.number ?? "");
   let outcome = decideValidationOutcome(decisionInput);
   if (outcome.repair !== undefined && !queued) {
     const id = postRepairRequest(repo, values.number ?? "", addresseeName(outcome.repair), runId, outcome.summary);
@@ -6811,7 +6941,7 @@ function validate(values) {
         log10(`WARN could not resolve who to notify, so the brief is posted without a mention: ${error.message}`);
       }
     }
-    reportFailure(repo, values.number ?? "", headSha, runUrl, brief, [...machineryProblems, ...deliverableProblems], runLabel, owner);
+    reportFailure(repo, values.number ?? "", headSha, nothingJudged ? "" : runUrl, brief, [...machineryProblems, ...deliverableProblems], runLabel, owner);
   }
   if (outcome.next === undefined && isTrue(values["asked-by-person"]) && Number.isInteger(askId) && askId > 0) {
     const closing = autoMerge ? { kind: "auto-merge" } : { kind: "never-run", reason: outcome.summary };
@@ -6830,7 +6960,7 @@ function validate(values) {
     park_record: parkRecord ?? "",
     auto_merge: autoMerge,
     summary: outcome.summary,
-    cannot_check: cannotCheck !== "",
+    cannot_check: cannotCheck !== "" || unfinished !== "",
     parked: false
   });
   if (mirrorRefusal)
