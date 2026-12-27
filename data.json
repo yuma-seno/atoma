@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-27T02:12:22.857Z",
-  "fullReadAt": "2026-12-27T02:12:22.857Z",
+  "generatedAt": "2026-12-27T03:11:03.709Z",
+  "fullReadAt": "2026-12-27T03:11:03.709Z",
   "truncated": [],
   "issues": [
     {
@@ -3717,59 +3717,6 @@
           "agent": "reviewer",
           "issues": [
             152
-          ]
-        }
-      ]
-    },
-    {
-      "number": 149,
-      "title": "Antigravityの会話をsession.jsonの中に持つ",
-      "url": "https://github.com/yuma-seno/atoma/issues/149",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-12T20:45:48Z"
-      },
-      "agent": "atomaton",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-13T03:06:42Z",
-      "prs": [
-        {
-          "number": 150,
-          "title": "antigravityの会話をsession.jsonの中に持つ",
-          "url": "https://github.com/yuma-seno/atoma/pull/150",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-13T03:02:47Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            149
           ]
         }
       ]
