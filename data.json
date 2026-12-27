@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-27T14:07:52.836Z",
-  "fullReadAt": "2026-12-27T14:07:52.836Z",
+  "generatedAt": "2026-12-27T15:07:58.716Z",
+  "fullReadAt": "2026-12-27T15:07:58.716Z",
   "truncated": [],
   "issues": [
     {
@@ -3619,56 +3619,6 @@
       ]
     },
     {
-      "number": 158,
-      "title": "OAuthトークン回転でANTIGRAVITY_OAUTH_TOKEN_FILEシークレットが陳腐化する（古いトークンは回転後に無効化されるか未検証）",
-      "url": "https://github.com/yuma-seno/atoma/issues/158",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "agent": "atomaton",
-      "parent": null,
-      "children": [
-        {
-          "number": 161,
-          "title": "実測: 回転前の古いトークンが回転後も認証に使えるか（antigravity プロバイダの次回実行で判定）",
-          "url": "https://github.com/yuma-seno/atoma/issues/161",
-          "state": "done",
-          "subtreeState": "done",
-          "labels": [
-            "atomaton/sub-issue",
-            "atomaton/launched"
-          ],
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "atomaton",
-          "parent": 158,
-          "children": [],
-          "progress": {
-            "done": 0,
-            "total": 0
-          },
-          "updatedAt": "2026-12-13T14:56:41Z",
-          "prs": []
-        }
-      ],
-      "progress": {
-        "done": 1,
-        "total": 1
-      },
-      "updatedAt": "2026-12-13T14:57:45Z",
-      "prs": []
-    },
-    {
       "number": 93,
       "title": "環境構築にClaude Code CLIを標準インストールし、エージェントからの直接呼び出しを防ぐ",
       "url": "https://github.com/yuma-seno/atoma/issues/93",
@@ -6187,33 +6137,6 @@
       },
       "commenters": [],
       "lastHumanComment": null,
-      "agent": "reviewer",
-      "issues": []
-    },
-    {
-      "number": 155,
-      "title": "antigravity-testをantigravity-engineer/reviewerに置き換える",
-      "url": "https://github.com/yuma-seno/atoma/pull/155",
-      "state": "MERGED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "SUCCESS",
-      "labels": [],
-      "updatedAt": "2026-12-13T14:20:05Z",
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-13T14:10:01Z"
-      },
       "agent": "reviewer",
       "issues": []
     }
