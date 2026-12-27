@@ -776,6 +776,7 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var LEFT_FOR_PATROL_TAG = makeCompoundTag("left-for-patrol answers", String.raw`(\d+) run=(\d+)`, (match) => ({ answers: Number(match[1]), run: Number(match[2]) }), ({ answers, run }) => `${answers} run=${run}`, () => "atomaton:left-for-patrol");
 var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
   const [, at, head, base] = match;
   if (at === undefined || head === undefined || base === undefined)
@@ -1444,6 +1445,7 @@ var AGENT_ENV_NAMES = [
   "PATH",
   "AGENT",
   "ATOMATON_UNTRUSTED_USER",
+  "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
   "BRANCH",
@@ -3088,16 +3090,18 @@ function log4(message) {
 }
 var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
 var ASSET_NAME = "atomaton-delivery.zip";
+var NO_SUCH_ASSET = /release not found|no assets match|HTTP 404/i;
 function releaseFiles(tag) {
   const dir = mkdtempSync(join2(tmpdir(), "atomaton-release-"));
   try {
     const downloaded = ghRead("release", "download", tag, "-R", UPSTREAM_REPOSITORY, "-p", ASSET_NAME, "-D", dir);
     if (downloaded.code !== 0) {
-      return { why: `could not download ${tag}'s ${ASSET_NAME}: ${downloaded.stderr.trim() || `gh exited ${downloaded.code}`}` };
+      const said = downloaded.stderr.trim() || `gh exited ${downloaded.code}`;
+      return { why: `could not download ${tag}'s ${ASSET_NAME}: ${said}`, unfetched: !NO_SUCH_ASSET.test(said) };
     }
     const asset = join2(dir, ASSET_NAME);
     if (!existsSync4(asset)) {
-      return { why: `${tag}'s download reported success but left no ${ASSET_NAME}` };
+      return { why: `${tag}'s download reported success but left no ${ASSET_NAME}`, unfetched: true };
     }
     const read = zipEntries(asset);
     if ("why" in read) {

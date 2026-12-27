@@ -1196,6 +1196,7 @@ var TOOK_TAG = makeCompoundTag("took", String.raw`(\d+) run=(\d+)(?: head=([0-9a
   const head = match[3];
   return { ask: Number(ask), run: Number(run), ...head === undefined ? {} : { head } };
 }, ({ ask, run, head }) => `${ask} run=${run}${head === undefined ? "" : ` head=${head}`}`, ({ ask }) => `atomaton:took=${ask}`);
+var LEFT_FOR_PATROL_TAG = makeCompoundTag("left-for-patrol answers", String.raw`(\d+) run=(\d+)`, (match) => ({ answers: Number(match[1]), run: Number(match[2]) }), ({ answers, run }) => `${answers} run=${run}`, () => "atomaton:left-for-patrol");
 var QUEUE_TAG = makeCompoundTag("queue", String.raw`left|entered at=(\d+) head=([0-9a-f]{40}) base=(\S+)`, (match) => {
   const [, at, head, base] = match;
   if (at === undefined || head === undefined || base === undefined)
@@ -1779,7 +1780,7 @@ function stoodDown(blocker) {
 function behindBlocker(lead) {
   return {
     kind: "behind",
-    detail: `${lead}; call merge_base_into_branch to bring it in, wait for CI on the result, then merge ` + "(sync_branch only fast-forwards this branch from its own remote branch)"
+    detail: `${lead}; do not bring the base in yourself. When nothing else blocks, call merge_pr: it queues ` + "the pull request, and the queue merges the base in, waits for CI and merges"
   };
 }
 function decideMergeReadiness(standing, declared, actor) {
@@ -1965,6 +1966,7 @@ var AGENT_ENV_NAMES = [
   "PATH",
   "AGENT",
   "ATOMATON_UNTRUSTED_USER",
+  "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
   "BRANCH",

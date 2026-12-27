@@ -641,7 +641,8 @@ function main() {
     new_event_count: changedCount,
     context_snapshot_hash: snapshotHash,
     context_event_count: eventCount,
-    messages_before: mergedSession.messages?.length ?? 0
+    messages_before: mergedSession.messages?.length ?? 0,
+    runs_before: Array.isArray(mergedSession.atoma_runs) ? mergedSession.atoma_runs.length : 0
   });
   console.error(`Context build complete: ${events.length} events fetched, ${eventCount} shared messages, changed=${changedCount}`);
 }
