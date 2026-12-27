@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-27T04:10:16.927Z",
-  "fullReadAt": "2026-12-27T04:10:16.927Z",
+  "generatedAt": "2026-12-27T05:08:58.626Z",
+  "fullReadAt": "2026-12-27T05:08:58.626Z",
   "truncated": [],
   "issues": [
     {
@@ -3667,59 +3667,6 @@
       },
       "updatedAt": "2026-12-13T14:57:45Z",
       "prs": []
-    },
-    {
-      "number": 152,
-      "title": "release.shがGITHUB_REFを読むため、タグdeployが毎回release-prepareで失敗する",
-      "url": "https://github.com/yuma-seno/atoma/issues/152",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-13T04:28:00Z"
-      },
-      "agent": "atomaton",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-13T04:45:23Z",
-      "prs": [
-        {
-          "number": 153,
-          "title": "release.sh: read the tag from the checked-out tree, not GITHUB_REF",
-          "url": "https://github.com/yuma-seno/atoma/pull/153",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-13T04:41:03Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            152
-          ]
-        }
-      ]
     },
     {
       "number": 93,
