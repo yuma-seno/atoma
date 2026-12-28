@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-28T16:09:56.771Z",
-  "fullReadAt": "2026-12-28T16:09:56.771Z",
+  "generatedAt": "2026-12-28T17:08:07.908Z",
+  "fullReadAt": "2026-12-28T17:08:07.908Z",
   "truncated": [],
   "issues": [
     {
@@ -3515,57 +3515,6 @@
           "agent": "reviewer",
           "issues": [
             198
-          ]
-        }
-      ]
-    },
-    {
-      "number": 200,
-      "title": "外部CLIプロバイダをACPクライアントに一本化する",
-      "url": "https://github.com/yuma-seno/atoma/issues/200",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-14T14:42:19Z"
-      },
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-14T16:50:53Z",
-      "prs": [
-        {
-          "number": 204,
-          "title": "feat(acp): unify CLI providers onto ACP client and HTTP MCP bridge",
-          "url": "https://github.com/yuma-seno/atoma/pull/204",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-14T16:51:10Z",
-          "author": {
-            "login": "yuma-seno",
-            "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-          },
-          "commenters": [
-            {
-              "login": "github-actions",
-              "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-            }
-          ],
-          "lastHumanComment": null,
-          "issues": [
-            200
           ]
         }
       ]
