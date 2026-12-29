@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-29T12:12:57.906Z",
-  "fullReadAt": "2026-12-29T12:12:57.906Z",
+  "generatedAt": "2026-12-29T13:09:05.266Z",
+  "fullReadAt": "2026-12-29T13:09:05.266Z",
   "truncated": [],
   "issues": [
     {
@@ -2349,37 +2349,6 @@
           ]
         }
       ]
-    },
-    {
-      "number": 156,
-      "title": "READMEをリッチにする",
-      "url": "https://github.com/yuma-seno/atoma/issues/156",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-13T14:20:00Z"
-      },
-      "agent": "antigravity-engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-15T12:16:56Z",
-      "prs": []
     },
     {
       "number": 164,
