@@ -354,6 +354,8 @@ function mustKeep(events) {
   if (events.length === 0)
     return keep;
   keep.add(events[0]);
+  for (const e of events.filter((e) => e.pinned))
+    keep.add(e);
   const prs = events.filter((e) => e.event_type === "pr_opened");
   const current = events[0].event_type === "pr_opened" ? events[0] : [...prs].sort(byAge).at(-1);
   if (current)
