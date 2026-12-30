@@ -19937,6 +19937,32 @@
       "runs": []
     },
     {
+      "path": "sessions/pr-383/archive/reviewer-1.json",
+      "agent": "reviewer",
+      "messages": 5,
+      "calls": 0,
+      "failed": 0,
+      "refused": 0,
+      "skills": [],
+      "reported": false,
+      "tools": {},
+      "acts": {},
+      "runs": []
+    },
+    {
+      "path": "sessions/pr-383/archive/reviewer-2.json",
+      "agent": "reviewer",
+      "messages": 5,
+      "calls": 0,
+      "failed": 0,
+      "refused": 0,
+      "skills": [],
+      "reported": false,
+      "tools": {},
+      "acts": {},
+      "runs": []
+    },
+    {
       "path": "sessions/pr-383/engineer.json",
       "agent": "engineer",
       "messages": 56,
@@ -19987,6 +20013,48 @@
             },
             "shell": {
               "bash": 13
+            }
+          },
+          "loop_recoveries": 0
+        }
+      ]
+    },
+    {
+      "path": "sessions/pr-383/reviewer.json",
+      "agent": "reviewer",
+      "messages": 51,
+      "calls": 24,
+      "failed": 0,
+      "refused": 0,
+      "skills": [
+        "japanese"
+      ],
+      "reported": true,
+      "tools": {
+        "load_skill": 1,
+        "read": 21,
+        "check_merge_readiness": 2
+      },
+      "acts": {},
+      "runs": [
+        {
+          "started": "2026-12-30T18:22:50Z",
+          "ended": "2026-12-30T18:25:40Z",
+          "seconds": 170,
+          "ended_because": "completed",
+          "messages": 51,
+          "compactions": 2,
+          "iterations": 20,
+          "server_calls": {
+            "files_readonly": {
+              "glob": 1,
+              "grep": 3,
+              "read": 86
+            },
+            "github": {
+              "check_merge_readiness": 3,
+              "get_pr_diff": 1,
+              "get_pr_reviews": 1
             }
           },
           "loop_recoveries": 0
