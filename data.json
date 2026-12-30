@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-30T01:09:55.583Z",
-  "fullReadAt": "2026-12-30T01:09:55.583Z",
+  "generatedAt": "2026-12-30T02:12:02.563Z",
+  "fullReadAt": "2026-12-30T02:12:02.563Z",
   "truncated": [],
   "issues": [
     {
@@ -2274,28 +2274,6 @@
           ]
         }
       ]
-    },
-    {
-      "number": 218,
-      "title": "Restore the local changes v0.44.1 overwrote",
-      "url": "https://github.com/yuma-seno/atoma/issues/218",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-16T01:57:36Z",
-      "prs": []
     },
     {
       "number": 164,
@@ -4911,30 +4889,6 @@
         "login": "yuma-seno",
         "at": "2026-12-17T02:02:45Z"
       },
-      "agent": "reviewer",
-      "issues": []
-    },
-    {
-      "number": 217,
-      "title": "Take Atomaton v0.44.1 onto this tree",
-      "url": "https://github.com/yuma-seno/atoma/pull/217",
-      "state": "CLOSED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "FAILURE",
-      "labels": [],
-      "updatedAt": "2026-12-16T01:57:56Z",
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": null,
       "agent": "reviewer",
       "issues": []
     }
