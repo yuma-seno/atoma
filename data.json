@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T08:57:11.580Z",
+  "generatedAt": "2026-12-31T09:01:32.734Z",
   "fullReadAt": "2026-12-31T08:12:21.361Z",
   "runNumber": "454",
   "truncated": [],
@@ -42,18 +42,18 @@
           "state": "OPEN",
           "turnState": "running",
           "draft": false,
-          "checks": "PENDING",
+          "checks": "FAILURE",
           "labels": [
             "atomaton/in-progress"
           ],
-          "updatedAt": "2026-12-31T08:56:46Z",
+          "updatedAt": "2026-12-31T09:00:50Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
           },
           "commenters": [],
           "lastHumanComment": null,
-          "agent": "engineer",
+          "agent": "reviewer",
           "issues": [
             385
           ]
@@ -1571,36 +1571,6 @@
           ]
         }
       ]
-    },
-    {
-      "number": 253,
-      "title": "Restore the local changes v0.45.2 overwrote",
-      "url": "https://github.com/yuma-seno/atoma/issues/253",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [
-        {
-          "login": "yuma-seno",
-          "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T09:00:39Z"
-      },
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-17T09:00:40Z",
-      "prs": []
     },
     {
       "number": 164,
