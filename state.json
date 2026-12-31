@@ -7999,7 +7999,10 @@
       "readAt": "2026-12-31T09:27:42.480Z"
     },
     {
-      "lastHumanComment": null,
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-31T09:44:26Z"
+      },
       "number": 388,
       "title": "作業ディレクトリの設定と hook を claude-code に読ませない",
       "state": "OPEN",
