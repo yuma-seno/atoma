@@ -589,6 +589,17 @@ function fileStore(dir) {
   };
 }
 
+// src/adapters/runner/pause.ts
+var PAUSE_CAP_VAR = "ATOMATON_PAUSE_CAP_MS";
+function capped(ms) {
+  const raw = (process.env[PAUSE_CAP_VAR] ?? "").trim();
+  const cap = raw === "" ? NaN : Number(raw);
+  return cap >= 0 ? Math.min(ms, cap) : ms;
+}
+function pause(ms) {
+  Bun.sleepSync(capped(ms));
+}
+
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var exitHookRegistered = false;
@@ -656,6 +667,87 @@ function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
   return fake ? [process.execPath, fake] : ["gh"];
 }
+var METHOD_FLAGS = ["-X", "--method"];
+var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
+var API_WRITE_FLAGS = [...METHOD_FLAGS, ...BODY_FLAGS];
+var READ_COMMANDS = new Set([
+  "auth token",
+  "issue list",
+  "issue view",
+  "label list",
+  "pr checks",
+  "pr diff",
+  "pr list",
+  "pr view",
+  "release download",
+  "release list",
+  "release view",
+  "repo view",
+  "run download",
+  "run list",
+  "run view",
+  "workflow list",
+  "workflow view"
+]);
+function writeRefusal(args) {
+  const [command, subcommand] = args;
+  if (command === "api")
+    return apiWriteRefusal(args);
+  if (command === "search" || READ_COMMANDS.has(`${command} ${subcommand}`))
+    return null;
+  return `\`gh ${command} ${subcommand}\` is not one of the subcommands known to read`;
+}
+function apiWriteRefusal(args) {
+  let method;
+  let body;
+  for (const [index, arg] of args.entries()) {
+    const short = /^-i*X=?(.*)$/.exec(arg);
+    if (arg === "--method" || short?.[1] === "")
+      method = args[index + 1];
+    else if (short)
+      method = short[1];
+    else if (arg.startsWith("--method="))
+      method = arg.slice("--method=".length);
+    else if (BODY_FLAGS.includes(arg.split("=", 1)[0]) || /^-i*[fF]/.test(arg))
+      body = arg;
+  }
+  if (endpointKey(args) === "api graphql") {
+    const unreadable = args.some((arg) => arg.startsWith("--input") || /(^|=)query=@/.test(arg));
+    if (unreadable)
+      return "its GraphQL document is in a file, where it cannot be checked";
+    return args.some(isMutation) ? "its GraphQL document is a mutation" : null;
+  }
+  if (method !== undefined)
+    return /^(GET|HEAD)$/i.test(method) ? null : `its method is ${method}`;
+  return body === undefined ? null : `${body} makes \`gh api\` send a POST`;
+}
+function isMutation(arg) {
+  const document = /^(?:-i*[fF]=?|--(?:raw-)?field=)?query=([\s\S]*)$/.exec(arg)?.[1];
+  if (document === undefined)
+    return false;
+  const code = document.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\n]*/g, " ");
+  let depth = 0;
+  let opening = true;
+  for (const [token] of code.matchAll(/[{}()]|\w+/g)) {
+    if (token === "{" || token === "(")
+      depth++;
+    else if (token === "}" || token === ")") {
+      depth--;
+      opening = token === "}" && depth === 0;
+    } else if (depth === 0) {
+      if (opening && (token === "mutation" || token === "subscription"))
+        return true;
+      opening = false;
+    }
+  }
+  return false;
+}
+function refuseWriteInRead(args) {
+  const why = writeRefusal(args);
+  if (why === null)
+    return;
+  throw new Error(`Refusing \`gh ${args.join(" ")}\` in a reading call: ${why}. ` + "Writes go through a component in adapters/github/ops/.");
+}
 function gh(...args) {
   return runGh(args);
 }
@@ -721,6 +813,7 @@ function runDispatch(argv) {
   return result;
 }
 function ghRead(...args) {
+  refuseWriteInRead(args);
   return retryRead(args, () => gh(...args));
 }
 var READ_RETRY_DELAY_MS = [2000, 6000];
@@ -730,7 +823,7 @@ function retryRead(argv, attempt) {
     if (result.code === 0 || !looksTransient(result))
       return result;
     console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
-    Bun.sleepSync(delay);
+    pause(delay);
     result = attempt();
   }
   return result;
@@ -829,7 +922,7 @@ function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
       return { started: false, cause: call.error, attempts: attempt, rejection };
     }
     log(`${context}: the dispatch was refused transiently (attempt ${attempt} of ${attempts}), waiting ${delay}ms and trying again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
 }
 
@@ -1410,7 +1503,6 @@ var UNFINISHED_TAG = numericTag("unfinished");
 var UNFINISHED_LIFTED_TAG = stringTag("unfinished-lifted", "reopened|withdrawn");
 var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
-var UNFIXED_TAG = numericTag("unfixed");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
@@ -1604,27 +1696,28 @@ function readTargetState(number, repo) {
 // src/adapters/github/awaited-issues.ts
 function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
+  const unreported = new Set;
   let claimed = false;
-  let unfixed = false;
   for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
-    if (TOOK_TAG.readProse(body) !== undefined) {
-      unfixed = false;
+    if (TOOK_TAG.readProse(body) !== undefined)
       claimed = true;
-    }
-    if (UNFIXED_TAG.readProse(body) !== undefined)
-      unfixed = true;
+    if (RESUMED_BY_TAG.readProse(body) !== undefined)
+      unreported.clear();
     const on = AWAITS_TAG.readProse(body);
     const verb = ENDED_TAG.readProse(body)?.verb;
     if (on !== undefined || verb === "waiting")
       claimed = false;
-    if (on !== undefined)
+    if (on !== undefined) {
       awaited.add(on);
-    else if (!["waiting", "refused"].includes(verb ?? "waiting"))
+      unreported.add(on);
+    } else if (!["waiting", "refused"].includes(verb ?? "waiting")) {
       awaited.clear();
+      unreported.clear();
+    }
   }
-  return { awaited, claimed, unfixed };
+  return { awaited, unreported, claimed };
 }
 function stillOpen(repo, awaited) {
   return [...awaited].filter((issue) => {
@@ -1638,8 +1731,7 @@ function awaitedOpenOn(repo, number) {
   return stillOpen(repo, readWaits(repo, number).awaited);
 }
 function heldFromAutoWake(repo, number, list = listComments) {
-  const { awaited, unfixed } = readWaits(repo, number, list);
-  return unfixed || stillOpen(repo, awaited).length > 0;
+  return stillOpen(repo, readWaits(repo, number, list).awaited).length > 0;
 }
 
 // src/domain/work/effective-parent.ts
@@ -4618,7 +4710,7 @@ function refuseOutstandingRequest(d, markerId, ownMarker) {
     if (delay === undefined)
       break;
     log(`${d.context}: the dispatch marker on #${d.number} is not visible yet; waiting ${delay}ms and reading again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
   if (check === undefined || !check.markerVisible) {
     if (ownMarker) {
@@ -4715,7 +4807,7 @@ function verifyCommentClaim(d, askId) {
     if (delay === undefined)
       break;
     log(`${d.context}: the comment this dispatch answers on #${d.number} is not visible yet; ` + `waiting ${delay}ms and reading again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
   if (read === undefined || d.freshnessProbeId !== undefined && !read.probeVisible) {
     log(`${d.context}: whether #${d.number} still waits for ${d.agent} could not be established ` + "(the thread would not confirm it had caught up), so nothing was started");
@@ -5018,8 +5110,64 @@ function resolveNotify(repo, number, knownParent) {
     log2(`no requester found for #${number}; falling back to the repository owner @${owner}`);
   return owner;
 }
-// src/adapters/actions/dispatch-targets.ts
+
+// src/adapters/github/ops/branch.ts
+function deleteBranch(repo, branch) {
+  return gh("api", "-X", "DELETE", `repos/${repo}/git/refs/heads/${branch}`);
+}
+
+// src/adapters/github/ops/pull-request.ts
+function listOpenPullRequestsIntoBase(repo, base) {
+  return ghRead("api", `repos/${repo}/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`, "--paginate");
+}
+
+// src/adapters/github/branch-names.ts
+var BRANCH_PREFIX = "atomaton/issue-";
+var OWNED_SUFFIX = /^-(\d+)$/;
+function ordinalOfBranch(name, issue) {
+  const base = `${BRANCH_PREFIX}${issue}`;
+  if (!name.startsWith(base))
+    return 0;
+  const rest = name.slice(base.length);
+  if (rest === "")
+    return 1;
+  const match = OWNED_SUFFIX.exec(rest);
+  return match ? Number(match[1]) : 0;
+}
+function matchingRefsPath(repo, issue) {
+  return `repos/${repo}/git/matching-refs/heads/${BRANCH_PREFIX}${issue}`;
+}
+
+// src/adapters/github/issue-branches.ts
 function log3(message) {
+  console.error(`[atomaton-issue-branch] ${message}`);
+}
+function listedIssueBranches(repo, issueNumber) {
+  const refs = ghRead("api", matchingRefsPath(repo, issueNumber));
+  if (refs.code) {
+    const why = `could not list the branches of #${issueNumber}: ${(refs.stderr || refs.stdout).trim()}`;
+    log3(`WARN ${why}`);
+    return { known: false, why };
+  }
+  let listed;
+  try {
+    const parsed = JSON.parse(refs.stdout || "[]");
+    listed = parsed.map((entry) => ({
+      name: entry.ref.replace(/^refs\/heads\//, ""),
+      tip: entry.object?.sha ?? ""
+    }));
+  } catch {
+    const why = `the branch list for #${issueNumber} was not valid JSON`;
+    log3(`WARN ${why}`);
+    return { known: false, why };
+  }
+  return {
+    known: true,
+    branches: listed.map((entry) => ({ ...entry, ordinal: ordinalOfBranch(entry.name, issueNumber) })).filter((entry) => entry.ordinal > 0)
+  };
+}
+// src/adapters/actions/dispatch-targets.ts
+function log4(message) {
   console.error(`[atomaton-github] ${message}`);
 }
 function dispatchPostMergeAgent(repo, subIssueNum, agent, notify) {
@@ -5041,7 +5189,7 @@ function dispatchPostMergeAgent(repo, subIssueNum, agent, notify) {
   if (outcome === "failed" || outcome === "refused-outstanding") {
     const notice = `${mentionPrefix(recipient)}Atomaton: the pull request for this issue merged, but \`${agent}\` was not ` + "started to judge it, so the issue was left open. If no run starts here within an hour, comment " + `\`/${agent}\` to start it.`;
     if (!commentOn(repo, subIssueNum, withLLMContext("exclude", notice)))
-      log3(`could not post on #${subIssueNum} that ${agent} was not started`);
+      log4(`could not post on #${subIssueNum} that ${agent} was not started`);
   }
   return outcome;
 }
@@ -5049,7 +5197,7 @@ function dispatchDirective(repo, number, agent, request) {
   const chain = readStartChain(repo, number);
   const verdict = startBlocker(chain, Number.NEGATIVE_INFINITY);
   if (verdict.kind === "blocked") {
-    log3(`${request.context}: #${verdict.node} is ${verdict.reason}, so ${agent} was not started on #${number}`);
+    log4(`${request.context}: #${verdict.node} is ${verdict.reason}, so ${agent} was not started on #${number}`);
     return verdict.reason === "frozen" ? "refused-frozen" : "refused-closed";
   }
   const body = withLLMContext("include", `${DISPATCH_TAG.write(agent)}
@@ -5058,7 +5206,7 @@ ${DISPATCHES_TAG.write({ kind: "self" })}
 ${request.directive}`);
   const markerCommentId = commentOnWithId(repo, number, body);
   if (markerCommentId === null) {
-    log3(`${request.context}: could not post the directive on #${number}, so ${agent} was not started`);
+    log4(`${request.context}: could not post the directive on #${number}, so ${agent} was not started`);
     return "failed";
   }
   return dispatchRunner({
@@ -5072,7 +5220,7 @@ ${request.directive}`);
     chain,
     directive: request.directive,
     ...request.continuesChain === true ? { continuesChain: true } : {},
-    log: log3
+    log: log4
   });
 }
 
@@ -5106,8 +5254,78 @@ function readPullRequest(repo, number, fields) {
     return { known: false, why: `${what}: the answer was not JSON` };
   }
 }
+function readPullRequestObject(repo, number) {
+  const what = `gh api repos/${repo}/pulls/${number}`;
+  const result = ghRead("api", `repos/${repo}/pulls/${number}`);
+  if (result.code !== 0)
+    return { known: false, why: whyNot(what, result) };
+  if (!result.stdout.trim())
+    return { known: false, why: `${what}: gh printed nothing` };
+  try {
+    return { known: true, value: JSON.parse(result.stdout) };
+  } catch {
+    return { known: false, why: `${what}: the answer was not JSON` };
+  }
+}
 var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it does for a binary " + "and for a diff too large to render]";
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
+
+// src/adapters/github/merged-branch.ts
+function log5(message) {
+  console.error(`[atomaton-merged-branch] ${message}`);
+}
+function openInto(repo, branch) {
+  const read = listOpenPullRequestsIntoBase(repo, branch);
+  if (read.code)
+    return;
+  const pages = splitConcatenatedJson(read.stdout);
+  if (!pages.every(Array.isArray))
+    return;
+  return pages.flat().map((pull) => pull.number);
+}
+function deleteIfSafe(repo, number) {
+  const read = readPullRequestObject(repo, number);
+  if (!read.known) {
+    log5(`WARN kept the branch of #${number}: ${read.why}`);
+    return;
+  }
+  const { merged_at, head } = read.value;
+  const branch = head?.ref ?? "";
+  const keep = (why) => log5(`kept the branch ${branch} of #${number}: ${why}`);
+  if (!merged_at)
+    return keep("the pull request is not merged");
+  if (head?.repo?.full_name !== repo)
+    return keep("it is not a branch of this repository");
+  const issue = branch.startsWith(BRANCH_PREFIX) ? Number.parseInt(branch.slice(BRANCH_PREFIX.length), 10) : 0;
+  if (!(issue > 0) || ordinalOfBranch(branch, issue) === 0)
+    return keep("it is not an issue branch");
+  const listed = listedIssueBranches(repo, issue);
+  if (!listed.known)
+    return keep(listed.why);
+  const tip = listed.branches.find((each) => each.name === branch)?.tip;
+  if (tip === undefined)
+    return keep("it is already gone");
+  if (tip !== head.sha)
+    return keep("it has moved since the merge");
+  const into = openInto(repo, branch);
+  if (into === undefined)
+    return keep("the pull requests based on it could not be listed");
+  if (into.length > 0)
+    return keep(`open pull requests are based on it: ${into.map((n) => `#${n}`).join(", ")}`);
+  const deleted = deleteBranch(repo, branch);
+  if (deleted.code) {
+    log5(`WARN could not delete the branch ${branch}: ${(deleted.stderr || deleted.stdout).trim()}`);
+    return;
+  }
+  log5(`deleted merged branch ${branch}`);
+}
+function deleteBranchOfMergedPullRequest(repo, number) {
+  try {
+    deleteIfSafe(repo, number);
+  } catch (error) {
+    log5(`WARN kept the branch of #${number}: ${error.message}`);
+  }
+}
 
 // src/adapters/github/merged-node.ts
 function mergedNodeOn(repo, number, throwOnFailure) {
@@ -5200,6 +5418,7 @@ function main() {
   const prNumber = (process.env.PR_NUMBER ?? "").trim();
   const repo = `${process.env.OWNER ?? ""}/${process.env.REPO ?? ""}`;
   const say = (message) => console.error(message);
+  deleteBranchOfMergedPullRequest(repo, Number(prNumber));
   const word = mergedNodeOn(repo, Number(prNumber), (why) => {
     say(`could not read merged pull request #${prNumber}: ${why}`);
     process.exit(1);

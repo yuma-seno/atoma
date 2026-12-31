@@ -305,16 +305,10 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PARENT: ${{ needs.resolve-parent.outputs.parent_issue }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
+          NUMBER: ${{ needs.resolve-parent.outputs.parent_issue }}
+          NOTICE: 'PR #${{ github.event.pull_request.number }} merged: ${{ github.event.pull_request.title }} (${{ github.event.pull_request.html_url }})'
         run: |
-          echo '{"counts":{"issue comment":1}}' >> "${ATOMATON_GH_CALLS_FILE:-/dev/null}" || true
-          gh issue comment "$PARENT" --repo "$REPO" --body \
-            "<!-- atomaton:llm-context=exclude -->
-          PR #${PR_NUMBER} merged: ${PR_TITLE} (${PR_URL})"
+          bun run "./.github/atomaton-runtime/scripts/post-notice-comment.ts"
       - name: Total this job's gh calls
         continue-on-error: true
         timeout-minutes: 2
