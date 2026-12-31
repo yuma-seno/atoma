@@ -1,11 +1,35 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T07:55:31.951Z",
+  "generatedAt": "2026-12-31T07:56:01.242Z",
   "fullReadAt": "2026-12-31T07:10:08.177Z",
-  "runNumber": "443",
+  "runNumber": "444",
   "truncated": [],
   "issues": [
+    {
+      "number": 386,
+      "title": "実物の claude-agent-acp・codex-acp・agy を代役サーバーに向けて試験できる場がない",
+      "url": "https://github.com/yuma-seno/atoma/issues/386",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-31T07:55:58Z",
+      "prs": []
+    },
     {
       "number": 385,
       "title": "claude-code で、作業ディレクトリのプロジェクト設定を読ませない",
@@ -34,28 +58,6 @@
         "total": 0
       },
       "updatedAt": "2026-12-31T07:55:14Z",
-      "prs": []
-    },
-    {
-      "number": 386,
-      "title": "実物の claude-agent-acp・codex-acp・agy を代役サーバーに向けて試験できる場がない",
-      "url": "https://github.com/yuma-seno/atoma/issues/386",
-      "state": "open",
-      "subtreeState": "open",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [],
-      "lastHumanComment": null,
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-31T07:55:09Z",
       "prs": []
     },
     {
