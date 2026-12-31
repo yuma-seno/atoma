@@ -15079,8 +15079,8 @@
     {
       "path": "sessions/issue-385/reviewer.json",
       "agent": "reviewer",
-      "messages": 69,
-      "calls": 28,
+      "messages": 102,
+      "calls": 42,
       "failed": 1,
       "refused": 0,
       "skills": [
@@ -15090,15 +15090,18 @@
       ],
       "reported": true,
       "tools": {
-        "get_workflow_run": 1,
+        "get_workflow_run": 2,
         "load_skill": 3,
-        "check_merge_readiness": 1,
-        "get_job_log": 5,
+        "check_merge_readiness": 3,
+        "get_job_log": 8,
         "grep": 6,
-        "read": 6,
+        "read": 11,
         "fetch": 4,
         "get_issue": 1,
-        "search_issues": 1
+        "search_issues": 1,
+        "get_pr_diff": 1,
+        "get_pr": 1,
+        "list_workflow_runs": 1
       },
       "acts": {},
       "runs": [
@@ -15136,6 +15139,40 @@
           "seconds": 12,
           "ended_because": "completed",
           "messages": 69,
+          "compactions": 0,
+          "iterations": 1,
+          "server_calls": {},
+          "loop_recoveries": 0
+        },
+        {
+          "started": "2026-12-31T08:48:24Z",
+          "ended": "2026-12-31T08:49:05Z",
+          "seconds": 41,
+          "ended_because": "completed",
+          "messages": 100,
+          "compactions": 0,
+          "iterations": 9,
+          "server_calls": {
+            "files_readonly": {
+              "read": 5
+            },
+            "github": {
+              "check_merge_readiness": 2,
+              "get_job_log": 3,
+              "get_pr": 1,
+              "get_pr_diff": 1,
+              "get_workflow_run": 1,
+              "list_workflow_runs": 1
+            }
+          },
+          "loop_recoveries": 0
+        },
+        {
+          "started": "2026-12-31T08:49:06Z",
+          "ended": "2026-12-31T08:49:19Z",
+          "seconds": 13,
+          "ended_because": "completed",
+          "messages": 102,
           "compactions": 0,
           "iterations": 1,
           "server_calls": {},
