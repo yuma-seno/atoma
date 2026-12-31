@@ -623,19 +623,7 @@ async fn real_cli_codex_loads_nothing_from_the_checkout() {
 
 // ── antigravity ──────────────────────────────────────────────────────────────
 
-/// What could be keeping `agy` from the checkout. Which of these does is not known, so
-/// each is taken out on its own as well as together.
-#[derive(Clone, Copy, Debug)]
-enum AgyGuard {
-    /// `--include-default-customizations=false`.
-    CustomizationsFlag,
-    /// `excludeDefaultComponents` in the agent atoma launches.
-    AgentExclusion,
-    /// The checkout is in no `trustedWorkspaces`.
-    Untrusted,
-}
-
-async fn antigravity_run(removed: &[AgyGuard]) -> Seen {
+async fn antigravity_run(guarded: bool) -> Seen {
     let checkout = Checkout::new();
     // A pull request's tree is a git checkout.
     let git = Command::new("git")
@@ -660,29 +648,40 @@ async fn antigravity_run(removed: &[AgyGuard]) -> Seen {
     checkout.plant(".mcp.json", &checkout.mcp_servers("mcp-json"));
     checkout.plant("AGENTS.md", &format!("{SENTINEL}agentsmd"));
     checkout.plant("GEMINI.md", &format!("{SENTINEL}geminimd"));
-    let undo: String = removed
-        .iter()
-        .map(|guard| match guard {
-            AgyGuard::CustomizationsFlag => {
-                r#"for arg; do shift; [ "$arg" = --include-default-customizations=false ] && arg=--include-default-customizations=true; set -- "$@" "$arg"; done
-"#
-            }
-            AgyGuard::AgentExclusion => {
-                r#"sed -i '/^excludeDefaultComponents:/d' "$HOME"/.gemini/antigravity-cli/agents/*.md || exit 1
-"#
-            }
-            AgyGuard::Untrusted => {
-                r#"sed -i "1s|^{|{\"trustedWorkspaces\":[\"$PWD\"],|" "$HOME"/.gemini/antigravity-cli/settings.json || exit 1
-"#
-            }
-        })
-        .collect();
     let server_log = checkout.path("run").join("agy.log");
     let acp_output = checkout.path("run").join("acp.jsonl");
+    // The isolated home is gone once the run ends, so its logs are copied out while it lasts.
+    let home_logs = checkout.path("run").join("home-logs");
+    std::fs::create_dir(&home_logs).unwrap();
+    let home_files = checkout.path("run").join("home-files.txt");
+    // The control keeps nothing of how atoma launches `agy`, and trusts the checkout.
+    // Its hook in HOME tells apart hooks that never run from a checkout never searched.
+    let home_hooks = checkout.path("run").join("home-hooks.json");
+    std::fs::write(
+        &home_hooks,
+        json!({"home": {"SessionStart": hook("home-hook")}}).to_string(),
+    )
+    .unwrap();
+    let undo = if guarded {
+        String::new()
+    } else {
+        format!(
+            r#"mkdir -p "$HOME/.gemini/config" && cp '{}' "$HOME/.gemini/config/hooks.json" || exit 1
+printf '{{"trustedWorkspaces":["%s"]}}' "$PWD" > "$HOME/.gemini/antigravity-cli/settings.json"
+set -- acp"#,
+            home_hooks.display()
+        )
+    };
     let agy = checkout.wrapper(&format!(
         "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
+         while [ -d \"$HOME\" ]; do\n\
+         find \"$HOME/.gemini\" -type f >> '{files}'\n\
+         find \"$HOME/.gemini\" -name '*.log' -exec cp {{}} '{logs}' \\;\n\
+         sleep 0.1\ndone </dev/null >/dev/null 2>&1 &\n\
          agy \"$@\" --log-file '{log}' | tee '{acp}'",
         url = stub.url,
+        files = home_files.display(),
+        logs = home_logs.display(),
         log = server_log.display(),
         acp = acp_output.display()
     ));
@@ -713,6 +712,31 @@ async fn antigravity_run(removed: &[AgyGuard]) -> Seen {
         log.push_str("\n--- session options ---\n");
         log.extend(line.chars().take(3000));
     }
+    let home_files = std::fs::read_to_string(home_files).unwrap_or_default();
+    log.push_str("\n--- files in the isolated home ---\n");
+    for file in home_files.lines().collect::<BTreeSet<_>>() {
+        log.push_str(file);
+        log.push('\n');
+    }
+    for entry in std::fs::read_dir(home_logs).unwrap() {
+        let path = entry.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let about_loading: Vec<&str> = text
+            .lines()
+            .filter(|line| {
+                let line = line.to_ascii_lowercase();
+                ["hook", "trust", "customiz", "workspace"]
+                    .iter()
+                    .any(|word| line.contains(word))
+            })
+            .collect();
+        log.push_str(&format!(
+            "\n--- {} ---\n{}\n--- its lines on hooks and trust ---\n{}",
+            path.display(),
+            tail(&text),
+            tail(&about_loading.join("\n"))
+        ));
+    }
     Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
@@ -727,12 +751,9 @@ async fn real_cli_antigravity_loads_nothing_from_the_checkout() {
     if !enabled() {
         return;
     }
-    use AgyGuard::{AgentExclusion, CustomizationsFlag, Untrusted};
-    for guard in [CustomizationsFlag, AgentExclusion, Untrusted] {
-        let seen = antigravity_run(&[guard]).await;
-        report("antigravity", &format!("control without {guard:?}"), &seen);
-    }
-    let control = antigravity_run(&[CustomizationsFlag, AgentExclusion, Untrusted]).await;
-    let guarded = antigravity_run(&[]).await;
+    let control = antigravity_run(false).await;
+    let guarded = antigravity_run(true).await;
+    // Unescaped, unlike in the assertion's message.
+    note(&format!("antigravity control log:\n{}", control.log));
     assert_blocked("antigravity", control, guarded, &["session-start"], &[]);
 }
