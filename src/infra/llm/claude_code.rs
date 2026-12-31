@@ -212,6 +212,14 @@ impl ClaudeCodeClient {
         let mut meta = Map::new();
         // Eliminates 100% of Claude Code built-in tools cleanly in `claude-agent-acp`.
         meta.insert("disableBuiltInTools".to_string(), json!(true));
+        // The working directory is an untrusted checkout, and the adapter's default sources
+        // include its `.claude/settings.json`, whose hooks run commands as this user. This
+        // stops the CLI only: the adapter still reads that file through its own
+        // `SettingsManager`.
+        meta.insert(
+            "claudeCode".to_string(),
+            json!({ "options": { "settingSources": [] } }),
+        );
 
         Ok(AcpLaunchConfig {
             provider_name: NAME,
@@ -516,6 +524,20 @@ mod tests {
             let (resumed, _) = run(tools(&["title", "defect"]), Some(saved), || {}).await;
             assert!(!resumed);
         }
+    }
+
+    #[test]
+    fn launch_config_loads_no_filesystem_settings() {
+        let client = ClaudeCodeClient::new(
+            DEFAULT_BINARY.to_string(),
+            Some((OAUTH_VAR, "tok".to_string())),
+            Duration::from_secs(1),
+        );
+        let cfg = client.build_launch_config("", None, String::new()).unwrap();
+        assert_eq!(
+            cfg.new_session_meta["claudeCode"]["options"]["settingSources"],
+            json!([])
+        );
     }
 
     #[test]
