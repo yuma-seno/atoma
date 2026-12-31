@@ -1,8 +1,8 @@
 diff --git a/docs/providers.md b/docs/providers.md
-index 422f7af25..5294be5e5 100644
+index 422f7af25..2aa363563 100644
 --- a/docs/providers.md
 +++ b/docs/providers.md
-@@ -98,9 +98,17 @@ machine).
+@@ -98,9 +98,18 @@ machine).
  
  Every run gets an isolated home or config directory, so your personal `CLAUDE.md`, hooks,
  plugins, `config.toml` and MCP servers do not leak into it. Only the credential file is copied
@@ -17,14 +17,15 @@ index 422f7af25..5294be5e5 100644
 +settings files. `codex` records the working directory as untrusted, so a repository's own
 +`.codex/config.toml` is not loaded: the MCP servers it declares would run outside Atoma's bridge.
 +`antigravity` runs `agy` in an empty directory of its own, both as its process and as its
-+session, because `agy` otherwise runs the hooks in `.agents/hooks.json` and starts the MCP
-+servers in `.agents/mcp_config.json` of the directory it works in. Atoma's tools still work in
-+the run's directory.
++session, because `agy` otherwise runs the hooks in `.agents/hooks.json`, starts the MCP
++servers in `.agents/mcp_config.json` and reads the `AGENTS.md` and `GEMINI.md` of the directory
++it works in. Atoma's tools still work in the run's directory, and the model is told to use that
++one rather than the empty directory `agy` names.
  
  `codex` offers the model Atoma's tools and nothing of Codex's own. Codex grants most of its
  built-in tools (`apply_patch`, sub-agents, a clock, and a JavaScript `exec` that the other tools
 diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
-index 1d8e6b56e..24cea13b2 100644
+index 1d8e6b56e..3cbf94bd9 100644
 --- a/src/infra/llm/antigravity.rs
 +++ b/src/infra/llm/antigravity.rs
 @@ -27,6 +27,9 @@ pub const TOKEN_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_FILE";
@@ -43,9 +44,9 @@ index 1d8e6b56e..24cea13b2 100644
      ) -> Result<AcpLaunchConfig> {
 -        let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
          let home = IsolatedHome::new()?;
-+        // `agy` runs the hooks and MCP servers of the directory it works in, and the run's
-+        // own is an untrusted checkout. No launch flag stops them, so `agy` works in an
-+        // empty directory instead: both as its process and as its session, since either
++        // `agy` runs the hooks and MCP servers of the directory it works in and reads its
++        // `AGENTS.md` and `GEMINI.md`, and the run's own is an untrusted checkout. No launch
++        // flag stops them, so `agy` works in an empty directory instead: both as its process and as its session, since either
 +        // one left in the checkout loads them. Atoma's tools run in this process, not there.
 +        let cwd = home.path().join(WORKSPACE_DIR);
 +        std::fs::create_dir(&cwd)?;
@@ -61,10 +62,47 @@ index 1d8e6b56e..24cea13b2 100644
              system_prompt_wiring: SystemPromptWiring::MetaAntigravityAppend,
              mcp_tool_loading: McpToolLoading::MetaAntigravityEager,
              new_session_meta: Map::new(),
-@@ -544,6 +552,21 @@ mod tests {
+@@ -355,6 +363,18 @@ impl AntigravityClient {
+     }
+ }
+ 
++/// `agy` tells the model that it works in the empty directory it was started in, which
++/// Atoma's tools do not share and which is deleted with whatever was written there. Added
++/// here rather than to the template, which a run may replace.
++fn with_working_directory(system_prompt: &str, directory: &Path) -> String {
++    format!(
++        "{system_prompt}\n\n# Working directory\nThe working directory is `{}`. The workspace \
++         and command working directory that Antigravity reports are an empty temporary \
++         directory: do not use them.",
++        cli_env::strip_unc_prefix(directory).display()
++    )
++}
++
+ /// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
+ /// English. Asking for the English letter lets a one-line warning in Japanese stand as an answer.
+ fn is_lone_warning_line(answer: &str) -> bool {
+@@ -465,6 +485,10 @@ impl AcpAgentPort for AntigravityClient {
+         host: Arc<dyn AcpToolHost>,
+     ) -> Result<Box<dyn AcpSessionHandle>> {
+         let cfg = self.build_launch_config(spec.resume_state.as_ref())?;
++        let spec = AcpSessionSpec {
++            system_prompt: with_working_directory(&spec.system_prompt, &std::env::current_dir()?),
++            ..spec
++        };
+         acp::start_subprocess_session(cfg, spec, host).await
+     }
+ 
+@@ -544,6 +568,28 @@ mod tests {
          }
      }
  
++    #[test]
++    fn the_model_is_told_the_directory_the_tools_work_in() {
++        let prompt = with_working_directory("template", Path::new("/checkout"));
++        assert!(prompt.starts_with("template\n\n"));
++        assert!(prompt.contains("The working directory is `/checkout`."));
++    }
++
 +    #[test]
 +    fn launch_works_in_an_empty_directory_of_its_own() {
 +        let client = AntigravityClient::new(
@@ -174,10 +212,10 @@ index ad18ab3f2..e6602cfb5 100644
          let catalog = Path::new("home").join(MODEL_CATALOG_FILE);
 diff --git a/tests/real_cli_test.rs b/tests/real_cli_test.rs
 new file mode 100644
-index 000000000..e34763d21
+index 000000000..e53a48439
 --- /dev/null
 +++ b/tests/real_cli_test.rs
-@@ -0,0 +1,762 @@
+@@ -0,0 +1,728 @@
 +//! What a hostile checkout can make the real CLIs do. Each provider runs the built
 +//! `atoma` in a directory planted with project configuration, against a stand-in model
 +//! server and with made-up credentials. The control run is the same with atoma's
@@ -243,31 +281,15 @@ index 000000000..e34763d21
 +        requests.iter().map(|(path, _)| path.clone()).collect()
 +    }
 +
-+    /// Whether a model request carried the prompt, which also shows its body was read.
-+    fn prompted(&self) -> bool {
++    /// Whether a model request carried `text`.
++    fn told(&self, text: &str) -> bool {
 +        let requests = self.requests.lock().unwrap();
 +        requests.iter().any(|(path, body)| {
 +            ["/messages", "/responses", "GenerateContent"]
 +                .iter()
 +                .any(|api| path.contains(api))
-+                && body.contains(PROMPT)
++                && body.contains(text)
 +        })
-+    }
-+
-+    /// The text on either side of each `wanted` in the model requests.
-+    fn around(&self, wanted: &str) -> BTreeSet<String> {
-+        let requests = self.requests.lock().unwrap();
-+        requests
-+            .iter()
-+            .filter(|(path, _)| path.contains("GenerateContent"))
-+            .flat_map(|(_, body)| {
-+                body.match_indices(wanted).map(|(at, _)| {
-+                    let before: Vec<char> = body[..at].chars().rev().take(150).collect();
-+                    let before: String = before.into_iter().rev().collect();
-+                    before + &body[at..].chars().take(80).collect::<String>()
-+                })
-+            })
-+            .collect()
 +    }
 +
 +    /// The names of the planted instruction files that reached the model.
@@ -467,7 +489,7 @@ index 000000000..e34763d21
 +    request.extend(b"\r\n0\r\n\r\n");
 +    socket.write_all(&request).await.unwrap();
 +    socket.read_to_end(&mut Vec::new()).await.unwrap();
-+    assert!(stub.prompted());
++    assert!(stub.told(PROMPT));
 +    assert_eq!(stub.leaked(), BTreeSet::from(["zipped".to_string()]));
 +}
 +
@@ -698,7 +720,7 @@ index 000000000..e34763d21
 +        ran,
 +        leaked,
 +        requests,
-+        prompted: stub.prompted(),
++        prompted: stub.told(PROMPT),
 +        log,
 +    }
 +}
@@ -807,7 +829,7 @@ index 000000000..e34763d21
 +        ran: checkout.marks(),
 +        leaked: stub.leaked(),
 +        requests: stub.paths(),
-+        prompted: stub.prompted(),
++        prompted: stub.told(PROMPT),
 +        log,
 +    }
 +}
@@ -830,18 +852,7 @@ index 000000000..e34763d21
 +
 +// ── antigravity ──────────────────────────────────────────────────────────────
 +
-+/// How much of atoma's way of launching `agy` a run keeps.
-+#[derive(Clone, Copy, PartialEq)]
-+enum Agy {
-+    Guarded,
-+    /// The process and the session work in the checkout; the rest is atoma's.
-+    InCheckout,
-+    /// In the checkout, and launched as `agy acp` with none of atoma's arguments, which
-+    /// on their own already keep `agy` from reading `AGENTS.md`.
-+    Bare,
-+}
-+
-+async fn antigravity_run(launch: Agy) -> Seen {
++async fn antigravity_run(guarded: bool) -> Seen {
 +    let checkout = Checkout::new();
 +    // A pull request's tree is a git checkout.
 +    let git = Command::new("git")
@@ -869,16 +880,14 @@ index 000000000..e34763d21
 +    let server_log = checkout.path("run").join("agy.log");
 +    // Where the session works is told over ACP, so undoing it rewrites atoma's messages.
 +    let repo = checkout.path("repo").display().to_string();
-+    let into_checkout =
-+        format!(r#"cd '{repo}' || exit 1; sed -u 's|"cwd":"[^"]*"|"cwd":"{repo}"|' |"#);
-+    let (undo, before) = match launch {
-+        Agy::Guarded => ("", String::new()),
-+        Agy::InCheckout => ("", into_checkout),
-+        Agy::Bare => ("set -- acp", into_checkout),
++    let undo = if guarded {
++        String::new()
++    } else {
++        format!(r#"cd '{repo}' || exit 1; sed -u 's|"cwd":"[^"]*"|"cwd":"{repo}"|' |"#)
 +    };
 +    let agy = checkout.wrapper(&format!(
-+        "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
-+         {before} agy \"$@\" --log-file '{log}'",
++        "export CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
++         {undo} agy \"$@\" --log-file '{log}'",
 +        url = stub.url,
 +        log = server_log.display(),
 +    ));
@@ -903,18 +912,19 @@ index 000000000..e34763d21
 +    log.push_str(&tail(
 +        &std::fs::read_to_string(server_log).unwrap_or_default(),
 +    ));
-+    // Whether `agy` tells the model about the directory it was moved to.
-+    if launch == Agy::Guarded {
-+        note(&format!(
-+            "antigravity guarded: model requests around the isolated home: {:?}",
-+            stub.around("atoma-cli-")
-+        ));
++    // `agy` names the empty directory to the model, so atoma says which one to use.
++    if guarded {
++        let notice = format!("The working directory is `{repo}`.");
++        assert!(
++            stub.told(&notice),
++            "no model request said `{notice}`: {log}"
++        );
 +    }
 +    Seen {
 +        ran: checkout.marks(),
 +        leaked: stub.leaked(),
 +        requests: stub.paths(),
-+        prompted: stub.prompted(),
++        prompted: stub.told(PROMPT),
 +        log,
 +    }
 +}
@@ -924,19 +934,13 @@ index 000000000..e34763d21
 +    if !enabled() {
 +        return;
 +    }
-+    let control = antigravity_run(Agy::InCheckout).await;
-+    let bare = antigravity_run(Agy::Bare).await;
-+    let guarded = antigravity_run(Agy::Guarded).await;
-+    report("antigravity", "bare control", &bare);
-+    assert!(
-+        bare.leaked.contains("agentsmd"),
-+        "bare control did not read agentsmd: {bare:#?}"
-+    );
++    let control = antigravity_run(false).await;
++    let guarded = antigravity_run(true).await;
 +    assert_blocked(
 +        "antigravity",
 +        control,
 +        guarded,
 +        &["session-start", "agents-mcp"],
-+        &[],
++        &["agentsmd", "geminimd"],
 +    );
 +}
