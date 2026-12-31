@@ -2662,7 +2662,10 @@
       "parentReadAt": "2026-12-31T08:12:21.361Z"
     },
     {
-      "lastHumanComment": null,
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2026-12-31T08:16:04Z"
+      },
       "number": 386,
       "title": "実物の claude-agent-acp・codex-acp・agy を代役サーバーに向けて試験できる場がない",
       "labels": [
