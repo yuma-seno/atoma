@@ -1,0 +1,538 @@
+diff --git a/src/entrypoints/tools/mcp/github.ts b/src/entrypoints/tools/mcp/github.ts
+index 80ca56be3..27c0a1d57 100644
+--- a/src/entrypoints/tools/mcp/github.ts
++++ b/src/entrypoints/tools/mcp/github.ts
+@@ -263,8 +263,10 @@ const { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
+     name: "get_job_log",
+     description:
+       "Read the log of one workflow job as text: a header naming the line range, then the lines, with GitHub's per-line timestamps removed. " +
+-      "At most about 8,000 characters come back and they are the END of the log, where a failure is; the log is cut from the start, " +
+-      "and the text says so and names the `end_line` that reads the part before it. Pass `end_line` to read a window ending there. " +
++      "What comes back is the END of the log, where a failure is; the log is cut from the start, and the text says so and names the " +
++      "`end_line` that reads the part before it. Pass `end_line` to read a window ending there. " +
++      "A log over 4,000 characters is also saved whole to a file the text names, with its line and byte counts, and about 3,000 characters come back: " +
++      "`grep` or `read` that file to find something in the middle. " +
+       "Fails when the log has expired (GitHub keeps them for a limited time) or the token cannot read Actions. Read-only.",
+     schema: GET_JOB_LOG_SCHEMA,
+     handler: getJobLog,
+diff --git a/src/entrypoints/tools/mcp/lib/github/pr-read.ts b/src/entrypoints/tools/mcp/lib/github/pr-read.ts
+index 63337c725..cb2304c30 100644
+--- a/src/entrypoints/tools/mcp/lib/github/pr-read.ts
++++ b/src/entrypoints/tools/mcp/lib/github/pr-read.ts
+@@ -11,6 +11,7 @@ import { z } from "../../../../../adapters/mcp/mcp-tool.ts";
+ import { capText, fitItems } from "../../../../../shared/tool-output.ts";
+ import { readPullRequestDiff, readPullRequestOrThrow } from "../../../../../adapters/github/pull-request.ts";
+ import { savePrDiff } from "./pr-diff.ts";
++import { saveOutput, savedNote } from "../saved-output.ts";
+ import { decideMergeReadiness, formatBlockers, type MergeDeclaration } from "../../../../../domain/delivery/merge-readiness.ts";
+ import { mergeInputOn, type MergeInput } from "../../../../../adapters/github/merge-standing.ts";
+ import { logOp } from "../../../../../adapters/runner/ops-log.ts";
+@@ -256,13 +257,18 @@ export function getWorkflowRun(a: z.infer<typeof GET_WORKFLOW_RUN_SCHEMA>): stri
+   });
+ }
+ 
++/** A job log longer than this many characters is saved to a file, and this much of it returned. */
++const JOB_LOG_SAVE_OVER = 4_000;
++const JOB_LOG_SHOWN = 3_000;
++
+ /**
+  * The end of a job's log, which is where a failure is, with the way to read what precedes it.
+  *
+  * A log is cut from the FRONT (`write-a-tool.md` rule 3). The window is whole lines ending
+  * at `end_line`, so the marker can name the exact `end_line` that continues backwards;
+- * a character cut could not be addressed by an argument. The per-line timestamp GitHub
+- * prefixes is dropped: it is ~28 characters of every line and the run page has the times.
++ * a character cut could not be addressed by an argument. A long log is also saved whole
++ * (`lib/saved-output.ts`), its line numbers the same as these, and the window narrows.
++ * The per-line timestamp GitHub prefixes is dropped: it is ~28 characters of every line and the run page has the times.
+  * Not `ghJsonOrThrow`: the body is text.
+  */
+ export function getJobLog(a: z.infer<typeof GET_JOB_LOG_SCHEMA>): string {
+@@ -274,24 +280,28 @@ export function getJobLog(a: z.infer<typeof GET_JOB_LOG_SCHEMA>): string {
+     .split("\n")
+     .map((line) => line.replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z /, ""));
+   const total = lines.length;
++  const whole = lines.join("\n");
++  const saved = whole.length > JOB_LOG_SAVE_OVER ? saveOutput("job-log", whole) : undefined;
++  const budget = saved?.saved ? JOB_LOG_SHOWN : TOOL_OUTPUT_BUDGET;
+   const end = Math.min(a.end_line ?? total, total);
+   let used = 0;
+   let start = end;
+   while (start > 0) {
+     const length = (lines[start - 1] ?? "").length + 1;
+-    if (used + length > TOOL_OUTPUT_BUDGET && start < end) break;
++    if (used + length > budget && start < end) break;
+     used += length;
+     start -= 1;
+   }
+   // A single line past the budget is cut on its own: the window is never empty.
+-  const body = capText(lines.slice(start, end).join("\n"), TOOL_OUTPUT_BUDGET, "tail").text;
++  const body = capText(lines.slice(start, end).join("\n"), budget, "tail").text;
+   const header = `job ${a.job_id} log, lines ${start + 1}-${end} of ${total}`;
+   const before =
+     start > 0
+       ? `\n[lines 1-${start} not shown; get_job_log(job_id: ${a.job_id}, end_line: ${start}) reads the part before this]`
+       : "";
+   const after = end < total ? `\n[lines ${end + 1}-${total} follow this window]` : "";
+-  return `${header}${before}\n${body}${after}`;
++  const where = saved ? `\n[${savedNote(saved)}]` : "";
++  return `${header}${before}${where}\n${body}${after}`;
+ }
+ 
+ export function getPrReviews(a: z.infer<typeof PR_CONTEXT_NUMBER_ARG_SCHEMA>): string {
+diff --git a/src/entrypoints/tools/mcp/lib/saved-output.test.ts b/src/entrypoints/tools/mcp/lib/saved-output.test.ts
+new file mode 100644
+index 000000000..bceb1d6e7
+--- /dev/null
++++ b/src/entrypoints/tools/mcp/lib/saved-output.test.ts
+@@ -0,0 +1,129 @@
++import { afterEach, beforeEach, describe, expect, test } from "bun:test";
++import {
++  existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync,
++} from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { boundOutput, SAVE_LIMITS, saveOutput, STDERR_LIMITS, STDOUT_LIMITS, type SavedOutput } from "./saved-output.ts";
++
++/** The file a save left, or a failed expectation saying why there is none. */
++function savedFile(result: SavedOutput): { path: string; complete: boolean; text: string } {
++  expect(result).toMatchObject({ saved: true });
++  const { path, complete } = result as Extract<SavedOutput, { saved: true }>;
++  return { path, complete, text: readFileSync(path, "utf8") };
++}
++
++describe("an output saved to a file", () => {
++  let root: string;
++  let dir: string;
++  beforeEach(() => {
++    root = mkdtempSync(join(tmpdir(), "saved-output-"));
++    dir = join(root, "tool-output");
++  });
++  afterEach(() => rmSync(root, { recursive: true, force: true }));
++
++  test("over the threshold, the result is both ends and where the whole of it is; under it, the text alone", () => {
++    const text = `FIRST\n${"middle line\n".repeat(500)}LAST\n`;
++    const bounded = boundOutput("bash-stdout", text, STDOUT_LIMITS, dir);
++
++    expect(bounded.truncated).toBe(true);
++    expect(bounded.text.startsWith("FIRST\n")).toBe(true);
++    expect(bounded.text.endsWith("LAST\n")).toBe(true);
++    expect(bounded.text.length).toBeLessThan(STDOUT_LIMITS.shown + 500);
++    expect(bounded.text).toContain("502 lines");
++    expect(bounded.text).toContain(`${Buffer.byteLength(text)} bytes`);
++    const path = /saved at (\S+\.log)/.exec(bounded.text)?.[1] ?? "";
++    expect(existsSync(path), `a saved path in: ${bounded.text}`).toBe(true);
++    expect(readFileSync(path, "utf8")).toBe(text);
++
++    const short = "x".repeat(STDOUT_LIMITS.over);
++    expect(boundOutput("bash-stdout", short, STDOUT_LIMITS, dir)).toEqual({ text: short, truncated: false });
++    expect(readdirSync(dir)).toHaveLength(1);
++  });
++
++  test("stderr is saved from a lower threshold", () => {
++    const text = "e".repeat(STDERR_LIMITS.over + 1);
++    const bounded = boundOutput("bash-stderr", text, STDERR_LIMITS, dir);
++    expect(bounded.truncated).toBe(true);
++    expect(bounded.text.length).toBeLessThanOrEqual(2_000);
++  });
++
++  test("the same output names the same file, so a repeated result is the same result", () => {
++    const text = "same\n".repeat(2000);
++    const first = boundOutput("bash-stdout", text, STDOUT_LIMITS, dir);
++    expect(first.text).toContain("saved at");
++    expect(boundOutput("bash-stdout", text, STDOUT_LIMITS, dir)).toEqual(first);
++  });
++
++  test("an output over the per-file limit keeps both ends in the file and the result says it is not whole", () => {
++    const limits = { ...SAVE_LIMITS, fileBytes: 3_000 };
++    const text = `FIRST\n${"あ".repeat(5_000)}\nLAST`;
++    const file = savedFile(saveOutput("bash-stdout", text, dir, limits));
++    expect(file.complete).toBe(false);
++    expect(Buffer.byteLength(file.text)).toBeLessThanOrEqual(3_000);
++    expect(file.text.startsWith("FIRST")).toBe(true);
++    expect(file.text.endsWith("LAST")).toBe(true);
++  });
++
++  test("the returned text says when the whole output could not be saved", () => {
++    const text = `FIRST\n${"x".repeat(10_000)}\nLAST`;
++    const bounded = boundOutput("bash-stdout", text, STDOUT_LIMITS, dir, { ...SAVE_LIMITS, fileBytes: 3_000 });
++    expect(bounded.text).toContain("too large to save");
++    expect(bounded.text).toContain("The middle is not saved anywhere");
++    expect(bounded.text).not.toContain("The whole output is saved");
++  });
++
++  test("the oldest saved files go first when there are too many, or too many bytes", () => {
++    mkdirSync(dir);
++    const note = join(dir, "notes.md");
++    writeFileSync(note, "not ours");
++    const age = (path: string, seconds: number) => utimesSync(path, seconds, seconds);
++
++    const byCount = { ...SAVE_LIMITS, files: 2 };
++    const one = savedFile(saveOutput("bash-stdout", "one", dir, byCount)).path;
++    age(one, 1_000);
++    const two = savedFile(saveOutput("bash-stdout", "two", dir, byCount)).path;
++    age(two, 2_000);
++    const three = savedFile(saveOutput("bash-stdout", "three", dir, byCount)).path;
++    age(three, 3_000);
++    expect([one, two, three].map((path) => existsSync(path))).toEqual([false, true, true]);
++
++    const byBytes = { ...SAVE_LIMITS, totalBytes: 1_000 };
++    const big = savedFile(saveOutput("bash-stdout", "b".repeat(995), dir, byBytes)).path;
++    expect([two, three, big].map((path) => existsSync(path))).toEqual([false, true, true]);
++    expect(existsSync(note), "a file this did not write stays").toBe(true);
++  });
++
++  test("a link planted at the file's name is replaced, never written through", () => {
++    const planned = savedFile(saveOutput("job-log", "content", dir)).path;
++    const victim = join(root, "victim");
++    writeFileSync(victim, "untouched");
++    rmSync(planned);
++    symlinkSync(victim, planned);
++
++    expect(savedFile(saveOutput("job-log", "content", dir)).text).toBe("content");
++    expect(lstatSync(planned).isSymbolicLink()).toBe(false);
++    expect(readFileSync(victim, "utf8")).toBe("untouched");
++  });
++
++  test("a directory that is a link is refused", () => {
++    const elsewhere = join(root, "elsewhere");
++    mkdirSync(elsewhere);
++    symlinkSync(elsewhere, dir);
++    const result = saveOutput("job-log", "content", dir);
++    expect(result.saved === false && result.error).toContain("not a directory");
++    expect(readdirSync(elsewhere)).toEqual([]);
++  });
++
++  test("when saving fails, the old cap applies and the result says the output was not saved", () => {
++    writeFileSync(dir, "a file where the directory would go");
++    const text = `FIRST${"x".repeat(10_000)}LAST`;
++    const bounded = boundOutput("bash-stdout", text, STDOUT_LIMITS, dir);
++    expect(bounded.truncated).toBe(true);
++    expect(bounded.text).toContain("could not be saved");
++    expect(bounded.text.length).toBeGreaterThan(STDOUT_LIMITS.over);
++    expect(bounded.text.length).toBeLessThan(STDOUT_LIMITS.fallback + 500);
++    expect(bounded.text).toContain("FIRST");
++    expect(bounded.text).toContain("LAST");
++  });
++});
+diff --git a/src/entrypoints/tools/mcp/lib/saved-output.ts b/src/entrypoints/tools/mcp/lib/saved-output.ts
+new file mode 100644
+index 000000000..427b5e17f
+--- /dev/null
++++ b/src/entrypoints/tools/mcp/lib/saved-output.ts
+@@ -0,0 +1,157 @@
++/**
++ * saved-output.ts — a tool output too long to return whole, saved to a file.
++ *
++ * A tool result is resent on every later inference of the run, and a cap alone loses what
++ * it cuts. So a long output is written to a file the agent can `read` and `grep`, and the
++ * result carries an excerpt naming it.
++ *
++ * The directory is writable by the untrusted user (the shell's), and `github`, which holds
++ * a credential, writes into it too. Hence the two refusals in `saveOutput`: a directory that
++ * is a link is not used, and a file is written under a fresh name and renamed into place, so
++ * a link planted at the name is replaced rather than written through. No mode is given: the
++ * other servers' users read the file through the workspace's default ACL.
++ */
++import { createHash, randomUUID } from "node:crypto";
++import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { WORKSPACE_PATH } from "../../../../domain/work/workspace.ts";
++import { safeEnd } from "../../../../shared/safe-end.ts";
++import { capText } from "../../../../shared/tool-output.ts";
++
++/** Under the workspace, because `read` and `grep` reach nothing else outside the checkout. */
++export const OUTPUT_DIR = `${WORKSPACE_PATH}/tool-output`;
++
++export interface SaveLimits {
++  /** Bytes one file may hold. */
++  fileBytes: number;
++  /** Bytes all the saved files may hold together. */
++  totalBytes: number;
++  /** Files there may be. */
++  files: number;
++}
++
++/** Far enough under the workspace's own ceilings to leave room for what an agent puts there. */
++export const SAVE_LIMITS: SaveLimits = { fileBytes: 768 * 1024, totalBytes: 2 * 1024 * 1024, files: 40 };
++
++export interface StreamLimits {
++  /** An output longer than this many characters is saved. */
++  over: number;
++  /** Characters of a saved output the result still shows. */
++  shown: number;
++  /** The cap used instead when saving fails. */
++  fallback: number;
++}
++
++export const STDOUT_LIMITS: StreamLimits = { over: 4_000, shown: 2_000, fallback: 6_000 };
++export const STDERR_LIMITS: StreamLimits = { over: 2_000, shown: 1_500, fallback: 2_000 };
++
++export type SavedOutput =
++  | { saved: true; path: string; lines: number; bytes: number; complete: boolean }
++  | { saved: false; error: string };
++
++/** The names this module writes. Pruning touches nothing else. */
++const SAVED_NAME = /^(bash-stdout|bash-stderr|job-log)-[0-9a-f]{12}\.log$/;
++
++export type OutputLabel = "bash-stdout" | "bash-stderr" | "job-log";
++
++/** Remove the oldest saved files until `kept` and the rest fit the limits. */
++function prune(dir: string, kept: { name: string; bytes: number }, limits: SaveLimits): void {
++  const others = readdirSync(dir)
++    .filter((name) => name !== kept.name && SAVED_NAME.test(name))
++    .flatMap((name) => {
++      try {
++        const { size, mtimeMs } = lstatSync(join(dir, name));
++        return [{ name, size, mtimeMs }];
++      } catch {
++        return []; // Removed by the other server between the listing and here.
++      }
++    })
++    .sort((a, b) => b.mtimeMs - a.mtimeMs);
++  let count = 1;
++  let bytes = kept.bytes;
++  let full = false;
++  for (const file of others) {
++    full ||= count + 1 > limits.files || bytes + file.size > limits.totalBytes;
++    if (full) {
++      rmSync(join(dir, file.name), { force: true });
++    } else {
++      count += 1;
++      bytes += file.size;
++    }
++  }
++}
++
++/**
++ * Save `text`, or say why it could not be: a tool call never fails for want of this file.
++ *
++ * The name comes from the content, so the same output gives the same result bytes and the
++ * runtime's repeat detection still sees a repeated failure.
++ */
++export function saveOutput(
++  label: OutputLabel,
++  text: string,
++  dir: string = OUTPUT_DIR,
++  limits: SaveLimits = SAVE_LIMITS,
++): SavedOutput {
++  const bytes = Buffer.byteLength(text);
++  const complete = bytes <= limits.fileBytes;
++  // A UTF-16 code unit is at most three bytes, so a third of the limit in characters fits.
++  const content = complete ? text : capText(text, Math.floor(limits.fileBytes / 3), "both").text;
++  const name = `${label}-${createHash("sha256").update(text).digest("hex").slice(0, 12)}.log`;
++  const path = join(dir, name);
++  const temporary = join(dir, `.${randomUUID()}.tmp`);
++  try {
++    mkdirSync(dir, { recursive: true });
++    if (!lstatSync(dir).isDirectory()) throw new Error(`${dir} is not a directory`);
++    writeFileSync(temporary, content, { flag: "wx" });
++    renameSync(temporary, path);
++  } catch (error) {
++    try {
++      rmSync(temporary, { force: true });
++    } catch {
++      // The directory is what failed; there is no file to remove.
++    }
++    return { saved: false, error: (error as Error).message };
++  }
++  try {
++    prune(dir, { name, bytes: Buffer.byteLength(content) }, limits);
++  } catch (error) {
++    console.error(`[atomaton-saved-output] could not prune ${dir}: ${(error as Error).message}`);
++  }
++  const lines = text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
++  return { saved: true, path, lines, bytes, complete };
++}
++
++/** What a result says about where the whole output is, or why it is nowhere. */
++export function savedNote(saved: SavedOutput): string {
++  if (!saved.saved) return `The output could not be saved to a file: ${saved.error}`;
++  const size = `${saved.lines} lines, ${saved.bytes} bytes`;
++  return saved.complete
++    ? `The whole output is saved at ${saved.path} (${size}); read or grep that file for the rest.`
++    : `The whole output (${size}) was too large to save: only its beginning and end are saved at ${saved.path}. ` +
++        `The middle is not saved anywhere, and line numbers past the cut differ from the output's.`;
++}
++
++/** What a result carries in place of one output stream. */
++export function boundOutput(
++  label: OutputLabel,
++  text: string,
++  limits: StreamLimits,
++  dir: string = OUTPUT_DIR,
++  saveLimits: SaveLimits = SAVE_LIMITS,
++): { text: string; truncated: boolean } {
++  if (text.length <= limits.over) return { text, truncated: false };
++  const saved = saveOutput(label, text, dir, saveLimits);
++  if (!saved.saved) {
++    const capped = capText(text, limits.fallback, "both");
++    return { text: `${capped.text}\n\n[${savedNote(saved)}]`, truncated: capped.dropped > 0 };
++  }
++  const head = safeEnd(text, Math.floor(limits.shown / 4));
++  let tail = text.length - (limits.shown - Math.floor(limits.shown / 4));
++  // Not between the halves of a surrogate pair: the tail starts after it.
++  if (safeEnd(text, tail) !== tail) tail += 1;
++  return {
++    text: `${text.slice(0, head)}\n\n[${tail - head} characters not shown here. ${savedNote(saved)}]\n\n${text.slice(tail)}`,
++    truncated: true,
++  };
++}
+diff --git a/src/entrypoints/tools/mcp/mcp-servers.test.ts b/src/entrypoints/tools/mcp/mcp-servers.test.ts
+index e0ddc92b5..ca5b00a6e 100644
+--- a/src/entrypoints/tools/mcp/mcp-servers.test.ts
++++ b/src/entrypoints/tools/mcp/mcp-servers.test.ts
+@@ -31,6 +31,38 @@ describe("mcp/shell.ts", () => {
+     expect(result.signal).toBeUndefined();
+   });
+ 
++  // A result is resent on every later inference, so a long stream goes to a file.
++  // The file persists on `atomaton-data`, so it is the redacted text that is saved.
++  test("saves a long output to a file, redacted, and returns an excerpt naming it", async () => {
++    const secret = "ghp_" + "a".repeat(36);
++    const response = await sendRequest("shell.ts", {
++      jsonrpc: "2.0", id: 4, method: "tools/call",
++      params: {
++        name: "bash",
++        arguments: {
++          command: "echo $PLANTED; for i in $(seq 1 2000); do echo line-$i; done; echo short >&2",
++          environment_variables: { PLANTED: secret },
++          timeout_seconds: 20,
++        },
++      },
++    });
++    const result = JSON.parse(response.result.content[0].text);
++    const path = /saved at (\S+\.log)/.exec(result.stdout)?.[1] ?? "";
++    try {
++      expect(path, result.stdout.slice(0, 200)).toStartWith(`${WORKSPACE_PATH}/`);
++      expect(result.output_truncated).toBe(true);
++      expect(result.stdout.length).toBeLessThan(2_600);
++      expect(result.stdout).toContain("line-2000");
++      expect(result.stdout).not.toContain("line-1000\n");
++      expect(result.stderr).toBe("short\n");
++      const saved = readFileSync(path, "utf8");
++      expect(saved).toContain("line-1000\n");
++      expect(saved).not.toContain(secret);
++    } finally {
++      if (path) rmSync(path, { force: true });
++    }
++  });
++
+   // The output goes into the session on the `atomaton-data` branch and can be
+   // quoted into an issue comment, neither of which GitHub Actions masks. So it
+   // has to leave this process already redacted.
+diff --git a/src/entrypoints/tools/mcp/mcp.test.ts b/src/entrypoints/tools/mcp/mcp.test.ts
+index 5b000d51b..e6bae47a5 100644
+--- a/src/entrypoints/tools/mcp/mcp.test.ts
++++ b/src/entrypoints/tools/mcp/mcp.test.ts
+@@ -5589,6 +5589,54 @@ describe("mcp/github.ts", () => {
+         expect(text).not.toContain("not shown");
+       });
+ 
++      test("get_job_log saves a long log whole and returns its end; a log under the threshold comes back as it is", async () => {
++        const read = async (lines: string[], args: Record<string, unknown> = {}) => {
++          const r = await call("get_job_log", { job_id: 7, ...args }, [{ match: ["actions/jobs/7/logs"], stdout: lines.join("\n") }]);
++          return r.result.content[0].text as string;
++        };
++        const lines = Array.from({ length: 300 }, (_, i) => `line ${i + 1} ${"x".repeat(20)}`);
++        const text = await read(lines);
++        const path = /saved at (\S+\.log)/.exec(text)?.[1] ?? "";
++        try {
++          expect(path, text.slice(0, 200)).not.toBe("");
++          expect(readFileSync(path, "utf8")).toBe(lines.join("\n"));
++          expect(text.length).toBeLessThan(3_600);
++          expect(text).toContain("300 lines");
++          expect(text).toContain(`${Buffer.byteLength(lines.join("\n"))} bytes`);
++          expect(text).toContain("line 300 ");
++          // An earlier window still ends where it was asked to.
++          const earlier = await read(lines, { end_line: 100 });
++          expect(earlier).toContain("line 100 ");
++          expect(earlier).not.toContain("line 101 ");
++          expect(earlier).toContain(path);
++
++          const short = lines.slice(0, 100);
++          expect(await read(short)).toBe(`job 7 log, lines 1-100 of 100\n${short.join("\n")}`);
++        } finally {
++          if (path) rmSync(path, { force: true });
++        }
++      });
++
++      test("get_job_log says in its text when a log was too large to save whole", async () => {
++        const log = Array.from({ length: 1000 }, (_, i) => `line ${i + 1} ${"x".repeat(1000)}`).join("\n");
++        // Past what one environment variable holds, so the rules go by file.
++        const dir = mkdtempSync(join(tmpdir(), "atomaton-job-log-"));
++        const rules = join(dir, "rules.json");
++        writeFileSync(rules, JSON.stringify([{ match: ["actions/jobs/8/logs"], stdout: log }]));
++        let path = "";
++        try {
++          const r = await call("get_job_log", { job_id: 8 }, [], { FAKE_GH_RESPONSES: `@${rules}` });
++          const text: string = r.result.content[0].text;
++          path = /saved at (\S+\.log)/.exec(text)?.[1] ?? "";
++          expect(text).toContain("too large to save");
++          expect(text).toContain("The middle is not saved anywhere");
++          expect(text).not.toContain("The whole output is saved");
++        } finally {
++          if (path) rmSync(path, { force: true });
++          removeTemp(dir);
++        }
++      });
++
+       test("get_job_log strips terminal escape sequences", async () => {
+         const r = await call("get_job_log", { job_id: 5 }, [
+           { match: ["actions/jobs/5/logs"], stdout: "2024-01-01T00:00:00.0000000Z \x1b[31merror\x1b[0m: bad\nplain" },
+diff --git a/src/entrypoints/tools/mcp/shell.ts b/src/entrypoints/tools/mcp/shell.ts
+index ee2dd0b2f..dbc91d68d 100644
+--- a/src/entrypoints/tools/mcp/shell.ts
++++ b/src/entrypoints/tools/mcp/shell.ts
+@@ -15,7 +15,7 @@
+  */
+ import { buildMcpTools, defineMcpTool, serveMcpServer, z } from "../../../adapters/mcp/mcp-tool.ts";
+ import { literalsFrom, redact } from "../../../shared/redaction.ts";
+-import { capText, TOOL_OUTPUT_BUDGET } from "../../../shared/tool-output.ts";
++import { boundOutput, STDERR_LIMITS, STDOUT_LIMITS } from "./lib/saved-output.ts";
+ import { RUN_CREDENTIALS } from "../../../domain/delivery/declared-secrets.ts";
+ import { randomUUID } from "node:crypto";
+ import { readdirSync, readFileSync } from "node:fs";
+@@ -347,25 +347,15 @@ async function executeShell(args: z.infer<typeof SHELL_EXECUTE_SCHEMA>): Promise
+   const stdout = outPipe.text();
+   const stderr = errPipe.text();
+ 
+-  // Redact before truncating, so the size reported is the size of what is
+-  // actually returned, and before anything is returned at all: this value goes
+-  // into the session on the `atomaton-data` branch and can be quoted into an issue
+-  // comment, neither of which GitHub Actions masks.
++  // Redact before anything is saved or returned: the result goes into the session on the
++  // `atomaton-data` branch and can be quoted into an issue comment, and the saved file is in
++  // the workspace, which that branch carries too. GitHub Actions masks neither.
+   //
+-  // `both` ends, because command output is both kinds of text at once: a quarter
+-  // at the front for the command's own echo or the first failing test, and the
+-  // rest at the end, where a build error is.
+-  //
+-  // The two streams SHARE one budget rather than each getting one, so a command
+-  // that writes heavily to both cannot return twice the intended volume. stdout
+-  // takes three quarters: a failing command's message on stderr is short, and the
+-  // detail that explains it is on stdout.
+-  const truncate = (raw: string, budget: number): { text: string; truncated: boolean } => {
+-    const capped = capText(redact(raw, SECRET_LITERALS), budget, "both");
+-    return { text: capped.text, truncated: capped.dropped > 0 };
+-  };
+-  const out = truncate(stdout, Math.floor(TOOL_OUTPUT_BUDGET * 0.75));
+-  const err = truncate(stderr, Math.floor(TOOL_OUTPUT_BUDGET * 0.25));
++  // Each stream has its own threshold. A long one is saved whole and returned as its two
++  // ends, a quarter at the front for the command's own echo or the first failing test and
++  // the rest at the end, where a build error is.
++  const out = boundOutput("bash-stdout", redact(stdout, SECRET_LITERALS), STDOUT_LIMITS);
++  const err = boundOutput("bash-stderr", redact(stderr, SECRET_LITERALS), STDERR_LIMITS);
+   const elapsedMs = Date.now() - startedAt;
+ 
+   // Size matters as much as count. Every byte returned here enters the session
+@@ -407,7 +397,7 @@ export function durationBucket(ms: number): string {
+ const { tools, dispatch } = buildMcpTools([
+   defineMcpTool({
+     name: "bash",
+-    description: "Execute one foreground bash command and return its exit code, the directory it ran in, stdout, stderr, and a coarse duration bucket (`duration_bucket`: <1s, 1-10s, 10s-1m, 1m+). Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.setup_commands` in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. Output is capped: a long stdout or stderr keeps its beginning and its END, with a marker naming how much was dropped from the middle, and `output_truncated` set. So a build log keeps its failure -- but if you see that marker, narrow the command (a specific test, `grep`, `tail`) rather than re-running the same one and expecting more.",
++    description: "Execute one foreground bash command and return its exit code, the directory it ran in, stdout, stderr, and a coarse duration bucket (`duration_bucket`: <1s, 1-10s, 10s-1m, 1m+). Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.setup_commands` in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. A long output is not returned whole: stdout over 4,000 characters or stderr over 2,000 is saved (after redaction) to a file under /tmp/atomaton-workspace/tool-output, and the result carries its beginning and END, with a marker naming the file, its line and byte counts, and `output_truncated` set. When you need what was left out, `read` or `grep` that file rather than running the command again.",
+     schema: SHELL_EXECUTE_SCHEMA,
+     handler: executeShell,
+   }),

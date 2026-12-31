@@ -17547,6 +17547,71 @@ index 9d138b290..14ebaa934 100755
  
  // src/adapters/github/issue-images.ts
  var MAX_IMAGE_BYTES = 4000000;
+diff --git a/.github/atomaton/agent-definitions/atomaton.md b/.github/atomaton/agent-definitions/atomaton.md
+index a4fb4318d..eec7cc42f 100644
+--- a/.github/atomaton/agent-definitions/atomaton.md
++++ b/.github/atomaton/agent-definitions/atomaton.md
+@@ -121,7 +121,7 @@ When the issue is a new project with no application yet, load `project-bootstrap
+ 
+ A defect found in the code of a tree you own is yours to decide: fix it in this issue, or file it as a child with `create_sub_issue`. Do not answer it with `create_root_issue`, which is for the tools and the environment only.
+ 
+-Never accept "this environment does not have it" as a premise of a decomposition — a tool, device, emulator, skill, agent or prompt the work needs to be verified. File an environment issue first with `create_root_issue` (`defect: {source: "environment", kind: "missing"}`), and do not launch a child that needs it. A root issue passes `waiting_issue` (this run's own issue): that call ends your run, and you are resumed when the environment issue closes as completed, so launch the children then. A sub-issue files it without `waiting_issue` and calls `return_to_parent` with it as `needs`. The environment issue's deliverable is a change under `.github/atomaton/**`, which a person merges; hand it to `engineer` knowing that.
++Never accept "this environment does not have it" as a premise of a decomposition — a tool, device, emulator, skill, agent or prompt the work needs to be verified. File an environment issue first with `create_root_issue` (`defect: {source: "environment", kind: "missing"}`), and do not launch a child that needs it. A root issue passes `waiting_issue` (this run's own issue): that call ends your run, and you are resumed when the environment issue closes. If it closed as completed, launch the children then; otherwise the resume says so, and you change the plan or ask a person. A sub-issue files it without `waiting_issue` and calls `return_to_parent` with it as `needs`. The environment issue's deliverable is a change under `.github/atomaton/**`, which a person merges; hand it to `engineer` knowing that.
+ 
+ Repository setup gaps such as a missing Atomaton label are not product decisions and must not change the decomposition. `create_sub_issue` provisions the required sub-issue label. If a creation call fails, read the tool error, correct the call when possible, and retry the child creation. Never replace a multi-child plan with a partial `/engineer` handoff on the root issue.
+ 
+@@ -235,7 +235,7 @@ your issue while it stands. Take the first that applies:
+ - **The child is no longer needed:** `close_sub_issue` with the reason.
+ - **#X is still open:** commit and push, then a root issue calls `wait_for_issue` on
+   #X, and a sub-issue calls `return_to_parent` with #X as `needs`.
+-- **#X was completed:** `merge_base_into_branch`, which also pushes, then
++- **#X was completed:** `merge_base_into_branch`, then
+   `launch_sub_agent` with `reopen_note` (what changed, and what to continue from). The
+   child continues on its own branch. If your issue is a sub-issue and its base still
+   lacks the fix, call `return_to_parent` with #X as `needs` instead.
+diff --git a/.github/atomaton/skills/delivery/pipeline-setup/SKILL.md b/.github/atomaton/skills/delivery/pipeline-setup/SKILL.md
+index edb9cffc3..e389efe74 100644
+--- a/.github/atomaton/skills/delivery/pipeline-setup/SKILL.md
++++ b/.github/atomaton/skills/delivery/pipeline-setup/SKILL.md
+@@ -202,9 +202,18 @@ the credential by editing that file. The pull request arrives beside it as a pat
+ at `$ATOMATON_PR_TREE`: read it, and do not execute it.
+ 
+ An entry that names **no** secret is the other way round — the pull request is its
+-working tree, so `bun test` reads the change in place with no credential in reach.
+-That is where a check that runs the project's own code belongs, which is why most
+-entries say nothing about secrets at all.
++working tree, so `bun test` reads the change in place with no credential in reach:
++no `GH_TOKEN`. That is where a check that runs the project's own code belongs, which
++is why most entries say nothing about secrets at all.
++
++**That working tree is a checkout of one commit** (`fetch-depth: 1`): no tags, no
++other branches. The secret scan fetches the history it reads by itself. A command
++of yours that reads history (`git log`, `git blame`, `git describe`, a merge base)
++has to fetch it, and can only on a public repository:
++`git fetch --tags --unshallow origin`. On a private repository nothing can be
++fetched; the job holds the history of HEAD and of the base branch (put there for the
++scan), with no tags, no other branches, and file contents only for HEAD and this
++branch's commits. A check that needs more belongs in `your_workflow`.
+ 
+ **`tools.secrets` needs a second step, and the others do not.** Naming a secret
+ there authorises the run to hold it; it does not deliver it to any tool. The tool
+diff --git a/.github/atomaton/skills/engineering/environment/SKILL.md b/.github/atomaton/skills/engineering/environment/SKILL.md
+index b5f77e6dd..42e83724f 100644
+--- a/.github/atomaton/skills/engineering/environment/SKILL.md
++++ b/.github/atomaton/skills/engineering/environment/SKILL.md
+@@ -43,9 +43,9 @@ it, `commit_and_push` anything worth keeping first; what comes next **ends your
+ 
+ - **Your issue is a root issue:** pass `waiting_issue` (the number of the issue you are working
+   on, and no other) on that call, or call `wait_for_issue` if the gap is already filed. Your
+-  issue waits as it would for a child. When the environment issue is closed as completed, the
+-  machinery comments on the waiting issue and starts an agent on it again; closed any other
+-  way, the waiting issue is handed to a person.
++  issue waits as it would for a child. When the environment issue is closed, the machinery
++  comments on the waiting issue and starts an agent on it again. If it was not completed, the
++  comment says so: decide whether to go on without the fix or change the plan.
+ - **Your issue is a sub-issue:** do not wait, because the fix never reaches your branch that
+   way. File without `waiting_issue`, then call `return_to_parent` with the environment issue as
+   `needs`.
 diff --git a/.github/workflows/atomaton-check.yml b/.github/workflows/atomaton-check.yml
 index 881093057..f95277e7b 100644
 --- a/.github/workflows/atomaton-check.yml
