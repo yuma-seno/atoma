@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T07:59:47.841Z",
+  "generatedAt": "2026-12-31T08:04:22.918Z",
   "fullReadAt": "2026-12-31T07:10:08.177Z",
   "runNumber": "445",
   "truncated": [],
@@ -21,15 +21,36 @@
       },
       "commenters": [],
       "lastHumanComment": null,
-      "agent": "atomaton",
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-31T07:59:40Z",
-      "prs": []
+      "updatedAt": "2026-12-31T08:04:20Z",
+      "prs": [
+        {
+          "number": 387,
+          "title": "実物の CLI を試験する real-cli ジョブを checks に追加する",
+          "url": "https://github.com/yuma-seno/atoma/pull/387",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "PENDING",
+          "labels": [],
+          "updatedAt": "2026-12-31T08:03:52Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "lastHumanComment": null,
+          "issues": [
+            386
+          ]
+        }
+      ]
     },
     {
       "number": 385,
