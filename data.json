@@ -1,9 +1,9 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T08:04:22.918Z",
+  "generatedAt": "2026-12-31T08:09:46.759Z",
   "fullReadAt": "2026-12-31T07:10:08.177Z",
-  "runNumber": "445",
+  "runNumber": "446",
   "truncated": [],
   "issues": [
     {
@@ -35,11 +35,13 @@
           "title": "実物の CLI を試験する real-cli ジョブを checks に追加する",
           "url": "https://github.com/yuma-seno/atoma/pull/387",
           "state": "OPEN",
-          "turnState": "open",
+          "turnState": "running",
           "draft": false,
-          "checks": "PENDING",
-          "labels": [],
-          "updatedAt": "2026-12-31T08:03:52Z",
+          "checks": "SUCCESS",
+          "labels": [
+            "atomaton/in-progress"
+          ],
+          "updatedAt": "2026-12-31T08:09:44Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
