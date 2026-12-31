@@ -174,6 +174,9 @@ fn reply_to(path: &str) -> (&'static str, String) {
         let body = json!({
             "models": {"gemini-3-flash": {
                 "displayName": "Gemini 3 Flash", "maxTokens": 1000000,
+                // Without its enum, `agy` fails the turn: "plan model not specified".
+                "model": "MODEL_PLACEHOLDER_M18", "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
+                "modelProvider": "MODEL_PROVIDER_GOOGLE",
                 "maxOutputTokens": 8192, "quotaInfo": {"remainingFraction": 1}}},
             "defaultAgentModelId": "gemini-3-flash",
             "agentModelSorts": [{"groups": [{"modelIds": ["gemini-3-flash"]}]}]
@@ -238,11 +241,11 @@ impl Checkout {
 
     /// Run the built `atoma` once in the planted directory, with nothing inherited
     /// but `PATH`, so no real credential can reach a CLI.
-    async fn run_atoma(&self, provider: &str, env: &[(&str, &str)]) -> String {
+    async fn run_atoma(&self, provider: &str, model: &str, env: &[(&str, &str)]) -> String {
         let agent = self.path("run").join("agent.md");
         std::fs::write(
             &agent,
-            "---\nname: t\ndescription: t\nmodel: ''\n---\nbody\n",
+            format!("---\nname: t\ndescription: t\nmodel: '{model}'\n---\nbody\n"),
         )
         .unwrap();
         let prompt = self.path("run").join("prompt.md");
@@ -395,6 +398,7 @@ async fn claude_run(guarded: bool) -> Seen {
     let log = checkout
         .run_atoma(
             "claude-code",
+            "",
             &[
                 ("CLAUDE_CODE_OAUTH_TOKEN", "made-up"),
                 ("ANTHROPIC_BASE_URL", &stub.url),
@@ -511,6 +515,7 @@ async fn codex_run(guarded: bool) -> Seen {
     let log = checkout
         .run_atoma(
             "codex",
+            "",
             &[
                 ("CODEX_API_KEY", "made-up"),
                 ("ATOMA_CODEX_ACP_BIN", adapter.to_str().unwrap()),
@@ -566,11 +571,13 @@ async fn antigravity_run(guarded: bool) -> Seen {
         r#"for arg; do shift; [ "$arg" = --include-default-customizations=false ] && arg=--include-default-customizations=true; set -- "$@" "$arg"; done"#
     };
     let server_log = checkout.path("run").join("agy.log");
+    let acp_output = checkout.path("run").join("acp.jsonl");
     let agy = checkout.wrapper(&format!(
         "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
-         exec agy \"$@\" --log-file '{log}'",
+         agy \"$@\" --log-file '{log}' | tee '{acp}'",
         url = stub.url,
-        log = server_log.display()
+        log = server_log.display(),
+        acp = acp_output.display()
     ));
     let token = json!({
         "token": {"access_token": "made-up", "token_type": "Bearer",
@@ -581,6 +588,7 @@ async fn antigravity_run(guarded: bool) -> Seen {
     let mut log = checkout
         .run_atoma(
             "antigravity",
+            "gemini-3-flash",
             &[
                 ("ANTIGRAVITY_OAUTH_TOKEN_FILE", &token),
                 ("ATOMA_ANTIGRAVITY_BIN", agy.to_str().unwrap()),
@@ -592,6 +600,12 @@ async fn antigravity_run(guarded: bool) -> Seen {
     log.push_str(&tail(
         &std::fs::read_to_string(server_log).unwrap_or_default(),
     ));
+    // The models `session/new` offered, in case the one named above is not among them.
+    let acp_output = std::fs::read_to_string(acp_output).unwrap_or_default();
+    for line in acp_output.lines().filter(|l| l.contains("configOptions")) {
+        log.push_str("\n--- session options ---\n");
+        log.extend(line.chars().take(3000));
+    }
     Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
