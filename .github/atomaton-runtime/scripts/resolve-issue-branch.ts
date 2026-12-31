@@ -691,6 +691,17 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
   };
 }
 var STOP_TAG = stringTag("stop", "requested");
+var PERSON_ASKED_TAG = numericTag("person-asked");
+var STOP_FROM_TAG = numericTag("stop-from");
+var STOP_BY_MERGE_TAG = stringTag("stop-by", "merged");
+var FREEZE_TAG = stringTag("freeze", "requested");
+var UNFREEZE_TAG = stringTag("unfreeze", "requested");
+var FREEZE_STOP_TAG = makeCompoundTag("freeze-stop", String.raw`(\d+) agent=([A-Za-z0-9_-]+)`, (match) => {
+  const freeze = match[1];
+  const agent = match[2];
+  return freeze === undefined || agent === undefined ? undefined : { freeze: Number(freeze), agent };
+}, ({ freeze, agent }) => `${freeze} agent=${agent}`, () => "atomaton:freeze-stop");
+var FROZEN_COMMAND_TAG = numericTag("frozen-command");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
 var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
   const verb = match[1];
@@ -1046,6 +1057,12 @@ function followUpBranchOf(body) {
   return isUpdateBranch(branch) && !/\s/.test(branch) ? branch : "";
 }
 
+// src/adapters/github/ops/pull-request.ts
+function listPullRequestsFromBranchOnce(repo, branch) {
+  const owner = repo.split("/", 1)[0] ?? "";
+  return gh("api", `repos/${repo}/pulls?state=all&per_page=100&head=${owner}:${branch}`);
+}
+
 // src/adapters/github/branch-names.ts
 var BRANCH_PREFIX = "atomaton/issue-";
 var OWNED_SUFFIX = /^-(\d+)$/;
@@ -1078,7 +1095,7 @@ function log2(message) {
   console.error(`[atomaton-issue-branch] ${message}`);
 }
 function listedIssueBranches(repo, issueNumber) {
-  const refs = gh("api", matchingRefsPath(repo, issueNumber));
+  const refs = ghRead("api", matchingRefsPath(repo, issueNumber));
   if (refs.code) {
     const why = `could not list the branches of #${issueNumber}: ${(refs.stderr || refs.stdout).trim()}`;
     log2(`WARN ${why}`);
@@ -1131,8 +1148,7 @@ function landingAt(pr, tip) {
   return pr.head === tip || pr.mergeCommit === tip;
 }
 function pullRequestsFrom(repo, branch) {
-  const owner = repo.split("/", 1)[0] ?? "";
-  const prs = gh("api", `repos/${repo}/pulls?state=all&per_page=100&head=${owner}:${branch}`);
+  const prs = listPullRequestsFromBranchOnce(repo, branch);
   if (prs.code) {
     const why = `could not read pull requests for ${branch}: ${(prs.stderr || prs.stdout).trim()}`;
     log2(`WARN ${why}`);
@@ -1618,6 +1634,15 @@ function resolveChecks(section, keys, defaultRunner) {
 }
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
 
+// src/domain/work/label-names.ts
+var DEFAULT_LABELS = {
+  in_progress: "atomaton/in-progress",
+  waiting_for_person: "atomaton/waiting-for-person",
+  waiting_for_retry: "atomaton/waiting-for-retry",
+  sub_issue: "atomaton/sub-issue",
+  launched: "atomaton/launched"
+};
+
 // src/domain/work/filed-issue.ts
 var AGENT_ISSUE_OFF = "off";
 
@@ -1851,7 +1876,7 @@ var NEW_RELEASE_MODES = ["issue", "pr"];
 var NEW_RELEASE_SCOPES = ["all", "marked"];
 var MERGE_POLICIES = ["auto", "manual"];
 var PATROL_MODES = ["on", "off"];
-var CHAIN_LABELS = ["in_progress", "waiting_for_person", "waiting_for_retry", "sub_issue", "launched"];
+var CHAIN_LABELS = Object.keys(DEFAULT_LABELS);
 
 // src/domain/delivery/shipped-workflows.ts
 function dispatchableWorkflow(name) {

@@ -752,6 +752,17 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
   };
 }
 var STOP_TAG = stringTag("stop", "requested");
+var PERSON_ASKED_TAG = numericTag("person-asked");
+var STOP_FROM_TAG = numericTag("stop-from");
+var STOP_BY_MERGE_TAG = stringTag("stop-by", "merged");
+var FREEZE_TAG = stringTag("freeze", "requested");
+var UNFREEZE_TAG = stringTag("unfreeze", "requested");
+var FREEZE_STOP_TAG = makeCompoundTag("freeze-stop", String.raw`(\d+) agent=([A-Za-z0-9_-]+)`, (match) => {
+  const freeze = match[1];
+  const agent = match[2];
+  return freeze === undefined || agent === undefined ? undefined : { freeze: Number(freeze), agent };
+}, ({ freeze, agent }) => `${freeze} agent=${agent}`, () => "atomaton:freeze-stop");
+var FROZEN_COMMAND_TAG = numericTag("frozen-command");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
 var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
   const verb = match[1];
@@ -1095,10 +1106,26 @@ function parentIssueOf(repo, issue) {
   }
 }
 
-// src/adapters/github/comments.ts
+// src/adapters/github/ops/pull-request.ts
+function searchPullRequestsOnce(repo, search, limit, json) {
+  return ghJson("pr", "list", "--repo", repo, "--state", "all", "--search", search, "--limit", String(limit), "--json", json) ?? [];
+}
+
+// src/adapters/github/ops/comment.ts
 function commentOnDetailed(repo, number, body) {
-  const result = gh("issue", "comment", String(number), "--repo", repo, "--body", body);
+  const result = gh("issue", "comment", String(number), ...repo ? ["--repo", repo] : [], "--body", body);
   return { ...result, ok: result.code === 0 };
+}
+
+// src/adapters/github/ops/sub-issue.ts
+function addSubIssue(parent, sub, options) {
+  ghGraphql(`mutation($parent:ID!,$sub:ID!){addSubIssue(input:{issueId:$parent,subIssueId:$sub,replaceParent:${options.replaceParent}}){issue{number}}}`, { parent, sub });
+}
+function removeSubIssue(parent, sub) {
+  ghGraphql("mutation($parent:ID!,$sub:ID!){removeSubIssue(input:{issueId:$parent,subIssueId:$sub}){issue{number}}}", {
+    parent,
+    sub
+  });
 }
 
 // src/adapters/github/comment-list.ts
@@ -1191,7 +1218,7 @@ function acceptedAddressee(resolution) {
 }
 
 // src/domain/work/control-commands.ts
-var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch"];
+var CONTROL_COMMAND_NAMES = ["stop", "resume", "upgrade", "close_with_remove_branch", "freeze", "unfreeze"];
 function isControlCommand(name) {
   return CONTROL_COMMAND_NAMES.includes(name);
 }
@@ -1378,6 +1405,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   const ended = ENDED_TAG.readProse(body);
   const dispatches = DISPATCHES_TAG.readProse(body);
   const took = TOOK_TAG.readProse(body);
+  const frozenCommand = FROZEN_COMMAND_TAG.readProse(body);
   const hold = HOLD_TAG.readProse(body);
   const handover = HANDOVER_TAG.readProse(body);
   const review = hold?.head !== undefined && hold.next !== undefined ? { verb: "waiting", answers: 0, to: "agent", checksSha: hold.head } : undefined;
@@ -1397,6 +1425,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
     ...DISPATCH_TAG.readProse(body) === undefined ? {} : { dispatches: true },
     ...dispatches?.kind === "comment" ? { dispatchedFor: dispatches.id } : {},
     ...took === undefined ? {} : { tookAsk: took.ask },
+    ...frozenCommand === undefined ? {} : { frozenCommand },
     ...handover === undefined ? {} : { wrappedAsk: handover.ask }
   };
 }
@@ -1549,6 +1578,15 @@ var CHECKS = {
 };
 var NO_CHECKS = "This check verified nothing: `checks.jobs` in .github/atomaton/config.yaml is empty, " + "so a pull request satisfying it has not been tested. Add the commands that check this project, " + "or point `checks.your_workflow` at a workflow of your own.";
 
+// src/domain/work/label-names.ts
+var DEFAULT_LABELS = {
+  in_progress: "atomaton/in-progress",
+  waiting_for_person: "atomaton/waiting-for-person",
+  waiting_for_retry: "atomaton/waiting-for-retry",
+  sub_issue: "atomaton/sub-issue",
+  launched: "atomaton/launched"
+};
+
 // src/domain/work/filed-issue.ts
 var AGENT_ISSUE_OFF = "off";
 
@@ -1639,7 +1677,7 @@ var NEW_RELEASE_MODES = ["issue", "pr"];
 var NEW_RELEASE_SCOPES = ["all", "marked"];
 var MERGE_POLICIES = ["auto", "manual"];
 var PATROL_MODES = ["on", "off"];
-var CHAIN_LABELS = ["in_progress", "waiting_for_person", "waiting_for_retry", "sub_issue", "launched"];
+var CHAIN_LABELS = Object.keys(DEFAULT_LABELS);
 
 // src/domain/delivery/deliverable-integrity.ts
 var REQUIRED_AGENT_KEYS = [
@@ -1748,9 +1786,10 @@ function askExpired(at, nowMs) {
 
 // src/domain/work/request.ts
 function requestOf(entries) {
+  const notAccepted = new Set(entries.map((entry) => entry.frozenCommand));
   let index = -1;
   for (let i = entries.length - 1;i >= 0; i--) {
-    if (makesRequest(entries[i])) {
+    if (makesRequest(entries[i]) && !notAccepted.has(entries[i].id)) {
       index = i;
       break;
     }
@@ -1938,7 +1977,8 @@ function keptCommentIds(comments) {
 var NOTICE = "\u89AA\u304C\u59CB\u307E\u3063\u305F\u3042\u3068\u306E\u7D10\u3065\u3051\uFF08\u307E\u305F\u306F\u5916\u3057\uFF09\u306A\u306E\u3067\u7121\u52B9\u306B\u3057\u307E\u3057\u305F\u3002\u8DB3\u3057\u305F\u3044\u306A\u3089\u89AA\u306B\u983C\u3093\u3067\u304F\u3060\u3055\u3044\u3002";
 var liveIo = {
   read: ghGraphqlRead,
-  mutate: ghGraphql,
+  relink: (parent, sub) => addSubIssue(parent, sub, { replaceParent: true }),
+  unlink: removeSubIssue,
   commentBodies: (repo, number) => listComments(repo, number).map((comment) => comment.body ?? ""),
   comment: (repo, number, body) => {
     const posted = commentOnDetailed(repo, number, body);
@@ -1953,8 +1993,6 @@ query($owner:String!, $name:String!, $child:Int!, $parent:Int!) {
     parent: issue(number:$parent) { id }
   }
 }`;
-var UNLINK = "mutation($parent:ID!,$sub:ID!){removeSubIssue(input:{issueId:$parent,subIssueId:$sub}){issue{number}}}";
-var RELINK = "mutation($parent:ID!,$sub:ID!){addSubIssue(input:{issueId:$parent,subIssueId:$sub,replaceParent:true}){issue{number}}}";
 function tidyLinks(repo, number, io = liveIo) {
   const drift = linkDrift(repo, number, io.read);
   const [owner, name] = repo.split("/");
@@ -1981,10 +2019,10 @@ ${NOTICE}`));
     parent: target
   }).repository;
   if (drift.invalidRemove) {
-    io.mutate(RELINK, { parent: ids.parent.id, sub: ids.child.id });
+    io.relink(ids.parent.id, ids.child.id);
     done.push(`put #${number} back under #${drift.invalidRemove.parent}`);
   } else {
-    io.mutate(UNLINK, { parent: ids.parent.id, sub: ids.child.id });
+    io.unlink(ids.parent.id, ids.child.id);
     done.push(`took #${number} out from under #${target}`);
   }
   return done;
@@ -2261,7 +2299,7 @@ ${comment.body}`,
   return { events, parentIssue };
 }
 function linkedPrNumbers(owner, repo, issueNumber) {
-  const prs = ghJson("pr", "list", "--repo", `${owner}/${repo}`, "--state", "all", "--search", `"${PARENT_ISSUE_TAG.search(issueNumber)}" in:body`, "--limit", "1000", "--json", "number,body") ?? [];
+  const prs = searchPullRequestsOnce(`${owner}/${repo}`, `"${PARENT_ISSUE_TAG.search(issueNumber)}" in:body`, 1000, "number,body");
   if (prs.length === 1000) {
     console.error(`::warning::Linked PR search for Issue #${issueNumber} reached GitHub's 1000-result search limit.`);
   }

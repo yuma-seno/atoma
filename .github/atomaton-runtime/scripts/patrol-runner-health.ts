@@ -613,6 +613,19 @@ function ghJson(...args) {
   return stdout ? JSON.parse(stdout) : null;
 }
 
+// src/adapters/github/ops/issue.ts
+function createIssue(repo, issue) {
+  return gh("issue", "create", "--repo", repo, "--title", issue.title, "--body", issue.body, ...(issue.labels ?? []).flatMap((label) => ["--label", label]));
+}
+function editIssue(repo, number, content) {
+  const { title, body } = content;
+  return gh("issue", "edit", String(number), "--repo", repo, ...title === undefined ? [] : ["--title", title], "--body", body);
+}
+function closeIssue(repo, number, options = {}) {
+  const { reason, comment } = options;
+  return gh("issue", "close", String(number), "--repo", repo, ...reason === undefined ? [] : ["--reason", reason], ...comment === undefined ? [] : ["--comment", comment]);
+}
+
 // src/domain/work/agent-name.ts
 var AGENT_NAME_PATTERN = "[a-z][a-z0-9-]*";
 var AGENT_NAME_RE = new RegExp(`^${AGENT_NAME_PATTERN}$`);
@@ -663,6 +676,17 @@ function makeCompoundTag(key, valuePattern, parse, render, searchValue) {
   };
 }
 var STOP_TAG = stringTag("stop", "requested");
+var PERSON_ASKED_TAG = numericTag("person-asked");
+var STOP_FROM_TAG = numericTag("stop-from");
+var STOP_BY_MERGE_TAG = stringTag("stop-by", "merged");
+var FREEZE_TAG = stringTag("freeze", "requested");
+var UNFREEZE_TAG = stringTag("unfreeze", "requested");
+var FREEZE_STOP_TAG = makeCompoundTag("freeze-stop", String.raw`(\d+) agent=([A-Za-z0-9_-]+)`, (match) => {
+  const freeze = match[1];
+  const agent = match[2];
+  return freeze === undefined || agent === undefined ? undefined : { freeze: Number(freeze), agent };
+}, ({ freeze, agent }) => `${freeze} agent=${agent}`, () => "atomaton:freeze-stop");
+var FROZEN_COMMAND_TAG = numericTag("frozen-command");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
 var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
   const verb = match[1];
@@ -1013,6 +1037,11 @@ function findOpenNotice(repo, notice = { marker: NOTICE_MARKER, titleWords: "Ato
   const number = Number(found?.number ?? 0);
   return Number.isInteger(number) && number > 0 ? number : 0;
 }
+function writeNotice(repo, standing, notice, options = {}, issues = { createIssue, editIssue }) {
+  if (standing === 0)
+    return issues.createIssue(repo, notice);
+  return issues.editIssue(repo, standing, options.retitle ? notice : { body: notice.body });
+}
 function log(message) {
   console.error(`[notice-issue] ${message}`);
 }
@@ -1038,21 +1067,22 @@ function checkQueue(repo) {
   syncWaitingNotice(repo, waiting);
   syncJoblessNotice(repo, jobless);
 }
-function syncWaitingNotice(repo, stalled) {
-  const notice = findOpenNotice(repo, { marker: RUNNER_STALL_MARKER, titleWords: RUNNER_STALL_TITLE });
+function syncWaitingNotice(repo, stalled, ports = { findOpenNotice, writeNotice, closeIssue }) {
+  const notice = ports.findOpenNotice(repo, { marker: RUNNER_STALL_MARKER, titleWords: RUNNER_STALL_TITLE });
   if (notice === null) {
     log2("the open notice could not be looked up, so nothing was written");
     return;
   }
   if (stalled.length === 0) {
     if (notice > 0) {
-      const closed = gh("issue", "close", String(notice), "--repo", repo, "--comment", `${LLM_CONTEXT_TAG.write("exclude")}
-No run has been queued past the threshold in the latest pass.`);
+      const closed = ports.closeIssue(repo, notice, { comment: `${LLM_CONTEXT_TAG.write("exclude")}
+No run has been queued past the threshold in the latest pass.` });
       log2(`#${notice}: no stalled run left; ${closed.code === 0 ? "closed" : "could not close it"}`);
     }
     return;
   }
-  const result = notice === 0 ? gh("issue", "create", "--repo", repo, "--title", RUNNER_STALL_TITLE, "--body", stalledRunsBody(stalled, QUEUED_ALERT_MINUTES, repo.split("/")[0])) : gh("issue", "edit", String(notice), "--repo", repo, "--body", stalledRunsBody(stalled));
+  const body = notice === 0 ? stalledRunsBody(stalled, QUEUED_ALERT_MINUTES, repo.split("/")[0]) : stalledRunsBody(stalled);
+  const result = ports.writeNotice(repo, notice, { title: RUNNER_STALL_TITLE, body });
   console.log(`::warning title=Atomaton queued runs::${stalled.length} run(s) queued for over ${QUEUED_ALERT_MINUTES} minutes`);
   if (result.code !== 0) {
     console.error(`[patrol-runner-health] could not write the notice: ${(result.stderr || result.stdout).trim().split(`
@@ -1092,7 +1122,7 @@ function syncJoblessNotice(repo, jobless) {
   const remaining = new Set([...listed.filter((id) => !recovered.has(id)), ...stillJobless]).size;
   const body = joblessRunsBody(jobless, existing, recovered);
   if (body !== null) {
-    const result = notice === 0 ? gh("issue", "create", "--repo", repo, "--title", JOBLESS_RUN_TITLE, "--body", body) : gh("issue", "edit", String(notice), "--repo", repo, "--body", body);
+    const result = writeNotice(repo, notice, { title: JOBLESS_RUN_TITLE, body });
     if (result.code !== 0) {
       console.error(`[patrol-runner-health] could not write the jobless-run notice: ${(result.stderr || result.stdout).trim().split(`
 `)[0]}`);
@@ -1103,8 +1133,8 @@ function syncJoblessNotice(repo, jobless) {
     }
   }
   if (remaining === 0 && notice > 0) {
-    const closed = gh("issue", "close", String(notice), "--repo", repo, "--comment", `${LLM_CONTEXT_TAG.write("exclude")}
-No queued run without jobs is left in the latest pass.`);
+    const closed = closeIssue(repo, notice, { comment: `${LLM_CONTEXT_TAG.write("exclude")}
+No queued run without jobs is left in the latest pass.` });
     log2(`#${notice}: no jobless run left; ${closed.code === 0 ? "closed" : "could not close it"}`);
   }
 }
@@ -1120,5 +1150,6 @@ function main() {
 if (import.meta.main)
   main();
 export {
-  ref
+  ref,
+  syncWaitingNotice
 };
