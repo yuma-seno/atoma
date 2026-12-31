@@ -17687,7 +17687,6 @@ var UNFINISHED_TAG = numericTag("unfinished");
 var UNFINISHED_LIFTED_TAG = stringTag("unfinished-lifted", "reopened|withdrawn");
 var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
-var UNFIXED_TAG = numericTag("unfixed");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
@@ -18042,6 +18041,28 @@ var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var RUN_TIMEOUT_MS = 10 * 60000;
+var METHOD_FLAGS = ["-X", "--method"];
+var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
+var API_WRITE_FLAGS = [...METHOD_FLAGS, ...BODY_FLAGS];
+var READ_COMMANDS = new Set([
+  "auth token",
+  "issue list",
+  "issue view",
+  "label list",
+  "pr checks",
+  "pr diff",
+  "pr list",
+  "pr view",
+  "release download",
+  "release list",
+  "release view",
+  "repo view",
+  "run download",
+  "run list",
+  "run view",
+  "workflow list",
+  "workflow view"
+]);
 
 // src/adapters/github/issue-images.ts
 var MAX_IMAGE_BYTES = 4000000;

@@ -706,6 +706,17 @@ var init_gh_conditional = __esm(() => {
   VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 });
 
+// src/adapters/runner/pause.ts
+function capped(ms) {
+  const raw = (process.env[PAUSE_CAP_VAR] ?? "").trim();
+  const cap = raw === "" ? NaN : Number(raw);
+  return cap >= 0 ? Math.min(ms, cap) : ms;
+}
+function pause(ms) {
+  Bun.sleepSync(capped(ms));
+}
+var PAUSE_CAP_VAR = "ATOMATON_PAUSE_CAP_MS";
+
 // src/adapters/github/gh.ts
 function countCall(args, requests = 1) {
   if (!exitHookRegistered) {
@@ -768,6 +779,65 @@ ${reason}` : reason };
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
   return fake ? [process.execPath, fake] : ["gh"];
+}
+function writeRefusal(args) {
+  const [command, subcommand] = args;
+  if (command === "api")
+    return apiWriteRefusal(args);
+  if (command === "search" || READ_COMMANDS.has(`${command} ${subcommand}`))
+    return null;
+  return `\`gh ${command} ${subcommand}\` is not one of the subcommands known to read`;
+}
+function apiWriteRefusal(args) {
+  let method;
+  let body;
+  for (const [index, arg] of args.entries()) {
+    const short = /^-i*X=?(.*)$/.exec(arg);
+    if (arg === "--method" || short?.[1] === "")
+      method = args[index + 1];
+    else if (short)
+      method = short[1];
+    else if (arg.startsWith("--method="))
+      method = arg.slice("--method=".length);
+    else if (BODY_FLAGS.includes(arg.split("=", 1)[0]) || /^-i*[fF]/.test(arg))
+      body = arg;
+  }
+  if (endpointKey(args) === "api graphql") {
+    const unreadable = args.some((arg) => arg.startsWith("--input") || /(^|=)query=@/.test(arg));
+    if (unreadable)
+      return "its GraphQL document is in a file, where it cannot be checked";
+    return args.some(isMutation) ? "its GraphQL document is a mutation" : null;
+  }
+  if (method !== undefined)
+    return /^(GET|HEAD)$/i.test(method) ? null : `its method is ${method}`;
+  return body === undefined ? null : `${body} makes \`gh api\` send a POST`;
+}
+function isMutation(arg) {
+  const document = /^(?:-i*[fF]=?|--(?:raw-)?field=)?query=([\s\S]*)$/.exec(arg)?.[1];
+  if (document === undefined)
+    return false;
+  const code = document.replace(/"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|#[^\n]*/g, " ");
+  let depth = 0;
+  let opening = true;
+  for (const [token] of code.matchAll(/[{}()]|\w+/g)) {
+    if (token === "{" || token === "(")
+      depth++;
+    else if (token === "}" || token === ")") {
+      depth--;
+      opening = token === "}" && depth === 0;
+    } else if (depth === 0) {
+      if (opening && (token === "mutation" || token === "subscription"))
+        return true;
+      opening = false;
+    }
+  }
+  return false;
+}
+function refuseWriteInRead(args) {
+  const why = writeRefusal(args);
+  if (why === null)
+    return;
+  throw new Error(`Refusing \`gh ${args.join(" ")}\` in a reading call: ${why}. ` + "Writes go through a component in adapters/github/ops/.");
 }
 function gh(...args) {
   return runGh(args);
@@ -840,6 +910,7 @@ function ghAs(token, ...args) {
   return runGh(args, env);
 }
 function ghRead(...args) {
+  refuseWriteInRead(args);
   return retryRead(args, () => gh(...args));
 }
 function retryRead(argv, attempt) {
@@ -848,7 +919,7 @@ function retryRead(argv, attempt) {
     if (result.code === 0 || !looksTransient(result))
       return result;
     console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
-    Bun.sleepSync(delay);
+    pause(delay);
     result = attempt();
   }
   return result;
@@ -949,10 +1020,10 @@ function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
       return { started: false, cause: call.error, attempts: attempt, rejection };
     }
     log(`${context}: the dispatch was refused transiently (attempt ${attempt} of ${attempts}), waiting ${delay}ms and trying again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
 }
-var calls, exitHookRegistered = false, refusalExplained = false, RUN_TIMEOUT_MS, REST_DISPATCH, store, updateQuotaHooked = false, READ_RETRY_DELAY_MS, DISPATCH_RETRY_DELAY_MS;
+var calls, exitHookRegistered = false, refusalExplained = false, RUN_TIMEOUT_MS, METHOD_FLAGS, BODY_FLAGS, API_WRITE_FLAGS, READ_COMMANDS, REST_DISPATCH, store, updateQuotaHooked = false, READ_RETRY_DELAY_MS, DISPATCH_RETRY_DELAY_MS;
 var init_gh = __esm(() => {
   init_closed_target();
   init_api_usage();
@@ -961,6 +1032,28 @@ var init_gh = __esm(() => {
   init_gh_conditional();
   calls = new CallCounter;
   RUN_TIMEOUT_MS = 10 * 60000;
+  METHOD_FLAGS = ["-X", "--method"];
+  BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
+  API_WRITE_FLAGS = [...METHOD_FLAGS, ...BODY_FLAGS];
+  READ_COMMANDS = new Set([
+    "auth token",
+    "issue list",
+    "issue view",
+    "label list",
+    "pr checks",
+    "pr diff",
+    "pr list",
+    "pr view",
+    "release download",
+    "release list",
+    "release view",
+    "repo view",
+    "run download",
+    "run list",
+    "run view",
+    "workflow list",
+    "workflow view"
+  ]);
   REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
   READ_RETRY_DELAY_MS = [2000, 6000];
   DISPATCH_RETRY_DELAY_MS = [1000, 2000];
@@ -1598,7 +1691,7 @@ function proseOnly(text) {
   return fenceSegments(text).map((segment) => segment.code ? `
 ` : segment.text).join("");
 }
-var TAG_PREFIX = `atomaton:`, EVERY_TAG_PATTERN, STOP_TAG, PERSON_ASKED_TAG, STOP_FROM_TAG, STOP_BY_MERGE_TAG, FREEZE_TAG, UNFREEZE_TAG, FREEZE_STOP_TAG, FROZEN_COMMAND_TAG, AUTO_MERGE_TAG, ENDED_TAG, TOOK_TAG, LEFT_FOR_PATROL_TAG, QUEUE_TAG, HANDOVER_TAG, SUPERSEDE_TAG, PARENT_ISSUE_TAG, WAITING_ISSUE_TAG, AWAITS_TAG, UNFINISHED_TAG, UNFINISHED_LIFTED_TAG, DEFECT_TAG, RESUMED_BY_TAG, UNFIXED_TAG, NOTIFY_TAG, ORIGIN_AGENT_TAG, UPDATE_REPAIR_TAG, UPDATE_ADOPT_TAG, DISPATCH_TAG, DISPATCHED_BY_TAG, DISPATCHES_TAG, NEXT_TAG, AGENT_TAG, EXPIRY_HEAD_TAG, REPORT_HEAD_TAG, CHANGED_TAG, LLM_CONTEXT_TAG, AGGREGATED_TAG, LINK_INVALIDATED_TAG, SUB_RESULT_TAG, HOLD_TAG, LAUNCH_GATE_TAG, LAUNCH_GATE_DONE_TAG, WORKFLOW_NOTICE_TAG, VALIDATION_REFUSED_TAG, DECLINED_UPDATE_TAG, DEFINITION_DIFF_PART_TAG, DEFINITION_DIFF_TAG, SESSION_UNSAVED_TAG, PATROL_TAG, PATROL_REDISPATCHED = "redispatched", QUOTES_TAG;
+var TAG_PREFIX = `atomaton:`, EVERY_TAG_PATTERN, STOP_TAG, PERSON_ASKED_TAG, STOP_FROM_TAG, STOP_BY_MERGE_TAG, FREEZE_TAG, UNFREEZE_TAG, FREEZE_STOP_TAG, FROZEN_COMMAND_TAG, AUTO_MERGE_TAG, ENDED_TAG, TOOK_TAG, LEFT_FOR_PATROL_TAG, QUEUE_TAG, HANDOVER_TAG, SUPERSEDE_TAG, PARENT_ISSUE_TAG, WAITING_ISSUE_TAG, AWAITS_TAG, UNFINISHED_TAG, UNFINISHED_LIFTED_TAG, DEFECT_TAG, RESUMED_BY_TAG, NOTIFY_TAG, ORIGIN_AGENT_TAG, UPDATE_REPAIR_TAG, UPDATE_ADOPT_TAG, DISPATCH_TAG, DISPATCHED_BY_TAG, DISPATCHES_TAG, NEXT_TAG, AGENT_TAG, EXPIRY_HEAD_TAG, REPORT_HEAD_TAG, CHANGED_TAG, LLM_CONTEXT_TAG, AGGREGATED_TAG, LINK_INVALIDATED_TAG, SUB_RESULT_TAG, HOLD_TAG, LAUNCH_GATE_TAG, LAUNCH_GATE_DONE_TAG, WORKFLOW_NOTICE_TAG, VALIDATION_REFUSED_TAG, DECLINED_UPDATE_TAG, DEFINITION_DIFF_PART_TAG, DEFINITION_DIFF_TAG, SESSION_UNSAVED_TAG, PATROL_TAG, PATROL_REDISPATCHED = "redispatched", QUOTES_TAG;
 var init_tags = __esm(() => {
   init_agent_name();
   init_mention();
@@ -1671,7 +1764,6 @@ var init_tags = __esm(() => {
   UNFINISHED_LIFTED_TAG = stringTag("unfinished-lifted", "reopened|withdrawn");
   DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
   RESUMED_BY_TAG = numericTag("resumed-by");
-  UNFIXED_TAG = numericTag("unfixed");
   NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
   ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
   UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
@@ -1855,27 +1947,28 @@ var init_target_state = __esm(() => {
 // src/adapters/github/awaited-issues.ts
 function readWaits(repo, number, list = listComments) {
   const awaited = new Set;
+  const unreported = new Set;
   let claimed = false;
-  let unfixed = false;
   for (const { body = "", user } of list(repo, number)) {
     if (actorOfUserType(user?.type) === "person" || isQuotation(body))
       continue;
-    if (TOOK_TAG.readProse(body) !== undefined) {
-      unfixed = false;
+    if (TOOK_TAG.readProse(body) !== undefined)
       claimed = true;
-    }
-    if (UNFIXED_TAG.readProse(body) !== undefined)
-      unfixed = true;
+    if (RESUMED_BY_TAG.readProse(body) !== undefined)
+      unreported.clear();
     const on = AWAITS_TAG.readProse(body);
     const verb = ENDED_TAG.readProse(body)?.verb;
     if (on !== undefined || verb === "waiting")
       claimed = false;
-    if (on !== undefined)
+    if (on !== undefined) {
       awaited.add(on);
-    else if (!["waiting", "refused"].includes(verb ?? "waiting"))
+      unreported.add(on);
+    } else if (!["waiting", "refused"].includes(verb ?? "waiting")) {
       awaited.clear();
+      unreported.clear();
+    }
   }
-  return { awaited, claimed, unfixed };
+  return { awaited, unreported, claimed };
 }
 function stillOpen(repo, awaited) {
   return [...awaited].filter((issue) => {
@@ -1885,6 +1978,9 @@ function stillOpen(repo, awaited) {
     return state.state === "open";
   });
 }
+function unreportedAwaitedOn(repo, number) {
+  return [...readWaits(repo, number).unreported];
+}
 function awaitedOpenOn(repo, number) {
   return stillOpen(repo, readWaits(repo, number).awaited);
 }
@@ -1893,8 +1989,7 @@ function parkedAwaiting(repo, number, issue) {
   return awaited.has(issue) && !claimed;
 }
 function heldFromAutoWake(repo, number, list = listComments) {
-  const { awaited, unfixed } = readWaits(repo, number, list);
-  return unfixed || stillOpen(repo, awaited).length > 0;
+  return stillOpen(repo, readWaits(repo, number, list).awaited).length > 0;
 }
 var init_awaited_issues = __esm(() => {
   init_actor();
@@ -4718,12 +4813,6 @@ function standingUnfinishedMarker(repo, issue) {
     return;
   return markedAt !== "" && reopenedAfter(repo, issue, markedAt) ? undefined : needs;
 }
-function unfinishedNeeds(repo, issue) {
-  const state = readTargetState(issue, repo);
-  if (!state.known)
-    throw new Error(`could not read the state of #${issue}: ${state.why}`);
-  return state.state === "abandoned" ? standingUnfinishedMarker(repo, issue) : undefined;
-}
 function unfinishedAmong(repo, abandoned) {
   return abandoned.flatMap((child) => {
     const needs = standingUnfinishedMarker(repo, child);
@@ -5607,7 +5696,7 @@ function refuseOutstandingRequest(d, markerId, ownMarker) {
     if (delay === undefined)
       break;
     log(`${d.context}: the dispatch marker on #${d.number} is not visible yet; waiting ${delay}ms and reading again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
   if (check === undefined || !check.markerVisible) {
     if (ownMarker) {
@@ -5704,7 +5793,7 @@ function verifyCommentClaim(d, askId) {
     if (delay === undefined)
       break;
     log(`${d.context}: the comment this dispatch answers on #${d.number} is not visible yet; ` + `waiting ${delay}ms and reading again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
   if (read === undefined || d.freshnessProbeId !== undefined && !read.probeVisible) {
     log(`${d.context}: whether #${d.number} still waits for ${d.agent} could not be established ` + "(the thread would not confirm it had caught up), so nothing was started");
@@ -6409,13 +6498,13 @@ function deployDispatch(trigger, ref, options) {
     ] : [...repoArg, ...named ? ["--ref", named] : [], "-f", `trigger=${trigger}`]
   };
 }
-function dispatchAgentOnResumedIssue(repo, issue, agent, waitedFor) {
+function dispatchAgentOnResumedIssue(repo, issue, agent, waitedFor, what) {
   return dispatchDirective(repo, issue, agent, {
-    context: `#${waitedFor} was completed, so ${agent} was asked to resume waiting issue #${issue}`,
+    context: `#${waitedFor} was closed, so ${agent} was asked to resume waiting issue #${issue}`,
     directive: `${RESUMED_BY_TAG.write(waitedFor)}
 ` + `\`${agent}\` is asked to take up this issue again.
 
-` + `This issue was waiting for #${waitedFor}, which has been closed as completed. ` + "Check that the change it made is in place, then continue the work that was held."
+` + what
   });
 }
 function dispatchReturnedPullRequest(repo, number, agent, why) {
@@ -6904,7 +6993,7 @@ function gatherMergeSignals(repo, num, throwOnFailure) {
   for (const delay of MERGE_STATE_RETRY_DELAY_MS) {
     if (view.state !== "OPEN" || !mergeState.known || mergeState.value.mergeStateStatus !== "UNKNOWN")
       break;
-    Bun.sleepSync(delay);
+    pause(delay);
     mergeState = readMergeState();
   }
   if (!mergeState.known)
@@ -7272,7 +7361,7 @@ function describeGateResult(result, closedNum, parent) {
     case "parent-stopped":
       return `All sub-tasks of ${which} complete, but a person stopped ${which} and nobody has asked for it ` + `again since, so no agent was started. Nothing will start it on its own: comment \`!resume\` on ${which} ` + `to run the aggregation. The reason is on the thread.`;
     case "parent-held":
-      return `All sub-tasks of ${which} complete, but ${which} is waiting for an environment issue, or one it ` + `waited for closed unfixed, so no agent was started.`;
+      return `All sub-tasks of ${which} complete, but ${which} is waiting for an environment issue, so no agent was started.`;
   }
 }
 function dispatchOrchestratorIfReady(opts) {
@@ -7299,7 +7388,7 @@ function dispatchOrchestratorIfReady(opts) {
     remaining = counted.remaining;
     if (opts.retry) {
       for (let attempt = 1;remaining > 0 && attempt < 4; attempt++) {
-        Bun.sleepSync(2000 * attempt);
+        pause(2000 * attempt);
         if (counted.held === 0 && allStillOpen(opts.repo, counted.open))
           continue;
         counted = siblings();
@@ -7371,9 +7460,12 @@ ${line}`));
     console.error(why);
     return withNotice(opts, { kind: "undetermined", why });
   }
+  const dropped = abandoned.filter((child) => !unfinished.some((u) => u.child === child));
+  const allCompleted = unfinished.length === 0 && dropped.length === 0;
+  const droppedNote = dropped.length === 0 ? "" : ` Closed as \`not planned\` or \`duplicate\`, not completed: ${dropped.map((n) => `#${n}`).join(", ")}. ` + "Check whether the plan still holds without them.";
   const markerLines = [
     AGGREGATED_TAG.write(opts.closedNum),
-    unfinished.length === 0 ? `Atomaton: All sub-tasks completed (last: #${opts.closedNum}). Re-invoking the parent's agent for aggregation.` : `Atomaton: All sub-tasks have ended (last: #${opts.closedNum}), and these are unfinished: ` + `${describeUnfinished(unfinished)}. Re-invoking the parent's agent.`
+    allCompleted ? `Atomaton: All sub-tasks completed (last: #${opts.closedNum}). Re-invoking the parent's agent for aggregation.` : `Atomaton: All sub-tasks have ended (last: #${opts.closedNum})` + (unfinished.length === 0 ? "." : `, and these are unfinished: ${describeUnfinished(unfinished)}.`) + `${droppedNote} Re-invoking the parent's agent.`
   ];
   const markerId = commentOnWithId(opts.repo, opts.parent, [...agent === "" ? [] : [DISPATCH_TAG.write(agent), DISPATCHES_TAG.write({ kind: "self" })], ...markerLines].join(`
 `));
@@ -7382,7 +7474,7 @@ ${line}`));
     console.error(`${why}; not dispatching, because without the marker a second caller would dispatch too`);
     return withNotice(opts, { kind: "undetermined", why });
   }
-  const ended = unfinished.length === 0 ? "are complete" : "have ended";
+  const ended = allCompleted ? "are complete" : "have ended";
   const context = `all sub-issues of #${opts.parent} ${ended}, so the agent that was on it was to be re-invoked`;
   const notify = resolveNotify(opts.repo, opts.parent);
   let rejection;
@@ -7834,6 +7926,139 @@ function endingIdentity() {
   };
 }
 
+// src/entrypoints/machinery/resume-waiting-issue.ts
+function describeClosed(completed, dropped) {
+  const list = (issues) => issues.map((n) => `#${n}`).join(", ");
+  if (dropped.length === 0) {
+    return `This issue was waiting for ${list(completed)}, which has been closed as completed. ` + "Check that the change it made is in place, then continue the work that was held.";
+  }
+  return `This issue was waiting for ${list([...dropped, ...completed])}. ` + `Closed as \`not planned\` or \`duplicate\`, not completed: ${list(dropped)}. ` + (completed.length === 0 ? "" : `Closed as completed: ${list(completed)}. `) + "Do not assume that what was not completed is in place: read why it was closed, then either continue the held " + "work without it or change the plan. Where that choice is a person's, ask them.";
+}
+function settleWaiter(repo, closed, waiting, { fromPatrol = false } = {}) {
+  const state = readTargetState(waiting, repo);
+  if (!state.known) {
+    console.error(`::error::Could not read waiting issue #${waiting}: ${state.why}`);
+    return "failed";
+  }
+  if (state.state !== "open") {
+    console.error(`Waiting issue #${waiting} is not open (${state.state}). Nothing to do.`);
+    return "nothing";
+  }
+  if (heldFromAutoWake(repo, waiting)) {
+    console.error(`#${waiting} is still waiting for another environment issue. Left alone.`);
+    return "nothing";
+  }
+  const completed = [];
+  const dropped = [];
+  for (const awaited of new Set([...unreportedAwaitedOn(repo, waiting), closed])) {
+    const outcome = readTargetState(awaited, repo);
+    if (!outcome.known) {
+      console.error(`::error::Could not read #${awaited}, which #${waiting} waits for: ${outcome.why}`);
+      return "failed";
+    }
+    if (outcome.state === "open") {
+      console.error(`#${awaited} is open again. #${waiting} goes on waiting.`);
+      return "nothing";
+    }
+    if (outcome.state !== "abandoned") {
+      completed.push(awaited);
+      continue;
+    }
+    if (standingUnfinishedMarker(repo, awaited) !== undefined) {
+      console.error(`#${awaited} is unfinished. #${waiting} goes on waiting.`);
+      return "nothing";
+    }
+    dropped.push(awaited);
+  }
+  if (dropped.includes(closed) && !parkedAwaiting(repo, waiting, closed)) {
+    console.error(`#${waiting} is no longer waiting on #${closed}. Nothing to do.`);
+    return "nothing";
+  }
+  const thread = listComments(repo, waiting);
+  const parked = thread.findLastIndex((c) => actorOfUserType(c.user?.type) !== "person" && AWAITS_TAG.readProse(c.body ?? "") !== undefined);
+  const resumed = thread.slice(parked + 1).some((c) => {
+    const by = RESUMED_BY_TAG.read(c.body ?? "");
+    return by !== undefined && (parked >= 0 || by === closed);
+  });
+  if (resumed) {
+    console.error(`#${waiting} was already resumed for #${closed}. Nothing to do.`);
+    return "nothing";
+  }
+  const { agent } = getAgentIssueLauncher();
+  if (agent === "") {
+    console.error(`agents.on_agent_issue names no agent, so #${waiting} was not resumed.`);
+    return "nothing";
+  }
+  if (fromPatrol && workingChildren(repo, waiting).length === 0 && busyDescendants(repo, waiting).kind !== "idle") {
+    console.error(`Work under #${waiting} is running. Left for a later pass.`);
+    return "nothing";
+  }
+  const what = describeClosed(completed, dropped);
+  const outcome = dispatchAgentOnResumedIssue(repo, waiting, agent, closed, what);
+  console.error(`Resumed #${waiting} for #${closed}: ${outcome}`);
+  if (outcome === "refused-working-children") {
+    const noted = commentOn(repo, waiting, withLLMContext("include", `${RESUMED_BY_TAG.write(closed)}
+Atomaton: ${what}
+
+No agent was started, because sub-issues here are still working.`));
+    return noted ? "nothing" : "failed";
+  }
+  if (outcome === "failed" || outcome === "unconfirmed")
+    return "failed";
+  return outcome === "dispatched" ? "resumed" : "nothing";
+}
+function resumeWaiters(repo, closed) {
+  const read = ghRead("api", `repos/${repo}/issues/${closed}`);
+  if (read.code !== 0) {
+    console.error(`::error::Could not read #${closed}: ${(read.stderr || read.stdout).trim()}`);
+    return false;
+  }
+  const issue = JSON.parse(read.stdout);
+  let fromComments;
+  try {
+    fromComments = listComments(repo, closed).filter((c) => actorOfUserType(c.user?.type) !== "person").map((c) => WAITING_ISSUE_TAG.readProse((c.body ?? "").split(`
+`)[0]));
+  } catch (error) {
+    console.error(`::error::Could not read who waits for #${closed}: ${error.message}`);
+    return false;
+  }
+  const waiters = new Set([WAITING_ISSUE_TAG.readProse(issue.body ?? ""), ...fromComments].filter((n) => n !== undefined));
+  if (waiters.size === 0) {
+    console.error(`#${closed} names no waiting issue. Nothing to do.`);
+    return true;
+  }
+  let failed = false;
+  for (const waiting of waiters) {
+    try {
+      if (settleWaiter(repo, closed, waiting) === "failed")
+        failed = true;
+    } catch (error) {
+      console.error(`::error::Could not settle waiting issue #${waiting}: ${error.message}`);
+      failed = true;
+    }
+  }
+  return !failed;
+}
+var ref;
+var init_resume_waiting_issue = __esm(() => {
+  init_dispatch_targets();
+  init_awaited_issues();
+  init_comment();
+  init_actor();
+  init_busy_descendants();
+  init_gh();
+  init_sibling_check();
+  init_tags();
+  init_thread2();
+  init_target_state();
+  init_unfinished();
+  init_config();
+  init_script_ref();
+  ref = defineScript(import.meta.url);
+  if (false)
+    ;
+});
+
 // src/adapters/github/ops/label.ts
 function labelsPath(repo, number) {
   return `repos/${repo || "{owner}/{repo}"}/issues/${number}/labels`;
@@ -8066,7 +8291,7 @@ function applyTurnLabels(phase, repo, number, options = {}) {
     if (delay === undefined)
       break;
     console.error(`::warning::${why}; trying the move again`);
-    Bun.sleepSync(delay);
+    pause(delay);
   }
   throw new Error(`could not move the turn labels on #${number} to '${effective}': ${why}`);
 }
@@ -8079,125 +8304,6 @@ var init_turn_labels = __esm(() => {
   init_handoff_validation();
   init_freeze_gate();
   VERIFY_DELAYS_MS = [1000, 2000, 4000];
-});
-
-// src/entrypoints/machinery/resume-waiting-issue.ts
-function settleWaiter(repo, closed, reason, waiting, { fromPatrol = false } = {}) {
-  const state = readTargetState(waiting, repo);
-  if (!state.known) {
-    console.error(`::error::Could not read waiting issue #${waiting}: ${state.why}`);
-    return "failed";
-  }
-  if (state.state !== "open") {
-    console.error(`Waiting issue #${waiting} is not open (${state.state}). Nothing to do.`);
-    return "nothing";
-  }
-  if (reason !== "completed") {
-    if (!parkedAwaiting(repo, waiting, closed)) {
-      console.error(`#${waiting} is no longer waiting on #${closed}. Nothing to do.`);
-      return "nothing";
-    }
-    if (unfinishedNeeds(repo, closed) !== undefined) {
-      console.error(`#${closed} is unfinished. #${waiting} goes on waiting.`);
-      return "nothing";
-    }
-    if (leftFrozen(repo, waiting, "handing over"))
-      return "nothing";
-    const notify = resolveNotify(repo, waiting);
-    const text = `${notify === "" ? "" : `@${notify} `}Atomaton: #${closed}, which this issue was waiting for, was closed ` + `as ${reason}, not completed. Nothing will resume this issue: it is yours to decide what happens next.`;
-    const answers = openClaimOn(repo, waiting)?.ask ?? 0;
-    const header = turnHeader({ ended: "done", audience: "person", answers });
-    if (!commentOn(repo, waiting, [...header, UNFIXED_TAG.write(closed), text].join(`
-`)))
-      return "failed";
-    applyTurnLabels("with-person", repo, String(waiting));
-    console.error(`#${waiting} was handed to a person: #${closed} was closed as ${reason}.`);
-    return "handed-over";
-  }
-  if (heldFromAutoWake(repo, waiting)) {
-    console.error(`#${waiting} is held by another environment issue or by a person. Left alone.`);
-    return "nothing";
-  }
-  const thread = listComments(repo, waiting);
-  const parked = thread.findLastIndex((c) => actorOfUserType(c.user?.type) !== "person" && AWAITS_TAG.readProse(c.body ?? "") === closed);
-  if (thread.slice(parked + 1).some((c) => RESUMED_BY_TAG.read(c.body ?? "") === closed)) {
-    console.error(`#${waiting} was already resumed for #${closed}. Nothing to do.`);
-    return "nothing";
-  }
-  const { agent } = getAgentIssueLauncher();
-  if (agent === "") {
-    console.error(`agents.on_agent_issue names no agent, so #${waiting} was not resumed.`);
-    return "nothing";
-  }
-  if (fromPatrol && workingChildren(repo, waiting).length === 0 && busyDescendants(repo, waiting).kind !== "idle") {
-    console.error(`Work under #${waiting} is running. Left for a later pass.`);
-    return "nothing";
-  }
-  const outcome = dispatchAgentOnResumedIssue(repo, waiting, agent, closed);
-  console.error(`Resumed #${waiting} for #${closed}: ${outcome}`);
-  if (outcome === "refused-working-children") {
-    const noted = commentOn(repo, waiting, withLLMContext("include", `${RESUMED_BY_TAG.write(closed)}
-Atomaton: #${closed}, which this issue was waiting for, was closed as completed. No agent was started, because sub-issues here are still working.`));
-    return noted ? "nothing" : "failed";
-  }
-  if (outcome === "failed" || outcome === "unconfirmed")
-    return "failed";
-  return outcome === "dispatched" ? "resumed" : "nothing";
-}
-function resumeWaiters(repo, closed) {
-  const read = ghRead("api", `repos/${repo}/issues/${closed}`);
-  if (read.code !== 0) {
-    console.error(`::error::Could not read #${closed}: ${(read.stderr || read.stdout).trim()}`);
-    return false;
-  }
-  const issue = JSON.parse(read.stdout);
-  let fromComments;
-  try {
-    fromComments = listComments(repo, closed).filter((c) => actorOfUserType(c.user?.type) !== "person").map((c) => WAITING_ISSUE_TAG.readProse((c.body ?? "").split(`
-`)[0]));
-  } catch (error) {
-    console.error(`::error::Could not read who waits for #${closed}: ${error.message}`);
-    return false;
-  }
-  const waiters = new Set([WAITING_ISSUE_TAG.readProse(issue.body ?? ""), ...fromComments].filter((n) => n !== undefined));
-  if (waiters.size === 0) {
-    console.error(`#${closed} names no waiting issue. Nothing to do.`);
-    return true;
-  }
-  let failed = false;
-  for (const waiting of waiters) {
-    try {
-      if (settleWaiter(repo, closed, issue.state_reason ?? "no reason", waiting) === "failed")
-        failed = true;
-    } catch (error) {
-      console.error(`::error::Could not settle waiting issue #${waiting}: ${error.message}`);
-      failed = true;
-    }
-  }
-  return !failed;
-}
-var ref;
-var init_resume_waiting_issue = __esm(() => {
-  init_dispatch_targets();
-  init_awaited_issues();
-  init_freeze_gate();
-  init_comment();
-  init_actor();
-  init_busy_descendants();
-  init_gh();
-  init_notify();
-  init_sibling_check();
-  init_tags();
-  init_thread2();
-  init_target_state();
-  init_turn_comment();
-  init_unfinished();
-  init_config();
-  init_script_ref();
-  init_turn_labels();
-  ref = defineScript(import.meta.url);
-  if (false)
-    ;
 });
 
 // src/entrypoints/machinery/lib/merge-queue-ports.ts

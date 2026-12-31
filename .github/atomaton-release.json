@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.54",
+  "version": "v0.45.55",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -63,6 +63,7 @@
     ".github/atomaton-runtime/scripts/plan-deploy.ts",
     ".github/atomaton-runtime/scripts/plan-environment-extras.ts",
     ".github/atomaton-runtime/scripts/post-loop-limit-notice.ts",
+    ".github/atomaton-runtime/scripts/post-notice-comment.ts",
     ".github/atomaton-runtime/scripts/post-result-comment.ts",
     ".github/atomaton-runtime/scripts/prune-atomaton-data.ts",
     ".github/atomaton-runtime/scripts/prune-rescue-branches.ts",

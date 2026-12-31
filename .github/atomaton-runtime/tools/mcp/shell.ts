@@ -17653,7 +17653,6 @@ var UNFINISHED_TAG = numericTag("unfinished");
 var UNFINISHED_LIFTED_TAG = stringTag("unfinished-lifted", "reopened|withdrawn");
 var DEFECT_TAG = stringTag("defect", "[A-Za-z0-9_.-]+/[a-z_]+");
 var RESUMED_BY_TAG = numericTag("resumed-by");
-var UNFIXED_TAG = numericTag("unfixed");
 var NOTIFY_TAG = stringTag("notify", LOGIN_PATTERN);
 var ORIGIN_AGENT_TAG = stringTag("origin-agent", AGENT_NAME_PATTERN);
 var UPDATE_REPAIR_TAG = stringTag("update-repair", "requested");
@@ -17954,6 +17953,23 @@ function redact(text, literals = []) {
   return out;
 }
 
+// src/entrypoints/tools/mcp/lib/saved-output.ts
+import { createHash, randomUUID } from "crypto";
+import { lstatSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "fs";
+import { join } from "path";
+
+// src/domain/work/workspace.ts
+var WORKSPACE_PATH = "/tmp/atomaton-workspace";
+var WORKSPACE_SENTENCE = `Anything under ${WORKSPACE_PATH} survives into the next run on this issue and is shared with the other ` + `agents working on it. Nothing else outside the repository survives. Put notes, scratch scripts and ` + `intermediate output there rather than in the repository, where they would be committed as part of the work.`;
+
+// src/shared/safe-end.ts
+function safeEnd(text, count) {
+  if (count >= text.length)
+    return text.length;
+  const last = text.charCodeAt(count - 1);
+  return count > 0 && last >= 55296 && last <= 56319 ? count - 1 : count;
+}
+
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
 var TOOL_OUTPUT_BACKSTOP = TOOL_OUTPUT_BUDGET * 2;
@@ -17980,6 +17996,93 @@ function capText(text, budget = TOOL_OUTPUT_BUDGET, keep = "head") {
   return { text: text.slice(0, head) + note("dropped from the middle", dropped) + text.slice(-tail), dropped };
 }
 var PER_ITEM_BUDGET = Math.floor(TOOL_OUTPUT_BUDGET / 5);
+
+// src/entrypoints/tools/mcp/lib/saved-output.ts
+var OUTPUT_DIR = `${WORKSPACE_PATH}/tool-output`;
+var SAVE_LIMITS = { fileBytes: 768 * 1024, totalBytes: 2 * 1024 * 1024, files: 40 };
+var STDOUT_LIMITS = { over: 4000, shown: 2000, fallback: 6000 };
+var STDERR_LIMITS = { over: 2000, shown: 1500, fallback: 2000 };
+var SAVED_NAME = /^(bash-stdout|bash-stderr|job-log)-[0-9a-f]{12}\.log$/;
+function prune(dir, kept, limits) {
+  const others = readdirSync(dir).filter((name) => name !== kept.name && SAVED_NAME.test(name)).flatMap((name) => {
+    try {
+      const { size, mtimeMs } = lstatSync(join(dir, name));
+      return [{ name, size, mtimeMs }];
+    } catch {
+      return [];
+    }
+  }).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let count = 1;
+  let bytes = kept.bytes;
+  let full = false;
+  for (const file of others) {
+    full ||= count + 1 > limits.files || bytes + file.size > limits.totalBytes;
+    if (full) {
+      rmSync(join(dir, file.name), { force: true });
+    } else {
+      count += 1;
+      bytes += file.size;
+    }
+  }
+}
+function saveOutput(label, text, dir = OUTPUT_DIR, limits = SAVE_LIMITS) {
+  const bytes = Buffer.byteLength(text);
+  const complete = bytes <= limits.fileBytes;
+  const content = complete ? text : capText(text, Math.floor(limits.fileBytes / 3), "both").text;
+  const name = `${label}-${createHash("sha256").update(text).digest("hex").slice(0, 12)}.log`;
+  const path = join(dir, name);
+  const temporary = join(dir, `.${randomUUID()}.tmp`);
+  try {
+    mkdirSync(dir, { recursive: true });
+    if (!lstatSync(dir).isDirectory())
+      throw new Error(`${dir} is not a directory`);
+    writeFileSync(temporary, content, { flag: "wx" });
+    renameSync(temporary, path);
+  } catch (error) {
+    try {
+      rmSync(temporary, { force: true });
+    } catch {}
+    return { saved: false, error: error.message };
+  }
+  try {
+    prune(dir, { name, bytes: Buffer.byteLength(content) }, limits);
+  } catch (error) {
+    console.error(`[atomaton-saved-output] could not prune ${dir}: ${error.message}`);
+  }
+  const lines = text.split(`
+`).length - (text.endsWith(`
+`) ? 1 : 0);
+  return { saved: true, path, lines, bytes, complete };
+}
+function savedNote(saved) {
+  if (!saved.saved)
+    return `The output could not be saved to a file: ${saved.error}`;
+  const size = `${saved.lines} lines, ${saved.bytes} bytes`;
+  return saved.complete ? `The whole output is saved at ${saved.path} (${size}); read or grep that file for the rest.` : `The whole output (${size}) was too large to save: only its beginning and end are saved at ${saved.path}. ` + `The middle is not saved anywhere, and line numbers past the cut differ from the output's.`;
+}
+function boundOutput(label, text, limits, dir = OUTPUT_DIR, saveLimits = SAVE_LIMITS) {
+  if (text.length <= limits.over)
+    return { text, truncated: false };
+  const saved = saveOutput(label, text, dir, saveLimits);
+  if (!saved.saved) {
+    const capped = capText(text, limits.fallback, "both");
+    return { text: `${capped.text}
+
+[${savedNote(saved)}]`, truncated: capped.dropped > 0 };
+  }
+  const head = safeEnd(text, Math.floor(limits.shown / 4));
+  let tail = text.length - (limits.shown - Math.floor(limits.shown / 4));
+  if (safeEnd(text, tail) !== tail)
+    tail += 1;
+  return {
+    text: `${text.slice(0, head)}
+
+[${tail - head} characters not shown here. ${savedNote(saved)}]
+
+${text.slice(tail)}`,
+    truncated: true
+  };
+}
 
 // src/domain/machinery/machinery-layout.ts
 var USER_ROOT = ".github/atomaton";
@@ -18077,8 +18180,8 @@ var CHECK_JOB_RESERVED = new Set([...JOB_ENV, MACHINERY_ROOT_VAR, PR_TREE_VAR]);
 var DEPLOY_JOB_RESERVED = new Set([...JOB_ENV, "ATOMATON_DEPLOY_TARGET"]);
 
 // src/entrypoints/tools/mcp/shell.ts
-import { randomUUID } from "crypto";
-import { readdirSync, readFileSync as readFileSync2 } from "fs";
+import { randomUUID as randomUUID2 } from "crypto";
+import { readdirSync as readdirSync2, readFileSync as readFileSync2 } from "fs";
 import { resolve } from "path";
 function log(message) {
   console.error(`[atomaton-shell] ${message}`);
@@ -18105,7 +18208,7 @@ function signalMarked(callId, signal) {
   const needle = `${CALL_MARKER}=${callId}\x00`;
   let pids;
   try {
-    pids = readdirSync("/proc").filter((name) => /^\d+$/.test(name));
+    pids = readdirSync2("/proc").filter((name) => /^\d+$/.test(name));
   } catch {
     return;
   }
@@ -18168,7 +18271,7 @@ async function executeShell(args) {
   const startedAt = Date.now();
   logCommand(args.command);
   const cwd = resolve(args.working_directory ?? process.cwd());
-  const callId = randomUUID();
+  const callId = randomUUID2();
   const child = Bun.spawn(["bash", "-lc", args.command], {
     cwd,
     env: { ...process.env, ...args.environment_variables, [CALL_MARKER]: callId },
@@ -18229,12 +18332,8 @@ async function executeShell(args) {
   }
   const stdout = outPipe.text();
   const stderr = errPipe.text();
-  const truncate = (raw, budget) => {
-    const capped = capText(redact(raw, SECRET_LITERALS), budget, "both");
-    return { text: capped.text, truncated: capped.dropped > 0 };
-  };
-  const out = truncate(stdout, Math.floor(TOOL_OUTPUT_BUDGET * 0.75));
-  const err = truncate(stderr, Math.floor(TOOL_OUTPUT_BUDGET * 0.25));
+  const out = boundOutput("bash-stdout", redact(stdout, SECRET_LITERALS), STDOUT_LIMITS);
+  const err = boundOutput("bash-stderr", redact(stderr, SECRET_LITERALS), STDERR_LIMITS);
   const elapsedMs = Date.now() - startedAt;
   log(`exit=${exitCode} ${elapsedMs}ms ` + `stdout=${Buffer.from(out.text).length}B stderr=${Buffer.from(err.text).length}B` + (out.truncated || err.truncated ? " (truncated)" : ""));
   const outcome = timedOut ? timeoutOutcome(exitCode, stoppedBy) : { exitCode };
@@ -18262,7 +18361,7 @@ function durationBucket(ms) {
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "bash",
-    description: "Execute one foreground bash command and return its exit code, the directory it ran in, stdout, stderr, and a coarse duration bucket (`duration_bucket`: <1s, 1-10s, 10s-1m, 1m+). Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.setup_commands` in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. Output is capped: a long stdout or stderr keeps its beginning and its END, with a marker naming how much was dropped from the middle, and `output_truncated` set. So a build log keeps its failure -- but if you see that marker, narrow the command (a specific test, `grep`, `tail`) rather than re-running the same one and expecting more.",
+    description: "Execute one foreground bash command and return its exit code, the directory it ran in, stdout, stderr, and a coarse duration bucket (`duration_bucket`: <1s, 1-10s, 10s-1m, 1m+). Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.setup_commands` in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. A long output is not returned whole: stdout over 4,000 characters or stderr over 2,000 is saved (after redaction) to a file under /tmp/atomaton-workspace/tool-output, and the result carries its beginning and END, with a marker naming the file, its line and byte counts, and `output_truncated` set. When you need what was left out, `read` or `grep` that file rather than running the command again.",
     schema: SHELL_EXECUTE_SCHEMA,
     handler: executeShell
   })
