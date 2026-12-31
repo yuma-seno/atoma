@@ -157,6 +157,20 @@ impl CodexClient {
         })
     }
 
+    /// The key alone signs nothing in: `codex-acp` reads it only once the `api-key`
+    /// method is chosen, and without that `session/new` fails with "Authentication
+    /// required". `DEFAULT_AUTH_REQUEST` is how a client that sends no `authenticate`
+    /// chooses one.
+    fn api_key_env(key: &str) -> [(String, String); 2] {
+        [
+            (API_KEY_VAR.to_string(), key.to_string()),
+            (
+                "DEFAULT_AUTH_REQUEST".to_string(),
+                json!({ "methodId": "api-key" }).to_string(),
+            ),
+        ]
+    }
+
     /// Codex's bundled model catalog, read from the same `codex` the session runs on:
     /// the one named by `ATOMA_CODEX_BIN`, else the one the adapter ships with (asked
     /// through the adapter's `cli`, which would hand a named path to a shell unquoted).
@@ -221,7 +235,7 @@ impl CodexClient {
         let mut local_auth_sync: Option<(PathBuf, Vec<u8>)> = None;
         match &self.credential {
             Auth::ApiKey(key) => {
-                env.insert(API_KEY_VAR.to_string(), key.clone());
+                env.extend(Self::api_key_env(key));
                 allowed_credentials.push(API_KEY_VAR);
             }
             Auth::Local { source } => {
@@ -421,6 +435,14 @@ mod tests {
         assert_eq!(binary_from(None), DEFAULT_BINARY);
         assert_eq!(binary_from(Some("  ")), DEFAULT_BINARY);
         assert_eq!(binary_from(Some("/opt/codex")), "/opt/codex");
+    }
+
+    #[test]
+    fn an_api_key_is_handed_over_with_the_method_that_reads_it() {
+        let env = HashMap::from(CodexClient::api_key_env("k"));
+        assert_eq!(env[API_KEY_VAR], "k");
+        let request: Value = serde_json::from_str(&env["DEFAULT_AUTH_REQUEST"]).unwrap();
+        assert_eq!(request["methodId"], "api-key");
     }
 
     #[test]

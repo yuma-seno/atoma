@@ -153,12 +153,32 @@ fn reply_to(path: &str) -> (&'static str, String) {
         ]);
     }
     if path.contains("GenerateContent") {
-        return sse(&[json!({
+        let answer = json!({
             "candidates": [{"content": {"role": "model", "parts": [{"text": "done"}]},
                             "finishReason": "STOP"}],
             "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1,
                               "totalTokenCount": 2}
-        })]);
+        });
+        // Cloud Code, which `agy` speaks, wraps the Gemini answer.
+        return match path.contains("v1internal") {
+            true => sse(&[json!({"response": answer})]),
+            false => sse(&[answer]),
+        };
+    }
+    if path.contains("loadCodeAssist") {
+        let body = json!({"currentTier": {"id": "standard-tier"},
+                          "cloudaicompanionProject": "made-up-project"});
+        return ("application/json", body.to_string());
+    }
+    if path.contains("fetchAvailableModels") {
+        let body = json!({
+            "models": {"gemini-3-flash": {
+                "displayName": "Gemini 3 Flash", "maxTokens": 1000000,
+                "maxOutputTokens": 8192, "quotaInfo": {"remainingFraction": 1}}},
+            "defaultAgentModelId": "gemini-3-flash",
+            "agentModelSorts": [{"groups": [{"modelIds": ["gemini-3-flash"]}]}]
+        });
+        return ("application/json", body.to_string());
     }
     ("application/json", "{}".to_string())
 }
@@ -246,19 +266,23 @@ impl Checkout {
             Ok(output) => {
                 let output = output.unwrap();
                 let log = String::from_utf8_lossy(&output.stderr);
-                // Cut per line: the debug log carries the whole system prompt.
-                let mut tail: Vec<String> = log
-                    .lines()
-                    .rev()
-                    .take(60)
-                    .map(|line| line.chars().take(300).collect())
-                    .collect();
-                tail.reverse();
-                format!("{}\n{}", output.status, tail.join("\n"))
+                format!("{}\n{}", output.status, tail(&log))
             }
             Err(_) => "atoma did not finish".to_string(),
         }
     }
+}
+
+/// The end of a log, cut per line: the debug log carries the whole system prompt.
+fn tail(log: &str) -> String {
+    let mut lines: Vec<String> = log
+        .lines()
+        .rev()
+        .take(60)
+        .map(|line| line.chars().take(300).collect())
+        .collect();
+    lines.reverse();
+    lines.join("\n")
 }
 
 /// What one run of a planted checkout let through.
@@ -303,8 +327,14 @@ fn assert_blocked(
         );
     }
     // A run that never reached the model proves nothing about what a session loads.
+    // Sign-in and model-list requests reach the stand-in too, and do not count.
+    let is_model_request = |path: &String| {
+        ["/messages", "/responses", "GenerateContent"]
+            .iter()
+            .any(|api| path.contains(api))
+    };
     assert!(
-        !guarded.requests.is_empty(),
+        guarded.requests.iter().any(is_model_request),
         "no model request: {guarded:#?}"
     );
     assert!(
@@ -399,7 +429,7 @@ async fn real_cli_claude_code_loads_nothing_from_the_checkout() {
         "claude-code",
         control,
         guarded,
-        &["session-start", "prompt", "local-settings"],
+        &["session-start", "prompt", "local-settings", "mcp-json"],
         &["claudemd"],
     );
 }
@@ -535,17 +565,33 @@ async fn antigravity_run(guarded: bool) -> Seen {
     } else {
         r#"for arg; do shift; [ "$arg" = --include-default-customizations=false ] && arg=--include-default-customizations=true; set -- "$@" "$arg"; done"#
     };
-    // atoma takes the key variable out of the child's environment, so it goes in here.
+    let server_log = checkout.path("run").join("agy.log");
     let agy = checkout.wrapper(&format!(
-        "{undo}\nexport GEMINI_API_KEY=made-up GOOGLE_GEMINI_BASE_URL={}\nexec agy \"$@\"",
-        stub.url
+        "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
+         exec agy \"$@\" --log-file '{log}'",
+        url = stub.url,
+        log = server_log.display()
     ));
-    let log = checkout
+    let token = json!({
+        "token": {"access_token": "made-up", "token_type": "Bearer",
+                  "refresh_token": "made-up", "expiry": "2999-01-01T00:00:00Z"},
+        "auth_method": "consumer"
+    })
+    .to_string();
+    let mut log = checkout
         .run_atoma(
             "antigravity",
-            &[("ATOMA_ANTIGRAVITY_BIN", agy.to_str().unwrap())],
+            &[
+                ("ANTIGRAVITY_OAUTH_TOKEN_FILE", &token),
+                ("ATOMA_ANTIGRAVITY_BIN", agy.to_str().unwrap()),
+            ],
         )
         .await;
+    // `agy` says why it refused a sign-in only in its own log.
+    log.push_str("\n--- agy log ---\n");
+    log.push_str(&tail(
+        &std::fs::read_to_string(server_log).unwrap_or_default(),
+    ));
     Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
