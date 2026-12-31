@@ -110,10 +110,10 @@ index ad18ab3f..e6602cfb 100644
          let catalog = Path::new("home").join(MODEL_CATALOG_FILE);
 diff --git a/tests/real_cli_test.rs b/tests/real_cli_test.rs
 new file mode 100644
-index 00000000..72929250
+index 00000000..0cfee65b
 --- /dev/null
 +++ b/tests/real_cli_test.rs
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,625 @@
 +//! What a hostile checkout can make the real CLIs do. Each provider runs the built
 +//! `atoma` in a directory planted with project configuration, against a stand-in model
 +//! server and with made-up credentials. The control run is the same with atoma's
@@ -290,6 +290,9 @@ index 00000000..72929250
 +        let body = json!({
 +            "models": {"gemini-3-flash": {
 +                "displayName": "Gemini 3 Flash", "maxTokens": 1000000,
++                // Without its enum, `agy` fails the turn: "plan model not specified".
++                "model": "MODEL_PLACEHOLDER_M18", "apiProvider": "API_PROVIDER_GOOGLE_GEMINI",
++                "modelProvider": "MODEL_PROVIDER_GOOGLE",
 +                "maxOutputTokens": 8192, "quotaInfo": {"remainingFraction": 1}}},
 +            "defaultAgentModelId": "gemini-3-flash",
 +            "agentModelSorts": [{"groups": [{"modelIds": ["gemini-3-flash"]}]}]
@@ -354,11 +357,11 @@ index 00000000..72929250
 +
 +    /// Run the built `atoma` once in the planted directory, with nothing inherited
 +    /// but `PATH`, so no real credential can reach a CLI.
-+    async fn run_atoma(&self, provider: &str, env: &[(&str, &str)]) -> String {
++    async fn run_atoma(&self, provider: &str, model: &str, env: &[(&str, &str)]) -> String {
 +        let agent = self.path("run").join("agent.md");
 +        std::fs::write(
 +            &agent,
-+            "---\nname: t\ndescription: t\nmodel: ''\n---\nbody\n",
++            format!("---\nname: t\ndescription: t\nmodel: '{model}'\n---\nbody\n"),
 +        )
 +        .unwrap();
 +        let prompt = self.path("run").join("prompt.md");
@@ -511,6 +514,7 @@ index 00000000..72929250
 +    let log = checkout
 +        .run_atoma(
 +            "claude-code",
++            "",
 +            &[
 +                ("CLAUDE_CODE_OAUTH_TOKEN", "made-up"),
 +                ("ANTHROPIC_BASE_URL", &stub.url),
@@ -627,6 +631,7 @@ index 00000000..72929250
 +    let log = checkout
 +        .run_atoma(
 +            "codex",
++            "",
 +            &[
 +                ("CODEX_API_KEY", "made-up"),
 +                ("ATOMA_CODEX_ACP_BIN", adapter.to_str().unwrap()),
@@ -682,11 +687,13 @@ index 00000000..72929250
 +        r#"for arg; do shift; [ "$arg" = --include-default-customizations=false ] && arg=--include-default-customizations=true; set -- "$@" "$arg"; done"#
 +    };
 +    let server_log = checkout.path("run").join("agy.log");
++    let acp_output = checkout.path("run").join("acp.jsonl");
 +    let agy = checkout.wrapper(&format!(
 +        "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
-+         exec agy \"$@\" --log-file '{log}'",
++         agy \"$@\" --log-file '{log}' | tee '{acp}'",
 +        url = stub.url,
-+        log = server_log.display()
++        log = server_log.display(),
++        acp = acp_output.display()
 +    ));
 +    let token = json!({
 +        "token": {"access_token": "made-up", "token_type": "Bearer",
@@ -697,6 +704,7 @@ index 00000000..72929250
 +    let mut log = checkout
 +        .run_atoma(
 +            "antigravity",
++            "gemini-3-flash",
 +            &[
 +                ("ANTIGRAVITY_OAUTH_TOKEN_FILE", &token),
 +                ("ATOMA_ANTIGRAVITY_BIN", agy.to_str().unwrap()),
@@ -708,6 +716,12 @@ index 00000000..72929250
 +    log.push_str(&tail(
 +        &std::fs::read_to_string(server_log).unwrap_or_default(),
 +    ));
++    // The models `session/new` offered, in case the one named above is not among them.
++    let acp_output = std::fs::read_to_string(acp_output).unwrap_or_default();
++    for line in acp_output.lines().filter(|l| l.contains("configOptions")) {
++        log.push_str("\n--- session options ---\n");
++        log.extend(line.chars().take(3000));
++    }
 +    Seen {
 +        ran: checkout.marks(),
 +        leaked: stub.leaked(),
