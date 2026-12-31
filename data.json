@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T08:13:43.487Z",
+  "generatedAt": "2026-12-31T08:15:38.271Z",
   "fullReadAt": "2026-12-31T08:12:21.361Z",
   "runNumber": "447",
   "truncated": [],
@@ -10,10 +10,10 @@
       "number": 386,
       "title": "実物の claude-agent-acp・codex-acp・agy を代役サーバーに向けて試験できる場がない",
       "url": "https://github.com/yuma-seno/atoma/issues/386",
-      "state": "running",
-      "subtreeState": "running",
+      "state": "needs",
+      "subtreeState": "needs",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
       "author": {
         "login": "github-actions",
@@ -28,7 +28,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-31T08:13:37Z",
+      "updatedAt": "2026-12-31T08:15:36Z",
       "prs": [
         {
           "number": 387,
