@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T21:07:41.562Z",
-  "fullReadAt": "2026-12-31T21:07:41.562Z",
+  "generatedAt": "2026-12-31T22:08:49.894Z",
+  "fullReadAt": "2026-12-31T22:08:49.894Z",
   "truncated": [],
   "issues": [
     {
@@ -1440,36 +1440,6 @@
           ]
         }
       ]
-    },
-    {
-      "number": 259,
-      "title": "Restore the local changes v0.45.3 overwrote",
-      "url": "https://github.com/yuma-seno/atoma/issues/259",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [
-        {
-          "login": "yuma-seno",
-          "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T22:00:45Z"
-      },
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-17T22:00:46Z",
-      "prs": []
     },
     {
       "number": 164,
