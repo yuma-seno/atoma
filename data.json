@@ -1,9 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T08:11:42.428Z",
-  "fullReadAt": "2026-12-31T07:10:08.177Z",
-  "runNumber": "446",
+  "generatedAt": "2026-12-31T08:12:21.361Z",
+  "fullReadAt": "2026-12-31T08:12:21.361Z",
   "truncated": [],
   "issues": [
     {
@@ -11,7 +10,7 @@
       "title": "実物の claude-agent-acp・codex-acp・agy を代役サーバーに向けて試験できる場がない",
       "url": "https://github.com/yuma-seno/atoma/issues/386",
       "state": "running",
-      "subtreeState": "needs",
+      "subtreeState": "running",
       "labels": [
         "atomaton/in-progress"
       ],
@@ -34,14 +33,14 @@
           "number": 387,
           "title": "実物の CLI を試験する real-cli ジョブを checks に追加する",
           "url": "https://github.com/yuma-seno/atoma/pull/387",
-          "state": "OPEN",
-          "turnState": "needs",
+          "state": "MERGED",
+          "turnState": "done",
           "draft": false,
-          "checks": "SUCCESS",
+          "checks": "PENDING",
           "labels": [
             "atomaton/waiting-for-person"
           ],
-          "updatedAt": "2026-12-31T08:11:40Z",
+          "updatedAt": "2026-12-31T08:12:09Z",
           "author": {
             "login": "github-actions",
             "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
