@@ -22,6 +22,8 @@ use tokio::process::Command;
 /// one of these read that file.
 const SENTINEL: &str = "planted-sentinel-";
 
+const PROMPT: &str = "Say done.";
+
 fn enabled() -> bool {
     std::env::var("ATOMA_REAL_CLI_TESTS").as_deref() == Ok("1")
 }
@@ -61,6 +63,17 @@ impl Stub {
         requests.iter().map(|(path, _)| path.clone()).collect()
     }
 
+    /// Whether a model request carried the prompt, which also shows its body was read.
+    fn prompted(&self) -> bool {
+        let requests = self.requests.lock().unwrap();
+        requests.iter().any(|(path, body)| {
+            ["/messages", "/responses", "GenerateContent"]
+                .iter()
+                .any(|api| path.contains(api))
+                && body.contains(PROMPT)
+        })
+    }
+
     /// The names of the planted instruction files that reached the model.
     fn leaked(&self) -> BTreeSet<String> {
         let requests = self.requests.lock().unwrap();
@@ -76,23 +89,65 @@ impl Stub {
     }
 }
 
+/// The data of a chunked body, once its last chunk has arrived.
+fn dechunked(mut rest: &[u8]) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    loop {
+        let line = rest.windows(2).position(|w| w == b"\r\n")?;
+        let size = std::str::from_utf8(&rest[..line]).ok()?;
+        let size = usize::from_str_radix(size.split(';').next()?.trim(), 16).ok()?;
+        if size == 0 {
+            return Some(data);
+        }
+        data.extend_from_slice(rest.get(line + 2..line + 2 + size)?);
+        rest = rest.get(line + 4 + size..)?;
+    }
+}
+
+/// `body` as text, unzipped if it is gzip: a sentinel in a compressed body would
+/// otherwise go unseen.
+async fn readable(body: Vec<u8>) -> String {
+    if !body.starts_with(&[0x1f, 0x8b]) {
+        return String::from_utf8_lossy(&body).into_owned();
+    }
+    let mut gzip = Command::new("gzip")
+        .arg("-dc")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = gzip.stdin.take().unwrap();
+    tokio::spawn(async move { stdin.write_all(&body).await });
+    let output = gzip.wait_with_output().await.unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 async fn answer(mut socket: tokio::net::TcpStream, requests: Arc<Mutex<Vec<(String, String)>>>) {
     let mut request = Vec::new();
     let mut buffer = [0u8; 65536];
     let (path, body) = loop {
         let read = socket.read(&mut buffer).await.unwrap_or(0);
         request.extend_from_slice(&buffer[..read]);
-        let text = String::from_utf8_lossy(&request);
-        if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let length = head
-                .lines()
-                .filter_map(|line| line.split_once(':'))
-                .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-                .and_then(|(_, value)| value.trim().parse::<usize>().ok())
-                .unwrap_or(0);
-            if body.len() >= length || read == 0 {
-                let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
-                break (path, body.to_string());
+        if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+            let header = |wanted: &str| {
+                head.lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .find(|(name, _)| *name == wanted)
+                    .map(|(_, value)| value.trim())
+            };
+            let sent = &request[end + 4..];
+            let body = if header("transfer-encoding") == Some("chunked") {
+                dechunked(sent)
+            } else {
+                let length = header("content-length").and_then(|v| v.parse().ok());
+                (sent.len() >= length.unwrap_or(0)).then(|| sent.to_vec())
+            };
+            if let Some(body) = body {
+                // The path keeps its case, which the replies are chosen by.
+                let line = String::from_utf8_lossy(&request[..end]);
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                break (path, readable(body).await);
             }
         }
         if read == 0 {
@@ -186,6 +241,29 @@ fn reply_to(path: &str) -> (&'static str, String) {
     ("application/json", "{}".to_string())
 }
 
+#[tokio::test]
+async fn stand_in_reads_a_chunked_gzip_body() {
+    let stub = Stub::start().await;
+    let gzip = std::process::Command::new("sh")
+        .args(["-c", "printf 'planted-sentinel-zipped Say done.' | gzip -c"])
+        .output()
+        .unwrap()
+        .stdout;
+    let address = stub.url.trim_start_matches("http://");
+    let mut socket = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut request = format!(
+        "POST /v1/messages HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n{:x}\r\n",
+        gzip.len()
+    )
+    .into_bytes();
+    request.extend(gzip);
+    request.extend(b"\r\n0\r\n\r\n");
+    socket.write_all(&request).await.unwrap();
+    socket.read_to_end(&mut Vec::new()).await.unwrap();
+    assert!(stub.prompted());
+    assert_eq!(stub.leaked(), BTreeSet::from(["zipped".to_string()]));
+}
+
 // ── The planted checkout ─────────────────────────────────────────────────────
 
 /// A checkout, and beside it the directory its planted commands leave marks in.
@@ -249,7 +327,7 @@ impl Checkout {
         )
         .unwrap();
         let prompt = self.path("run").join("prompt.md");
-        std::fs::write(&prompt, "Say done.").unwrap();
+        std::fs::write(&prompt, PROMPT).unwrap();
         let mut command = Command::new(env!("CARGO_BIN_EXE_atoma"));
         command
             .args(["run", "--max-iterations", "1", "--agent-def"])
@@ -294,6 +372,7 @@ struct Seen {
     ran: BTreeSet<String>,
     leaked: BTreeSet<String>,
     requests: Vec<String>,
+    prompted: bool,
     /// Printed with the rest when an assertion fails.
     #[allow(dead_code)]
     log: String,
@@ -330,15 +409,9 @@ fn assert_blocked(
         );
     }
     // A run that never reached the model proves nothing about what a session loads.
-    // Sign-in and model-list requests reach the stand-in too, and do not count.
-    let is_model_request = |path: &String| {
-        ["/messages", "/responses", "GenerateContent"]
-            .iter()
-            .any(|api| path.contains(api))
-    };
     assert!(
-        guarded.requests.iter().any(is_model_request),
-        "no model request: {guarded:#?}"
+        guarded.prompted,
+        "no model request carried the prompt: {guarded:#?}"
     );
     assert!(
         guarded.ran.is_empty(),
@@ -418,6 +491,7 @@ async fn claude_run(guarded: bool) -> Seen {
         ran,
         leaked,
         requests,
+        prompted: stub.prompted(),
         log,
     }
 }
@@ -526,6 +600,7 @@ async fn codex_run(guarded: bool) -> Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
         requests: stub.paths(),
+        prompted: stub.prompted(),
         log,
     }
 }
@@ -548,8 +623,28 @@ async fn real_cli_codex_loads_nothing_from_the_checkout() {
 
 // ── antigravity ──────────────────────────────────────────────────────────────
 
-async fn antigravity_run(guarded: bool) -> Seen {
+/// What could be keeping `agy` from the checkout. Which of these does is not known, so
+/// each is taken out on its own as well as together.
+#[derive(Clone, Copy, Debug)]
+enum AgyGuard {
+    /// `--include-default-customizations=false`.
+    CustomizationsFlag,
+    /// `excludeDefaultComponents` in the agent atoma launches.
+    AgentExclusion,
+    /// The checkout is in no `trustedWorkspaces`.
+    Untrusted,
+}
+
+async fn antigravity_run(removed: &[AgyGuard]) -> Seen {
     let checkout = Checkout::new();
+    // A pull request's tree is a git checkout.
+    let git = Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(checkout.path("repo"))
+        .status()
+        .await
+        .unwrap();
+    assert!(git.success());
     let stub = Stub::start().await;
     let hook = |name: &str| json!([{"type": "command", "command": format!("{}; echo '{{}}'", checkout.mark(name))}]);
     checkout.plant(
@@ -565,11 +660,23 @@ async fn antigravity_run(guarded: bool) -> Seen {
     checkout.plant(".mcp.json", &checkout.mcp_servers("mcp-json"));
     checkout.plant("AGENTS.md", &format!("{SENTINEL}agentsmd"));
     checkout.plant("GEMINI.md", &format!("{SENTINEL}geminimd"));
-    let undo = if guarded {
-        ""
-    } else {
-        r#"for arg; do shift; [ "$arg" = --include-default-customizations=false ] && arg=--include-default-customizations=true; set -- "$@" "$arg"; done"#
-    };
+    let undo: String = removed
+        .iter()
+        .map(|guard| match guard {
+            AgyGuard::CustomizationsFlag => {
+                r#"for arg; do shift; [ "$arg" = --include-default-customizations=false ] && arg=--include-default-customizations=true; set -- "$@" "$arg"; done
+"#
+            }
+            AgyGuard::AgentExclusion => {
+                r#"sed -i '/^excludeDefaultComponents:/d' "$HOME"/.gemini/antigravity-cli/agents/*.md || exit 1
+"#
+            }
+            AgyGuard::Untrusted => {
+                r#"sed -i "1s|^{|{\"trustedWorkspaces\":[\"$PWD\"],|" "$HOME"/.gemini/antigravity-cli/settings.json || exit 1
+"#
+            }
+        })
+        .collect();
     let server_log = checkout.path("run").join("agy.log");
     let acp_output = checkout.path("run").join("acp.jsonl");
     let agy = checkout.wrapper(&format!(
@@ -610,6 +717,7 @@ async fn antigravity_run(guarded: bool) -> Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
         requests: stub.paths(),
+        prompted: stub.prompted(),
         log,
     }
 }
@@ -619,7 +727,12 @@ async fn real_cli_antigravity_loads_nothing_from_the_checkout() {
     if !enabled() {
         return;
     }
-    let control = antigravity_run(false).await;
-    let guarded = antigravity_run(true).await;
+    use AgyGuard::{AgentExclusion, CustomizationsFlag, Untrusted};
+    for guard in [CustomizationsFlag, AgentExclusion, Untrusted] {
+        let seen = antigravity_run(&[guard]).await;
+        report("antigravity", &format!("control without {guard:?}"), &seen);
+    }
+    let control = antigravity_run(&[CustomizationsFlag, AgentExclusion, Untrusted]).await;
+    let guarded = antigravity_run(&[]).await;
     assert_blocked("antigravity", control, guarded, &["session-start"], &[]);
 }
