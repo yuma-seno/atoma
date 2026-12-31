@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T08:21:01.848Z",
+  "generatedAt": "2026-12-31T08:28:26.524Z",
   "fullReadAt": "2026-12-31T08:12:21.361Z",
   "runNumber": "449",
   "truncated": [],
@@ -26,15 +26,36 @@
         }
       ],
       "lastHumanComment": null,
-      "agent": "atomaton",
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-31T08:20:56Z",
-      "prs": []
+      "updatedAt": "2026-12-31T08:28:07Z",
+      "prs": [
+        {
+          "number": 388,
+          "title": "作業ディレクトリの設定と hook を claude-code に読ませない",
+          "url": "https://github.com/yuma-seno/atoma/pull/388",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "PENDING",
+          "labels": [],
+          "updatedAt": "2026-12-31T08:28:05Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "lastHumanComment": null,
+          "issues": [
+            385
+          ]
+        }
+      ]
     },
     {
       "number": 386,
