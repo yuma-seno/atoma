@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T04:10:47.305Z",
-  "fullReadAt": "2026-12-31T04:10:47.305Z",
+  "generatedAt": "2026-12-31T05:09:53.038Z",
+  "fullReadAt": "2026-12-31T05:09:53.038Z",
   "truncated": [],
   "issues": [
     {
@@ -1765,119 +1765,6 @@
         "total": 0
       },
       "updatedAt": "2026-12-17T05:10:09Z",
-      "prs": []
-    },
-    {
-      "number": 214,
-      "title": "CLI プロバイダ（claude-code 等）の自動モード分類器が Atoma 管理の MCP ツールを事前拒否しないようにする",
-      "url": "https://github.com/yuma-seno/atoma/issues/214",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T04:42:25Z"
-      },
-      "agent": "engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-17T04:42:49Z",
-      "prs": [
-        {
-          "number": 215,
-          "title": "claude-code: bypassPermissions モードで ACP セッションを開始し auto 分類器の事前拒否を回避",
-          "url": "https://github.com/yuma-seno/atoma/pull/215",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-15T14:35:02Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            214
-          ]
-        }
-      ]
-    },
-    {
-      "number": 236,
-      "title": "Restore the local changes v0.45.0 overwrote",
-      "url": "https://github.com/yuma-seno/atoma/issues/236",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [
-        {
-          "login": "yuma-seno",
-          "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T04:37:42Z"
-      },
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-17T04:37:43Z",
-      "prs": []
-    },
-    {
-      "number": 238,
-      "title": "Restore the local changes v0.45.1 overwrote",
-      "url": "https://github.com/yuma-seno/atoma/issues/238",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "github-actions",
-        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-      },
-      "commenters": [
-        {
-          "login": "yuma-seno",
-          "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T04:37:40Z"
-      },
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-17T04:37:41Z",
       "prs": []
     },
     {
@@ -4478,33 +4365,6 @@
         "login": "yuma-seno",
         "at": "2026-12-17T21:07:16Z"
       },
-      "issues": []
-    },
-    {
-      "number": 237,
-      "title": "Take Atomaton v0.45.1 onto this tree",
-      "url": "https://github.com/yuma-seno/atoma/pull/237",
-      "state": "MERGED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "SUCCESS",
-      "labels": [],
-      "updatedAt": "2026-12-17T04:44:52Z",
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T04:26:37Z"
-      },
-      "agent": "reviewer",
       "issues": []
     }
   ]
