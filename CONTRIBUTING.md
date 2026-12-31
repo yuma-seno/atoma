@@ -20,6 +20,15 @@ cargo clippy -- -D warnings
 cargo test --locked
 ```
 
+### Tests against the real CLIs
+
+CI also runs a `real-cli` job: it installs pinned versions of `claude`, `claude-agent-acp`, `codex-acp` and `agy` (see `checks` in `.github/atomaton/config.yaml`), then runs `ATOMA_REAL_CLI_TESTS=1 cargo test --locked real_cli`. A test that needs those CLIs follows two rules:
+
+- Its name contains `real_cli`.
+- It does nothing when `ATOMA_REAL_CLI_TESTS` is unset, so `cargo test` passes on a machine without the CLIs.
+
+The job has no secrets, so point each CLI at a stand-in server. `claude-agent-acp` runs the Claude Code bundled with it, not the installed `claude`, unless `ATOMA_CLAUDE_BIN` names another binary.
+
 Focused validation while you iterate:
 
 ```bash
