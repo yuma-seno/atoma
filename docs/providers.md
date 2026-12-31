@@ -98,9 +98,18 @@ machine).
 
 Every run gets an isolated home or config directory, so your personal `CLAUDE.md`, hooks,
 plugins, `config.toml` and MCP servers do not leak into it. Only the credential file is copied
-in, and a token the CLI refreshes is written back to the file it came from. `codex` also records
-the working directory as untrusted, so a repository's own `.codex/config.toml` is not loaded
-either: the MCP servers it declares would run outside Atoma's bridge.
+in, and a token the CLI refreshes is written back to the file it came from.
+
+The working directory may be an untrusted checkout. `claude-code` asks its adapter to load no
+filesystem settings, so the repository's `.claude/settings.json`, `.claude/settings.local.json`
+and `CLAUDE.md` are not handed to the Claude Code session; the adapter itself still reads the two
+settings files. `codex` records the working directory as untrusted, so a repository's own
+`.codex/config.toml` is not loaded: the MCP servers it declares would run outside Atoma's bridge.
+`antigravity` runs `agy` in an empty directory of its own, both as its process and as its
+session, because `agy` otherwise runs the hooks in `.agents/hooks.json`, starts the MCP
+servers in `.agents/mcp_config.json` and reads the `AGENTS.md` and `GEMINI.md` of the directory
+it works in. Atoma's tools still work in the run's directory, and the model is told to use that
+one rather than the empty directory `agy` names.
 
 `codex` offers the model Atoma's tools and nothing of Codex's own. Codex grants most of its
 built-in tools (`apply_patch`, sub-agents, a clock, and a JavaScript `exec` that the other tools

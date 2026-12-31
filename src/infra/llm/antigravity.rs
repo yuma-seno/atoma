@@ -27,6 +27,9 @@ pub const TOKEN_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_FILE";
 pub const SESSION_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE";
 pub const EFFORT_VAR: &str = "ATOMA_ANTIGRAVITY_EFFORT";
 
+/// Where `agy` works, inside its isolated home.
+const WORKSPACE_DIR: &str = "workspace";
+
 const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 const UNIFIED_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
 const UNIFIED_SESSION_FILE: &str =
@@ -248,8 +251,13 @@ impl AntigravityClient {
         &self,
         resume_state: Option<&ProviderSession>,
     ) -> Result<AcpLaunchConfig> {
-        let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
         let home = IsolatedHome::new()?;
+        // `agy` runs the hooks and MCP servers of the directory it works in and reads its
+        // `AGENTS.md` and `GEMINI.md`, and the run's own is an untrusted checkout. No launch
+        // flag stops them, so `agy` works in an empty directory instead: both as its process and as its session, since either
+        // one left in the checkout loads them. Atoma's tools run in this process, not there.
+        let cwd = home.path().join(WORKSPACE_DIR);
+        std::fs::create_dir(&cwd)?;
 
         cli_env::write_private(
             &home.path().join(SETTINGS_FILE),
@@ -336,7 +344,7 @@ impl AntigravityClient {
             ],
             allowed_credential_vars: vec![],
             extra_env: env,
-            cwd,
+            cwd: cli_env::strip_unc_prefix(&cwd),
             system_prompt_wiring: SystemPromptWiring::MetaAntigravityAppend,
             mcp_tool_loading: McpToolLoading::MetaAntigravityEager,
             new_session_meta: Map::new(),
@@ -353,6 +361,18 @@ impl AntigravityClient {
             state_sync: Some(state_sync),
         })
     }
+}
+
+/// `agy` tells the model that it works in the empty directory it was started in, which
+/// Atoma's tools do not share and which is deleted with whatever was written there. Added
+/// here rather than to the template, which a run may replace.
+fn with_working_directory(system_prompt: &str, directory: &Path) -> String {
+    format!(
+        "{system_prompt}\n\n# Working directory\nThe working directory is `{}`. The workspace \
+         and command working directory that Antigravity reports are an empty temporary \
+         directory: do not use them.",
+        cli_env::strip_unc_prefix(directory).display()
+    )
 }
 
 /// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
@@ -465,6 +485,10 @@ impl AcpAgentPort for AntigravityClient {
         host: Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>> {
         let cfg = self.build_launch_config(spec.resume_state.as_ref())?;
+        let spec = AcpSessionSpec {
+            system_prompt: with_working_directory(&spec.system_prompt, &std::env::current_dir()?),
+            ..spec
+        };
         acp::start_subprocess_session(cfg, spec, host).await
     }
 
@@ -542,6 +566,28 @@ mod tests {
         ] {
             assert!(strings.contains(&tool), "missing deny rule {tool}");
         }
+    }
+
+    #[test]
+    fn the_model_is_told_the_directory_the_tools_work_in() {
+        let prompt = with_working_directory("template", Path::new("/checkout"));
+        assert!(prompt.starts_with("template\n\n"));
+        assert!(prompt.contains("The working directory is `/checkout`."));
+    }
+
+    #[test]
+    fn launch_works_in_an_empty_directory_of_its_own() {
+        let client = AntigravityClient::new(
+            DEFAULT_BINARY.to_string(),
+            Login::Own,
+            None,
+            Duration::from_secs(60),
+        );
+        let config = client.build_launch_config(None).unwrap();
+
+        let home = config.isolated_home.as_ref().unwrap().path();
+        assert!(config.cwd.starts_with(home));
+        assert_eq!(std::fs::read_dir(&config.cwd).unwrap().count(), 0);
     }
 
     #[test]
