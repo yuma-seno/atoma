@@ -1,10 +1,40 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T07:10:08.177Z",
+  "generatedAt": "2026-12-31T07:44:21.262Z",
   "fullReadAt": "2026-12-31T07:10:08.177Z",
+  "runNumber": "58",
   "truncated": [],
   "issues": [
+    {
+      "number": 385,
+      "title": "claude-code で、作業ディレクトリのプロジェクト設定を読ませない",
+      "url": "https://github.com/yuma-seno/atoma/issues/385",
+      "state": "running",
+      "subtreeState": "running",
+      "labels": [
+        "atomaton/in-progress"
+      ],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2026-12-31T07:44:18Z",
+      "prs": []
+    },
     {
       "number": 376,
       "title": "推論の失敗で終わった run の session に、失敗の種類を記録する",
@@ -1494,248 +1524,6 @@
       },
       "updatedAt": "2026-12-17T09:00:40Z",
       "prs": []
-    },
-    {
-      "number": 239,
-      "title": "skills を足すたびに tests/skill_catalog_test.rs の期待リストが赤になる",
-      "url": "https://github.com/yuma-seno/atoma/issues/239",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-17T07:38:18Z"
-      },
-      "agent": "engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-17T07:38:25Z",
-      "prs": [
-        {
-          "number": 251,
-          "title": "Merge near-identical retry-after and request-id tests in llm/shared.rs into tables",
-          "url": "https://github.com/yuma-seno/atoma/pull/251",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T07:36:45Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 250,
-          "title": "Silence the dead-code errors clippy --tests reports in tests/common",
-          "url": "https://github.com/yuma-seno/atoma/pull/250",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T07:27:50Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 249,
-          "title": "Assert the reasoning-loop abort by ending name",
-          "url": "https://github.com/yuma-seno/atoma/pull/249",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T07:17:24Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 248,
-          "title": "Assert a run's ending by name, not by error wording (integration tests)",
-          "url": "https://github.com/yuma-seno/atoma/pull/248",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T07:08:27Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 247,
-          "title": "Make the two weak context-budget tests reach the compaction",
-          "url": "https://github.com/yuma-seno/atoma/pull/247",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T06:59:29Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 245,
-          "title": "Remove a tautological test in infra/llm",
-          "url": "https://github.com/yuma-seno/atoma/pull/245",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T06:45:40Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 244,
-          "title": "Remove four redundant unit tests in domain and application",
-          "url": "https://github.com/yuma-seno/atoma/pull/244",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T06:36:28Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 243,
-          "title": "Remove three duplicate integration tests",
-          "url": "https://github.com/yuma-seno/atoma/pull/243",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T06:27:11Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 242,
-          "title": "Add --skills-dir to atoma validate",
-          "url": "https://github.com/yuma-seno/atoma/pull/242",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T06:17:30Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        },
-        {
-          "number": 241,
-          "title": "Remove the test that reads atomaton's skills tree",
-          "url": "https://github.com/yuma-seno/atoma/pull/241",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-17T05:11:27Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            239
-          ]
-        }
-      ]
     },
     {
       "number": 164,
