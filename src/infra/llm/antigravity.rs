@@ -27,6 +27,9 @@ pub const TOKEN_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_FILE";
 pub const SESSION_VAR: &str = "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE";
 pub const EFFORT_VAR: &str = "ATOMA_ANTIGRAVITY_EFFORT";
 
+/// Where `agy` works, inside its isolated home.
+const WORKSPACE_DIR: &str = "workspace";
+
 const TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 const UNIFIED_TOKEN_FILE: &str = ".gemini/antigravity-cli/antigravity-oauth-token-unified";
 const UNIFIED_SESSION_FILE: &str =
@@ -248,8 +251,13 @@ impl AntigravityClient {
         &self,
         resume_state: Option<&ProviderSession>,
     ) -> Result<AcpLaunchConfig> {
-        let cwd = cli_env::strip_unc_prefix(&std::env::current_dir()?);
         let home = IsolatedHome::new()?;
+        // `agy` runs the hooks and MCP servers of the directory it works in, and the run's
+        // own is an untrusted checkout. No launch flag stops them, so `agy` works in an
+        // empty directory instead: both as its process and as its session, since either
+        // one left in the checkout loads them. Atoma's tools run in this process, not there.
+        let cwd = home.path().join(WORKSPACE_DIR);
+        std::fs::create_dir(&cwd)?;
 
         cli_env::write_private(
             &home.path().join(SETTINGS_FILE),
@@ -336,7 +344,7 @@ impl AntigravityClient {
             ],
             allowed_credential_vars: vec![],
             extra_env: env,
-            cwd,
+            cwd: cli_env::strip_unc_prefix(&cwd),
             system_prompt_wiring: SystemPromptWiring::MetaAntigravityAppend,
             mcp_tool_loading: McpToolLoading::MetaAntigravityEager,
             new_session_meta: Map::new(),
@@ -542,6 +550,21 @@ mod tests {
         ] {
             assert!(strings.contains(&tool), "missing deny rule {tool}");
         }
+    }
+
+    #[test]
+    fn launch_works_in_an_empty_directory_of_its_own() {
+        let client = AntigravityClient::new(
+            DEFAULT_BINARY.to_string(),
+            Login::Own,
+            None,
+            Duration::from_secs(60),
+        );
+        let config = client.build_launch_config(None).unwrap();
+
+        let home = config.isolated_home.as_ref().unwrap().path();
+        assert!(config.cwd.starts_with(home));
+        assert_eq!(std::fs::read_dir(&config.cwd).unwrap().count(), 0);
     }
 
     #[test]

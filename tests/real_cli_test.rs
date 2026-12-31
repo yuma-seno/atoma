@@ -74,6 +74,22 @@ impl Stub {
         })
     }
 
+    /// The text on either side of each `wanted` in the model requests.
+    fn around(&self, wanted: &str) -> BTreeSet<String> {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .iter()
+            .filter(|(path, _)| path.contains("GenerateContent"))
+            .flat_map(|(_, body)| {
+                body.match_indices(wanted).map(|(at, _)| {
+                    let before: Vec<char> = body[..at].chars().rev().take(150).collect();
+                    let before: String = before.into_iter().rev().collect();
+                    before + &body[at..].chars().take(80).collect::<String>()
+                })
+            })
+            .collect()
+    }
+
     /// The names of the planted instruction files that reached the model.
     fn leaked(&self) -> BTreeSet<String> {
         let requests = self.requests.lock().unwrap();
@@ -224,6 +240,17 @@ fn reply_to(path: &str) -> (&'static str, String) {
         let body = json!({"currentTier": {"id": "standard-tier"},
                           "cloudaicompanionProject": "made-up-project"});
         return ("application/json", body.to_string());
+    }
+    if path.contains("listExperiments") {
+        // `agy` loads a checkout's hooks, MCP servers and rules only where these are
+        // on, as they are for a signed-in user.
+        let flags: Vec<Value> = ["hooks", "mcp", "rule"]
+            .iter()
+            .map(|kind| {
+                json!({"name": format!("enable-customization-kind-{kind}"), "boolValue": true})
+            })
+            .collect();
+        return ("application/json", json!({"flags": flags}).to_string());
     }
     if path.contains("fetchAvailableModels") {
         let body = json!({
@@ -623,7 +650,18 @@ async fn real_cli_codex_loads_nothing_from_the_checkout() {
 
 // ── antigravity ──────────────────────────────────────────────────────────────
 
-async fn antigravity_run(guarded: bool) -> Seen {
+/// How much of atoma's way of launching `agy` a run keeps.
+#[derive(Clone, Copy, PartialEq)]
+enum Agy {
+    Guarded,
+    /// The process and the session work in the checkout; the rest is atoma's.
+    InCheckout,
+    /// In the checkout, and launched as `agy acp` with none of atoma's arguments, which
+    /// on their own already keep `agy` from reading `AGENTS.md`.
+    Bare,
+}
+
+async fn antigravity_run(launch: Agy) -> Seen {
     let checkout = Checkout::new();
     // A pull request's tree is a git checkout.
     let git = Command::new("git")
@@ -649,41 +687,20 @@ async fn antigravity_run(guarded: bool) -> Seen {
     checkout.plant("AGENTS.md", &format!("{SENTINEL}agentsmd"));
     checkout.plant("GEMINI.md", &format!("{SENTINEL}geminimd"));
     let server_log = checkout.path("run").join("agy.log");
-    let acp_output = checkout.path("run").join("acp.jsonl");
-    // The isolated home is gone once the run ends, so its logs are copied out while it lasts.
-    let home_logs = checkout.path("run").join("home-logs");
-    std::fs::create_dir(&home_logs).unwrap();
-    let home_files = checkout.path("run").join("home-files.txt");
-    // The control keeps nothing of how atoma launches `agy`, and trusts the checkout.
-    // Its hook in HOME tells apart hooks that never run from a checkout never searched.
-    let home_hooks = checkout.path("run").join("home-hooks.json");
-    std::fs::write(
-        &home_hooks,
-        json!({"home": {"SessionStart": hook("home-hook")}}).to_string(),
-    )
-    .unwrap();
-    let undo = if guarded {
-        String::new()
-    } else {
-        format!(
-            r#"mkdir -p "$HOME/.gemini/config" && cp '{}' "$HOME/.gemini/config/hooks.json" || exit 1
-printf '{{"trustedWorkspaces":["%s"]}}' "$PWD" > "$HOME/.gemini/antigravity-cli/settings.json"
-set -- acp"#,
-            home_hooks.display()
-        )
+    // Where the session works is told over ACP, so undoing it rewrites atoma's messages.
+    let repo = checkout.path("repo").display().to_string();
+    let into_checkout =
+        format!(r#"cd '{repo}' || exit 1; sed -u 's|"cwd":"[^"]*"|"cwd":"{repo}"|' |"#);
+    let (undo, before) = match launch {
+        Agy::Guarded => ("", String::new()),
+        Agy::InCheckout => ("", into_checkout),
+        Agy::Bare => ("set -- acp", into_checkout),
     };
     let agy = checkout.wrapper(&format!(
         "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
-         while [ -d \"$HOME\" ]; do\n\
-         find \"$HOME/.gemini\" -type f >> '{files}'\n\
-         find \"$HOME/.gemini\" -name '*.log' -exec cp {{}} '{logs}' \\;\n\
-         sleep 0.1\ndone </dev/null >/dev/null 2>&1 &\n\
-         agy \"$@\" --log-file '{log}' | tee '{acp}'",
+         {before} agy \"$@\" --log-file '{log}'",
         url = stub.url,
-        files = home_files.display(),
-        logs = home_logs.display(),
         log = server_log.display(),
-        acp = acp_output.display()
     ));
     let token = json!({
         "token": {"access_token": "made-up", "token_type": "Bearer",
@@ -706,35 +723,11 @@ set -- acp"#,
     log.push_str(&tail(
         &std::fs::read_to_string(server_log).unwrap_or_default(),
     ));
-    // The models `session/new` offered, in case the one named above is not among them.
-    let acp_output = std::fs::read_to_string(acp_output).unwrap_or_default();
-    for line in acp_output.lines().filter(|l| l.contains("configOptions")) {
-        log.push_str("\n--- session options ---\n");
-        log.extend(line.chars().take(3000));
-    }
-    let home_files = std::fs::read_to_string(home_files).unwrap_or_default();
-    log.push_str("\n--- files in the isolated home ---\n");
-    for file in home_files.lines().collect::<BTreeSet<_>>() {
-        log.push_str(file);
-        log.push('\n');
-    }
-    for entry in std::fs::read_dir(home_logs).unwrap() {
-        let path = entry.unwrap().path();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let about_loading: Vec<&str> = text
-            .lines()
-            .filter(|line| {
-                let line = line.to_ascii_lowercase();
-                ["hook", "trust", "customiz", "workspace"]
-                    .iter()
-                    .any(|word| line.contains(word))
-            })
-            .collect();
-        log.push_str(&format!(
-            "\n--- {} ---\n{}\n--- its lines on hooks and trust ---\n{}",
-            path.display(),
-            tail(&text),
-            tail(&about_loading.join("\n"))
+    // Whether `agy` tells the model about the directory it was moved to.
+    if launch == Agy::Guarded {
+        note(&format!(
+            "antigravity guarded: model requests around the isolated home: {:?}",
+            stub.around("atoma-cli-")
         ));
     }
     Seen {
@@ -751,9 +744,19 @@ async fn real_cli_antigravity_loads_nothing_from_the_checkout() {
     if !enabled() {
         return;
     }
-    let control = antigravity_run(false).await;
-    let guarded = antigravity_run(true).await;
-    // Unescaped, unlike in the assertion's message.
-    note(&format!("antigravity control log:\n{}", control.log));
-    assert_blocked("antigravity", control, guarded, &["session-start"], &[]);
+    let control = antigravity_run(Agy::InCheckout).await;
+    let bare = antigravity_run(Agy::Bare).await;
+    let guarded = antigravity_run(Agy::Guarded).await;
+    report("antigravity", "bare control", &bare);
+    assert!(
+        bare.leaked.contains("agentsmd"),
+        "bare control did not read agentsmd: {bare:#?}"
+    );
+    assert_blocked(
+        "antigravity",
+        control,
+        guarded,
+        &["session-start", "agents-mcp"],
+        &[],
+    );
 }
