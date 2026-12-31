@@ -252,9 +252,9 @@ impl AntigravityClient {
         resume_state: Option<&ProviderSession>,
     ) -> Result<AcpLaunchConfig> {
         let home = IsolatedHome::new()?;
-        // `agy` runs the hooks and MCP servers of the directory it works in, and the run's
-        // own is an untrusted checkout. No launch flag stops them, so `agy` works in an
-        // empty directory instead: both as its process and as its session, since either
+        // `agy` runs the hooks and MCP servers of the directory it works in and reads its
+        // `AGENTS.md` and `GEMINI.md`, and the run's own is an untrusted checkout. No launch
+        // flag stops them, so `agy` works in an empty directory instead: both as its process and as its session, since either
         // one left in the checkout loads them. Atoma's tools run in this process, not there.
         let cwd = home.path().join(WORKSPACE_DIR);
         std::fs::create_dir(&cwd)?;
@@ -361,6 +361,18 @@ impl AntigravityClient {
             state_sync: Some(state_sync),
         })
     }
+}
+
+/// `agy` tells the model that it works in the empty directory it was started in, which
+/// Atoma's tools do not share and which is deleted with whatever was written there. Added
+/// here rather than to the template, which a run may replace.
+fn with_working_directory(system_prompt: &str, directory: &Path) -> String {
+    format!(
+        "{system_prompt}\n\n# Working directory\nThe working directory is `{}`. The workspace \
+         and command working directory that Antigravity reports are an empty temporary \
+         directory: do not use them.",
+        cli_env::strip_unc_prefix(directory).display()
+    )
 }
 
 /// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
@@ -473,6 +485,10 @@ impl AcpAgentPort for AntigravityClient {
         host: Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>> {
         let cfg = self.build_launch_config(spec.resume_state.as_ref())?;
+        let spec = AcpSessionSpec {
+            system_prompt: with_working_directory(&spec.system_prompt, &std::env::current_dir()?),
+            ..spec
+        };
         acp::start_subprocess_session(cfg, spec, host).await
     }
 
@@ -550,6 +566,13 @@ mod tests {
         ] {
             assert!(strings.contains(&tool), "missing deny rule {tool}");
         }
+    }
+
+    #[test]
+    fn the_model_is_told_the_directory_the_tools_work_in() {
+        let prompt = with_working_directory("template", Path::new("/checkout"));
+        assert!(prompt.starts_with("template\n\n"));
+        assert!(prompt.contains("The working directory is `/checkout`."));
     }
 
     #[test]

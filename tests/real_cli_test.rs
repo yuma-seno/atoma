@@ -63,31 +63,15 @@ impl Stub {
         requests.iter().map(|(path, _)| path.clone()).collect()
     }
 
-    /// Whether a model request carried the prompt, which also shows its body was read.
-    fn prompted(&self) -> bool {
+    /// Whether a model request carried `text`.
+    fn told(&self, text: &str) -> bool {
         let requests = self.requests.lock().unwrap();
         requests.iter().any(|(path, body)| {
             ["/messages", "/responses", "GenerateContent"]
                 .iter()
                 .any(|api| path.contains(api))
-                && body.contains(PROMPT)
+                && body.contains(text)
         })
-    }
-
-    /// The text on either side of each `wanted` in the model requests.
-    fn around(&self, wanted: &str) -> BTreeSet<String> {
-        let requests = self.requests.lock().unwrap();
-        requests
-            .iter()
-            .filter(|(path, _)| path.contains("GenerateContent"))
-            .flat_map(|(_, body)| {
-                body.match_indices(wanted).map(|(at, _)| {
-                    let before: Vec<char> = body[..at].chars().rev().take(150).collect();
-                    let before: String = before.into_iter().rev().collect();
-                    before + &body[at..].chars().take(80).collect::<String>()
-                })
-            })
-            .collect()
     }
 
     /// The names of the planted instruction files that reached the model.
@@ -287,7 +271,7 @@ async fn stand_in_reads_a_chunked_gzip_body() {
     request.extend(b"\r\n0\r\n\r\n");
     socket.write_all(&request).await.unwrap();
     socket.read_to_end(&mut Vec::new()).await.unwrap();
-    assert!(stub.prompted());
+    assert!(stub.told(PROMPT));
     assert_eq!(stub.leaked(), BTreeSet::from(["zipped".to_string()]));
 }
 
@@ -518,7 +502,7 @@ async fn claude_run(guarded: bool) -> Seen {
         ran,
         leaked,
         requests,
-        prompted: stub.prompted(),
+        prompted: stub.told(PROMPT),
         log,
     }
 }
@@ -627,7 +611,7 @@ async fn codex_run(guarded: bool) -> Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
         requests: stub.paths(),
-        prompted: stub.prompted(),
+        prompted: stub.told(PROMPT),
         log,
     }
 }
@@ -650,18 +634,7 @@ async fn real_cli_codex_loads_nothing_from_the_checkout() {
 
 // ── antigravity ──────────────────────────────────────────────────────────────
 
-/// How much of atoma's way of launching `agy` a run keeps.
-#[derive(Clone, Copy, PartialEq)]
-enum Agy {
-    Guarded,
-    /// The process and the session work in the checkout; the rest is atoma's.
-    InCheckout,
-    /// In the checkout, and launched as `agy acp` with none of atoma's arguments, which
-    /// on their own already keep `agy` from reading `AGENTS.md`.
-    Bare,
-}
-
-async fn antigravity_run(launch: Agy) -> Seen {
+async fn antigravity_run(guarded: bool) -> Seen {
     let checkout = Checkout::new();
     // A pull request's tree is a git checkout.
     let git = Command::new("git")
@@ -689,16 +662,14 @@ async fn antigravity_run(launch: Agy) -> Seen {
     let server_log = checkout.path("run").join("agy.log");
     // Where the session works is told over ACP, so undoing it rewrites atoma's messages.
     let repo = checkout.path("repo").display().to_string();
-    let into_checkout =
-        format!(r#"cd '{repo}' || exit 1; sed -u 's|"cwd":"[^"]*"|"cwd":"{repo}"|' |"#);
-    let (undo, before) = match launch {
-        Agy::Guarded => ("", String::new()),
-        Agy::InCheckout => ("", into_checkout),
-        Agy::Bare => ("set -- acp", into_checkout),
+    let undo = if guarded {
+        String::new()
+    } else {
+        format!(r#"cd '{repo}' || exit 1; sed -u 's|"cwd":"[^"]*"|"cwd":"{repo}"|' |"#)
     };
     let agy = checkout.wrapper(&format!(
-        "{undo}\nexport CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
-         {before} agy \"$@\" --log-file '{log}'",
+        "export CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
+         {undo} agy \"$@\" --log-file '{log}'",
         url = stub.url,
         log = server_log.display(),
     ));
@@ -723,18 +694,19 @@ async fn antigravity_run(launch: Agy) -> Seen {
     log.push_str(&tail(
         &std::fs::read_to_string(server_log).unwrap_or_default(),
     ));
-    // Whether `agy` tells the model about the directory it was moved to.
-    if launch == Agy::Guarded {
-        note(&format!(
-            "antigravity guarded: model requests around the isolated home: {:?}",
-            stub.around("atoma-cli-")
-        ));
+    // `agy` names the empty directory to the model, so atoma says which one to use.
+    if guarded {
+        let notice = format!("The working directory is `{repo}`.");
+        assert!(
+            stub.told(&notice),
+            "no model request said `{notice}`: {log}"
+        );
     }
     Seen {
         ran: checkout.marks(),
         leaked: stub.leaked(),
         requests: stub.paths(),
-        prompted: stub.prompted(),
+        prompted: stub.told(PROMPT),
         log,
     }
 }
@@ -744,19 +716,13 @@ async fn real_cli_antigravity_loads_nothing_from_the_checkout() {
     if !enabled() {
         return;
     }
-    let control = antigravity_run(Agy::InCheckout).await;
-    let bare = antigravity_run(Agy::Bare).await;
-    let guarded = antigravity_run(Agy::Guarded).await;
-    report("antigravity", "bare control", &bare);
-    assert!(
-        bare.leaked.contains("agentsmd"),
-        "bare control did not read agentsmd: {bare:#?}"
-    );
+    let control = antigravity_run(false).await;
+    let guarded = antigravity_run(true).await;
     assert_blocked(
         "antigravity",
         control,
         guarded,
         &["session-start", "agents-mcp"],
-        &[],
+        &["agentsmd", "geminimd"],
     );
 }
