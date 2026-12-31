@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2026-12-31T10:21:48.247Z",
+  "generatedAt": "2026-12-31T10:22:20.887Z",
   "fullReadAt": "2026-12-31T10:10:00.498Z",
   "truncated": [],
   "issues": [
@@ -9,8 +9,8 @@
       "number": 385,
       "title": "claude-code で、作業ディレクトリのプロジェクト設定を読ませない",
       "url": "https://github.com/yuma-seno/atoma/issues/385",
-      "state": "needs",
-      "subtreeState": "needs",
+      "state": "done",
+      "subtreeState": "done",
       "labels": [
         "atomaton/waiting-for-person"
       ],
@@ -35,7 +35,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2026-12-31T10:19:38Z",
+      "updatedAt": "2026-12-31T10:21:34Z",
       "prs": [
         {
           "number": 388,
