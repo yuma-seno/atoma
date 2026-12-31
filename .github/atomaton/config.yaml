@@ -65,6 +65,24 @@ checks:
         - cargo fmt --check
         - cargo clippy -- -D warnings
         - cargo test --locked
+    # The tests that drive the real vendor CLIs against a stand-in server (issue
+    # #386; the contract they follow is in CONTRIBUTING.md). Installed here and not
+    # in `environment.setup_commands`, which would give them to agent runs and
+    # deployments too. The filter is a name rather than a `--test` target, so a
+    # tree with no such test still passes. No `secrets`: nothing here needs one.
+    - name: real-cli
+      commands:
+        - npm install -g @anthropic-ai/claude-code@2.1.358 @agentclientprotocol/claude-agent-acp@0.120.1 @agentclientprotocol/codex-acp@2.18.0
+        # The publisher's installer fetches whatever is latest, so the versioned URL
+        # and sha512 from its manifest are pinned here instead.
+        # One line on purpose: the workflow runs each LINE in a shell of its own.
+        - >-
+          dir=$(mktemp -d)
+          && curl -fsSL -o "$dir/agy.tar.gz" https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz
+          && echo "2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b  $dir/agy.tar.gz" | sha512sum -c -
+          && tar -xzf "$dir/agy.tar.gz" -C "$dir" antigravity
+          && install -m 755 "$dir/antigravity" "$(npm prefix -g)/bin/agy"
+        - ATOMA_REAL_CLI_TESTS=1 cargo test --locked real_cli
     # - name: test-macos
     #   runs_on: macos-latest
     #   commands: ["bun test"]
