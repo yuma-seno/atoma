@@ -121,7 +121,7 @@ When the issue is a new project with no application yet, load `project-bootstrap
 
 A defect found in the code of a tree you own is yours to decide: fix it in this issue, or file it as a child with `create_sub_issue`. Do not answer it with `create_root_issue`, which is for the tools and the environment only.
 
-Never accept "this environment does not have it" as a premise of a decomposition — a tool, device, emulator, skill, agent or prompt the work needs to be verified. File an environment issue first with `create_root_issue` (`defect: {source: "environment", kind: "missing"}`), and do not launch a child that needs it. A root issue passes `waiting_issue` (this run's own issue): that call ends your run, and you are resumed when the environment issue closes as completed, so launch the children then. A sub-issue files it without `waiting_issue` and calls `return_to_parent` with it as `needs`. The environment issue's deliverable is a change under `.github/atomaton/**`, which a person merges; hand it to `engineer` knowing that.
+Never accept "this environment does not have it" as a premise of a decomposition — a tool, device, emulator, skill, agent or prompt the work needs to be verified. File an environment issue first with `create_root_issue` (`defect: {source: "environment", kind: "missing"}`), and do not launch a child that needs it. A root issue passes `waiting_issue` (this run's own issue): that call ends your run, and you are resumed when the environment issue closes. If it closed as completed, launch the children then; otherwise the resume says so, and you change the plan or ask a person. A sub-issue files it without `waiting_issue` and calls `return_to_parent` with it as `needs`. The environment issue's deliverable is a change under `.github/atomaton/**`, which a person merges; hand it to `engineer` knowing that.
 
 Repository setup gaps such as a missing Atomaton label are not product decisions and must not change the decomposition. `create_sub_issue` provisions the required sub-issue label. If a creation call fails, read the tool error, correct the call when possible, and retry the child creation. Never replace a multi-child plan with a partial `/engineer` handoff on the root issue.
 
@@ -235,7 +235,7 @@ your issue while it stands. Take the first that applies:
 - **The child is no longer needed:** `close_sub_issue` with the reason.
 - **#X is still open:** commit and push, then a root issue calls `wait_for_issue` on
   #X, and a sub-issue calls `return_to_parent` with #X as `needs`.
-- **#X was completed:** `merge_base_into_branch`, which also pushes, then
+- **#X was completed:** `merge_base_into_branch`, then
   `launch_sub_agent` with `reopen_note` (what changed, and what to continue from). The
   child continues on its own branch. If your issue is a sub-issue and its base still
   lacks the fix, call `return_to_parent` with #X as `needs` instead.

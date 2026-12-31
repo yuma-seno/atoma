@@ -43,9 +43,9 @@ it, `commit_and_push` anything worth keeping first; what comes next **ends your 
 
 - **Your issue is a root issue:** pass `waiting_issue` (the number of the issue you are working
   on, and no other) on that call, or call `wait_for_issue` if the gap is already filed. Your
-  issue waits as it would for a child. When the environment issue is closed as completed, the
-  machinery comments on the waiting issue and starts an agent on it again; closed any other
-  way, the waiting issue is handed to a person.
+  issue waits as it would for a child. When the environment issue is closed, the machinery
+  comments on the waiting issue and starts an agent on it again. If it was not completed, the
+  comment says so: decide whether to go on without the fix or change the plan.
 - **Your issue is a sub-issue:** do not wait, because the fix never reaches your branch that
   way. File without `waiting_issue`, then call `return_to_parent` with the environment issue as
   `needs`.
