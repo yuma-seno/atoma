@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T21:58:24.193Z",
-  "fullReadAt": "2027-01-01T21:07:49.173Z",
+  "generatedAt": "2027-01-01T22:08:47.327Z",
+  "fullReadAt": "2027-01-01T22:08:47.327Z",
   "truncated": [],
   "issues": [
     {
@@ -11,9 +11,7 @@
       "url": "https://github.com/yuma-seno/atoma/issues/394",
       "state": "done",
       "subtreeState": "done",
-      "labels": [
-        "atomaton/waiting-for-person"
-      ],
+      "labels": [],
       "author": {
         "login": "yuma-seno",
         "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
@@ -35,7 +33,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2027-01-01T21:57:21Z",
+      "updatedAt": "2027-01-01T21:58:59Z",
       "prs": [
         {
           "number": 395,
@@ -1785,12 +1783,12 @@
       "number": 397,
       "title": "Take Atomaton v0.46.3 onto this tree",
       "url": "https://github.com/yuma-seno/atoma/pull/397",
-      "state": "OPEN",
-      "turnState": "open",
+      "state": "MERGED",
+      "turnState": "done",
       "draft": false,
-      "checks": "PENDING",
+      "checks": "SUCCESS",
       "labels": [],
-      "updatedAt": "2027-01-01T21:54:25Z",
+      "updatedAt": "2027-01-01T22:00:53Z",
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
