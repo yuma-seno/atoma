@@ -1,0 +1,28 @@
+{
+  "messages": [
+    {
+      "role": "user",
+      "content": "Issue #394: antigravity：MCP のツールが予算を超えると、大きいツールが無言で消える（eager の一律指定と call_mcp_tool の削除）\n\n## 何が起きているか（実データで確認済み）\n\n`atoma 0.12.17` を `antigravity`（`agy 1.6.7`）で動かしました。接続したのは 9 つの MCP サーバーで、ツールは 48〜49 個、説明と schema の文字列だけで計 63,674 字（約 21,225 トークン超）です。\n\nこのとき、大きい方から 4 つのツールがモデルに提示されず、**何の知らせもなく消えました**。消えたのは `create_root_issue`・`delegate` / `delegate_large`・`bash`（`shell`）・`publish_draft` です。\n\n## 原因（実測済み）\n\n1. `agy` 1.6.7 は、`_meta.antigravity.eagerMcpServers` に載った MCP ツールを、カスタマイズの予算に数えます（`customization-token-budget = 20000`、3 bytes/token）。予算を超えた分は、**大きいツールから順に無言で切り落とします**（`IsMCPToolTruncated = true`）。\n2. `atoma` の側（`src/infra/acp.rs` の `McpToolLoading::MetaAntigravityEager` と `src/infra/llm/antigravity.rs`）は、次の 2 つをしています。\n   - すべての MCP サーバーを、無条件に `eagerMcpServers` へ載せる。\n   - エージェント定義に `excludeDefaultComponents: true` を出し、組み込みの `call_mcp_tool`（後から呼び出すための口）まで消す。\n\n   このため、予算を超えて eager から落ちたツールは、後から呼び出すこともできず、完全に消えます。\n\n## 受け入れ条件\n\n1. `antigravity` の実行体で、MCP のツールの数やサイズが増えても、重要なツールが無言で消えない作りにする。`agy` 1.6.7 の仕様に合う、最も綺麗で堅牢な形を設計して実装する。例：\n   - `agy` の側に予算を指定するフラグや設定があれば、それを使う。\n   - すべてのサーバーを一律に eager にせず、後から読み込む形にして、組み込みの `call_mcp_tool` など必要な口だけを残す。\n   - 重要なサーバーや、サイズの見積もりに応じて扱いを分ける。\n2. できる範囲で、予算を超えたときやツールが欠けたときに、無言にせず検知して警告する。\n3. 関わるテストとドキュメントを直す。\n\n## 実行環境の注意\n\n今の Antigravity の実行環境では、まさにこの不具合で `shell` が欠けていることがあります。手元で `cargo test` を走らせられないときは、変更を PR にして CI（`atomaton-check`）で確かめながら進めてください。\n\n関連：#341（Antigravity で組み込みのツールが拒否され、MCP のツールが使われない。閉じ済み）。\n\n/atomaton\n",
+      "atoma_metadata": {
+        "source": "github",
+        "layer": "github-context",
+        "event_type": "issue_opened",
+        "id": "issue-394",
+        "author": "yuma-seno",
+        "created_at": "2027-01-01T20:08:16Z"
+      }
+    },
+    {
+      "role": "user",
+      "content": "The people you may call in your closing message: @yuma-seno. @yuma-seno is the one this work belongs to.\n\nA closing message calls at most one thing: one agent, as a line holding nothing but `/name`; or one of those people, as a single `@login`; or nobody, and the machinery tells the person this work belongs to. A mention of one of them is a call — write one only when you are handing the work to them. Two calls, an agent and a person or two of either, are refused: the message is posted with its mentions left as text, nothing in it is started, and the machinery makes the call itself."
+    }
+  ],
+  "metadata": {
+    "github_context": {
+      "version": 1,
+      "snapshot_hash": "8f6f43f84462902e95bf1add95e61bd024bd18c4d89dc39cc5ab8165e74e87ae",
+      "event_count": 1,
+      "agent": "atomaton"
+    }
+  }
+}
