@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T21:49:34.503Z",
+  "generatedAt": "2027-01-01T21:51:24.774Z",
   "fullReadAt": "2027-01-01T21:07:49.173Z",
   "runNumber": "483",
   "truncated": [],
@@ -10,10 +10,10 @@
       "number": 394,
       "title": "antigravity：MCP のツールが予算を超えると、大きいツールが無言で消える（eager の一律指定と call_mcp_tool の削除）",
       "url": "https://github.com/yuma-seno/atoma/issues/394",
-      "state": "running",
-      "subtreeState": "running",
+      "state": "needs",
+      "subtreeState": "needs",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
       "author": {
         "login": "yuma-seno",
@@ -33,7 +33,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2027-01-01T21:49:27Z",
+      "updatedAt": "2027-01-01T21:51:22Z",
       "prs": [
         {
           "number": 395,
