@@ -18195,12 +18195,12 @@ var SECRET_ENV_NAMES = [
 ];
 var SECRET_LITERALS = literalsFrom(process.env, SECRET_ENV_NAMES);
 var SHELL_EXECUTE_SCHEMA = objectType({
-  command: stringType().min(1).describe("Shell command to execute with bash."),
-  working_directory: stringType().optional().describe("Directory in which to run the command. Must be inside the checked-out repository; anywhere else is refused. Defaults to the server working directory, and the result names the absolute path it actually ran in."),
-  environment_variables: recordType(stringType()).optional().describe("Environment variables to add or override for this command."),
-  input_data: stringType().optional().describe("Text to provide on standard input."),
-  timeout_seconds: numberType().int().min(1).max(3600).optional().default(300).describe("Maximum foreground execution time in seconds. Defaults to 300."),
-  execution_mode: literalType("foreground").optional().default("foreground").describe("Only foreground execution is supported.")
+  command: stringType().min(1).describe("Bash command to execute."),
+  working_directory: stringType().optional().describe("Run directory inside the repository (default: server cwd)."),
+  environment_variables: recordType(stringType()).optional().describe("Extra or overriding env vars."),
+  input_data: stringType().optional().describe("Stdin text."),
+  timeout_seconds: numberType().int().min(1).max(3600).optional().default(300).describe("Foreground timeout in seconds (default 300)."),
+  execution_mode: literalType("foreground").optional().default("foreground").describe("Only 'foreground' is supported.")
 });
 var LOGGED_COMMAND_CHARS = 200;
 var KILL_GRACE_MS = 5000;
@@ -18363,7 +18363,7 @@ function durationBucket(ms) {
 var { tools, dispatch } = buildMcpTools([
   defineMcpTool({
     name: "bash",
-    description: "Execute one foreground bash command and return its exit code, the directory it ran in, stdout, stderr, and a coarse duration bucket (`duration_bucket`: <1s, 1-10s, 10s-1m, 1m+). Use this for tests, builds, linting, and focused read-only inspection. Set timeout_seconds for commands that may run longer than five minutes. Commands run on the same machine and with the same filesystem as every other tool: a file you write in the repository is the same file `github` commits and the files server reads, at the same path. Writes OUTSIDE the repository mostly fail rather than silently not persisting: $HOME is not writable and system packages cannot be installed. $HOME itself also cannot be LISTED -- `ls ~` is refused -- while paths under it can be read and executed, so use `command -v` or a direct path rather than listing the home directory to find a toolchain. /tmp is writable. Within it, `/tmp/atomaton-workspace` is the one place that SURVIVES: anything you leave there is restored on the next run on this issue and is shared with the other agents working on it. Put notes, scratch scripts and intermediate output there rather than in the repository, where they would be committed as part of the work. Elsewhere under /tmp is fine for scratch that does not need to outlive the run. That is a real error you can read, not a write that looks like it worked. If something must persist, add it to `environment.system_commands` (what needs sudo or a global install) or `environment.setup_commands` (what the work tree declares) in .github/atomaton/config.yaml and say so in your report; a person merges that and the next run has it. Some commands are routed to MCP tools instead of running here -- Git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` -- and the set may grow, so read the refusal rather than assuming a fixed list: each one names the tool to use in its place. Read-only Git inspection (status, diff, log) runs normally. A long output is not returned whole: stdout over 4,000 characters or stderr over 2,000 is saved (after redaction) to a file under /tmp/atomaton-workspace/tool-output, and the result carries its beginning and END, with a marker naming the file, its line and byte counts, and `output_truncated` set. When you need what was left out, `read` or `grep` that file rather than running the command again.",
+    description: "Run one foreground bash command; returns exit code, cwd, stdout, stderr, `duration_bucket` (<1s, 1-10s, 10s-1m, 1m+). " + "`$HOME` is read/exec-only (not writable/listable); no system package installs (declare in `.github/atomaton/config.yaml` " + "under `environment.system_commands`/`setup_commands`). Only `/tmp/atomaton-workspace` persists across runs. " + "Refused/routed to MCP: git mutations, `gh`, `curl`, `wget`, `ssh`, `scp`, `rsync` (read-only git works). " + "Large output (stdout >4k, stderr >2k) is redacted and saved under `/tmp/atomaton-workspace/tool-output` (`output_truncated`).",
     schema: SHELL_EXECUTE_SCHEMA,
     handler: executeShell
   })

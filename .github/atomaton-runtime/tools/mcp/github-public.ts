@@ -18662,7 +18662,7 @@ function fail(message) {
   throw new Error(message);
 }
 var NOT_A_REPO = "must be an owner/name pair, such as microsoft/TypeScript";
-var EXTERNAL_REPO_ARG = stringType().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, NOT_A_REPO).refine((repo) => !/\/\.\.?$/.test(repo), NOT_A_REPO).describe("The repository to read, as `owner/name` \u2014 for example `microsoft/TypeScript`. " + "Another repository, not the one this run is working on.");
+var EXTERNAL_REPO_ARG = stringType().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, NOT_A_REPO).refine((repo) => !/\/\.\.?$/.test(repo), NOT_A_REPO).describe("Other repository as `owner/name` (e.g. `microsoft/TypeScript`).");
 function refuseWrite(argv) {
   const [command, path, ...rest] = argv;
   const flag = argv.find((arg) => API_WRITE_FLAGS.includes(arg.split("=", 1)[0]));
@@ -18680,11 +18680,11 @@ function restGet(path) {
 }
 
 // src/entrypoints/tools/mcp/lib/github-public/search-issues.ts
-var SEARCH_PUBLIC_ISSUES_DESCRIPTION = "Search ANOTHER repository's issues and pull requests by keyword. This is the search to reach for when the " + "repository is not the one this run is working on: `search_issues` and `search_remote_code` answer for this " + 'repository only. Results are summaries \u2014 `number`, `title`, `kind`, `state`, `url` \u2014 and `kind` is "issue" or ' + '"pull_request", because the two share one number space and a thread is read differently depending on which ' + "it is. GitHub's search syntax works in `query`, so `is:issue`, `is:pr`, `label:x`, `-word` and quoted phrases " + "all narrow it. `total` is GitHub's count of the same query and `returned` is how many are in `results`, so a " + "`total` above `returned` means this is one page of them. Reads only: nothing here writes to that repository.";
+var SEARCH_PUBLIC_ISSUES_DESCRIPTION = "Search ANOTHER repository's issues and PRs by keyword (read-only; use `search_issues`/`search_remote_code` for this repo). " + "Supports GitHub issue-search syntax (`is:issue`, `is:pr`, `label:x`, `-word`, quotes). " + "Returns `{total, returned, results}` where each item is `{number, title, kind, state, url}` (`kind`: `issue` or `pull_request`).";
 var SEARCH_PUBLIC_ISSUES_SCHEMA = objectType({
   repo: EXTERNAL_REPO_ARG,
-  query: stringType().min(1).describe('What to look for, in GitHub\'s issue-search syntax: words, `"a quoted phrase"`, `is:issue`, `is:pr`, ' + "`label:bug`, `-excluded`."),
-  limit: positiveInt("Maximum results to return. Defaults to 20; maximum 100.").max(100).optional()
+  query: stringType().min(1).describe("GitHub issue-search query (words, quotes, `is:issue`/`is:pr`, `label:x`, `-word`)."),
+  limit: positiveInt("Max results (default 20, max 100).").max(100).optional()
 });
 var DEFAULT_LIMIT = 20;
 function searchPublicIssues(a) {
@@ -19487,13 +19487,13 @@ function selectCommentRange(total, from, to) {
 }
 
 // src/entrypoints/tools/mcp/lib/github-public/read-thread.ts
-var READ_PUBLIC_THREAD_DESCRIPTION = "Read one issue or pull request from ANOTHER repository in full: the object itself \u2014 title, state, URL, author, " + "whether a pull request was merged \u2014 and its conversation. A pull request carries its reviews as well. `repo` is " + "`owner/name` and `number` shares one number space between the two kinds, so `kind` in the answer says which one " + "the number named. `from` and `to` select comments exactly as `get_issue_comments` selects them \u2014 `from` alone " + "reads that one comment, `to` alone the window ending there \u2014 and naming neither reads the beginning of the " + "thread as far as one result's budget carries; `showing` always says which comments those were and of how many, " + "so pass `from` to read the rest. A comment longer than its share comes back as a marked segment naming the " + "`body_offset` that reads the rest, which needs `from` naming that one comment. Reads only: nothing here writes " + "to that repository.";
+var READ_PUBLIC_THREAD_DESCRIPTION = "Read one issue or PR (including reviews) from ANOTHER repository (read-only). `kind` tells whether `number` is an issue or PR. " + "`from`/`to` select 1-based comments (omitting both starts at the beginning, unlike `get_issue_comments`; `showing` reports the range). " + "Truncated comments include a `body_offset` marker (requires `from` selecting one comment).";
 var READ_PUBLIC_THREAD_SCHEMA = objectType({
   repo: EXTERNAL_REPO_ARG,
-  number: positiveInt("Positive issue or pull request number in `repo`, without a leading '#'."),
-  from: positiveInt("First comment to return, counting from 1 in the order they were posted. " + "Omit to start at the beginning of the thread.").optional(),
-  to: positiveInt("Last comment to return, inclusive. Defaults to `from`, so passing only `from` reads one comment.").optional(),
-  body_offset: coerce.number().int().min(0).describe("Character offset into ONE comment's body, 0-based. Set it to the offset a cut body's marker named to read " + "the rest. Only valid when the range selects exactly one comment: pass `from` naming that comment, and `to` " + "equal to it or omitted.").optional()
+  number: positiveInt("Issue or PR number (no `#`)."),
+  from: positiveInt("First comment (1-based; omit to start at beginning).").optional(),
+  to: positiveInt("Last comment, inclusive (default: `from`).").optional(),
+  body_offset: coerce.number().int().min(0).describe("0-based char offset into ONE truncated comment (`from` required, `to` equal or omitted).").optional()
 });
 var BODY_SHARE = Math.floor(TOOL_OUTPUT_BUDGET / 4);
 var COMMENTS_SHARE = Math.floor(TOOL_OUTPUT_BUDGET / 2);

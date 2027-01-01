@@ -21444,24 +21444,8 @@ var DEFAULT_LIMIT = 3;
 var DOCUMENT_BUDGET2 = 1800;
 var EXCERPT_BUDGET = 700;
 var SEARCH_SCHEMA = objectType({
-  query: stringType().min(1).describe([
-    "A whole question, in the language the issues are written in.",
-    "",
-    "Phrasing is the single biggest factor in whether the right issue comes back \u2014 a question found the answer twice as often as the keywords from the same question. Ask what you actually want to know, in one sentence, including the words you would use when explaining it to a person:",
-    "",
-    "  good: why does a branch get created at the first commit rather than up front",
-    "  poor: branch creation",
-    "",
-    "  good: is it already known that the reviewer cannot approve its own pull request",
-    "  poor: reviewer approve",
-    "",
-    "  good: has anyone tried using an embedding model for this search before",
-    "  poor: embedding",
-    "",
-    "Write it in the language this repository's issues are written in, which is the language of the issue in front of you \u2014 not necessarily the language you are being instructed in. The first stage matches characters rather than meaning, so a question in the wrong language finds nothing at all."
-  ].join(`
-`)),
-  limit: positiveInt(`How many issues to return. Defaults to ${DEFAULT_LIMIT}, which held the answer for every question measured. ` + `At most ${CANDIDATES2}: the ranking pipeline considers that many candidates, so a larger \`limit\` is ` + "refused rather than quietly returning fewer.").max(CANDIDATES2).optional()
+  query: stringType().min(1).describe("A whole question sentence in the language this repository's issues use (first stage matches characters, not meaning; " + "questions beat keywords, e.g. 'why does a branch get created at the first commit' not 'branch creation')."),
+  limit: positiveInt(`Max results. Defaults to ${DEFAULT_LIMIT}. At most ${CANDIDATES2} (larger values are refused).`).max(CANDIDATES2).optional()
 });
 function log3(message) {
   console.error(`[atomaton-search] ${message}`);
@@ -21600,22 +21584,8 @@ function locationOf(source) {
   return source === "title" ? "title" : "body";
 }
 var CODE_SCHEMA = objectType({
-  query: stringType().min(1).describe([
-    "A whole question about what the code does, in one sentence.",
-    "",
-    "Phrasing decides whether the answer comes back at all. Measured against this repository: 30 questions asked as sentences put the right file in the top five 70% of the time and in the top twenty 93.3%; the 142 regex patterns agents actually searched with reached 41.5% and 64.8%. Same index, same corpus \u2014 only the query changed.",
-    "",
-    "  good: where is the atomaton/in-progress label added to and removed from an issue",
-    "  good: how does a run decide the base branch for a stacked pull request",
-    "  bad:  in_progress label",
-    "  bad:  createLabel|labels.create|ensureLabel",
-    "",
-    "The last one is the mistake worth naming, because it is the one that actually happens: listing synonyms because you do not know what the thing is called. Ask for the behaviour instead \u2014 the words in a doc comment are prose, and prose is what this matches.",
-    "",
-    "In the language the code and its comments are written in. The first stage matches character bigrams, so a question in another language shares none with them and scores near zero \u2014 the answer never reaches the second stage, which would have recognised it."
-  ].join(`
-`)),
-  limit: positiveInt("How many files to return. Defaults to 3. Each carries a line range, so three of them " + "is three places to read rather than three files to open.").optional()
+  query: stringType().min(1).describe("A whole question sentence in the language the code/comments use (first stage matches character bigrams). " + "Avoid regex or synonym lists (e.g. 'how does a run decide the base branch' not 'foo|bar')."),
+  limit: positiveInt("Max files to return (default 3, each with a line range).").optional()
 });
 function codePassages() {
   const listed = gitRun("ls-files", "-z");
@@ -21676,13 +21646,13 @@ ${JSON.stringify(results, null, 2)}`;
 var { tools, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({
     name: "search_issues",
-    description: "Search this repository's issues and their discussion by meaning, not by keyword. Ask a whole question \u2014 'why does a branch get created at the first commit rather than up front' \u2014 and the issues that answer it come back, most relevant first, with an excerpt. Use it to find why something is the way it is, whether a problem is already known, or whether the work has been attempted before; the comments are usually where the decision was argued, and they are searched too. Read `query` before calling: how the question is phrased, and what language it is in, decide whether the answer comes back at all. The issue this run is working on is excluded from the results, since you can read it directly \u2014 so a decision recorded there will not appear here.",
+    description: "Search this repo's issues and comments by meaning (excludes the current issue). Phrase `query` as a whole question " + "in the issues' language; returns ranked matches with excerpts.",
     schema: SEARCH_SCHEMA,
     handler: searchIssues
   }),
   defineMcpTool({
     name: "search_code",
-    description: "Find the code that answers a question about what this project does, by meaning rather than by matching text. " + "Ask a whole question \u2014 'how does a run decide the base branch for a stacked pull request' \u2014 " + "and the files that answer it come back, most relevant first, each with the line range and an excerpt, " + "so the next step is reading forty lines rather than a whole file. " + "Use it when you do not know where something lives or what it is called; use a `grep` when you know the exact string " + "and want every place it appears. " + "Read `query` before calling: how the question is phrased decides whether the answer comes back at all, " + "and listing synonyms because you do not know the name is the one phrasing that fails. " + "The corpus is THIS REPOSITORY'S TRACKED FILES, and nothing else \u2014 a checkout, a dependency or a download " + "somewhere else on the disk is invisible here and returns nothing rather than saying so. " + "Searching outside the repository means `grep` through the shell. " + "The index is built from the tracked files at the moment you call, so a file this run has already edited is current.",
+    description: "Find tracked files in this repo by meaning (current worktree state; files outside the repo are invisible\u2014use shell `grep`). " + "Use `grep` for exact strings. Phrase `query` as a whole question, not synonym lists; returns ranked files with line ranges and excerpts.",
     schema: CODE_SCHEMA,
     handler: searchCode
   })
