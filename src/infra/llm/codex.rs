@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub const NAME: &str = "codex";
@@ -25,6 +25,7 @@ pub const BINARY_VAR: &str = "ATOMA_CODEX_BIN";
 pub const ACP_BINARY_VAR: &str = "ATOMA_CODEX_ACP_BIN";
 pub const DEFAULT_ACP_BINARY: &str = "codex-acp";
 pub const API_KEY_VAR: &str = "CODEX_API_KEY";
+pub const AUTH_JSON_VAR: &str = "CODEX_AUTH_JSON";
 
 const SESSIONS_DIR: &str = "sessions";
 const AUTH_FILE: &str = "auth.json";
@@ -34,11 +35,28 @@ const FILES_KEY: &str = "thread_files";
 const MODEL_CATALOG_FILE: &str = "atoma-model-catalog.json";
 const MODEL_CATALOG_TIMEOUT: Duration = Duration::from_secs(60);
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub enum Auth {
     ApiKey(String),
+    SecretJson(String),
     Local { source: PathBuf },
     None,
+}
+
+impl std::fmt::Debug for Auth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ApiKey(_) => f.write_str("Auth::ApiKey(<redacted>)"),
+            Self::SecretJson(_) => f.write_str("Auth::SecretJson(<redacted>)"),
+            Self::Local { source } => f.debug_struct("Auth::Local").field("source", source).finish(),
+            Self::None => f.write_str("Auth::None"),
+        }
+    }
+}
+
+struct SecretAuthState {
+    contents: Vec<u8>,
+    reported: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -68,6 +86,18 @@ pub fn auth(credentials: &Credentials) -> Result<Auth> {
     {
         return Ok(Auth::ApiKey(key));
     }
+    if let Some(raw) = credentials
+        .get(AUTH_JSON_VAR)
+        .filter(|s| !s.trim().is_empty())
+    {
+        let parsed = serde_json::from_str::<Value>(&raw).ok();
+        if !matches!(parsed, Some(Value::Object(_))) {
+            bail!(
+                "{AUTH_JSON_VAR} is not valid JSON; set it to the contents of ~/.codex/{AUTH_FILE}, not its path."
+            );
+        }
+        return Ok(Auth::SecretJson(raw));
+    }
     if let Some(source) = codex_home_dir()
         .map(|d| d.join(AUTH_FILE))
         .filter(|p| p.is_file())
@@ -95,16 +125,25 @@ pub struct CodexClient {
     binary: String,
     acp_binary: String,
     credential: Auth,
+    secret_auth: Option<Arc<Mutex<SecretAuthState>>>,
     _ceiling: Duration,
 }
 
 impl CodexClient {
     pub fn new(binary: String, credential: Auth, ceiling: Duration) -> Self {
         let acp_binary = acp_binary_from(std::env::var(ACP_BINARY_VAR).ok().as_deref());
+        let secret_auth = match &credential {
+            Auth::SecretJson(raw) => Some(Arc::new(Mutex::new(SecretAuthState {
+                contents: raw.as_bytes().to_vec(),
+                reported: false,
+            }))),
+            _ => None,
+        };
         Self {
             binary,
             acp_binary,
             credential,
+            secret_auth,
             _ceiling: ceiling,
         }
     }
@@ -238,6 +277,12 @@ impl CodexClient {
                 env.extend(Self::api_key_env(key));
                 allowed_credentials.push(API_KEY_VAR);
             }
+            Auth::SecretJson(_) => {
+                if let Some(arc) = &self.secret_auth {
+                    let bytes = arc.lock().unwrap().contents.clone();
+                    cli_env::write_private(&home.path().join(AUTH_FILE), &bytes)?;
+                }
+            }
             Auth::Local { source } => {
                 if let Ok(before) = std::fs::read(source) {
                     cli_env::write_private(&home.path().join(AUTH_FILE), &before)?;
@@ -268,8 +313,12 @@ impl CodexClient {
             }
         }
 
+        let secret_auth_arc = self.secret_auth.clone();
         let state_sync: StateSyncCallback = Arc::new(move |session_id, home_path, covered| {
             let home = home_path?;
+            if let Some(arc) = &secret_auth_arc {
+                sync_rotated_secret_auth(home, arc);
+            }
             if let Some((source, before)) = &local_auth_sync {
                 if let Ok(now) = std::fs::read(home.join(AUTH_FILE)) {
                     if now != *before && !now.is_empty() {
@@ -306,6 +355,25 @@ impl CodexClient {
             resume_session_id,
             state_sync: Some(state_sync),
         })
+    }
+}
+
+fn sync_rotated_secret_auth(home: &Path, auth_arc: &Arc<Mutex<SecretAuthState>>) {
+    let Ok(now) = std::fs::read(home.join(AUTH_FILE)) else {
+        return;
+    };
+    if now.is_empty() {
+        return;
+    }
+    let mut st = auth_arc.lock().unwrap();
+    if now != st.contents {
+        st.contents = now;
+        if !st.reported {
+            st.reported = true;
+            tracing::warn!(
+                "codex: {AUTH_FILE} was rotated during run; {AUTH_JSON_VAR} secret may now be stale."
+            );
+        }
     }
 }
 
@@ -527,5 +595,70 @@ mod tests {
         let cfg = CodexClient::codex_config_json(&catalog, Path::new("/work/repo"));
         assert_eq!(cfg["projects"]["/work/repo"]["trust_level"], "untrusted");
         assert_eq!(cfg["projects"].as_object().map(|o| o.len()), Some(1));
+    }
+
+    #[test]
+    fn auth_prefers_api_key_over_secret_json_and_validates_json_object() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("creds.json");
+
+        // Both set: API key wins.
+        std::fs::write(
+            &path,
+            r#"{"CODEX_API_KEY": "sk-test", "CODEX_AUTH_JSON": "{\"auth_mode\":\"chatgpt\"}"}"#,
+        )
+        .unwrap();
+        let creds = Credentials::from_file(&path).unwrap();
+        assert!(matches!(auth(&creds).unwrap(), Auth::ApiKey(k) if k == "sk-test"));
+
+        // Only CODEX_AUTH_JSON set: returns SecretJson.
+        std::fs::write(
+            &path,
+            r#"{"CODEX_AUTH_JSON": "{\"auth_mode\":\"chatgpt\",\"tokens\":{}}"}"#,
+        )
+        .unwrap();
+        let creds = Credentials::from_file(&path).unwrap();
+        assert!(matches!(auth(&creds).unwrap(), Auth::SecretJson(_)));
+
+        // Non-JSON (e.g., someone pasted a file path) is rejected without echoing the secret.
+        std::fs::write(
+            &path,
+            r#"{"CODEX_AUTH_JSON": "/home/secret-user/.codex/auth.json"}"#,
+        )
+        .unwrap();
+        let creds = Credentials::from_file(&path).unwrap();
+        let err = auth(&creds).unwrap_err().to_string();
+        assert!(err.contains(AUTH_JSON_VAR), "{err}");
+        assert!(!err.contains("secret-user"), "must not echo secret value: {err}");
+
+        // Valid JSON but not an object (e.g., array or string) is also rejected.
+        std::fs::write(&path, r#"{"CODEX_AUTH_JSON": "[1, 2, 3]"}"#).unwrap();
+        let creds = Credentials::from_file(&path).unwrap();
+        assert!(auth(&creds).is_err());
+    }
+
+    #[test]
+    fn sync_rotated_secret_auth_updates_memory_and_flags_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let initial = br#"{"tokens":{"access_token":"v1"}}"#.to_vec();
+        let state = Arc::new(Mutex::new(SecretAuthState {
+            contents: initial.clone(),
+            reported: false,
+        }));
+
+        // Unchanged file does not flag rotation.
+        std::fs::write(dir.path().join(AUTH_FILE), &initial).unwrap();
+        sync_rotated_secret_auth(dir.path(), &state);
+        assert!(!state.lock().unwrap().reported);
+
+        // Rotated file updates in-memory contents and sets reported.
+        let rotated = br#"{"tokens":{"access_token":"v2"}}"#.to_vec();
+        std::fs::write(dir.path().join(AUTH_FILE), &rotated).unwrap();
+        sync_rotated_secret_auth(dir.path(), &state);
+        {
+            let st = state.lock().unwrap();
+            assert_eq!(st.contents, rotated);
+            assert!(st.reported);
+        }
     }
 }
