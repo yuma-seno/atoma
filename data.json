@@ -1,10 +1,32 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T19:07:20.050Z",
-  "fullReadAt": "2027-01-01T19:07:20.050Z",
+  "generatedAt": "2027-01-01T20:08:54.439Z",
+  "fullReadAt": "2027-01-01T20:08:54.439Z",
   "truncated": [],
   "issues": [
+    {
+      "number": 394,
+      "title": "antigravity：MCP のツールが予算を超えると、大きいツールが無言で消える（eager の一律指定と call_mcp_tool の削除）",
+      "url": "https://github.com/yuma-seno/atoma/issues/394",
+      "state": "open",
+      "subtreeState": "open",
+      "labels": [],
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "parent": null,
+      "children": [],
+      "progress": {
+        "done": 0,
+        "total": 0
+      },
+      "updatedAt": "2027-01-01T20:08:16Z",
+      "prs": []
+    },
     {
       "number": 385,
       "title": "claude-code で、作業ディレクトリのプロジェクト設定を読ませない",
@@ -1110,59 +1132,6 @@
       },
       "updatedAt": "2026-12-19T17:56:22Z",
       "prs": []
-    },
-    {
-      "number": 274,
-      "title": "再開（ask-again の 2 ターン目）で、最後の assistant メッセージに前の返事が入る",
-      "url": "https://github.com/yuma-seno/atoma/issues/274",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-18T19:19:33Z"
-      },
-      "agent": "engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-18T19:19:33Z",
-      "prs": [
-        {
-          "number": 275,
-          "title": "acp: keep session/load replay out of the resumed turn's reply",
-          "url": "https://github.com/yuma-seno/atoma/pull/275",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-18T11:26:52Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            274
-          ]
-        }
-      ]
     },
     {
       "number": 164,
