@@ -127,6 +127,12 @@ pub struct AcpLaunchConfig {
     pub state_sync: Option<StateSyncCallback>,
 }
 
+/// Conservative byte budget for serialized MCP tool JSON exposed via
+/// `_meta.antigravity.eagerMcpServers`. `agy` 1.6.7 enforces
+/// `customization-token-budget = 20000` at 3 bytes/token; reserving headroom
+/// keeps wrapper metadata and built-in customization overhead inside the cap.
+const ANTIGRAVITY_EAGER_MCP_BUDGET_BYTES: usize = 45_000;
+
 /// Spawn the configured CLI subprocess, bring up `McpHttpBridge` for `host`, and
 /// establish an initialized ACP session.
 pub async fn start_subprocess_session(
@@ -134,7 +140,11 @@ pub async fn start_subprocess_session(
     spec: AcpSessionSpec,
     host: Arc<dyn AcpToolHost>,
 ) -> Result<Box<dyn AcpSessionHandle>> {
-    let bridge = McpHttpBridge::start(host).await?;
+    let eager_budget = match config.mcp_tool_loading {
+        McpToolLoading::AgentDefault => None,
+        McpToolLoading::MetaAntigravityEager => Some(ANTIGRAVITY_EAGER_MCP_BUDGET_BYTES),
+    };
+    let bridge = McpHttpBridge::start_with_eager_budget(host, eager_budget).await?;
 
     let mut cmd = cli_env::clean_child_command(
         &config.binary,
