@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T20:16:41.979Z",
+  "generatedAt": "2027-01-01T20:21:11.322Z",
   "fullReadAt": "2027-01-01T20:08:54.439Z",
   "runNumber": "474",
   "truncated": [],
@@ -26,15 +26,36 @@
         }
       ],
       "lastHumanComment": null,
-      "agent": "atomaton",
+      "agent": "engineer",
       "parent": null,
       "children": [],
       "progress": {
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2027-01-01T20:16:36Z",
-      "prs": []
+      "updatedAt": "2027-01-01T20:20:46Z",
+      "prs": [
+        {
+          "number": 395,
+          "title": "antigravity の MCP 予算超過に備えた eager 割り当てと小型プロキシのテストを追加",
+          "url": "https://github.com/yuma-seno/atoma/pull/395",
+          "state": "OPEN",
+          "turnState": "open",
+          "draft": false,
+          "checks": "PENDING",
+          "labels": [],
+          "updatedAt": "2027-01-01T20:20:44Z",
+          "author": {
+            "login": "github-actions",
+            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+          },
+          "commenters": [],
+          "lastHumanComment": null,
+          "issues": [
+            394
+          ]
+        }
+      ]
     },
     {
       "number": 385,
