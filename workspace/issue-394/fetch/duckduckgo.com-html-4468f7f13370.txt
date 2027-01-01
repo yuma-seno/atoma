@@ -1,0 +1,71 @@
+##
+ [GitHub - KartikZCoding/antigravity-token-optimization-guide: A ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2FKartikZCoding%2Fantigravity%2Dtoken%2Doptimization%2Dguide&rut=06fe4f6056086a7096cce9bb6eed4e3533b69af65cff55fd75289d6d4b28249d)
+
+ [github.com/KartikZCoding/antigravity-token-optimization-guide](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2FKartikZCoding%2Fantigravity%2Dtoken%2Doptimization%2Dguide&rut=06fe4f6056086a7096cce9bb6eed4e3533b69af65cff55fd75289d6d4b28249d)
+
+ [Antigravity IDE — Complete Setup & Token Optimization Guide Who this is for: Anyone starting a new project or adding a new feature in Antigravity IDE. Goal: Set up Antigravity correctly before writing a single line of code so the AI agent works precisely, wastes zero tokens, and produces correct output on the first attempt.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2FKartikZCoding%2Fantigravity%2Dtoken%2Doptimization%2Dguide&rut=06fe4f6056086a7096cce9bb6eed4e3533b69af65cff55fd75289d6d4b28249d)
+
+##
+ [Context windows and tokens | Google Antigravity Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Flearn%2Fcontext%2Dand%2Dtokens%2F&rut=126ab7acc0708b45ab79f83ca116b381d09e91b4009c2b38571526f6656ab8d0)
+
+ [antigravity.google/docs/learn/context-and-tokens/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Flearn%2Fcontext%2Dand%2Dtokens%2F&rut=126ab7acc0708b45ab79f83ca116b381d09e91b4009c2b38571526f6656ab8d0)
+
+ [Learn how tokens and context windows work, why focused context outperforms dumping entire repositories, and how to keep long agent sessions sharp.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Flearn%2Fcontext%2Dand%2Dtokens%2F&rut=126ab7acc0708b45ab79f83ca116b381d09e91b4009c2b38571526f6656ab8d0)
+
+##
+ [How to Save Tokens & Reduce Quota in Antigravity (2026)](//duckduckgo.com/l/?uddg=https%3A%2F%2Fagentpedia.codes%2Fblog%2Fantigravity%2Dsave%2Dtokens%2Dreduce%2Dquota&rut=3cc06194cc149b13a96ec4c17f1752987ed29dee62e9e49377ba8981abcea442)
+
+ [agentpedia.codes/blog/antigravity-save-tokens-reduce-quota](//duckduckgo.com/l/?uddg=https%3A%2F%2Fagentpedia.codes%2Fblog%2Fantigravity%2Dsave%2Dtokens%2Dreduce%2Dquota&rut=3cc06194cc149b13a96ec4c17f1752987ed29dee62e9e49377ba8981abcea442)
+
+ [Optimization Guide How to Save Tokens & Reduce Quota Usage in Antigravity By Devanshu Your quota shouldn't vanish after three prompts. Here are 10 proven strategies developers use to cut Antigravity token consumption by 50% or more — without changing how they work.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fagentpedia.codes%2Fblog%2Fantigravity%2Dsave%2Dtokens%2Dreduce%2Dquota&rut=3cc06194cc149b13a96ec4c17f1752987ed29dee62e9e49377ba8981abcea442)
+
+##
+ [Build plugins | Google Antigravity Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fbuild%2Dplugins%2F&rut=331561a1a7360fa59d3636e62675fd51796360fdb7df3616632c4a20c374f4f1)
+
+ [antigravity.google/docs/build-plugins/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fbuild%2Dplugins%2F&rut=331561a1a7360fa59d3636e62675fd51796360fdb7df3616632c4a20c374f4f1)
+
+ [Build, validate, and publish Antigravity plugins that bundle skills, MCP servers, custom agents, rules, and lifecycle hooks.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fbuild%2Dplugins%2F&rut=331561a1a7360fa59d3636e62675fd51796360fdb7df3616632c4a20c374f4f1)
+
+##
+ [antigravity-agy | Hermes Marketplace](//duckduckgo.com/l/?uddg=https%3A%2F%2Fhermesagent.com%2Fmarketplace%2Fantigravity%2Dagy&rut=9a451615b4c73a3898ff8a6282828cd80a621bfdec5511e52ece28d3f4feb563)
+
+ [hermesagent.com/marketplace/antigravity-agy](//duckduckgo.com/l/?uddg=https%3A%2F%2Fhermesagent.com%2Fmarketplace%2Fantigravity%2Dagy&rut=9a451615b4c73a3898ff8a6282828cd80a621bfdec5511e52ece28d3f4feb563)
+
+ [All plugins antigravity-agy Run Hermes on a Google Antigravity subscription through the official agy CLI, with agy as the model only: a generated custom agent removes agy's built-in tools, Hermes tools are exposed through an inventory-only MCP server with native function calling, and every tool call is handed back to Hermes. Fails closed on any non-Hermes tool step or silent agent fallback ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fhermesagent.com%2Fmarketplace%2Fantigravity%2Dagy&rut=9a451615b4c73a3898ff8a6282828cd80a621bfdec5511e52ece28d3f4feb563)
+
+##
+ [How to make Antigravity's quota last longer in 2026: 11 ways compared](//duckduckgo.com/l/?uddg=https%3A%2F%2Fenjoy.dev%2Fblog%2Fmake%2Dantigravity%2Dquota%2Dlast%2F&rut=c8c7d85c33d670e5bc8774ec87db965732b23a74fa70f7d991957318a42278c0)
+
+ [enjoy.dev/blog/make-antigravity-quota-last/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fenjoy.dev%2Fblog%2Fmake%2Dantigravity%2Dquota%2Dlast%2F&rut=c8c7d85c33d670e5bc8774ec87db965732b23a74fa70f7d991957318a42278c0)
+
+ [Antigravity quota running out too fast? Eleven ways to make it last, from View Usage and Orchestrator to fewer swarms and other agents, checked December 26.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fenjoy.dev%2Fblog%2Fmake%2Dantigravity%2Dquota%2Dlast%2F&rut=c8c7d85c33d670e5bc8774ec87db965732b23a74fa70f7d991957318a42278c0)
+
+##
+ [[Bug]: antigravity-acp silently drops larger MCP tools past ... - GitHub](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fgoogle%2Dantigravity%2Fantigravity%2Dcli%2Fissues%2F2282&rut=e29e42af4f97f46bf7882a125515827a9b72b13e348456bae37f07999ed7b166)
+
+ [github.com/google-antigravity/antigravity-cli/issues/2282](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fgoogle%2Dantigravity%2Fantigravity%2Dcli%2Fissues%2F2282&rut=e29e42af4f97f46bf7882a125515827a9b72b13e348456bae37f07999ed7b166)
+
+ [Summary In antigravity-acp mode, when multiple MCP servers are connected whose combined tool schemas exceed the eager schema budget (~58 KB raw / ~64 KB wrapped), Antigravity packs tools smallest-schema-first into Eager: and silently drops all remaining tools instead of exposing them under Lazy: with call_mcp_tool.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fgoogle%2Dantigravity%2Fantigravity%2Dcli%2Fissues%2F2282&rut=e29e42af4f97f46bf7882a125515827a9b72b13e348456bae37f07999ed7b166)
+
+##
+ [fix (server): load t3-code MCP tools eagerly on Antigravity 1.5.26 ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fsource.tanstack.com%2F%40pingdotgg%2Ft3code%2Fissues%2F56001&rut=bc80610063cf8245c825df4d1d18fca3f747d514fa506e87b393a5ed33426e12)
+
+ [source.tanstack.com/@pingdotgg/t3code/issues/56001](//duckduckgo.com/l/?uddg=https%3A%2F%2Fsource.tanstack.com%2F%40pingdotgg%2Ft3code%2Fissues%2F56001&rut=bc80610063cf8245c825df4d1d18fca3f747d514fa506e87b393a5ed33426e12)
+
+ [Starting in agy 1.5.26, agy acp switched client-configured MCP servers to lazy loading through call_mcp_tool (ServerName, ToolName, Arguments) unless opted in via _meta.antigravity.eagerMcpServers. Because T3 Code never sends eagerMcpServers: ["t3-code"], all 5 t3-code tools are hidden under Lazy: and double-wrapped (call_mcp_tool -> t3-code/tool_call -> target tool). That contradicts T3 Code ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fsource.tanstack.com%2F%40pingdotgg%2Ft3code%2Fissues%2F56001&rut=bc80610063cf8245c825df4d1d18fca3f747d514fa506e87b393a5ed33426e12)
+
+##
+ [Add MCP Servers to Antigravity (2027) | MemoryLake](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.memorylake.ai%2Fen%2Fblogs%2Fadd%2Dmcp%2Dservers%2Dto%2Dantigravity&rut=5222462690ddf2d407e7e137e2f05e843fd4d1e4ef94acf5222c28b9bf339af3)
+
+ [www.memorylake.ai/en/blogs/add-mcp-servers-to-antigravity](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.memorylake.ai%2Fen%2Fblogs%2Fadd%2Dmcp%2Dservers%2Dto%2Dantigravity&rut=5222462690ddf2d407e7e137e2f05e843fd4d1e4ef94acf5222c28b9bf339af3)
+
+ [Add MCP servers to Antigravity in the App, CLI, or IDE, then fix one that won't load: missing commands, wrong URL fields, sign-in, timeouts, and trust.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.memorylake.ai%2Fen%2Fblogs%2Fadd%2Dmcp%2Dservers%2Dto%2Dantigravity&rut=5222462690ddf2d407e7e137e2f05e843fd4d1e4ef94acf5222c28b9bf339af3)
+
+##
+ [Antigravity Ban Rules for Third-Party Coding Tools](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.layer3labs.io%2Fguides%2Fantigravity%2Dthird%2Dparty%2Dtools%2Dban&rut=47266ef9283a0a783a5dc21950685052ef9eebbdfe51c29963ec1e6c3b22645b)
+
+ [www.layer3labs.io/guides/antigravity-third-party-tools-ban](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.layer3labs.io%2Fguides%2Fantigravity%2Dthird%2Dparty%2Dtools%2Dban&rut=47266ef9283a0a783a5dc21950685052ef9eebbdfe51c29963ec1e6c3b22645b)
+
+ [Antigravity Ban Rules for Third-Party Coding Tools Which Antigravity setups Google's terms permit, which they bar, and how to appeal a suspension.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.layer3labs.io%2Fguides%2Fantigravity%2Dthird%2Dparty%2Dtools%2Dban&rut=47266ef9283a0a783a5dc21950685052ef9eebbdfe51c29963ec1e6c3b22645b)
+
+ [Feedback](//duckduckgo.com/feedback.html)

@@ -1,0 +1,71 @@
+##
+ [MCP | Google Antigravity Docs](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fmcp%2F&rut=b172c4d6d396487b93f61a429fc5fb413175d79f83778c3a2d378163d3b0dc85)
+
+ [antigravity.google/docs/mcp/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fmcp%2F&rut=b172c4d6d396487b93f61a429fc5fb413175d79f83778c3a2d378163d3b0dc85)
+
+ [Use MCP to inspect database schemas (such as Supabase, Cloud SQL, or AlloyDB), pull deployment logs (such as Netlify or Heroku), create issues or search docs (such as Linear, Notion, and GitHub), or render interactive UIs with MCP Apps in the Antigravity App (non-UI surfaces like Antigravity CLI receive plain-text tool output).](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fmcp%2F&rut=b172c4d6d396487b93f61a429fc5fb413175d79f83778c3a2d378163d3b0dc85)
+
+##
+ [antigravity-cli: bridged MCP tools missing (only default_api ... - GitHub](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fcan1357%2Foh%2Dmy%2Dpi%2Fissues%2F25232&rut=1a36d474841024479f5d9db3cf09bf1c146d3abd2d5765a5e133defeb3be0ba3)
+
+ [github.com/can1357/oh-my-pi/issues/25232](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fcan1357%2Foh%2Dmy%2Dpi%2Fissues%2F25232&rut=1a36d474841024479f5d9db3cf09bf1c146d3abd2d5765a5e133defeb3be0ba3)
+
+ [Summary Starting today (2026-12-31), antigravity-cli (agy acp) sessions in omp suddenly stopped exposing bridged omp tools (read, write, edit, glob, grep, bash, eval, task, wait, todo, web_search, ask) to the model. The model only sees default_api:manage_task — neither mcp_ide-tools_* nor call_mcp_tool appears in its function declarations.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fcan1357%2Foh%2Dmy%2Dpi%2Fissues%2F25232&rut=1a36d474841024479f5d9db3cf09bf1c146d3abd2d5765a5e133defeb3be0ba3)
+
+##
+ [Permissions command (/permissions) - Antigravity CLI](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fcli%2Fcommands%2Fpermissions%2F&rut=5c3a9a1ae8c3552dc061deb459bf2b57f2fbc69a762496508a75c754b74a500c)
+
+ [antigravity.google/docs/cli/commands/permissions/](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fcli%2Fcommands%2Fpermissions%2F&rut=5c3a9a1ae8c3552dc061deb459bf2b57f2fbc69a762496508a75c754b74a500c)
+
+ [Antigravity CLI uses a fine-grained permissions engine to secure your workstation. While you can configure these rules manually in your settings file, the /permissions command opens an interactive Permissions Manager TUI panel to view, add, edit, and delete rules live. For details on how the permission engine works, supported actions, and manual configuration, refer to the conceptual ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fantigravity.google%2Fdocs%2Fcli%2Fcommands%2Fpermissions%2F&rut=5c3a9a1ae8c3552dc061deb459bf2b57f2fbc69a762496508a75c754b74a500c)
+
+##
+ [[BUG: CLI-only] All MCP servers connect & cache schemas, but ... - GitHub](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fgoogle%2Dantigravity%2Fantigravity%2Dcli%2Fissues%2F2266&rut=b159352020109225b0510e7e2ab276de64d6d6c399e774901c40f6ba1b1b5cab)
+
+ [github.com/google-antigravity/antigravity-cli/issues/2266](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fgoogle%2Dantigravity%2Fantigravity%2Dcli%2Fissues%2F2266&rut=b159352020109225b0510e7e2ab276de64d6d6c399e774901c40f6ba1b1b5cab)
+
+ [Crucially, Antigravity Desktop on the exact same Linux machine and Google account still works normally (call_mcp_tool is declared and Lazy: tool names are populated under <mcp_servers>). This isolates the regression specifically to the Antigravity CLI backend / Mendel experiment bucket.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fgithub.com%2Fgoogle%2Dantigravity%2Fantigravity%2Dcli%2Fissues%2F2266&rut=b159352020109225b0510e7e2ab276de64d6d6c399e774901c40f6ba1b1b5cab)
+
+##
+ [Use Knowledge Catalog with MCP, the Antigravity CLI, and other agents ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fknowledge%2Dcatalog%2Fdocs%2Fpre%2Dbuilt%2Dtools%2Dwith%2Dmcp%2Dtoolbox&rut=77be65bd3b5b53553fcb54ecdde43d2642b795ccec4af84568d117a4092b5695)
+
+ [docs.cloud.google.com/knowledge-catalog/docs/pre-built-tools-with-mcp-toolbox](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fknowledge%2Dcatalog%2Fdocs%2Fpre%2Dbuilt%2Dtools%2Dwith%2Dmcp%2Dtoolbox&rut=77be65bd3b5b53553fcb54ecdde43d2642b795ccec4af84568d117a4092b5695)
+
+ [These plugins offer new skills, slash commands, and prompts. These are separate from IDE plugins, such as Antigravity Code Assist, which integrate using the MCP Toolbox. What MCP tools does Knowledge Catalog provide? The Knowledge Catalog plugin for the Antigravity CLI integrates AI into your data governance and discovery tasks.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.cloud.google.com%2Fknowledge%2Dcatalog%2Fdocs%2Fpre%2Dbuilt%2Dtools%2Dwith%2Dmcp%2Dtoolbox&rut=77be65bd3b5b53553fcb54ecdde43d2642b795ccec4af84568d117a4092b5695)
+
+##
+ [[BUG: CLI-only] All MCP servers connect & cache schemas, but <mcp ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscuss.ai.google.dev%2Ft%2Fbug%2Dcli%2Donly%2Dall%2Dmcp%2Dservers%2Dconnect%2Dcache%2Dschemas%2Dbut%2Dmcp%2Dservers%2Dlists%2D0%2Dtools%2Dand%2Dcall%2Dmcp%2Dtool%2Dis%2Domitted%2Dfrom%2Ddeclared%2Dtools%2F209875&rut=995e8b87a3978016feda01f4aff5243513e9341c156446fd9d1139c643bd7e95)
+
+ [discuss.ai.google.dev/t/bug-cli-only-all-mcp-servers-connect-cache-schemas-but-mcp-servers-lists-0-tools-and-call-mcp-tool-is-omitted-from-declared-tools/209875](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscuss.ai.google.dev%2Ft%2Fbug%2Dcli%2Donly%2Dall%2Dmcp%2Dservers%2Dconnect%2Dcache%2Dschemas%2Dbut%2Dmcp%2Dservers%2Dlists%2D0%2Dtools%2Dand%2Dcall%2Dmcp%2Dtool%2Dis%2Domitted%2Dfrom%2Ddeclared%2Dtools%2F209875&rut=995e8b87a3978016feda01f4aff5243513e9341c156446fd9d1139c643bd7e95)
+
+ [Crucially, Antigravity Desktop on the exact same Linux machine and Google account still works normally (call_mcp_tool is declared and Lazy: tool names are populated under <mcp_servers>). This isolates the regression specifically to the Antigravity CLI backend / Mendel experiment bucket.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscuss.ai.google.dev%2Ft%2Fbug%2Dcli%2Donly%2Dall%2Dmcp%2Dservers%2Dconnect%2Dcache%2Dschemas%2Dbut%2Dmcp%2Dservers%2Dlists%2D0%2Dtools%2Dand%2Dcall%2Dmcp%2Dtool%2Dis%2Domitted%2Dfrom%2Ddeclared%2Dtools%2F209875&rut=995e8b87a3978016feda01f4aff5243513e9341c156446fd9d1139c643bd7e95)
+
+##
+ [fix(antigravity): defer optional T3 MCP tools via tool_call proxy ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fsource.tanstack.com%2F%40pingdotgg%2Ft3code%2Fissues%2F39362&rut=2afe0a8bab4736b07e0809b05e1e84425610ef0ed0fe5fac9c892d90dfff0425)
+
+ [source.tanstack.com/@pingdotgg/t3code/issues/39362](//duckduckgo.com/l/?uddg=https%3A%2F%2Fsource.tanstack.com%2F%40pingdotgg%2Ft3code%2Fissues%2F39362&rut=2afe0a8bab4736b07e0809b05e1e84425610ef0ed0fe5fac9c892d90dfff0425)
+
+ [Problem # Antigravity ACP (agy 1.5.9-1.5.11) pools user skills and MCP tool schemas under one shared customization context budget (customizations.TruncateFromBreakdown), sorting all items largest-first and silently evicting the biggest entries without registering call_mcp_tool. Because T3 Code currently lists all ~74-82 MCP tools upfront (~50 KB), any user with ~40-70 skills loses the ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fsource.tanstack.com%2F%40pingdotgg%2Ft3code%2Fissues%2F39362&rut=2afe0a8bab4736b07e0809b05e1e84425610ef0ed0fe5fac9c892d90dfff0425)
+
+##
+ [Set excludeDefaultComponents: true on custom Antigravity agents ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.devagentradar.com%2Fproposals%2Fgoogle%2Dantigravity%2D1%2D2%2D1%2Dset%2Dexcludedefaultcomponents%2Dtrue%2Don%2Dcustom%2Dant&rut=5aa6a1cfb575fa34352c84bfa700ee5fd9a2b97af61a9f9f5274dcab7aaa898b)
+
+ [www.devagentradar.com/proposals/google-antigravity-1-2-1-set-excludedefaultcomponents-true-on-custom-ant](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.devagentradar.com%2Fproposals%2Fgoogle%2Dantigravity%2D1%2D2%2D1%2Dset%2Dexcludedefaultcomponents%2Dtrue%2Don%2Dcustom%2Dant&rut=5aa6a1cfb575fa34352c84bfa700ee5fd9a2b97af61a9f9f5274dcab7aaa898b)
+
+ [Set excludeDefaultComponents: true on custom Antigravity agents Antigravity 1.2.1 adds excludeDefaultComponents: true in custom agent Markdown frontmatter so agents drop default prompt sections and built-in tools while keeping post-invocation hooks. MCP open object schemas are preserved, --continue resumes the right conversation from subdirectories, and --sandbox status is accurate.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.devagentradar.com%2Fproposals%2Fgoogle%2Dantigravity%2D1%2D2%2D1%2Dset%2Dexcludedefaultcomponents%2Dtrue%2Don%2Dcustom%2Dant&rut=5aa6a1cfb575fa34352c84bfa700ee5fd9a2b97af61a9f9f5274dcab7aaa898b)
+
+##
+ [Antigravity CLI for ABAP development - AI APIs - Google Developer forums](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscuss.google.dev%2Ft%2Fantigravity%2Dcli%2Dfor%2Dabap%2Ddevelopment%2F400252&rut=b86ab0662fb2cb9909016385ce7e9343e5e654e0e88832969b2206a08365b017)
+
+ [discuss.google.dev/t/antigravity-cli-for-abap-development/400252](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscuss.google.dev%2Ft%2Fantigravity%2Dcli%2Dfor%2Dabap%2Ddevelopment%2F400252&rut=b86ab0662fb2cb9909016385ce7e9343e5e654e0e88832969b2206a08365b017)
+
+ [Bridging SAP and Modern AI: Supercharging ABAP Development with MCP & Antigravity CLI Generative AI coding assistants have transformed software development across mainstream languages like TypeScript, Python, and Go. However, enterprise development environments—specifically SAP ABAP—often remain isolated behind proprietary protocols, specialized tooling, and legacy workflows. By combining ...](//duckduckgo.com/l/?uddg=https%3A%2F%2Fdiscuss.google.dev%2Ft%2Fantigravity%2Dcli%2Dfor%2Dabap%2Ddevelopment%2F400252&rut=b86ab0662fb2cb9909016385ce7e9343e5e654e0e88832969b2206a08365b017)
+
+##
+ [antigravity-agy | Hermes Marketplace](//duckduckgo.com/l/?uddg=https%3A%2F%2Fhermesagent.com%2Fmarketplace%2Fantigravity%2Dagy&rut=9a451615b4c73a3898ff8a6282828cd80a621bfdec5511e52ece28d3f4feb563)
+
+ [hermesagent.com/marketplace/antigravity-agy](//duckduckgo.com/l/?uddg=https%3A%2F%2Fhermesagent.com%2Fmarketplace%2Fantigravity%2Dagy&rut=9a451615b4c73a3898ff8a6282828cd80a621bfdec5511e52ece28d3f4feb563)
+
+ [All plugins antigravity-agy Run Hermes on a Google Antigravity subscription through the official agy CLI, with agy as the model only: a generated custom agent removes agy's built-in tools, Hermes tools are exposed through an inventory-only MCP server with native function calling, and every tool call is handed back to Hermes.](//duckduckgo.com/l/?uddg=https%3A%2F%2Fhermesagent.com%2Fmarketplace%2Fantigravity%2Dagy&rut=9a451615b4c73a3898ff8a6282828cd80a621bfdec5511e52ece28d3f4feb563)
+
+ [Feedback](//duckduckgo.com/feedback.html)

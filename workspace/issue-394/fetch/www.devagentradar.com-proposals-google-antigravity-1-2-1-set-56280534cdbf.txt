@@ -1,0 +1,119 @@
+[Skip to content](#main-content)[DevAgentRadar](/)
+
+[Sign in](/login?next=%2Fproposals%2Fgoogle-antigravity-1-2-1-set-excludedefaultcomponents-true-on-custom-ant)
+
+[Proposals](/proposals)/Set excludeDefaultComponents: true on custom Ant
+
+proposaldeveloperP5Worth a look[Google Antigravity](/assistants/google-antigravity)
+
+### [Set excludeDefaultComponents: true on custom Antigravity agents](/proposals/google-antigravity-1-2-1-set-excludedefaultcomponents-true-on-custom-ant)
+
+Antigravity 1.2.1 adds excludeDefaultComponents: true in custom agent Markdown frontmatter so agents drop default prompt sections and built-in tools while keeping post-invocation hooks. MCP open object schemas are preserved, --continue resumes the right conversation from subdirectories, and --sandbox status is accurate.Why this loop
+
+Custom agents previously always inherited default prompt sections and built-in tools. 1.2.1 lets you set excludeDefaultComponents: true in Markdown frontmatter to strip those while still running post-invocation hooks, which is the right setup for specialized agents that should not pull in generic tools. MCP and provider tools that used open object schemas ({"type": "object"} or additionalProperties: true) were incorrectly rejecting undeclared arguments; those schemas now work, so extra fields no longer need to be enumerated. --continue no longer starts a brand-new conversation when launched from a subdirectory, after a crash, or with another session open—it falls back to the most recent non-empty conversation in the current workspace or parent/child directories. Transient genai.APIError 502/503/504, per-minute 429, and mid-stream interruptions retry in-process with exponential backoff while keeping completed tool call outputs, so do not abandon a turn on the first blip. Launch with --sandbox and trust the status line; it no longer reports the sandbox as disabled when that flag was used.
+
+Proposed actions
+
+- Add `excludeDefaultComponents: true` to the YAML frontmatter of every custom agent Markdown file so those agents opt out of default prompt sections and built-in tools while still running post-invocation hooks.
+
+- For MCP and provider tools that should accept extra fields, set the input schema to {"type": "object"} or additionalProperties: true; Antigravity 1.2.1 now preserves those open object schemas instead of rejecting undeclared arguments.
+
+- From a workspace subdirectory, after a crash, or while another session is open, resume with the Antigravity CLI `--continue` flag so it falls back to the most recent non-empty conversation in the current workspace or its parent/child directories.
+
+- Relaunch the interactive session with `--sandbox` and confirm the status line reports the terminal sandbox as enabled; 1.2.1 fixed it showing disabled when that flag was used.
+
+- If a turn hits a transient genai.APIError 502, 503, 504, per-minute 429, or a mid-stream interruption, stay in the same session—1.2.1 retries in-process with exponential backoff and preserves completed tool call outputs; treat only unrecovered 503 and 429 messages as the real stop.
+
+Agent prompt
+
+Paste into your agent or query via MCP (`get_agent_prompt`) — free, no extra AI cost
+
+Google Antigravity / agent task
+
+DevAgentRadar → Google Antigravity
+
+Goal: turn this release signal into a safe pilot plan for my stack.
+
+Context
+
+Assistant: Google Antigravity
+Proposal: Set excludeDefaultComponents: true on custom Antigravity agents
+Summary: Antigravity 1.2.1 adds excludeDefaultComponents: true in custom agent Markdown frontmatter so agents drop default prompt sections and built-in tools while keeping post-invocation hooks. MCP open object schemas are preserved, --continue resumes the right conversation from subdirectories, and --sandbox status is accurate.
+Primary source: [https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.1](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.1)
+
+Why it matters
+
+Custom agents previously always inherited default prompt sections and built-in tools. 1.2.1 lets you set excludeDefaultComponents: true in Markdown frontmatter to strip those while still running post-invocation hooks, which is the right setup for specialized agents that should not pull in generic tools. MCP and provider tools that used open object schemas ({"type": "object"} or additionalProperties: true) were incorrectly rejecting undeclared arguments; those schemas now work, so extra fields no longer need to be enumerated. --continue no longer starts a brand-new conversation when launched from a subdirectory, after a crash, or with another session open—it falls back to the most recent non-empty conversation in the current workspace or parent/child directories. Transient genai.APIError 502/503/504, per-minute 429, and mid-stream interruptions retry in-process with exponential backoff while keeping completed tool call outputs, so do not abandon a turn on the first blip. Launch with --sandbox and trust the status line; it no longer reports the sandbox as disabled when that flag was used.
+
+Suggested actions
+
+- Add `excludeDefaultComponents: true` to the YAML frontmatter of every custom agent Markdown file so those agents opt out of default prompt sections and built-in tools while still running post-invocation hooks.
+
+- For MCP and provider tools that should accept extra fields, set the input schema to {"type": "object"} or additionalProperties: true; Antigravity 1.2.1 now preserves those open object schemas instead of rejecting undeclared arguments.
+
+- From a workspace subdirectory, after a crash, or while another session is open, resume with the Antigravity CLI `--continue` flag so it falls back to the most recent non-empty conversation in the current workspace or its parent/child directories.
+
+- Relaunch the interactive session with `--sandbox` and confirm the status line reports the terminal sandbox as enabled; 1.2.1 fixed it showing disabled when that flag was used.
+
+- If a turn hits a transient genai.APIError 502, 503, 504, per-minute 429, or a mid-stream interruption, stay in the same session—1.2.1 retries in-process with exponential backoff and preserves completed tool call outputs; treat only unrecovered 503 and 429 messages as the real stop.
+
+Config surfaces this release may change
+
+- hooks **(high confidence)** — check your repo before applying
+
+- subagent definitions **(high confidence)** — check your repo before applying
+
+- MCP servers — check your repo before applying
+
+- background and headless runs — check your repo before applying
+
+- sandbox settings — check your repo before applying
+
+After you finish
+
+Do not report this as applied to DevAgentRadar. You cannot write the visitor's loop.
+
+Tell the human: open [https://devagentradar.com/proposals/google-antigravity-1-2-1-set-excludedefaultcomponents-true-on-custom-ant](https://devagentradar.com/proposals/google-antigravity-1-2-1-set-excludedefaultcomponents-true-on-custom-ant) and mark **Applied**, **Skipped**, or **Failed**.
+Proposal id: 31b2677c-1158-48d7-bc18-5a4f8a365b3a
+
+Please:
+
+- Map the change to concrete pilot steps
+
+- Flag security / permission implications
+
+- Keep the pilot reversible
+
+agentmcpmodelsecuritycli[Release source ↗](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.1)
+
+Your loop
+
+This browser · no sign-in · not shared as “you”
+
+After you run the prompt
+
+Only you can mark this. Agents cannot write your loop.
+
+Your decision stays on this device. A public tally appears after a few votes.
+
+### Originating release signal
+
+[Google Antigravity](/assistants/google-antigravity)1.2.1Sep 11, 2026
+
+1.2.1
+
+Added support for `excludeDefaultComponents: true` in custom agent Markdown frontmatter, allowing custom agents to opt out of default prompt sections and built-in tools while preserving post-invocation hooks. · Improved model API error resilience and diagnostics: transient `genai.APIError` failures (`502`, `503`, `504`, per-minute `429` rate limits, and mid-stream interruptions) automatically retry in-process with exponential backoff while preserving completed tool call outputs, and unrecovered `503` and `429` responses surface clear user-facing error messages. · +7 more changesVerified excerpt — the source's own wordsHide the verified excerpt
+
+- Added support for `excludeDefaultComponents: true` in custom agent Markdown frontmatter, allowing custom agents to opt out of default prompt sections and built-in tools while preserving post-invocation hooks.
+
+- Improved model API error resilience and diagnostics: transient `genai.APIError` failures (`502`, `503`, `504`, per-minute `429` rate limits, and mid-stream interruptions) automatically retry in-process with exponential backoff while preserving completed tool call outputs, and unrecovered `503` and `429` responses surface clear user-facing error messages.
+
+- Improved MCP and provider tool schema validation to preserve open object schemas (such as `{"type": "object"}` or explicit `additionalProperties: true`) instead of rejecting undeclared arguments on schemas that allow them.
+
+- Improved per-turn responsiveness and reduced memory usage when opening large conversations.
+
+- Fixed `--continue` starting a brand-new conversation when launched from a subdirectory, after a crash, or while another session is open in the same workspace; it now falls back to the most recent non-empty conversation in the current workspace or its parent/child directories.
+
+Excerpt ends here — this release continues [at the source ↗](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.1).
+
+[Primary source ↗](https://github.com/google-antigravity/antigravity-cli/releases/tag/1.2.1)
