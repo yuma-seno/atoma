@@ -1,0 +1,452 @@
+[Skip to main content](#main-content)
+
+## [ToolCallUpdate](#)
+
+[agent_client_protocol_schema](../index.html)::[v1](index.html)
+
+# Struct ToolCallUpdate
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#213-229)
+
+```
+#[non_exhaustive]
+
+pub struct ToolCallUpdate {
+ pub tool_call_id: [ToolCallId](struct.ToolCallId.html),
+ pub fields: [ToolCallUpdateFields](struct.ToolCallUpdateFields.html),
+ pub meta: [Option](https://doc.rust-lang.org/nightly/core/option/enum.Option.html)<[Meta](type.Meta.html)>,
+}
+```
+
+Expand descriptionAn update to an existing tool call.
+
+Used to report progress and results as tools execute. All fields except
+the tool call ID are optional - only changed fields need to be included.
+
+See protocol docs: [Updating](https://agentclientprotocol.com/protocol/v1/tool-calls#updating)
+
+## Fields (Non-exhaustive)[§](#fields)
+
+This struct is marked as non-exhaustiveNon-exhaustive structs could have additional fields added in future. Therefore, non-exhaustive structs cannot be constructed in external crates using the traditional `Struct { .. }` syntax; cannot be matched against without a wildcard `..`; and struct update syntax will not work.
+
+[§](#structfield.tool_call_id)`tool_call_id: [ToolCallId](struct.ToolCallId.html)`The ID of the tool call being updated.
+
+[§](#structfield.fields)`fields: [ToolCallUpdateFields](struct.ToolCallUpdateFields.html)`Fields being updated.
+
+[§](#structfield.meta)`meta: [Option](https://doc.rust-lang.org/nightly/core/option/enum.Option.html)<[Meta](type.Meta.html)>`The _meta property is reserved by ACP to allow clients and agents to attach additional
+metadata to their interactions. Implementations MUST NOT make assumptions about values at
+these keys.
+
+See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/extensibility)
+
+## Implementations[§](#implementations)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#231-252)[§](#impl-ToolCallUpdate)
+
+### impl [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#234-240)
+
+#### pub fn [new](#method.new)(
+ tool_call_id: impl [Into](https://doc.rust-lang.org/nightly/core/convert/trait.Into.html)<[ToolCallId](struct.ToolCallId.html)>,
+ fields: [ToolCallUpdateFields](struct.ToolCallUpdateFields.html),
+) -> Self
+
+Builds [ToolCallUpdate](struct.ToolCallUpdate.html) with the required fields set. Optional fields start unset or empty.
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#248-251)
+
+#### pub fn [meta](#method.meta)(self, meta: impl [IntoOption](../trait.IntoOption.html)<[Meta](type.Meta.html)>) -> Self
+
+The _meta property is reserved by ACP to allow clients and agents to attach additional
+metadata to their interactions. Implementations MUST NOT make assumptions about values at
+these keys.
+
+See protocol docs: [Extensibility](https://agentclientprotocol.com/protocol/v1/extensibility)
+
+## Trait Implementations[§](#trait-implementations)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-Clone-for-ToolCallUpdate)
+
+### impl [Clone](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#method.clone)
+
+#### fn [clone](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html#tymethod.clone)(&self) -> Self
+
+Returns a duplicate of the value. [Read more](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html#tymethod.clone)
+
+1.0.0 (const: [unstable](https://github.com/rust-lang/rust/issues/142757)) · [Source](https://doc.rust-lang.org/nightly/src/core/clone.rs.html#245-247)[§](#method.clone_from)
+
+#### fn [clone_from](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html#method.clone_from)(&mut self, source: &Self)
+
+Performs copy-assignment from `source`. [Read more](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html#method.clone_from)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-Debug-for-ToolCallUpdate)
+
+### impl [Debug](https://doc.rust-lang.org/nightly/core/fmt/trait.Debug.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#method.fmt)
+
+#### fn [fmt](https://doc.rust-lang.org/nightly/core/fmt/trait.Debug.html#tymethod.fmt)(&self, f: &mut [Formatter](https://doc.rust-lang.org/nightly/core/fmt/struct.Formatter.html)<'_>) -> [Result](https://doc.rust-lang.org/nightly/core/fmt/type.Result.html)
+
+Formats the value using the given formatter. [Read more](https://doc.rust-lang.org/nightly/core/fmt/trait.Debug.html#tymethod.fmt)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-Deserialize%3C)
+
+### impl<'de> [Deserialize](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.Deserialize.html)<'de> for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#method.deserialize)
+
+#### fn [deserialize](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.Deserialize.html#tymethod.deserialize)<__D>(__deserializer: __D) -> [Result](https://doc.rust-lang.org/nightly/core/result/enum.Result.html)<Self, __D::[Error](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.Deserializer.html#associatedtype.Error)>where
+ __D: [Deserializer](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.Deserializer.html)<'de>,
+
+Deserialize this value from the given Serde deserializer. [Read more](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.Deserialize.html#tymethod.deserialize)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-Eq-for-ToolCallUpdate)
+
+### impl [Eq](https://doc.rust-lang.org/nightly/core/cmp/trait.Eq.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#415-444)[§](#impl-From%3CToolCall%3E-for-ToolCallUpdate)
+
+### impl [From](https://doc.rust-lang.org/nightly/core/convert/trait.From.html)<[ToolCall](struct.ToolCall.html)> for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#416-443)[§](#method.from)
+
+#### fn [from](https://doc.rust-lang.org/nightly/core/convert/trait.From.html#tymethod.from)(value: [ToolCall](struct.ToolCall.html)) -> Self
+
+Converts to this type from the input type.
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#209)[§](#impl-JsonSchema-for-ToolCallUpdate)
+
+### impl [JsonSchema](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#209)[§](#method.schema_name)
+
+#### fn [schema_name](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#tymethod.schema_name)() -> [Cow](https://doc.rust-lang.org/nightly/alloc/borrow/enum.Cow.html)<'static, [str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>
+
+The name of the generated JSON Schema. [Read more](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#tymethod.schema_name)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#209)[§](#method.schema_id)
+
+#### fn [schema_id](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#method.schema_id)() -> [Cow](https://doc.rust-lang.org/nightly/alloc/borrow/enum.Cow.html)<'static, [str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>
+
+Returns a string that uniquely identifies the schema produced by this type. [Read more](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#method.schema_id)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#209)[§](#method.json_schema)
+
+#### fn [json_schema](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#tymethod.json_schema)(generator: &mut [SchemaGenerator](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/generate/struct.SchemaGenerator.html)) -> [Schema](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/schema/struct.Schema.html)
+
+Generates a JSON Schema for this type. [Read more](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#tymethod.json_schema)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#209)[§](#method.inline_schema)
+
+#### fn [inline_schema](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#method.inline_schema)() -> [bool](https://doc.rust-lang.org/nightly/std/primitive.bool.html)
+
+Whether JSON Schemas generated for this type should be included directly in parent schemas,
+rather than being re-used where possible using the `$ref` keyword. [Read more](https://docs.rs/schemars/1.2.3/x86_64-unknown-linux-gnu/schemars/trait.JsonSchema.html#method.inline_schema)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-PartialEq-for-ToolCallUpdate)
+
+### impl [PartialEq](https://doc.rust-lang.org/nightly/core/cmp/trait.PartialEq.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#method.eq)
+
+#### fn [eq](https://doc.rust-lang.org/nightly/core/cmp/trait.PartialEq.html#tymethod.eq)(&self, other: &Self) -> [bool](https://doc.rust-lang.org/nightly/std/primitive.bool.html)
+
+Equality operator `==`. [Read more](https://doc.rust-lang.org/nightly/core/cmp/trait.PartialEq.html#tymethod.eq)
+
+1.0.0 (const: [unstable](https://github.com/rust-lang/rust/issues/143800)) · [Source](https://doc.rust-lang.org/nightly/src/core/cmp.rs.html#278)[§](#method.ne)
+
+#### fn [ne](https://doc.rust-lang.org/nightly/core/cmp/trait.PartialEq.html#method.ne)(&self, other: [&Rhs](https://doc.rust-lang.org/nightly/std/primitive.reference.html)) -> [bool](https://doc.rust-lang.org/nightly/std/primitive.bool.html)
+
+Inequality operator `!=`. [Read more](https://doc.rust-lang.org/nightly/core/cmp/trait.PartialEq.html#method.ne)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-Serialize-for-ToolCallUpdate)
+
+### impl [Serialize](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/ser/trait.Serialize.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#method.serialize)
+
+#### fn [serialize](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/ser/trait.Serialize.html#tymethod.serialize)<__S>(&self, __serializer: __S) -> [Result](https://doc.rust-lang.org/nightly/core/result/enum.Result.html)<__S::[Ok](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/ser/trait.Serializer.html#associatedtype.Ok), __S::[Error](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/ser/trait.Serializer.html#associatedtype.Error)>where
+ __S: [Serializer](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/ser/trait.Serializer.html),
+
+Serialize this value into the given Serde serializer. [Read more](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/ser/trait.Serialize.html#tymethod.serialize)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#210)[§](#impl-StructuralPartialEq-for-ToolCallUpdate)
+
+### impl [StructuralPartialEq](https://doc.rust-lang.org/nightly/core/marker/trait.StructuralPartialEq.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#378-413)[§](#impl-TryFrom%3CToolCallUpdate%3E-for-ToolCall)
+
+### impl [TryFrom](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html)<[ToolCallUpdate](struct.ToolCallUpdate.html)> for [ToolCall](struct.ToolCall.html)
+
+If a given tool call doesn’t exist yet, allows for attempting to construct
+one from a tool call update if possible.
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#379)[§](#associatedtype.Error)
+
+#### type [Error](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#associatedtype.Error) = [Error](struct.Error.html)
+
+The type returned in the event of a conversion error.
+
+[Source](../../src/agent_client_protocol_schema/v1/tool_call.rs.html#381-412)[§](#method.try_from)
+
+#### fn [try_from](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#tymethod.try_from)(update: [ToolCallUpdate](struct.ToolCallUpdate.html)) -> [Result](https://doc.rust-lang.org/nightly/core/result/enum.Result.html)<Self, Self::[Error](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#associatedtype.Error)>
+
+Performs the conversion.
+
+## Auto Trait Implementations[§](#synthetic-implementations)
+
+[§](#impl-Forget-for-ToolCallUpdate)
+
+### impl [Forget](https://doc.rust-lang.org/nightly/core/marker/trait.Forget.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[§](#impl-Freeze-for-ToolCallUpdate)
+
+### impl [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [*const](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)ArcInner<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)> is !null: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<ArcInner<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [*const](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html) is !null: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html)>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[ToolCallContent](enum.ToolCallContent.html)>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[ToolCallLocation](struct.ToolCallLocation.html)>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[Value](https://docs.rs/serde_json/1.0.157/x86_64-unknown-linux-gnu/serde_json/value/enum.Value.html)>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[usize](https://doc.rust-lang.org/nightly/std/primitive.usize.html)>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<Bucket<[String](https://doc.rust-lang.org/nightly/alloc/string/struct.String.html), [Value](https://docs.rs/serde_json/1.0.157/x86_64-unknown-linux-gnu/serde_json/value/enum.Value.html)>>: [Freeze](https://doc.rust-lang.org/nightly/core/marker/trait.Freeze.html),
+
+[§](#impl-Move-for-ToolCallUpdate)
+
+### impl [Move](https://doc.rust-lang.org/nightly/core/marker/trait.Move.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)
+
+[§](#impl-RefUnwindSafe-for-ToolCallUpdate)
+
+### impl [RefUnwindSafe](https://doc.rust-lang.org/nightly/core/panic/unwind_safe/trait.RefUnwindSafe.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [Atomic](https://doc.rust-lang.org/nightly/core/sync/atomic/struct.Atomic.html)<[usize](https://doc.rust-lang.org/nightly/std/primitive.usize.html)>: [RefUnwindSafe](https://doc.rust-lang.org/nightly/core/panic/unwind_safe/trait.RefUnwindSafe.html),
+
+[§](#impl-Send-for-ToolCallUpdate)
+
+### impl [Send](https://doc.rust-lang.org/nightly/core/marker/trait.Send.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [Arc](https://doc.rust-lang.org/nightly/alloc/rcs/arc/struct.Arc.html)<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>: [Send](https://doc.rust-lang.org/nightly/core/marker/trait.Send.html),
+ RawVecInner: [Send](https://doc.rust-lang.org/nightly/core/marker/trait.Send.html),
+ RawTable<[usize](https://doc.rust-lang.org/nightly/std/primitive.usize.html)>: [Send](https://doc.rust-lang.org/nightly/core/marker/trait.Send.html),
+
+[§](#impl-Sync-for-ToolCallUpdate)
+
+### impl [Sync](https://doc.rust-lang.org/nightly/core/marker/trait.Sync.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [Arc](https://doc.rust-lang.org/nightly/alloc/rcs/arc/struct.Arc.html)<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>: [Sync](https://doc.rust-lang.org/nightly/core/marker/trait.Sync.html),
+ RawVecInner: [Sync](https://doc.rust-lang.org/nightly/core/marker/trait.Sync.html),
+ RawTable<[usize](https://doc.rust-lang.org/nightly/std/primitive.usize.html)>: [Sync](https://doc.rust-lang.org/nightly/core/marker/trait.Sync.html),
+
+[§](#impl-Unpin-for-ToolCallUpdate)
+
+### impl [Unpin](https://doc.rust-lang.org/nightly/core/marker/trait.Unpin.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [Arc](https://doc.rust-lang.org/nightly/alloc/rcs/arc/struct.Arc.html)<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>: [Unpin](https://doc.rust-lang.org/nightly/core/marker/trait.Unpin.html),
+ [*const](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html) is !null: [Unpin](https://doc.rust-lang.org/nightly/core/marker/trait.Unpin.html),
+
+[§](#impl-UnsafeUnpin-for-ToolCallUpdate)
+
+### impl [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [*const](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)ArcInner<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)> is !null: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<ArcInner<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [*const](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html) is !null: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html)>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[ToolCallContent](enum.ToolCallContent.html)>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[ToolCallLocation](struct.ToolCallLocation.html)>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[Value](https://docs.rs/serde_json/1.0.157/x86_64-unknown-linux-gnu/serde_json/value/enum.Value.html)>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<[usize](https://doc.rust-lang.org/nightly/std/primitive.usize.html)>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+ [PhantomData](https://doc.rust-lang.org/nightly/core/marker/struct.PhantomData.html)<Bucket<[String](https://doc.rust-lang.org/nightly/alloc/string/struct.String.html), [Value](https://docs.rs/serde_json/1.0.157/x86_64-unknown-linux-gnu/serde_json/value/enum.Value.html)>>: [UnsafeUnpin](https://doc.rust-lang.org/nightly/core/marker/trait.UnsafeUnpin.html),
+
+[§](#impl-UnwindSafe-for-ToolCallUpdate)
+
+### impl [UnwindSafe](https://doc.rust-lang.org/nightly/core/panic/unwind_safe/trait.UnwindSafe.html) for [ToolCallUpdate](struct.ToolCallUpdate.html)where
+ [Arc](https://doc.rust-lang.org/nightly/alloc/rcs/arc/struct.Arc.html)<[str](https://doc.rust-lang.org/nightly/std/primitive.str.html)>: [UnwindSafe](https://doc.rust-lang.org/nightly/core/panic/unwind_safe/trait.UnwindSafe.html),
+ RawVecInner: [UnwindSafe](https://doc.rust-lang.org/nightly/core/panic/unwind_safe/trait.UnwindSafe.html),
+ [NonNull](https://doc.rust-lang.org/nightly/core/ptr/non_null/struct.NonNull.html)<[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html)>: [UnwindSafe](https://doc.rust-lang.org/nightly/core/panic/unwind_safe/trait.UnwindSafe.html),
+
+## Blanket Implementations[§](#blanket-implementations)
+
+[Source](https://doc.rust-lang.org/nightly/src/core/any.rs.html#142)[§](#impl-Any-for-T)
+
+### impl<T> [Any](https://doc.rust-lang.org/nightly/core/any/trait.Any.html) for Twhere
+ T: 'static + ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+
+[Source](https://doc.rust-lang.org/nightly/src/core/any.rs.html#143)[§](#method.type_id)
+
+#### fn [type_id](https://doc.rust-lang.org/nightly/core/any/trait.Any.html#tymethod.type_id)(&self) -> [TypeId](https://doc.rust-lang.org/nightly/core/any/struct.TypeId.html)
+
+Gets the `TypeId` of `self`. [Read more](https://doc.rust-lang.org/nightly/core/any/trait.Any.html#tymethod.type_id)
+
+[Source](https://doc.rust-lang.org/nightly/src/core/borrow.rs.html#212)[§](#impl-Borrow%3CT%3E-for-T)
+
+### impl<T> [Borrow](https://doc.rust-lang.org/nightly/core/borrow/trait.Borrow.html)<T> for Twhere
+ T: ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+
+[Source](https://doc.rust-lang.org/nightly/src/core/borrow.rs.html#214)[§](#method.borrow)
+
+#### fn [borrow](https://doc.rust-lang.org/nightly/core/borrow/trait.Borrow.html#tymethod.borrow)(&self) -> [&T](https://doc.rust-lang.org/nightly/std/primitive.reference.html)
+
+Immutably borrows from an owned value. [Read more](https://doc.rust-lang.org/nightly/core/borrow/trait.Borrow.html#tymethod.borrow)
+
+[Source](https://doc.rust-lang.org/nightly/src/core/borrow.rs.html#221)[§](#impl-BorrowMut%3CT%3E-for-T)
+
+### impl<T> [BorrowMut](https://doc.rust-lang.org/nightly/core/borrow/trait.BorrowMut.html)<T> for Twhere
+ T: ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+
+[Source](https://doc.rust-lang.org/nightly/src/core/borrow.rs.html#222)[§](#method.borrow_mut)
+
+#### fn [borrow_mut](https://doc.rust-lang.org/nightly/core/borrow/trait.BorrowMut.html#tymethod.borrow_mut)(&mut self) -> [&mut T](https://doc.rust-lang.org/nightly/std/primitive.reference.html)
+
+Mutably borrows from an owned value. [Read more](https://doc.rust-lang.org/nightly/core/borrow/trait.BorrowMut.html#tymethod.borrow_mut)
+
+[Source](https://doc.rust-lang.org/nightly/src/core/clone.rs.html#648)[§](#impl-CloneToUninit-for-T)
+
+### impl<T> [CloneToUninit](https://doc.rust-lang.org/nightly/core/clone/trait.CloneToUninit.html) for Twhere
+ T: [Clone](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html),
+
+[Source](https://doc.rust-lang.org/nightly/src/core/clone.rs.html#650)[§](#method.clone_to_uninit)
+
+#### unsafe fn [clone_to_uninit](https://doc.rust-lang.org/nightly/core/clone/trait.CloneToUninit.html#tymethod.clone_to_uninit)(&self, dest: [*mut](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)[u8](https://doc.rust-lang.org/nightly/std/primitive.u8.html))
+
+🔬This is a nightly-only experimental API. (`clone_to_uninit`)
+
+Performs copy-assignment from `self` to `dest`. [Read more](https://doc.rust-lang.org/nightly/core/clone/trait.CloneToUninit.html#tymethod.clone_to_uninit)
+
+[Source](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/src/serde_core/de/mod.rs.html#633)[§](#impl-DeserializeOwned-for-T)
+
+### impl<T> [DeserializeOwned](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.DeserializeOwned.html) for Twhere
+ T: for<'de> [Deserialize](https://docs.rs/serde_core/1.0.229/x86_64-unknown-linux-gnu/serde_core/de/trait.Deserialize.html)<'de>,
+
+[Source](https://docs.rs/dyn-clone/1.0.20/x86_64-unknown-linux-gnu/src/dyn_clone/lib.rs.html#196-198)[§](#impl-DynClone-for-T)
+
+### impl<T> [DynClone](https://docs.rs/dyn-clone/1.0.20/x86_64-unknown-linux-gnu/dyn_clone/trait.DynClone.html) for Twhere
+ T: [Clone](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html),
+
+[Source](https://docs.rs/dyn-clone/1.0.20/x86_64-unknown-linux-gnu/src/dyn_clone/lib.rs.html#200)[§](#method.__clone_box)
+
+#### fn [__clone_box](https://docs.rs/dyn-clone/1.0.20/x86_64-unknown-linux-gnu/dyn_clone/trait.DynClone.html#tymethod.__clone_box)(&self, _: Private) -> [*mut](https://doc.rust-lang.org/nightly/std/primitive.pointer.html)[()](https://doc.rust-lang.org/nightly/std/primitive.unit.html)
+
+[Source](https://docs.rs/hashbrown/0.17.2/x86_64-unknown-linux-gnu/src/hashbrown/lib.rs.html#146-149)[§](#impl-Equivalent%3CK%3E-for-Q)
+
+### impl<Q, K> [Equivalent](https://docs.rs/hashbrown/0.17.2/x86_64-unknown-linux-gnu/hashbrown/trait.Equivalent.html)<K> for Qwhere
+ Q: [Eq](https://doc.rust-lang.org/nightly/core/cmp/trait.Eq.html) + ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+ K: [Borrow](https://doc.rust-lang.org/nightly/core/borrow/trait.Borrow.html)<Q> + ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+
+[Source](https://docs.rs/hashbrown/0.17.2/x86_64-unknown-linux-gnu/src/hashbrown/lib.rs.html#151)[§](#method.equivalent)
+
+#### fn [equivalent](https://docs.rs/hashbrown/0.17.2/x86_64-unknown-linux-gnu/hashbrown/trait.Equivalent.html#tymethod.equivalent)(&self, key: [&K](https://doc.rust-lang.org/nightly/std/primitive.reference.html)) -> [bool](https://doc.rust-lang.org/nightly/std/primitive.bool.html)
+
+Checks if this value is equivalent to the given key. [Read more](https://docs.rs/hashbrown/0.17.2/x86_64-unknown-linux-gnu/hashbrown/trait.Equivalent.html#tymethod.equivalent)
+
+[Source](https://docs.rs/equivalent/1.0.3/x86_64-unknown-linux-gnu/src/equivalent/lib.rs.html#83-86)[§](#impl-Equivalent%3CK%3E-for-Q-1)
+
+### impl<Q, K> [Equivalent](https://docs.rs/equivalent/1.0.3/x86_64-unknown-linux-gnu/equivalent/trait.Equivalent.html)<K> for Qwhere
+ Q: [Eq](https://doc.rust-lang.org/nightly/core/cmp/trait.Eq.html) + ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+ K: [Borrow](https://doc.rust-lang.org/nightly/core/borrow/trait.Borrow.html)<Q> + ?[Sized](https://doc.rust-lang.org/nightly/core/marker/trait.Sized.html),
+
+[Source](https://docs.rs/equivalent/1.0.3/x86_64-unknown-linux-gnu/src/equivalent/lib.rs.html#89)[§](#method.equivalent-1)
+
+#### fn [equivalent](https://docs.rs/equivalent/1.0.3/x86_64-unknown-linux-gnu/equivalent/trait.Equivalent.html#tymethod.equivalent)(&self, key: [&K](https://doc.rust-lang.org/nightly/std/primitive.reference.html)) -> [bool](https://doc.rust-lang.org/nightly/std/primitive.bool.html)
+
+Compare self to `key` and return `true` if they are equal.
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#787)[§](#impl-From%3CT%3E-for-T)
+
+### impl<T> [From](https://doc.rust-lang.org/nightly/core/convert/trait.From.html)<T> for T
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#790)[§](#method.from-1)
+
+#### fn [from](https://doc.rust-lang.org/nightly/core/convert/trait.From.html#tymethod.from)(t: T) -> T
+
+Returns the argument unchanged.
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#769-771)[§](#impl-Into%3CU%3E-for-T)
+
+### impl<T, U> [Into](https://doc.rust-lang.org/nightly/core/convert/trait.Into.html)<U> for Twhere
+ U: [From](https://doc.rust-lang.org/nightly/core/convert/trait.From.html)<T>,
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#779)[§](#method.into)
+
+#### fn [into](https://doc.rust-lang.org/nightly/core/convert/trait.Into.html#tymethod.into)(self) -> U
+
+Calls `U::from(self)`.
+
+That is, this conversion is whatever the implementation of
+`[From](https://doc.rust-lang.org/nightly/core/convert/trait.From.html)<T> for U` chooses to do.
+
+[Source](../../src/agent_client_protocol_schema/serde_util.rs.html#865-869)[§](#impl-IntoMaybeUndefined%3CT%3E-for-T)
+
+### impl<T> [IntoMaybeUndefined](../trait.IntoMaybeUndefined.html)<T> for T
+
+[Source](../../src/agent_client_protocol_schema/serde_util.rs.html#866-868)[§](#method.into_maybe_undefined)
+
+#### fn [into_maybe_undefined](../trait.IntoMaybeUndefined.html#tymethod.into_maybe_undefined)(self) -> [MaybeUndefined](../enum.MaybeUndefined.html)<T>
+
+Converts this value into a three-state builder argument.
+
+[Source](../../src/agent_client_protocol_schema/serde_util.rs.html#515-519)[§](#impl-IntoOption%3CT%3E-for-T)
+
+### impl<T> [IntoOption](../trait.IntoOption.html)<T> for T
+
+[Source](../../src/agent_client_protocol_schema/serde_util.rs.html#516-518)[§](#method.into_option)
+
+#### fn [into_option](../trait.IntoOption.html#tymethod.into_option)(self) -> [Option](https://doc.rust-lang.org/nightly/core/option/enum.Option.html)<T>
+
+Converts this value into an optional builder argument.
+
+[Source](https://doc.rust-lang.org/nightly/src/alloc/borrow.rs.html#72-74)[§](#impl-ToOwned-for-T)
+
+### impl<T> [ToOwned](https://doc.rust-lang.org/nightly/alloc/borrow/trait.ToOwned.html) for Twhere
+ T: [Clone](https://doc.rust-lang.org/nightly/core/clone/trait.Clone.html),
+
+[Source](https://doc.rust-lang.org/nightly/src/alloc/borrow.rs.html#76)[§](#associatedtype.Owned)
+
+#### type [Owned](https://doc.rust-lang.org/nightly/alloc/borrow/trait.ToOwned.html#associatedtype.Owned) = T
+
+The resulting type after obtaining ownership.
+
+[Source](https://doc.rust-lang.org/nightly/src/alloc/borrow.rs.html#77)[§](#method.to_owned)
+
+#### fn [to_owned](https://doc.rust-lang.org/nightly/alloc/borrow/trait.ToOwned.html#tymethod.to_owned)(&self) -> T
+
+Creates owned data from borrowed data, usually by cloning. [Read more](https://doc.rust-lang.org/nightly/alloc/borrow/trait.ToOwned.html#tymethod.to_owned)
+
+[Source](https://doc.rust-lang.org/nightly/src/alloc/borrow.rs.html#81)[§](#method.clone_into)
+
+#### fn [clone_into](https://doc.rust-lang.org/nightly/alloc/borrow/trait.ToOwned.html#method.clone_into)(&self, target: [&mut T](https://doc.rust-lang.org/nightly/std/primitive.reference.html))
+
+Uses borrowed data to replace owned data, usually by cloning. [Read more](https://doc.rust-lang.org/nightly/alloc/borrow/trait.ToOwned.html#method.clone_into)
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#814-816)[§](#impl-TryFrom%3CU%3E-for-T)
+
+### impl<T, U> [TryFrom](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html)<U> for Twhere
+ U: [Into](https://doc.rust-lang.org/nightly/core/convert/trait.Into.html)<T>,
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#818)[§](#associatedtype.Error-1)
+
+#### type [Error](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#associatedtype.Error) = [!](https://doc.rust-lang.org/nightly/std/primitive.never.html)
+
+The type returned in the event of a conversion error.
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#821)[§](#method.try_from-1)
+
+#### fn [try_from](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#tymethod.try_from)(value: U) -> [Result](https://doc.rust-lang.org/nightly/core/result/enum.Result.html)<T, [!](https://doc.rust-lang.org/nightly/std/primitive.never.html)>
+
+Performs the conversion.
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#798-800)[§](#impl-TryInto%3CU%3E-for-T)
+
+### impl<T, U> [TryInto](https://doc.rust-lang.org/nightly/core/convert/trait.TryInto.html)<U> for Twhere
+ U: [TryFrom](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html)<T>,
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#802)[§](#associatedtype.Error-2)
+
+#### type [Error](https://doc.rust-lang.org/nightly/core/convert/trait.TryInto.html#associatedtype.Error) = <U as [TryFrom](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html)<T>>::[Error](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#associatedtype.Error)
+
+The type returned in the event of a conversion error.
+
+[Source](https://doc.rust-lang.org/nightly/src/core/convert/mod.rs.html#805)[§](#method.try_into)
+
+#### fn [try_into](https://doc.rust-lang.org/nightly/core/convert/trait.TryInto.html#tymethod.try_into)(self) -> [Result](https://doc.rust-lang.org/nightly/core/result/enum.Result.html)<U, <U as [TryFrom](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html)<T>>::[Error](https://doc.rust-lang.org/nightly/core/convert/trait.TryFrom.html#associatedtype.Error)>
+
+Performs the conversion.
