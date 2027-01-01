@@ -5,6 +5,28 @@
 import { parseArgs } from "util";
 import { existsSync as existsSync5, readFileSync as readFileSync6 } from "fs";
 
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
+
 // src/shared/fence.ts
 function fenceSegments(text) {
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -547,7 +569,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -2121,6 +2143,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -2838,7 +2861,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -3377,6 +3400,9 @@ function noticeAlreadyPosted(repo, prNumber) {
   }
 }
 
+// src/adapters/github/git-network.ts
+var TIMEOUT_MS = 10 * 60 * 1000;
+
 // src/domain/machinery/update-follow-up.ts
 var FOLLOW_UP_MARKER_PREFIX = "<!-- atomaton:follow-up:";
 function followUpMarker(branch, tag) {
@@ -3858,6 +3884,26 @@ function updateMergeVerdict(input) {
     return { merge: false, why: input.checks.why };
   }
   return { merge: true, why: "" };
+}
+
+// src/domain/delivery/setup-lines.ts
+var SIGNS = [
+  [/\bsudo\b/, "sudo \u3092\u4F7F\u3046"],
+  [/\b(apt|apt-get|apk|dnf|yum|snap)\b[^\n;&|]*\s(install|add|update|upgrade)\b/, "\u30B7\u30B9\u30C6\u30E0\u30D1\u30C3\u30B1\u30FC\u30B8\u3092\u5165\u308C\u308B"],
+  [
+    /\b(npm|pnpm|bun)\b[^\n;&|]*\s(-g|--global)\b|\byarn\s+global\b|(?<![\w/.-])(pip3?|python3?\s+-m\s+pip)\s+install\b|\b(gem|cargo|go)\s+install\b|\bcorepack\s+enable\b/,
+    "\u30B0\u30ED\u30FC\u30D0\u30EB\u306B\u5165\u308C\u308B"
+  ],
+  [/\$\{?GITHUB_(ENV|PATH)\b/, "$GITHUB_ENV \u304B $GITHUB_PATH \u306B\u66F8\u304F"],
+  [/\$\{?HOME\b|(^|[\s=:'"])~\//, "$HOME \u3092\u4F7F\u3046"]
+];
+function setupLinesToMove(commands) {
+  return commands.flatMap((command) => {
+    if (typeof command !== "string")
+      return [];
+    const reasons = SIGNS.filter(([sign]) => sign.test(command)).map(([, reason]) => reason);
+    return reasons.length > 0 ? [{ command, reason: reasons.join("\u3001") }] : [];
+  });
 }
 
 // src/entrypoints/machinery/lib/release-files.ts
@@ -8444,6 +8490,7 @@ function updateBody(report, diffComments = "unconfirmed") {
   const definitions = definitionsSection(plan, report.definitionsDiff, diffComments);
   lines.push(...definitions);
   lines.push(...configProblemsSection(plan, report.configProblems));
+  lines.push(...setupLinesSection(report.setupLinesToMove));
   const diffMissing = definitions.includes(DEFINITION_DIFF_TAG.write("incomplete"));
   const adoption = diffMissing ? MISSING_DIFF_NOTE : report.instructionsChanged ? ADOPT_NOTE : "";
   lines.push("## What happens next", "", differences > 0 ? "The repository's checks run on this pull request. When the first-stage check passes, the machinery " + "opens the follow-up issue that names the paths above; the restoring commits land here, and the " + "merge is left to the ordinary review that follows them." + (adoption && `
@@ -8487,23 +8534,41 @@ function configProblemsSection(plan, problems) {
     ""
   ];
 }
+var SETUP_LINES_HEADING = "## `setup_commands` \u304B\u3089\u79FB\u3059\u884C";
+function setupLinesSection(lines) {
+  if (lines.length === 0)
+    return [];
+  return [
+    SETUP_LINES_HEADING,
+    "",
+    "`environment.setup_commands` \u306F\u3001\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8\u306E\u5B9F\u884C\u3067\u306F sudo \u306E\u306A\u3044\u30E6\u30FC\u30B6\u30FC\u3067\u52D5\u304D\u3001`$GITHUB_ENV`\u30FB`$GITHUB_PATH`\u30FB`$HOME` \u306B\u66F8\u3051\u307E\u305B\u3093\u3002" + "\u6B21\u306E\u884C\u306F\u305D\u306E\u307E\u307E\u3067\u306F\u5931\u6557\u3059\u308B\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002`.github/atomaton/config.yaml` \u3067\u3001\u66F8\u3044\u305F\u79FB\u3057\u5148\u306B\u79FB\u3057\u3066\u304F\u3060\u3055\u3044\u3002" + "`system_commands` \u306F\u65E2\u5B9A\u30D6\u30E9\u30F3\u30C1\u306E\u6728\u3067 sudo \u4ED8\u304D\u3067\u52D5\u304D\u3001\u5909\u66F4\u306F\u30DE\u30FC\u30B8\u5F8C\u306B\u52B9\u304D\u307E\u3059\u3002" + "`system_commands` \u3068 `extras` \u306F `setup_commands` \u3088\u308A\u5148\u306B\u52D5\u304F\u306E\u3067\u3001`setup_commands` \u306E\u7D50\u679C\u3092\u4F7F\u3046\u884C\u306F\u79FB\u305B\u307E\u305B\u3093\u3002",
+    "",
+    ...lines.map(({ command, reason }) => `- \`\` ${command.replace(/\s*\n\s*/g, " \u23CE ")} \`\` \u2192 \`environment.system_commands\`\uFF08${reason}\uFF09`),
+    ""
+  ];
+}
+function treeConfig() {
+  const onDisk = machineryPath(CONFIG_FILE);
+  if (!existsSync5(onDisk))
+    return;
+  const read = readConfigText(readFileSync6(onDisk, "utf8"), CONFIG_FILE);
+  if (read.status !== "read" || read.config === undefined) {
+    log9("WARN config.yaml not checked: it could not be read as YAML");
+    return;
+  }
+  return read.config;
+}
 function configProblemsOf(targetTag, target) {
   const judged = declarationFromRelease(targetTag, target);
   if ("why" in judged) {
     log9(`WARN config.yaml not checked against ${targetTag}: ${judged.why}`);
     return [];
   }
-  const onDisk = machineryPath(CONFIG_FILE);
-  if (!existsSync5(onDisk))
+  const config = treeConfig();
+  if (config === undefined)
     return [];
-  const text = readFileSync6(onDisk, "utf8");
-  const read = readConfigText(text, CONFIG_FILE);
-  if (read.status !== "read" || read.config === undefined) {
-    log9(`WARN config.yaml not checked against ${targetTag}: it could not be read as YAML`);
-    return [];
-  }
   return configProblems({
-    config: read.config,
+    config,
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
     workflowFiles: [],
     declaration: judged.declaration
@@ -8811,7 +8876,8 @@ function openUpdatePullRequest(run) {
     checks,
     definitionsDiff,
     instructionsChanged: changesAgentInstructions(baseRelease.files.files, targetRelease.files.files),
-    configProblems: configProblemList
+    configProblems: configProblemList,
+    setupLinesToMove: setupLinesToMove([treeConfig()?.environment?.setup_commands ?? []].flat())
   };
   const atUse = prOnHead(repo, branch, token);
   if (atUse.kind === "closed")
@@ -8941,6 +9007,7 @@ if (import.meta.main)
 export {
   CONFIG_PROBLEMS_HEADING,
   DEFINITIONS_HEADING,
+  SETUP_LINES_HEADING,
   branchDisagreementComment,
   doneComment,
   openUpdatePullRequest,

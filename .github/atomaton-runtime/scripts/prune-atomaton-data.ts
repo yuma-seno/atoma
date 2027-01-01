@@ -3,9 +3,31 @@
 
 // src/entrypoints/machinery/prune-atomaton-data.ts
 import { parseArgs } from "util";
-import { existsSync as existsSync3, mkdtempSync, rmSync as rmSync2 } from "fs";
-import { tmpdir } from "os";
-import { join as join2 } from "path";
+import { existsSync as existsSync3, mkdtempSync as mkdtempSync2, rmSync as rmSync3 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join3 } from "path";
+
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -540,7 +562,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -739,9 +761,6 @@ function lookupsResult(result) {
     return parsed.data;
   return graphqlResult(result);
 }
-function gitRun(...args) {
-  return run(["git", ...args]);
-}
 function mustSucceed(result, what) {
   if (result.code !== 0)
     throw new Error(`could not ${what}: ${result.stderr || result.stdout}`);
@@ -780,6 +799,94 @@ function splitConcatenatedJson(text) {
     }
   }
   return results;
+}
+
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync3, rmSync as rmSync2, statSync, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir } from "os";
+import { join as join2, resolve } from "path";
+var TIMEOUT_MS = 10 * 60 * 1000;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join2(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+var data;
+function dataRepo() {
+  const url = remoteUrl();
+  if (data?.url !== url)
+    data = { url, repo: openPrivateRepo() };
+  return data.repo;
 }
 
 // src/domain/work/addressee.ts
@@ -869,7 +976,7 @@ function readControl(name, modifier) {
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync, readFileSync as readFileSync3 } from "fs";
+import { readdirSync, readFileSync as readFileSync4 } from "fs";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
@@ -1385,6 +1492,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -1599,7 +1707,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -2008,7 +2116,7 @@ function isOver(states, isRunning, isUnfinished, issue) {
   return true;
 }
 function storedPaths() {
-  const listed = gitRun("ls-tree", "-r", "--name-only", `origin/${BRANCH}`);
+  const listed = dataRepo().git(["ls-tree", "-r", "--name-only", `origin/${BRANCH}`]);
   if (listed.code !== 0) {
     log(`could not list ${BRANCH}: ${listed.stderr || listed.stdout}`);
     return [];
@@ -2026,7 +2134,7 @@ function main() {
     console.error("usage: prune-atomaton-data.ts [--repo OWNER/REPO] [--dry-run]");
     process.exit(2);
   }
-  if (gitRun("fetch", "origin", BRANCH).code !== 0) {
+  if (dataRepo().git(["fetch", "origin", BRANCH]).code !== 0) {
     log(`${BRANCH} does not exist; nothing to prune`);
     return;
   }
@@ -2059,16 +2167,16 @@ function main() {
       console.error(`  would delete ${path}`);
     return;
   }
-  const worktree = mkdtempSync(join2(tmpdir(), "atomaton-data-prune-"));
+  const worktree = mkdtempSync2(join3(tmpdir2(), "atomaton-data-prune-"));
   try {
-    gitRun("worktree", "add", worktree, `origin/${BRANCH}`);
-    const git = (...args) => Bun.spawnSync({ cmd: ["git", ...args], cwd: worktree, stdout: "pipe", stderr: "pipe" });
+    dataRepo().git(["worktree", "add", worktree, `origin/${BRANCH}`]);
+    const git = (...args) => dataRepo().git(args, { cwd: worktree });
     git("config", "user.email", "action@github.com");
     git("config", "user.name", "GitHub Actions");
     for (let attempt = 1;attempt <= 3; attempt++) {
       git("fetch", "origin", BRANCH);
       git("reset", "--hard", `origin/${BRANCH}`);
-      const present = decision.paths.filter((path) => existsSync3(join2(worktree, path)));
+      const present = decision.paths.filter((path) => existsSync3(join3(worktree, path)));
       if (present.length === 0) {
         log("nothing left to delete after the refetch");
         return;
@@ -2090,7 +2198,7 @@ function main() {
       }
       git("rm", "-q", "--", ...stillDead);
       git("commit", "-m", pruneCommitMessage({ ...decision, paths: stillDead }));
-      if ((git("push", "origin", `HEAD:${BRANCH}`).exitCode ?? 1) === 0) {
+      if (git("push", "origin", `HEAD:${BRANCH}`).code === 0) {
         log(`deleted ${stillDead.length} files`);
         return;
       }
@@ -2099,8 +2207,8 @@ function main() {
     }
     log("gave up after three attempts; the next issue to close will try again");
   } finally {
-    gitRun("worktree", "remove", "--force", worktree);
-    rmSync2(worktree, { recursive: true, force: true });
+    dataRepo().git(["worktree", "remove", "--force", worktree]);
+    rmSync3(worktree, { recursive: true, force: true });
   }
 }
 if (import.meta.main)

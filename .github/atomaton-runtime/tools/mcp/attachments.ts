@@ -18045,6 +18045,49 @@ function hardenCredentialHolder(log) {
 import { mkdirSync, writeFileSync as writeFileSync2 } from "fs";
 import { dirname, join as join2, resolve, sep } from "path";
 
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+function passes(name) {
+  if (PASSED.has(name))
+    return true;
+  if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_NOSYSTEM")
+    return true;
+  return name.startsWith("GIT_") && !name.startsWith("GIT_CONFIG");
+}
+function workTreeGit(args, added = {}) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && passes(name))
+      env[name] = value;
+  }
+  const user = process.env.ATOMATON_UNTRUSTED_USER ?? "";
+  if (user === "")
+    return { cmd: ["git", ...args], env: { ...env, ...added } };
+  if (process.env.ATOMATON_UNTRUSTED_BUN_CACHE)
+    env.BUN_INSTALL_CACHE_DIR = process.env.ATOMATON_UNTRUSTED_BUN_CACHE;
+  const carried = Object.entries({ ...env, ...added, USER: user, LOGNAME: user }).map(([name, value]) => `${name}=${value}`);
+  return { cmd: ["sudo", "-n", "-u", user, "--", "env", "-i", ...carried, "git", ...args], env: { ...env, ...added } };
+}
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
+
 // src/domain/work/closed-target.ts
 function isMerged(target) {
   return target.known && target.kind === "pr" && target.state === "done";
@@ -18433,7 +18476,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -18617,24 +18660,11 @@ function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
 function gitRun(...args) {
-  return run(["git", ...args]);
+  const { cmd, env } = workTreeGit(args);
+  return run(cmd, env);
 }
-function gitRemoteRead(command, ...args) {
-  return retryRead(`git ${command}`, () => gitRun(command, ...args), (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
-}
-function gitRunWith(options, ...args) {
-  const proc = Bun.spawnSync({
-    cmd: ["git", ...args],
-    stdout: "pipe",
-    stderr: "pipe",
-    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
-    env: { ...process.env, ...options.env }
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
+function retryGitRemoteRead(command, run) {
+  return retryRead(`git ${command}`, run, (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
 }
 function mustSucceed(result, what) {
   if (result.code !== 0)
@@ -18849,9 +18879,9 @@ async function fetchAttachment(a) {
 var FETCH_ATTACHMENT_DESCRIPTION = "Fetch one file a person attached to an issue and save it under /tmp, so a document can be opened, edited and " + "delivered (`publish_draft`) instead of pasted into the conversation. It reads " + "`https://github.com/user-attachments/files/<id>/<name>` and `https://private-user-images.githubusercontent.com/...` " + "and refuses every other host. It carries no credential \u2014 what it fetches is what an anonymous reader gets \u2014 and " + "the 302 GitHub answers is followed inside this call, because the signed URL it points at expires in five minutes " + "and a Location kept for a second call would already be dead. Returns the saved `path`, the decoded `bytes`, the " + "`content_type` and the `source_url`. A body over 25MB \u2014 the attachment ceiling \u2014 is refused and nothing is " + "written: `content-length` is checked first and the count is kept as the body streams, so up to the ceiling is held " + "in memory and the read is abandoned at the first chunk past it. A 200 carrying HTML is refused the same way \u2014 a " + "page rather than a document, and a path to it would be a path to a web page. `filename` names the saved file, since " + "an asset URL's last segment is often a generic `default.docx` while the comment shows the name it was attached as. " + "An attachment on a private repository is not measured: no credential is sent, so it comes back refused, and whether " + "GitHub answers a 404 or a page is unknown.";
 
 // src/entrypoints/tools/mcp/lib/attachments/publish-draft.ts
-import { mkdtempSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
-import { tmpdir } from "os";
-import { isAbsolute, join as join3, resolve as resolve2, sep as sep2 } from "path";
+import { mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, rmSync as rmSync3, statSync as statSync4, writeFileSync as writeFileSync4 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { isAbsolute, join as join4, resolve as resolve3, sep as sep2 } from "path";
 import { createRequire } from "module";
 import { spawnSync } from "child_process";
 import { deflateSync } from "zlib";
@@ -18950,6 +18980,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -19582,7 +19613,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -19884,6 +19915,137 @@ function getDocsBranch() {
   return branch?.trim().replace(/^refs\/heads\//, "") || DEFAULT_DOCS_BRANCH;
 }
 
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync4, rmSync as rmSync2, statSync as statSync3, writeFileSync as writeFileSync3 } from "fs";
+import { tmpdir } from "os";
+import { join as join3, resolve as resolve2 } from "path";
+var TIMEOUT_MS = 10 * 60 * 1000;
+var SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function borrowWorkTree(repo) {
+  const common = gitRun("rev-parse", "--git-common-dir");
+  if (common.code !== 0)
+    return;
+  const source = resolve2(common.stdout);
+  writeFileSync3(join3(repo.dir, "objects", "info", "alternates"), `${join3(source, "objects")}
+`);
+  try {
+    const path = join3(source, "shallow");
+    if (statSync3(path).isFile()) {
+      const shallow = readFileSync4(path, "utf8").split(`
+`).filter((line) => SHA.test(line));
+      if (shallow.length > 0)
+        writeFileSync3(join3(repo.dir, "shallow"), `${shallow.join(`
+`)}
+`);
+    }
+  } catch {}
+  const listed = gitRun("for-each-ref", "--format=%(objectname)");
+  const shas = [...new Set(listed.stdout.split(`
+`).filter((line) => SHA.test(line)))];
+  if (shas.length === 0)
+    return;
+  const held = repo.git(["cat-file", "--batch-check=%(objectname)"], { stdin: `${shas.join(`
+`)}
+` });
+  const updates = held.stdout.split(`
+`).filter((line) => SHA.test(line)).map((sha) => `create refs/have/${sha} ${sha}
+`);
+  repo.git(["update-ref", "--stdin"], { stdin: updates.join("") });
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join3(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+function openBorrowingRepo() {
+  const repo = openPrivateRepo();
+  borrowWorkTree(repo);
+  return repo;
+}
+function gitLsRemote(...args) {
+  const repo = openPrivateRepo();
+  try {
+    return retryGitRemoteRead("ls-remote", () => repo.git([
+      "ls-remote",
+      ...args.filter((arg) => arg.startsWith("-")),
+      remoteUrl(),
+      ...args.filter((arg) => !arg.startsWith("-"))
+    ]));
+  } finally {
+    repo.dispose();
+  }
+}
+
 // src/adapters/github/branch-reads.ts
 function log2(message) {
   console.error(`[atomaton-branch-reads] ${message}`);
@@ -19899,7 +20061,7 @@ function checkedOutBranch() {
   return isLocalBranch(name) ? name : undefined;
 }
 function readOriginBranch(branch) {
-  const { code, stdout, stderr } = gitRemoteRead("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
+  const { code, stdout, stderr } = gitLsRemote("--heads", `refs/heads/${branch}`);
   if (code !== 0) {
     const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
     log2(`WARN ${why}`);
@@ -19918,7 +20080,7 @@ function defaultBranchFrom(lsRemoteSymref) {
   return /^ref:\s+refs\/heads\/([^\s]+)\s+HEAD$/m.exec(lsRemoteSymref)?.[1];
 }
 function readRemoteDefaultBranch() {
-  const symref = gitRemoteRead("ls-remote", "--symref", "origin", "HEAD");
+  const symref = gitLsRemote("--symref", "HEAD");
   if (symref.code !== 0) {
     const why = `could not read origin, so its default branch is unknown: ${symref.stderr || symref.stdout}`;
     log2(`WARN ${why}`);
@@ -19999,18 +20161,18 @@ function indexInfoFor(entries) {
   return entries.map((entry) => `${DRAFT_FILE_MODE} blob ${entry.blob}	${entry.target}\x00`).join("");
 }
 function resolveDraftFiles(files) {
-  const base = resolve2(process.cwd());
+  const base = resolve3(process.cwd());
   const roots = [base, TMP_ROOT];
   const seen = new Set;
   const out = [];
   for (const file of files) {
-    const source = isAbsolute(file.path) ? resolve2(file.path) : resolve2(base, file.path);
+    const source = isAbsolute(file.path) ? resolve3(file.path) : resolve3(base, file.path);
     if (!roots.some((root) => source === root || source.startsWith(root + sep2))) {
       throw new Error(`'${file.path}' resolves to '${source}', which is outside the places a draft may be read from ` + `(${roots.join(", ")}). Pass an absolute path, or one relative to ${base}.`);
     }
     let size;
     try {
-      const stats = statSync3(source);
+      const stats = statSync4(source);
       if (!stats.isFile()) {
         throw new Error(`'${file.path}' is not a file (${source}); a draft is one file per target.`);
       }
@@ -20057,11 +20219,11 @@ function normalizeTarget(target) {
   }
   return trimmed;
 }
-function gitInIndex(indexPath, args) {
-  return gitRunWith(indexEnv(indexPath), ...args);
+function gitInIndex(repo, indexPath, args) {
+  return repo.git(args, indexEnv(indexPath));
 }
-function gitInIndexStdin(indexPath, args, input) {
-  return gitRunWith({ ...indexEnv(indexPath), stdin: input }, ...args);
+function gitInIndexStdin(repo, indexPath, args, input) {
+  return repo.git(args, { ...indexEnv(indexPath), stdin: input });
 }
 function remoteTip(branch) {
   const read = readOriginBranch(branch);
@@ -20070,8 +20232,8 @@ function remoteTip(branch) {
   }
   return read.present ? read.sha : undefined;
 }
-function commitAt(treeish) {
-  const resolved = gitRun("rev-parse", `${treeish}^{commit}`);
+function commitAt(repo, treeish) {
+  const resolved = repo.git(["rev-parse", `${treeish}^{commit}`]);
   mustSucceed(resolved, `resolve '${treeish}'`);
   return resolved.stdout.trim();
 }
@@ -20094,7 +20256,7 @@ function ffmpegBinary() {
 var FFMPEG_TIMEOUT_MS = Number(process.env.ATOMATON_FFMPEG_TIMEOUT_MS) || 30000;
 function ffmpegCommand() {
   const fake = (process.env.ATOMATON_FAKE_FFMPEG ?? "").trim();
-  return fake ? [process.execPath, fake] : [ffmpegBinary()];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : [ffmpegBinary()];
 }
 function ffmpeg(what, args) {
   const [command, ...prefix] = ffmpegCommand();
@@ -20114,11 +20276,11 @@ function ffmpeg(what, args) {
   }
 }
 function writeVideoThumbnail(source, destination, scratch) {
-  const frame = join3(scratch, "frame.png");
+  const frame = join4(scratch, "frame.png");
   ffmpeg("take the video's first frame", ["-v", "error", "-i", source, "-frames:v", "1", "-f", "image2", frame]);
-  const { width, height } = pngSize(readFileSync4(frame));
-  const button = join3(scratch, "play.png");
-  writeFileSync3(button, playButtonPng(Math.max(16, Math.round(Math.min(width, height) * 0.2))));
+  const { width, height } = pngSize(readFileSync5(frame));
+  const button = join4(scratch, "play.png");
+  writeFileSync4(button, playButtonPng(Math.max(16, Math.round(Math.min(width, height) * 0.2))));
   ffmpeg("composite the play button", [
     "-v",
     "error",
@@ -20146,7 +20308,7 @@ function videoThumbnailsFor(drafts, scratch) {
       });
       return;
     }
-    const source = join3(scratch, `thumb-${index}.png`);
+    const source = join4(scratch, `thumb-${index}.png`);
     try {
       writeVideoThumbnail(video.source, source, scratch);
       out.set(video.target, { target, source });
@@ -20265,9 +20427,10 @@ async function publishDraft(a) {
     throw new Error(`'${branch}' is the branch this run has checked out, so publishing there would put the drafts into the work ` + `this run is delivering. Set \`tools.servers.attachments.settings.branch\` in this repository's config.yaml to the orphan branch the documents belong on.`);
   }
   const drafts = resolveDraftFiles(a.files);
-  const tmp = mkdtempSync(join3(tmpdir(), "atomaton-publish-"));
+  const tmp = mkdtempSync2(join4(tmpdir2(), "atomaton-publish-"));
+  const gitRepo = openBorrowingRepo();
   try {
-    const index = join3(tmp, "index");
+    const index = join4(tmp, "index");
     const thumbnails = videoThumbnailsFor(drafts, tmp);
     const published = [
       ...drafts,
@@ -20275,27 +20438,27 @@ async function publishDraft(a) {
     ];
     const blobs = [];
     for (const draft of published) {
-      const hashed = gitRun("hash-object", "-w", "--no-filters", "--", draft.source);
+      const hashed = gitRepo.git(["hash-object", "-w", "--no-filters", "--", draft.source]);
       mustSucceed(hashed, `write ${draft.source} into the object store`);
       blobs.push({ blob: hashed.stdout.trim(), target: draft.target });
     }
     const parent = remoteTip(branch);
     let base;
     if (parent) {
-      const fetched = gitRun("fetch", "--no-tags", "--no-write-fetch-head", "origin", `refs/heads/${branch}`);
+      const fetched = gitRepo.git(["fetch", "--no-tags", "--no-write-fetch-head", "origin", `refs/heads/${branch}`]);
       mustSucceed(fetched, `fetch '${branch}' from origin`);
-      base = commitAt(parent);
-      const read = gitInIndex(index, ["read-tree", base]);
+      base = commitAt(gitRepo, parent);
+      const read = gitInIndex(gitRepo, index, ["read-tree", base]);
       mustSucceed(read, `read the tip of '${branch}'`);
     } else {
-      const read = gitInIndex(index, ["read-tree", "--empty"]);
+      const read = gitInIndex(gitRepo, index, ["read-tree", "--empty"]);
       mustSucceed(read, "start an empty tree");
     }
-    const staged = gitInIndexStdin(index, ["update-index", "-z", "--index-info"], indexInfoFor(blobs));
+    const staged = gitInIndexStdin(gitRepo, index, ["update-index", "-z", "--index-info"], indexInfoFor(blobs));
     mustSucceed(staged, "stage the drafts");
-    const tree = gitInIndex(index, ["write-tree"]);
+    const tree = gitInIndex(gitRepo, index, ["write-tree"]);
     mustSucceed(tree, "write the tree");
-    const missing = published.filter((draft) => gitRun("cat-file", "-e", `${tree.stdout}:${draft.target}`).code !== 0);
+    const missing = published.filter((draft) => gitRepo.git(["cat-file", "-e", `${tree.stdout}:${draft.target}`]).code !== 0);
     if (missing.length > 0) {
       throw new Error(`git did not accept ${missing.map((draft) => `'${draft.target}'`).join(", ")} into the tree, so nothing ` + `was pushed. A target must be a relative path with no '..' and nothing under .git.`);
     }
@@ -20307,10 +20470,10 @@ async function publishDraft(a) {
       "-m",
       a.message
     ];
-    const commit = gitRun(...commitArgs);
+    const commit = gitRepo.git(commitArgs);
     mustSucceed(commit, "create the commit");
     const commitSha = commit.stdout.trim();
-    const pushed = gitRun("push", "origin", `${commitSha}:refs/heads/${branch}`);
+    const pushed = gitRepo.git(["push", "origin", `${commitSha}:refs/heads/${branch}`]);
     if (pushed.code !== 0) {
       const output = `${pushed.stderr || pushed.stdout}`;
       const raced = /non-fast-forward|fetch first/i.test(output);
@@ -20339,7 +20502,8 @@ async function publishDraft(a) {
       })
     }, null, 2);
   } finally {
-    rmSync2(tmp, { recursive: true, force: true });
+    gitRepo.dispose();
+    rmSync3(tmp, { recursive: true, force: true });
   }
 }
 var PUBLISH_DRAFT_DESCRIPTION = "Publish documents onto an orphan branch and report the branch, the commit and a blob URL per file. An IMAGE " + `(${INLINE_IMAGE_EXTENSIONS.join(", ")}) also gets ` + "`raw_url` and `markdown`: a comment renders " + "`![alt](raw_url)` in place, so the picture shows the way a native attachment does \u2014 where the blob URL is a link " + "labelled with itself. Paste that markdown, not the blob one. A VIDEO " + `(${VIDEO_EXTENSIONS.join(", ")}) also gets ` + "`thumbnail_target` and `markdown`: its first frame is published in the same commit as " + "`<target>.thumb.png` with a play button composited on it, and `[![alt](thumbnail raw URL)](video blob URL)` shows " + "the thumbnail and opens the video \u2014 the blob view plays it, where the raw host refuses a reader of a private " + "repository. The thumbnail is made with ffmpeg, which the runner installs with the other shipped packages; " + "where it is missing the video is published alone and its entry carries `notice` saying why there is no " + "thumbnail, so link the blob URL as before rather than pasting nothing. " + "A raw URL is not as stable as a native attachment: the same path always resolves to what the branch holds now, so " + "replacing the file changes what an old comment shows and rewriting the branch breaks the link. " + "The branch is this repository's own setting \u2014 `tools.servers.attachments.settings.branch` in config.yaml, " + "default `business-docs` \u2014 and is deliberately not an argument: naming a branch from the outside is what let a " + "publish land on somebody's work branch. " + "The branch is created as a root commit the first time and appended to by fast-forward afterwards, so a document's " + "history accumulates and a diff can be read. Nothing is checked out: the commit is built from objects and pushed as " + "a refspec, so the run's work tree, HEAD and index are untouched. Publishing onto the remote's default branch is " + "refused \u2014 an orphan branch is safe because it is not the reviewed one.";
@@ -20983,7 +21147,7 @@ function readControl(name, modifier) {
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
+import { readdirSync as readdirSync2, readFileSync as readFileSync6 } from "fs";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;

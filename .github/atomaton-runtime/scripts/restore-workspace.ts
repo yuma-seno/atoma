@@ -7,18 +7,45 @@ import { parseArgs } from "util";
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
 import {
-  chmodSync,
+  chmodSync as chmodSync2,
   copyFileSync,
   existsSync as existsSync3,
   mkdirSync,
-  mkdtempSync,
+  mkdtempSync as mkdtempSync2,
   readdirSync,
   readlinkSync,
-  rmSync as rmSync2,
-  statSync,
+  rmSync as rmSync3,
+  statSync as statSync2,
   symlinkSync,
-  writeFileSync as writeFileSync2
+  writeFileSync as writeFileSync3
 } from "fs";
+
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync3, rmSync as rmSync2, statSync, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir } from "os";
+import { join as join2, resolve } from "path";
+
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
 
 // src/shared/fence.ts
 function fenceSegments(text) {
@@ -553,7 +580,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -736,8 +763,90 @@ function graphqlResult({ code, stdout, stderr }) {
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
-function gitRun(...args) {
-  return run(["git", ...args]);
+
+// src/adapters/github/git-network.ts
+var TIMEOUT_MS = 10 * 60 * 1000;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join2(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+var data;
+function dataRepo() {
+  const url = remoteUrl();
+  if (data?.url !== url)
+    data = { url, repo: openPrivateRepo() };
+  return data.repo;
 }
 
 // src/domain/machinery/data-layout.ts
@@ -748,29 +857,28 @@ function workspaceDir(rootIssue) {
 
 // src/entrypoints/machinery/lib/atomaton-data.ts
 var DATA_BRANCH = "atomaton-data";
+function dataGit(...args) {
+  return dataRepo().git(args);
+}
 var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 function workspaceTargetPrefix(rootIssue) {
   return workspaceDir(rootIssue);
 }
 function restoreWorkspace(prefix, destDir) {
-  if (gitRun("fetch", "origin", DATA_BRANCH, "--depth=1").code !== 0)
+  if (dataGit("fetch", "origin", DATA_BRANCH, "--depth=1").code !== 0)
     return { restored: false };
-  if (gitRun("cat-file", "-e", `origin/${DATA_BRANCH}:${prefix}`).code !== 0)
+  if (dataGit("cat-file", "-e", `origin/${DATA_BRANCH}:${prefix}`).code !== 0)
     return { restored: false };
-  const tree = gitRun("rev-parse", `origin/${DATA_BRANCH}:${prefix}`).stdout;
+  const tree = dataGit("rev-parse", `origin/${DATA_BRANCH}:${prefix}`).stdout;
   mkdirSync(destDir, { recursive: true });
-  const archive = Bun.spawnSync({
-    cmd: ["git", "archive", "--format=tar", `origin/${DATA_BRANCH}:${prefix}`],
-    stdout: "pipe",
-    stderr: "pipe"
-  });
-  if (archive.exitCode !== 0) {
-    console.error(`[atomaton-data] git archive failed: ${archive.stderr.toString().trim()}`);
+  const archive = dataGit("archive", "--format=tar", `origin/${DATA_BRANCH}:${prefix}`);
+  if (archive.code !== 0) {
+    console.error(`[atomaton-data] git archive failed: ${archive.stderr}`);
     return { restored: false };
   }
   const extract = Bun.spawnSync({
     cmd: ["tar", "-x", "-C", destDir],
-    stdin: archive.stdout,
+    stdin: archive.bytes,
     stdout: "pipe",
     stderr: "pipe"
   });

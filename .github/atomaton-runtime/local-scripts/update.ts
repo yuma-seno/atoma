@@ -4,6 +4,49 @@
 // src/entrypoints/local/update.ts
 import { parseArgs } from "util";
 
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+function passes(name) {
+  if (PASSED.has(name))
+    return true;
+  if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_NOSYSTEM")
+    return true;
+  return name.startsWith("GIT_") && !name.startsWith("GIT_CONFIG");
+}
+function workTreeGit(args, added = {}) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && passes(name))
+      env[name] = value;
+  }
+  const user = process.env.ATOMATON_UNTRUSTED_USER ?? "";
+  if (user === "")
+    return { cmd: ["git", ...args], env: { ...env, ...added } };
+  if (process.env.ATOMATON_UNTRUSTED_BUN_CACHE)
+    env.BUN_INSTALL_CACHE_DIR = process.env.ATOMATON_UNTRUSTED_BUN_CACHE;
+  const carried = Object.entries({ ...env, ...added, USER: user, LOGNAME: user }).map(([name, value]) => `${name}=${value}`);
+  return { cmd: ["sudo", "-n", "-u", user, "--", "env", "-i", ...carried, "git", ...args], env: { ...env, ...added } };
+}
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
+
 // src/shared/fence.ts
 function fenceSegments(text) {
   const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
@@ -546,7 +589,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -749,10 +792,25 @@ function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
 function gitRun(...args) {
-  return run(["git", ...args]);
+  const { cmd, env } = workTreeGit(args);
+  return run(cmd, env);
 }
-function gitRemoteRead(command, ...args) {
-  return retryRead(`git ${command}`, () => gitRun(command, ...args), (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
+function retryGitRemoteRead(command, run) {
+  return retryRead(`git ${command}`, run, (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
+}
+function gitRunWith(options, ...args) {
+  const proc = Bun.spawnSync({
+    cmd: ["git", ...args],
+    stdout: "pipe",
+    stderr: "pipe",
+    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
+    env: { ...process.env, ...options.env }
+  });
+  return {
+    code: proc.exitCode ?? 1,
+    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
+    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
+  };
 }
 function mustSucceed(result, what) {
   if (result.code !== 0)
@@ -823,8 +881,102 @@ function dispatchWorkflowRetrying(context, workflow, args, options = {}) {
   }
 }
 
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync3, rmSync as rmSync2, statSync, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir } from "os";
+import { join as join2, resolve } from "path";
+var TIMEOUT_MS = 10 * 60 * 1000;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join2(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+function gitLsRemote(...args) {
+  const repo = openPrivateRepo();
+  try {
+    return retryGitRemoteRead("ls-remote", () => repo.git([
+      "ls-remote",
+      ...args.filter((arg) => arg.startsWith("-")),
+      remoteUrl(),
+      ...args.filter((arg) => !arg.startsWith("-"))
+    ]));
+  } finally {
+    repo.dispose();
+  }
+}
+
 // src/adapters/runner/config.ts
-import { readFileSync as readFileSync3 } from "fs";
+import { readFileSync as readFileSync4 } from "fs";
 
 // src/domain/delivery/path-patterns.ts
 var NEGATION = "!";
@@ -918,6 +1070,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -1656,7 +1809,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -1866,11 +2019,11 @@ function configProblems(facts) {
 }
 
 // src/adapters/runner/deliverable-facts.ts
-import { existsSync as existsSync3, readdirSync, statSync } from "fs";
+import { existsSync as existsSync3, readdirSync, statSync as statSync2 } from "fs";
 function entriesIn(dir, cannot) {
   if (!existsSync3(dir))
     return [];
-  if (!statSync(dir).isDirectory()) {
+  if (!statSync2(dir).isDirectory()) {
     throw new Error(`\`${dir}\` exists but is not a directory, so ${cannot}`);
   }
   return readdirSync(dir);
@@ -1902,7 +2055,7 @@ function parseConfig(text) {
 function readConfigFile(path) {
   let text;
   try {
-    text = readFileSync3(path, "utf8");
+    text = readFileSync4(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT")
       return { status: "missing", path };
@@ -1963,7 +2116,7 @@ function defaultBranchFrom(lsRemoteSymref) {
   return /^ref:\s+refs\/heads\/([^\s]+)\s+HEAD$/m.exec(lsRemoteSymref)?.[1];
 }
 function readRemoteDefaultBranch() {
-  const symref = gitRemoteRead("ls-remote", "--symref", "origin", "HEAD");
+  const symref = gitLsRemote("--symref", "HEAD");
   if (symref.code !== 0) {
     const why = `could not read origin, so its default branch is unknown: ${symref.stderr || symref.stdout}`;
     log(`WARN ${why}`);
@@ -1994,7 +2147,7 @@ function updateTokenFromGhLogin(gh) {
 }
 
 // src/entrypoints/machinery/update-atomaton.ts
-import { existsSync as existsSync5, readFileSync as readFileSync7 } from "fs";
+import { existsSync as existsSync5, readFileSync as readFileSync8 } from "fs";
 
 // src/adapters/github/ops/pull-request.ts
 function createPullRequest(repo, pr) {
@@ -2611,7 +2764,7 @@ function readControl(name, modifier) {
 var FENCED_NAME_RE = new RegExp("^`\\/(" + AGENT_NAME_PATTERN + ")`(.*)$");
 
 // src/adapters/runner/agent-definitions.ts
-import { readdirSync as readdirSync2, readFileSync as readFileSync4 } from "fs";
+import { readdirSync as readdirSync2, readFileSync as readFileSync5 } from "fs";
 
 // src/shared/tool-output.ts
 var TOOL_OUTPUT_BUDGET = 8000;
@@ -3892,13 +4045,33 @@ function quote(names) {
   return `${shown.slice(0, -1).join(", ")} and ${shown[shown.length - 1]}`;
 }
 
+// src/domain/delivery/setup-lines.ts
+var SIGNS = [
+  [/\bsudo\b/, "sudo \u3092\u4F7F\u3046"],
+  [/\b(apt|apt-get|apk|dnf|yum|snap)\b[^\n;&|]*\s(install|add|update|upgrade)\b/, "\u30B7\u30B9\u30C6\u30E0\u30D1\u30C3\u30B1\u30FC\u30B8\u3092\u5165\u308C\u308B"],
+  [
+    /\b(npm|pnpm|bun)\b[^\n;&|]*\s(-g|--global)\b|\byarn\s+global\b|(?<![\w/.-])(pip3?|python3?\s+-m\s+pip)\s+install\b|\b(gem|cargo|go)\s+install\b|\bcorepack\s+enable\b/,
+    "\u30B0\u30ED\u30FC\u30D0\u30EB\u306B\u5165\u308C\u308B"
+  ],
+  [/\$\{?GITHUB_(ENV|PATH)\b/, "$GITHUB_ENV \u304B $GITHUB_PATH \u306B\u66F8\u304F"],
+  [/\$\{?HOME\b|(^|[\s=:'"])~\//, "$HOME \u3092\u4F7F\u3046"]
+];
+function setupLinesToMove(commands) {
+  return commands.flatMap((command) => {
+    if (typeof command !== "string")
+      return [];
+    const reasons = SIGNS.filter(([sign]) => sign.test(command)).map(([, reason]) => reason);
+    return reasons.length > 0 ? [{ command, reason: reasons.join("\u3001") }] : [];
+  });
+}
+
 // src/entrypoints/machinery/lib/release-files.ts
-import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync6, rmSync as rmSync2 } from "fs";
-import { tmpdir } from "os";
-import { join as join2 } from "path";
+import { existsSync as existsSync4, mkdtempSync as mkdtempSync2, readFileSync as readFileSync7, rmSync as rmSync3 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join3 } from "path";
 
 // src/entrypoints/machinery/lib/zip-read.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
 import { inflateRawSync } from "zlib";
 var EOCD_SIG = 101010256;
 var CENTRAL_SIG = 33639248;
@@ -3907,7 +4080,7 @@ var EOCD_MAX_SEARCH = 22 + 65535;
 function readFileEntries(path) {
   let buf;
   try {
-    buf = readFileSync5(path);
+    buf = readFileSync6(path);
   } catch (error) {
     return { why: `could not read the archive at ${path}: ${error.message}` };
   }
@@ -3986,14 +4159,14 @@ var UPSTREAM_REPOSITORY = "yuma-seno/atomaton";
 var ASSET_NAME = "atomaton-delivery.zip";
 var NO_SUCH_ASSET = /release not found|no assets match|HTTP 404/i;
 function releaseFiles(tag) {
-  const dir = mkdtempSync(join2(tmpdir(), "atomaton-release-"));
+  const dir = mkdtempSync2(join3(tmpdir2(), "atomaton-release-"));
   try {
     const downloaded = ghRead("release", "download", tag, "-R", UPSTREAM_REPOSITORY, "-p", ASSET_NAME, "-D", dir);
     if (downloaded.code !== 0) {
       const said = downloaded.stderr.trim() || `gh exited ${downloaded.code}`;
       return { why: `could not download ${tag}'s ${ASSET_NAME}: ${said}`, unfetched: !NO_SUCH_ASSET.test(said) };
     }
-    const asset = join2(dir, ASSET_NAME);
+    const asset = join3(dir, ASSET_NAME);
     if (!existsSync4(asset)) {
       return { why: `${tag}'s download reported success but left no ${ASSET_NAME}`, unfetched: true };
     }
@@ -4026,7 +4199,7 @@ function releaseFiles(tag) {
     return { files: { manifest, files } };
   } finally {
     try {
-      rmSync2(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      rmSync3(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     } catch {}
   }
 }
@@ -4036,7 +4209,7 @@ function readLocalManifest() {
     return { why: `${path} is missing, so this tree cannot say which release it came from` };
   }
   try {
-    const parsed = JSON.parse(readFileSync6(path, "utf8"));
+    const parsed = JSON.parse(readFileSync7(path, "utf8"));
     if (typeof parsed.version !== "string" || !parsed.version || !Array.isArray(parsed.files)) {
       return { why: `${path} does not hold a version and a file list` };
     }
@@ -8081,18 +8254,18 @@ function updateBranchFor(tag) {
 }
 
 // src/entrypoints/machinery/lib/definition-diff.ts
-import { mkdirSync, mkdtempSync as mkdtempSync2, rmSync as rmSync3, writeFileSync as writeFileSync2 } from "fs";
-import { tmpdir as tmpdir2 } from "os";
-import { dirname, join as join3 } from "path";
+import { mkdirSync, mkdtempSync as mkdtempSync3, rmSync as rmSync4, writeFileSync as writeFileSync3 } from "fs";
+import { tmpdir as tmpdir3 } from "os";
+import { dirname, join as join4 } from "path";
 var BODY_ROOM = { chars: 40000, bytes: 90000 };
 var COMMENT_ROOM = { chars: 60000, bytes: 120000 };
 function writeSide(root, files) {
   for (const [path, content] of files) {
     if (!isDefinitionPath(path))
       continue;
-    const target = join3(root, path);
+    const target = join4(root, path);
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync2(target, content);
+    writeFileSync3(target, content);
   }
 }
 function changedDefinitionPaths(from, to) {
@@ -8140,12 +8313,12 @@ ${part.replace(/\n$/, "")}
 ${fence}`;
 }
 function definitionDiff(from, to) {
-  const work = mkdtempSync2(join3(tmpdir2(), "definition-diff-"));
+  const work = mkdtempSync3(join4(tmpdir3(), "definition-diff-"));
   try {
-    writeSide(join3(work, "old"), from);
-    writeSide(join3(work, "new"), to);
-    mkdirSync(join3(work, "old"), { recursive: true });
-    mkdirSync(join3(work, "new"), { recursive: true });
+    writeSide(join4(work, "old"), from);
+    writeSide(join4(work, "new"), to);
+    mkdirSync(join4(work, "old"), { recursive: true });
+    mkdirSync(join4(work, "new"), { recursive: true });
     const run = Bun.spawnSync({
       cmd: ["git", "diff", "--no-index", "--no-color", "--no-prefix", "old", "new"],
       cwd: work,
@@ -8157,7 +8330,7 @@ function definitionDiff(from, to) {
     }
     return run.stdout?.toString("utf8") ?? "";
   } finally {
-    rmSync3(work, { recursive: true, force: true });
+    rmSync4(work, { recursive: true, force: true });
   }
 }
 
@@ -8348,17 +8521,17 @@ function tellOfNewer({ repo, pr, tag, log }, number) {
 }
 
 // src/entrypoints/machinery/lib/update-apply.ts
-import { mkdirSync as mkdirSync2, readdirSync as readdirSync3, rmSync as rmSync4, statSync as statSync2, writeFileSync as writeFileSync3 } from "fs";
-import { dirname as dirname2, join as join4, resolve, sep } from "path";
+import { mkdirSync as mkdirSync2, readdirSync as readdirSync3, rmSync as rmSync5, statSync as statSync3, writeFileSync as writeFileSync4 } from "fs";
+import { dirname as dirname2, join as join5, resolve as resolve2, sep } from "path";
 function insideTree(treeRoot, path) {
-  const root = resolve(treeRoot);
-  const destination = resolve(join4(root, path));
+  const root = resolve2(treeRoot);
+  const destination = resolve2(join5(root, path));
   if (destination !== root && !destination.startsWith(root + sep))
     return null;
   return destination;
 }
 function applyPlan(treeRoot, plan, target, abandoned = []) {
-  const root = resolve(treeRoot);
+  const root = resolve2(treeRoot);
   const inside = (path) => insideTree(treeRoot, path);
   const overwritten = [...target.keys()].sort();
   const removed = [
@@ -8372,27 +8545,27 @@ function applyPlan(treeRoot, plan, target, abandoned = []) {
       return { why: `\`${path}\` resolves outside the tree` };
     landing.set(path, destination);
   }
-  const at = (path) => landing.get(path) ?? resolve(join4(root, path));
+  const at = (path) => landing.get(path) ?? resolve2(join5(root, path));
   const isFileAt = (destination) => {
     try {
-      return statSync2(destination).isFile();
+      return statSync3(destination).isFile();
     } catch {
       return false;
     }
   };
   const isDirectoryAt = (destination) => {
     try {
-      return statSync2(destination).isDirectory();
+      return statSync3(destination).isDirectory();
     } catch {
       return false;
     }
   };
-  const filesUnder = (absolute, prefix) => readdirSync3(absolute, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? filesUnder(join4(absolute, entry.name), `${prefix}/${entry.name}`) : [`${prefix}/${entry.name}`]);
+  const filesUnder = (absolute, prefix) => readdirSync3(absolute, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? filesUnder(join5(absolute, entry.name), `${prefix}/${entry.name}`) : [`${prefix}/${entry.name}`]);
   const localDifferences = plan.localDifferences.map((entry) => entry.path);
   for (const path of overwritten) {
     let parent = dirname2(path);
     while (parent !== "." && parent !== "/") {
-      if (isFileAt(resolve(join4(root, parent))) && !dropped.has(parent)) {
+      if (isFileAt(resolve2(join5(root, parent))) && !dropped.has(parent)) {
         return {
           why: `\`${path}\` needs \`${parent}\` to be a directory, but the tree holds a file there that no release owns`
         };
@@ -8413,7 +8586,7 @@ function applyPlan(treeRoot, plan, target, abandoned = []) {
   }
   for (const path of removed) {
     try {
-      rmSync4(at(path), { force: true });
+      rmSync5(at(path), { force: true });
     } catch (error) {
       return { why: `could not remove \`${path}\`: ${error.message}` };
     }
@@ -8425,8 +8598,8 @@ function applyPlan(treeRoot, plan, target, abandoned = []) {
     const destination = at(path);
     mkdirSync2(dirname2(destination), { recursive: true });
     if (isDirectoryAt(destination))
-      rmSync4(destination, { recursive: true });
-    writeFileSync3(destination, content);
+      rmSync5(destination, { recursive: true });
+    writeFileSync4(destination, content);
   }
   return { result: { overwritten, removed, localDifferences } };
 }
@@ -8476,6 +8649,7 @@ function updateBody(report, diffComments = "unconfirmed") {
   const definitions = definitionsSection(plan, report.definitionsDiff, diffComments);
   lines.push(...definitions);
   lines.push(...configProblemsSection(plan, report.configProblems));
+  lines.push(...setupLinesSection(report.setupLinesToMove));
   const diffMissing = definitions.includes(DEFINITION_DIFF_TAG.write("incomplete"));
   const adoption = diffMissing ? MISSING_DIFF_NOTE : report.instructionsChanged ? ADOPT_NOTE : "";
   lines.push("## What happens next", "", differences > 0 ? "The repository's checks run on this pull request. When the first-stage check passes, the machinery " + "opens the follow-up issue that names the paths above; the restoring commits land here, and the " + "merge is left to the ordinary review that follows them." + (adoption && `
@@ -8519,23 +8693,41 @@ function configProblemsSection(plan, problems) {
     ""
   ];
 }
+var SETUP_LINES_HEADING = "## `setup_commands` \u304B\u3089\u79FB\u3059\u884C";
+function setupLinesSection(lines) {
+  if (lines.length === 0)
+    return [];
+  return [
+    SETUP_LINES_HEADING,
+    "",
+    "`environment.setup_commands` \u306F\u3001\u30A8\u30FC\u30B8\u30A7\u30F3\u30C8\u306E\u5B9F\u884C\u3067\u306F sudo \u306E\u306A\u3044\u30E6\u30FC\u30B6\u30FC\u3067\u52D5\u304D\u3001`$GITHUB_ENV`\u30FB`$GITHUB_PATH`\u30FB`$HOME` \u306B\u66F8\u3051\u307E\u305B\u3093\u3002" + "\u6B21\u306E\u884C\u306F\u305D\u306E\u307E\u307E\u3067\u306F\u5931\u6557\u3059\u308B\u53EF\u80FD\u6027\u304C\u3042\u308A\u307E\u3059\u3002`.github/atomaton/config.yaml` \u3067\u3001\u66F8\u3044\u305F\u79FB\u3057\u5148\u306B\u79FB\u3057\u3066\u304F\u3060\u3055\u3044\u3002" + "`system_commands` \u306F\u65E2\u5B9A\u30D6\u30E9\u30F3\u30C1\u306E\u6728\u3067 sudo \u4ED8\u304D\u3067\u52D5\u304D\u3001\u5909\u66F4\u306F\u30DE\u30FC\u30B8\u5F8C\u306B\u52B9\u304D\u307E\u3059\u3002" + "`system_commands` \u3068 `extras` \u306F `setup_commands` \u3088\u308A\u5148\u306B\u52D5\u304F\u306E\u3067\u3001`setup_commands` \u306E\u7D50\u679C\u3092\u4F7F\u3046\u884C\u306F\u79FB\u305B\u307E\u305B\u3093\u3002",
+    "",
+    ...lines.map(({ command, reason }) => `- \`\` ${command.replace(/\s*\n\s*/g, " \u23CE ")} \`\` \u2192 \`environment.system_commands\`\uFF08${reason}\uFF09`),
+    ""
+  ];
+}
+function treeConfig() {
+  const onDisk = machineryPath(CONFIG_FILE);
+  if (!existsSync5(onDisk))
+    return;
+  const read = readConfigText(readFileSync8(onDisk, "utf8"), CONFIG_FILE);
+  if (read.status !== "read" || read.config === undefined) {
+    log9("WARN config.yaml not checked: it could not be read as YAML");
+    return;
+  }
+  return read.config;
+}
 function configProblemsOf(targetTag, target) {
   const judged = declarationFromRelease(targetTag, target);
   if ("why" in judged) {
     log9(`WARN config.yaml not checked against ${targetTag}: ${judged.why}`);
     return [];
   }
-  const onDisk = machineryPath(CONFIG_FILE);
-  if (!existsSync5(onDisk))
+  const config = treeConfig();
+  if (config === undefined)
     return [];
-  const text = readFileSync7(onDisk, "utf8");
-  const read = readConfigText(text, CONFIG_FILE);
-  if (read.status !== "read" || read.config === undefined) {
-    log9(`WARN config.yaml not checked against ${targetTag}: it could not be read as YAML`);
-    return [];
-  }
   return configProblems({
-    config: read.config,
+    config,
     agentNames: agentNamesIn(machineryPath(AGENT_DEFINITIONS_DIR)),
     workflowFiles: [],
     declaration: judged.declaration
@@ -8823,7 +9015,8 @@ function openUpdatePullRequest(run) {
     checks,
     definitionsDiff,
     instructionsChanged: changesAgentInstructions(baseRelease.files.files, targetRelease.files.files),
-    configProblems: configProblemList
+    configProblems: configProblemList,
+    setupLinesToMove: setupLinesToMove([treeConfig()?.environment?.setup_commands ?? []].flat())
   };
   const atUse = prOnHead(repo, branch, token);
   if (atUse.kind === "closed")
@@ -8930,7 +9123,7 @@ function main() {
   const base = baseBranch();
   if (!base.known)
     fail(`could not tell this project's base branch: ${base.why}`);
-  const fetched = gitRun("fetch", "--quiet", "origin", `+refs/heads/${base.branch}:refs/remotes/origin/${base.branch}`);
+  const fetched = gitRunWith({ env: {} }, "fetch", "--quiet", "origin", `+refs/heads/${base.branch}:refs/remotes/origin/${base.branch}`);
   if (fetched.code !== 0)
     fail(`could not fetch ${base.branch} from origin: ${fetched.stderr}`);
   const home = currentPlace();

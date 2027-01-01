@@ -18354,6 +18354,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -18987,7 +18988,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -19288,11 +19289,63 @@ function getDeferBelow() {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : DEFAULT_DEFER_BELOW;
 }
 
+// src/adapters/runner/reranker-weights.ts
+async function loadRerankerWeights(model, cacheDir) {
+  const { AutoTokenizer, AutoModelForSequenceClassification, env } = await import("@huggingface/transformers");
+  env.cacheDir = cacheDir;
+  const tokenizer = await AutoTokenizer.from_pretrained(model);
+  const cross = await AutoModelForSequenceClassification.from_pretrained(model, { dtype: "q8" });
+  return { tokenizer, cross };
+}
+
 // src/domain/machinery/model-cache.ts
 var MODEL_CACHE_DIR = "atomaton-transformers";
 
 // src/entrypoints/tools/mcp/search.ts
-import { readFileSync as readFileSync5 } from "fs";
+import { readFileSync as readFileSync6 } from "fs";
+
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+function passes(name) {
+  if (PASSED.has(name))
+    return true;
+  if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_NOSYSTEM")
+    return true;
+  return name.startsWith("GIT_") && !name.startsWith("GIT_CONFIG");
+}
+function workTreeGit(args, added = {}) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && passes(name))
+      env[name] = value;
+  }
+  const user = process.env.ATOMATON_UNTRUSTED_USER ?? "";
+  if (user === "")
+    return { cmd: ["git", ...args], env: { ...env, ...added } };
+  if (process.env.ATOMATON_UNTRUSTED_BUN_CACHE)
+    env.BUN_INSTALL_CACHE_DIR = process.env.ATOMATON_UNTRUSTED_BUN_CACHE;
+  const carried = Object.entries({ ...env, ...added, USER: user, LOGNAME: user }).map(([name, value]) => `${name}=${value}`);
+  return { cmd: ["sudo", "-n", "-u", user, "--", "env", "-i", ...carried, "git", ...args], env: { ...env, ...added } };
+}
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
 
 // src/domain/work/closed-target.ts
 function isMerged(target) {
@@ -19700,7 +19753,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -19892,7 +19945,8 @@ function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
 }
 function gitRun(...args) {
-  return run(["git", ...args]);
+  const { cmd, env } = workTreeGit(args);
+  return run(cmd, env);
 }
 function mustSucceed(result, what) {
   if (result.code !== 0)
@@ -20889,33 +20943,122 @@ ${chunk.text}`);
   return { ...index, chunks, bm25: buildIndex(documents) };
 }
 
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir } from "os";
+import { join as join2, resolve } from "path";
+var TIMEOUT_MS = 10 * 60 * 1000;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join2(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+var data;
+function dataRepo() {
+  const url = remoteUrl();
+  if (data?.url !== url)
+    data = { url, repo: openPrivateRepo() };
+  return data.repo;
+}
+
 // src/entrypoints/machinery/lib/atomaton-data.ts
 var DATA_BRANCH = "atomaton-data";
+function dataGit(...args) {
+  return dataRepo().git(args);
+}
+function dataGitWith(options, ...args) {
+  return dataRepo().git(args, options);
+}
 function gitPipe(input, ...args) {
-  const proc = Bun.spawnSync({ cmd: ["git", ...args], stdin: Buffer.from(input), stdout: "pipe", stderr: "pipe" });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
+  return dataGitWith({ stdin: input }, ...args);
 }
 function restoreFromBranch(branch) {
-  const fetched = gitRun("fetch", "origin", branch, "--depth=1");
+  const fetched = dataGit("fetch", "origin", branch, "--depth=1");
   if (fetched.code !== 0) {
     console.error(`[atomaton-index] no stored index: git fetch ${branch} failed: ${fetched.stderr || fetched.stdout || "(no output)"}`);
     return;
   }
-  const tip = gitRun("rev-parse", "--verify", `origin/${branch}^{commit}`);
+  const tip = dataGit("rev-parse", "--verify", `origin/${branch}^{commit}`);
   if (tip.code !== 0)
     return;
   return (path) => {
-    const shown = gitRun("show", `${tip.stdout}:${path}`);
+    const shown = dataGit("show", `${tip.stdout}:${path}`);
     return shown.code === 0 ? shown.stdout : undefined;
   };
 }
 function saveAsOnlyCommit(branch, files, commitMessage) {
-  gitRun("config", "user.email", "action@github.com");
-  gitRun("config", "user.name", "GitHub Actions");
+  dataGit("config", "user.email", "action@github.com");
+  dataGit("config", "user.name", "GitHub Actions");
   let entries = "";
   for (const [path, content] of files) {
     const blob = gitPipe(content, "hash-object", "-w", "--stdin");
@@ -20930,7 +21073,7 @@ function saveAsOnlyCommit(branch, files, commitMessage) {
   const commit = gitPipe(commitMessage, "commit-tree", tree.stdout);
   if (commit.code !== 0)
     return `could not commit-tree: ${commit.stderr || commit.stdout || "(no output)"}`;
-  const pushed = gitRun("push", "--force", "origin", `${commit.stdout}:refs/heads/${branch}`);
+  const pushed = dataGit("push", "--force", "origin", `${commit.stdout}:refs/heads/${branch}`);
   if (pushed.code !== 0) {
     return `could not push ${commit.stdout.slice(0, 12)} to refs/heads/${branch}: ${pushed.stderr || pushed.stdout || "(no output)"}`;
   }
@@ -20939,7 +21082,7 @@ function saveAsOnlyCommit(branch, files, commitMessage) {
 var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
 // src/entrypoints/tools/lib/harden.ts
-import { statSync as statSync2 } from "fs";
+import { statSync as statSync3 } from "fs";
 
 // src/domain/machinery/tool-hardening.ts
 function pathWithoutWorldWritable(path, isWorldWritable) {
@@ -20967,7 +21110,7 @@ var PR_SET_DUMPABLE = 4;
 var PR_GET_DUMPABLE = 3;
 function inspect(directory) {
   try {
-    return (statSync2(directory).mode & 2) !== 0 ? "writable" : "safe";
+    return (statSync3(directory).mode & 2) !== 0 ? "writable" : "safe";
   } catch {
     return "unreadable";
   }
@@ -21374,12 +21517,10 @@ async function loadRerankerOnce() {
   const model = getRerankerModel();
   if (model === undefined)
     return;
-  const { AutoTokenizer, AutoModelForSequenceClassification, env: transformersEnv } = await import("@huggingface/transformers");
-  transformersEnv.cacheDir = cacheDirectory();
-  log3(`model cache: ${transformersEnv.cacheDir}`);
+  const cacheDir = cacheDirectory();
+  log3(`model cache: ${cacheDir}`);
   const started = Date.now();
-  const tokenizer = await AutoTokenizer.from_pretrained(model);
-  const cross = await AutoModelForSequenceClassification.from_pretrained(model, { dtype: "q8" });
+  const { tokenizer, cross } = await loadRerankerWeights(model, cacheDir);
   log3(`reranker ${model} loaded in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   return {
     async score(query, documents) {
@@ -21409,13 +21550,13 @@ ${issue.body.slice(0, remaining)}` : head;
 async function searchIssues(a) {
   const deadline = Date.now() + RERANKER_DEADLINE_MS;
   if (!REPO) {
-    throw new Error("GITHUB_REPOSITORY is not set, so this server was started without a repository and nothing was searched. That is this run's environment, not a finding about the issues: read them with the github tools (`list_issues`, `get_issue`) instead.");
+    throw new Error("GITHUB_REPOSITORY is not set, so this server was started without a repository and nothing was searched. " + "That is this run's environment, not a finding about the issues: read them with the github tools " + "(`list_issues`, `get_issue`) instead.");
   }
   const index = loadIndex();
   const chunks = index.chunks;
   const bm25 = index.bm25;
   if (!chunks.length) {
-    throw new Error("The issue index holds no issues, so nothing was searched. An index that never filled looks exactly like a repository with no issues, and this cannot tell them apart: `list_issues` answers directly, and `get_issue` reads one whose number you already have.");
+    throw new Error("The issue index holds no issues, so nothing was searched. An index that never filled looks exactly like " + "a repository with no issues, and this cannot tell them apart: `list_issues` answers directly, and " + "`get_issue` reads one whose number you already have.");
   }
   const candidates = rankIssues(chunks, score(bm25, a.query), CANDIDATES2).filter((match) => match.issue !== currentIssue());
   if (candidates.length === 0)
@@ -21469,19 +21610,19 @@ var CODE_SCHEMA = objectType({
     "In the language the code and its comments are written in. The first stage matches character bigrams, so a question in another language shares none with them and scores near zero \u2014 the answer never reaches the second stage, which would have recognised it."
   ].join(`
 `)),
-  limit: positiveInt("How many files to return. Defaults to 3. Each carries a line range, so three of them is three places to read rather than three files to open.").optional()
+  limit: positiveInt("How many files to return. Defaults to 3. Each carries a line range, so three of them " + "is three places to read rather than three files to open.").optional()
 });
 function codePassages() {
   const listed = gitRun("ls-files", "-z");
   if (listed.code !== 0) {
-    throw new Error(`search_code could not list the tracked files: \`git ls-files\` exited ${listed.code} (${(listed.stderr || listed.stdout).trim() || "no output"}). Nothing was searched, so this says nothing ` + "about what the code contains \u2014 find the place with a `grep` through the shell, or by the name of the " + "file you want.");
+    throw new Error(`search_code could not list the tracked files: \`git ls-files\` exited ${listed.code} ` + `(${(listed.stderr || listed.stdout).trim() || "no output"}). Nothing was searched, so this says nothing ` + "about what the code contains \u2014 find the place with a `grep` through the shell, or by the name of the " + "file you want.");
   }
   const paths = corpusFrom(listed.stdout.split("\x00"));
   const passages = [];
   for (const file of paths) {
     let text;
     try {
-      text = readFileSync5(file, "utf8");
+      text = readFileSync6(file, "utf8");
     } catch {
       continue;
     }
@@ -21494,7 +21635,7 @@ async function searchCode(a) {
   const deadline = Date.now() + RERANKER_DEADLINE_MS;
   const passages = codePassages();
   if (passages.length === 0) {
-    throw new Error("search_code found nothing to index: `git ls-files` listed the tracked paths and the index kept none of " + "them, so nothing was searched \u2014 binary, generated, dependency and lock files are left out by design. " + "That is not evidence the answer is absent: `grep` through the shell finds a string you already know, and a path you already know is worth opening directly.");
+    throw new Error("search_code found nothing to index: `git ls-files` listed the tracked paths and the index kept none of " + "them, so nothing was searched \u2014 binary, generated, dependency and lock files are left out by design. " + "That is not evidence the answer is absent: `grep` through the shell finds a string you already know, " + "and a path you already know is worth opening directly.");
   }
   const bm25 = buildIndex(passages.map((p) => p.text));
   const coverage = queryCoverage(bm25, a.query);
@@ -21536,7 +21677,7 @@ var { tools, dispatch: rawDispatch } = buildMcpTools([
   }),
   defineMcpTool({
     name: "search_code",
-    description: "Find the code that answers a question about what this project does, by meaning rather than by matching text. " + "Ask a whole question \u2014 'how does a run decide the base branch for a stacked pull request' \u2014 " + "and the files that answer it come back, most relevant first, each with the line range and an excerpt, so the next step is reading forty lines rather than a whole file. Use it when you do not know where something lives or what it is called; use a `grep` when you know the exact string and want every place it appears. Read `query` before calling: how the question is phrased decides whether the answer comes back at all, and listing synonyms because you do not know the name is the one phrasing that fails. " + "The corpus is THIS REPOSITORY'S TRACKED FILES, and nothing else \u2014 a checkout, a dependency or a download " + "somewhere else on the disk is invisible here and returns nothing rather than saying so. Searching outside the repository means `grep` through the shell. The index is built from the tracked files at the moment you call, so a file this run has already edited is current.",
+    description: "Find the code that answers a question about what this project does, by meaning rather than by matching text. " + "Ask a whole question \u2014 'how does a run decide the base branch for a stacked pull request' \u2014 " + "and the files that answer it come back, most relevant first, each with the line range and an excerpt, " + "so the next step is reading forty lines rather than a whole file. " + "Use it when you do not know where something lives or what it is called; use a `grep` when you know the exact string " + "and want every place it appears. " + "Read `query` before calling: how the question is phrased decides whether the answer comes back at all, " + "and listing synonyms because you do not know the name is the one phrasing that fails. " + "The corpus is THIS REPOSITORY'S TRACKED FILES, and nothing else \u2014 a checkout, a dependency or a download " + "somewhere else on the disk is invisible here and returns nothing rather than saying so. " + "Searching outside the repository means `grep` through the shell. " + "The index is built from the tracked files at the moment you call, so a file this run has already edited is current.",
     schema: CODE_SCHEMA,
     handler: searchCode
   })

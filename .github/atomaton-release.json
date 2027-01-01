@@ -1,5 +1,5 @@
 {
-  "version": "v0.45.56",
+  "version": "v0.46.0",
   "verify": ".github/atomaton-runtime/scripts/validate-deliverable.ts",
   "files": [
     ".github/atomaton-release.json",
@@ -33,6 +33,7 @@
     ".github/atomaton-runtime/scripts/expire-checks-wait.ts",
     ".github/atomaton-runtime/scripts/fetch-events.ts",
     ".github/atomaton-runtime/scripts/fetch-fonts.ts",
+    ".github/atomaton-runtime/scripts/fetch-reranker.ts",
     ".github/atomaton-runtime/scripts/freeze-guard.ts",
     ".github/atomaton-runtime/scripts/freeze-tree.ts",
     ".github/atomaton-runtime/scripts/grant-tool-traversal.ts",
