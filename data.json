@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T03:11:13.911Z",
-  "fullReadAt": "2027-01-01T03:11:13.911Z",
+  "generatedAt": "2027-01-01T04:10:24.456Z",
+  "fullReadAt": "2027-01-01T04:10:24.456Z",
   "truncated": [],
   "issues": [
     {
@@ -1384,59 +1384,6 @@
           "agent": "reviewer",
           "issues": [
             262
-          ]
-        }
-      ]
-    },
-    {
-      "number": 260,
-      "title": "要約リクエストから画像を外す／要約の「Prompt is too long」を context_limit のソフトストップにする",
-      "url": "https://github.com/yuma-seno/atoma/issues/260",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-18T04:01:04Z"
-      },
-      "agent": "engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-18T04:01:22Z",
-      "prs": [
-        {
-          "number": 261,
-          "title": "Keep images out of ACP summaries; ACP summary failure ends as context_limit",
-          "url": "https://github.com/yuma-seno/atoma/pull/261",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-18T03:10:22Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            260
           ]
         }
       ]
