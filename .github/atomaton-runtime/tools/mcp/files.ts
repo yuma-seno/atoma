@@ -18249,9 +18249,9 @@ function contains(one, other) {
   return rel !== "" && !isAbsolute(rel) && !rel.split(sep).includes("..");
 }
 var READ_SCHEMA = objectType({
-  path: stringType().describe("File to read. Relative to the working directory, or absolute. A line or a range may be written into it -- `src/x.ts:120-260`, both ends included -- and then no other argument is needed. A character position may follow the line as `src/x.json:1@5001`, which is how a line too wide for one result is continued."),
-  offset: numberType().int().min(1).optional().describe("First line to return, counting from 1. Default 1. To continue a read that stopped early, pass the offset its result named."),
-  limit: numberType().int().min(1).optional().describe(`How many lines to return. Default ${DEFAULT_READ_LINES}. A larger number is clipped by the size budget, and the result says how far it actually got.`)
+  path: stringType().describe("File path (relative or absolute). Supports inline ranges: `src/x.ts:120-260`, `src/x.ts:120`, or `src/x.json:1@5001` (char offset)."),
+  offset: numberType().int().min(1).optional().describe("Start line (1-based, default 1)."),
+  limit: numberType().int().min(1).optional().describe(`Line count (default ${DEFAULT_READ_LINES}; clipped by budget).`)
 });
 function rangeInPath(arg) {
   const at = arg.lastIndexOf(":");
@@ -18353,13 +18353,13 @@ function serialisedPathList(value) {
   }
 }
 var GREP_SCHEMA = objectType({
-  pattern: stringType().describe("Extended regular expression, as `grep -E` reads it."),
-  path: preprocessType(serialisedPathList, unionType([stringType(), arrayType(stringType()).min(1)])).describe('File or directory to search, or several of them. Required, with no default: `path: "."` is the whole working tree, which is the one spelling node_modules and .git are skipped under, and exclude: [] is how those two are searched too. A narrower path is searched exactly as named, with no default skip.'),
-  glob: stringType().optional().describe("Only search files whose name matches this shell glob, such as `*.ts` -- matched against the file name. A glob with a `/` in it, e.g. `src/**/*.ts`, matches whole file paths below the search instead, like the `glob` tool: the files are resolved first, so an empty answer names the glob, never an untested pattern. Hidden directories participate the same way there, under the same skips."),
-  exclude: arrayType(stringType()).optional().describe('Skip files and directories whose name matches any of these globs, such as `node_modules` or `*.min.js`. A list passed here replaces the defaults, so `exclude: []` skips nothing: it is how a `path: "."` search reaches node_modules and .git.'),
-  context: numberType().int().min(0).max(20).optional().describe("Lines of surrounding context to include with each match. Default 0."),
-  max_matches: numberType().int().min(1).optional().describe(`How many lines to show. Default ${DEFAULT_MAX_MATCHES}. With context set, the surrounding lines count towards it. When the limit is not reached the count line reports how many lines matched in total; when it is, the count says "at least" and the result says the total is not known.`),
-  case_sensitive: booleanType().optional().default(true).describe("Match case. Default true.")
+  pattern: stringType().describe("Extended regex (`grep -E`)."),
+  path: preprocessType(serialisedPathList, unionType([stringType(), arrayType(stringType()).min(1)])).describe('Required path(s). `path: "."` searches the whole tree skipping node_modules and .git; narrower paths have no default skip.'),
+  glob: stringType().optional().describe("Filter by filename glob (`*.ts`) or path glob with `/` (`src/**/*.ts`); hidden dirs included."),
+  exclude: arrayType(stringType()).optional().describe("Skip globs (replaces defaults; `exclude: []` skips nothing)."),
+  context: numberType().int().min(0).max(20).optional().describe("Context lines per match (default 0)."),
+  max_matches: numberType().int().min(1).optional().describe(`Max output lines including context (default ${DEFAULT_MAX_MATCHES}).`),
+  case_sensitive: booleanType().optional().default(true).describe("Case sensitive (default true).")
 });
 var DEFAULT_SKIPS = ["node_modules", ".git"];
 function grepFiles(a) {
@@ -18509,8 +18509,8 @@ ${kept.join(`
 `)}${note}` };
 }
 var GLOB_SCHEMA = objectType({
-  pattern: stringType().describe("Glob over paths, such as `src/**/*.ts`. Matched against the path relative to `path`. Hidden directories are searched too, so `**` reaches `.github/`; the one place never searched is `.git`, whatever the pattern names."),
-  path: stringType().optional().describe("Directory to search under. Default: the working directory.")
+  pattern: stringType().describe("Path glob relative to `path` (e.g. `src/**/*.ts`). Includes hidden dirs; always skips `.git`."),
+  path: stringType().optional().describe("Base dir (default: cwd).")
 });
 function globFiles(a) {
   const root = within(a.path ?? ".");
@@ -18546,10 +18546,10 @@ ${kept.join(`
 `)}${note}` };
 }
 var EDIT_SCHEMA = objectType({
-  path: stringType().describe("File to change."),
-  old_string: stringType().describe("Exact text to replace, including its indentation. Must appear exactly once unless replace_all is set."),
-  new_string: stringType().describe("Text to put in its place."),
-  replace_all: booleanType().optional().default(false).describe("Replace every occurrence instead of requiring exactly one.")
+  path: stringType().describe("File to edit."),
+  old_string: stringType().describe("Exact text to replace (must be unique unless `replace_all: true`)."),
+  new_string: stringType().describe("Replacement text."),
+  replace_all: booleanType().optional().default(false).describe("Replace all occurrences.")
 });
 function editFile(a) {
   if (MODE === "readonly")
@@ -18572,8 +18572,8 @@ function editFile(a) {
   return { text: `Replaced ${changed} occurrence(s) in ${shown(full)}.` };
 }
 var WRITE_SCHEMA = objectType({
-  path: stringType().describe("File to write. Parent directories are created."),
-  content: stringType().describe("The whole contents of the file. This replaces what is there.")
+  path: stringType().describe("File path (creates parent dirs)."),
+  content: stringType().describe("Full file contents.")
 });
 function writeWholeFile(a) {
   if (MODE === "readonly")
@@ -18586,7 +18586,7 @@ function writeWholeFile(a) {
   return { text: `${existed ? "Replaced" : "Wrote"} ${shown(full)} (${a.content.length} characters).` };
 }
 var LIST_SCHEMA = objectType({
-  path: stringType().optional().describe("Directory to list. Default: the working directory.")
+  path: stringType().optional().describe("Directory (default: cwd).")
 });
 function listDirectory(a) {
   const asked = a.path ?? ".";
@@ -18617,38 +18617,38 @@ ${rows.join(`
 var ALL_TOOLS = [
   defineMcpTool({
     name: "read",
-    description: "Read a range of lines from a file, numbered. Write the range into path -- `src/x.ts:120-260`, both ends included, or `src/x.ts:120` to read on from there -- which is one argument; offset and limit say the same thing when you want to give them. A result that stopped early names the path to continue from, so a file of any size can be read in order without guessing. A file that holds an image comes back as an image, for an agent whose definition sets vision. Prefer this over cat, head, tail or sed through the shell, which return unnumbered text and cost a round trip.",
+    description: "Read numbered lines from a file (prefer over shell cat/head/tail/sed). Supports inline range in `path` (`src/x.ts:120-260`, `src/x.ts:120`, `src/x.json:1@5001`). Truncated output names the continuation path. Returns images for vision-enabled agents.",
     schema: READ_SCHEMA,
     handler: readFile
   }),
   defineMcpTool({
     name: "grep",
-    description: 'Search file contents for an extended regular expression, returning file, line number and the matching line. path is required and takes one place to look or several: `path: "."` searches the whole working tree, with node_modules and .git skipped -- say exclude: [] to search even those -- and a narrower path is searched exactly as named. Set glob to restrict which files are searched, and context to include surrounding lines. Prefer this over grep through the shell. A search says where something is, not what it means: when it finds the place, read the file around it rather than searching again with a different pattern.',
+    description: 'Search file contents by extended regex (`grep -E`; prefer over shell grep). Returns file, line number, and match. `path` is required (`path: "."` skips node_modules/.git unless `exclude: []`). Read matching files rather than repeating searches.',
     schema: GREP_SCHEMA,
     handler: grepFiles,
     guidance: (args) => args.path === undefined ? "grep needs `path`: name the file or directory to search, or several of them, and use " + '`path: "."` for the whole working tree -- the one spelling node_modules and .git are ' + "skipped under. There is no default path." : undefined
   }),
   defineMcpTool({
     name: "glob",
-    description: "Find files by a glob over their paths, such as src/**/*.ts, most recently changed first. Use this to find where something lives by name, and grep to find it by content. Hidden directories are searched; `.git` is never, whatever the pattern names.",
+    description: "Find files by path glob (e.g. `src/**/*.ts`), newest first. Searches hidden dirs; skips `.git`.",
     schema: GLOB_SCHEMA,
     handler: globFiles
   }),
   defineMcpTool({
     name: "edit",
-    description: "Replace an exact piece of text in a file. The text must appear exactly once unless replace_all is set, so include enough surrounding lines to make it unique. Text that is absent, or found more than once, is an error rather than a guess at what was meant.",
+    description: "Replace exact text in a file. Fails if `old_string` is absent or appears more than once (unless `replace_all: true`).",
     schema: EDIT_SCHEMA,
     handler: editFile
   }),
   defineMcpTool({
     name: "write",
-    description: "Write a whole file, creating parent directories. This replaces the file's contents; to change part of an existing file use edit, which cannot discard the rest by accident.",
+    description: "Write a whole file (replaces existing contents; creates parent dirs). Use `edit` for partial changes.",
     schema: WRITE_SCHEMA,
     handler: writeWholeFile
   }),
   defineMcpTool({
     name: "list",
-    description: "List a directory's entries, directories marked with a trailing slash and files with their size. Listing says where things are, which is what a search says; it is not a substitute for reading one.",
+    description: "List directory entries (trailing `/` for dirs, byte size for files).",
     schema: LIST_SCHEMA,
     handler: listDirectory
   })

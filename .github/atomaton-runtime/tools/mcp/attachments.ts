@@ -18768,9 +18768,9 @@ function resolveRepo() {
 // src/entrypoints/tools/mcp/lib/attachments/fetch-attachment.ts
 var ATTACHMENT_DIR = "/tmp/atomaton-workspace/attachments";
 var FETCH_ATTACHMENT_SCHEMA = objectType({
-  url: stringType().min(1).describe("The attachment URL to fetch: `https://github.com/user-attachments/files/<id>/<name>`, or a " + "`private-user-images.githubusercontent.com` URL. Every other host is refused."),
-  filename: stringType().min(1).optional().describe("What to save it as, such as `\u30DA\u30C0\u30EB.docx`. Defaults to the URL's last segment, which is often a generic " + "`default.docx` rather than the name the comment shows. A file name, not a path."),
-  dir: stringType().min(1).optional().describe(`The directory to save into. Defaults to \`${ATTACHMENT_DIR}\`, which survives into the next run on this ` + `issue; an absolute path under ${TMP_ROOT} only.`)
+  url: stringType().min(1).describe("Attachment URL (`github.com/user-attachments/files/...` or `private-user-images.githubusercontent.com`); other hosts refused."),
+  filename: stringType().min(1).optional().describe("Output file name only (not a path); defaults to URL's last segment."),
+  dir: stringType().min(1).optional().describe(`Save dir under ${TMP_ROOT} (default: \`${ATTACHMENT_DIR}\`, persists across runs).`)
 });
 function attachmentUrlAllowed(url) {
   if (url.protocol !== "https:")
@@ -18876,7 +18876,7 @@ async function fetchAttachment(a) {
   const { bytes, contentType } = await downloadAttachment(url.href, dest);
   return JSON.stringify({ path: dest, bytes, content_type: contentType, source_url: url.href }, null, 2);
 }
-var FETCH_ATTACHMENT_DESCRIPTION = "Fetch one file a person attached to an issue and save it under /tmp, so a document can be opened, edited and " + "delivered (`publish_draft`) instead of pasted into the conversation. It reads " + "`https://github.com/user-attachments/files/<id>/<name>` and `https://private-user-images.githubusercontent.com/...` " + "and refuses every other host. It carries no credential \u2014 what it fetches is what an anonymous reader gets \u2014 and " + "the 302 GitHub answers is followed inside this call, because the signed URL it points at expires in five minutes " + "and a Location kept for a second call would already be dead. Returns the saved `path`, the decoded `bytes`, the " + "`content_type` and the `source_url`. A body over 25MB \u2014 the attachment ceiling \u2014 is refused and nothing is " + "written: `content-length` is checked first and the count is kept as the body streams, so up to the ceiling is held " + "in memory and the read is abandoned at the first chunk past it. A 200 carrying HTML is refused the same way \u2014 a " + "page rather than a document, and a path to it would be a path to a web page. `filename` names the saved file, since " + "an asset URL's last segment is often a generic `default.docx` while the comment shows the name it was attached as. " + "An attachment on a private repository is not measured: no credential is sent, so it comes back refused, and whether " + "GitHub answers a 404 or a page is unknown.";
+var FETCH_ATTACHMENT_DESCRIPTION = "Fetch one issue attachment to /tmp (no credentials; follows GitHub's 302 internally since the signed URL expires in 5 min). " + "Allows only `https://github.com/user-attachments/files/<id>/<name>` and `private-user-images.githubusercontent.com`; other hosts, " + "bodies >25MB (checked by content-length and stream), and 200 HTML responses are refused with nothing written. " + "Private-repo attachments are unmeasured and fail without credentials. Use `filename` to override generic URL segments (e.g. `default.docx`). " + "Returns `{path, bytes, content_type, source_url}`.";
 
 // src/entrypoints/tools/mcp/lib/attachments/publish-draft.ts
 import { mkdtempSync as mkdtempSync2, readFileSync as readFileSync5, rmSync as rmSync3, statSync as statSync4, writeFileSync as writeFileSync4 } from "fs";
@@ -20107,12 +20107,12 @@ function commitIdentity() {
   return ["-c", `user.name=${name}`, "-c", `user.email=${name}@users.noreply.github.com`];
 }
 var DRAFT_FILE_SCHEMA = objectType({
-  path: stringType().min(1).describe("A local draft file: a path inside this run's checkout, or an absolute one under /tmp."),
-  target: stringType().min(1).describe("Where it goes on the branch, such as `designs/12/overview.md`. A relative path; no leading slash and no `..`.")
+  path: stringType().min(1).describe("Local file path (in checkout or absolute under /tmp)."),
+  target: stringType().min(1).describe("Relative branch path (no leading `/` or `..`), e.g. `designs/12/overview.md`.")
 });
 var PUBLISH_DRAFT_SCHEMA = objectType({
-  files: arrayType(DRAFT_FILE_SCHEMA).min(1).describe("The drafts to publish, each as a local `path` and the `target` it takes on the branch."),
-  message: stringType().min(1).describe("Commit message for this publication.")
+  files: arrayType(DRAFT_FILE_SCHEMA).min(1).describe("Files to publish as `{path, target}` pairs."),
+  message: stringType().min(1).describe("Commit message.")
 });
 function encodedPath(target) {
   return target.split("/").map((segment) => encodeURIComponent(segment).replace(/\(/g, "%28").replace(/\)/g, "%29")).join("/");
@@ -20506,7 +20506,7 @@ async function publishDraft(a) {
     rmSync3(tmp, { recursive: true, force: true });
   }
 }
-var PUBLISH_DRAFT_DESCRIPTION = "Publish documents onto an orphan branch and report the branch, the commit and a blob URL per file. An IMAGE " + `(${INLINE_IMAGE_EXTENSIONS.join(", ")}) also gets ` + "`raw_url` and `markdown`: a comment renders " + "`![alt](raw_url)` in place, so the picture shows the way a native attachment does \u2014 where the blob URL is a link " + "labelled with itself. Paste that markdown, not the blob one. A VIDEO " + `(${VIDEO_EXTENSIONS.join(", ")}) also gets ` + "`thumbnail_target` and `markdown`: its first frame is published in the same commit as " + "`<target>.thumb.png` with a play button composited on it, and `[![alt](thumbnail raw URL)](video blob URL)` shows " + "the thumbnail and opens the video \u2014 the blob view plays it, where the raw host refuses a reader of a private " + "repository. The thumbnail is made with ffmpeg, which the runner installs with the other shipped packages; " + "where it is missing the video is published alone and its entry carries `notice` saying why there is no " + "thumbnail, so link the blob URL as before rather than pasting nothing. " + "A raw URL is not as stable as a native attachment: the same path always resolves to what the branch holds now, so " + "replacing the file changes what an old comment shows and rewriting the branch breaks the link. " + "The branch is this repository's own setting \u2014 `tools.servers.attachments.settings.branch` in config.yaml, " + "default `business-docs` \u2014 and is deliberately not an argument: naming a branch from the outside is what let a " + "publish land on somebody's work branch. " + "The branch is created as a root commit the first time and appended to by fast-forward afterwards, so a document's " + "history accumulates and a diff can be read. Nothing is checked out: the commit is built from objects and pushed as " + "a refspec, so the run's work tree, HEAD and index are untouched. Publishing onto the remote's default branch is " + "refused \u2014 an orphan branch is safe because it is not the reviewed one.";
+var PUBLISH_DRAFT_DESCRIPTION = "Publish files onto the orphan docs branch (`tools.servers.attachments.settings.branch`, default `business-docs`; " + "default branch refused) via fast-forward without touching checkout/HEAD/index. Returns branch, commit, blob URL. " + `Images (${INLINE_IMAGE_EXTENSIONS.join(", ")}) add \`raw_url\`/\`markdown\` (\`![alt](raw_url)\`; paste that, not blob URL). ` + `Videos (${VIDEO_EXTENSIONS.join(", ")}) add \`thumbnail_target\` (\`<target>.thumb.png\`, made via ffmpeg which the runner installs) ` + "and `markdown` (`[![alt](thumb raw)](video blob)`); without ffmpeg, publishes video alone with `notice`. " + "Overwriting a path updates what old comments show.";
 // src/domain/work/tree-hold.ts
 function treeHold(chain, requestedAt = Number.NEGATIVE_INFINITY) {
   const frozen = chain.find(isFrozen);
