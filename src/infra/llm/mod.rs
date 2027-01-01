@@ -1124,6 +1124,20 @@ fn credentials_checked<'a>(
     // `authenticating_credentials` rather than `credential_names`, because the other
     // direction of the same mistake is passing a run that cannot work: antigravity reads
     // the session half of its login, which cannot authenticate on its own.
+    let matched_dedicated: Vec<&str> = provider
+        .detect_credentials()
+        .into_iter()
+        .filter(|name| present.iter().any(|set| set.as_str() == *name))
+        .collect();
+    if matched_dedicated.len() > 1 {
+        anyhow::bail!(
+            "More than one credential is set for the {} provider ({}); remove one so which \
+             account to bill is unambiguous.",
+            provider.name(),
+            matched_dedicated.join(", "),
+        );
+    }
+
     if authenticated_by(provider, present) {
         return Ok(provider);
     }
@@ -1196,18 +1210,14 @@ fn detect<'a>(
 ) -> Result<&'a dyn Provider> {
     let mut found: Vec<(&'a dyn Provider, &'static str)> = Vec::new();
     for provider in providers.iter().copied() {
-        let Some(matched) = provider
+        for matched in provider
             .detect_credentials()
             .into_iter()
-            .find(|name| present(name))
-        else {
-            continue;
-        };
-        if !found
-            .iter()
-            .any(|(p, _)| p.name() == provider.name() || p.credential() == provider.credential())
+            .filter(|name| present(name))
         {
-            found.push((provider, matched));
+            if !found.iter().any(|(_, cred)| *cred == matched) {
+                found.push((provider, matched));
+            }
         }
     }
 
@@ -1747,12 +1757,14 @@ mod tests {
         let detected = detect(PROVIDERS, |name| name == "CODEX_AUTH_JSON").expect("one provider");
         assert_eq!(detected.name(), "codex");
 
-        // Holding both Codex credentials still resolves unambiguously to codex.
-        let detected = detect(PROVIDERS, |name| {
+        // Holding both Codex credentials is an ambiguity error so billing mode is never silent.
+        let error = detect(PROVIDERS, |name| {
             matches!(name, "CODEX_API_KEY" | "CODEX_AUTH_JSON")
         })
-        .expect("same provider");
-        assert_eq!(detected.name(), "codex");
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("CODEX_API_KEY"), "{error}");
+        assert!(error.contains("CODEX_AUTH_JSON"), "{error}");
 
         let error = detect(PROVIDERS, |name| {
             matches!(name, "CODEX_AUTH_JSON" | "OPENAI_API_KEY")
@@ -1764,8 +1776,8 @@ mod tests {
     }
 
     /// The early check asks the same question of the same one credential: a run whose only
-    /// secret is the Codex key or auth.json passes, and one holding just the endpoint's key
-    /// is told which name to set rather than offered the other as an alternative.
+    /// secret is the Codex key or auth.json passes, both together are rejected as ambiguous,
+    /// and one holding just the endpoint's key is told which name to set.
     #[test]
     fn codex_is_checked_against_its_own_key() {
         let key = vec!["CODEX_API_KEY".to_string()];
@@ -1776,6 +1788,13 @@ mod tests {
         let message = check_credentials(Some("codex"), &auth_json, &no_login)
             .expect("subscription auth.json satisfies codex");
         assert!(message.contains("CODEX_AUTH_JSON"), "{message}");
+
+        let both = vec!["CODEX_API_KEY".to_string(), "CODEX_AUTH_JSON".to_string()];
+        let error = check_credentials(Some("codex"), &both, &no_login)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("CODEX_API_KEY"), "{error}");
+        assert!(error.contains("CODEX_AUTH_JSON"), "{error}");
 
         let endpoint = vec!["OPENAI_API_KEY".to_string()];
         let error = check_credentials(Some("codex"), &endpoint, &no_login)

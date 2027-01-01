@@ -80,23 +80,28 @@ fn acp_binary_from(raw: Option<&str>) -> String {
 }
 
 pub fn auth(credentials: &Credentials) -> Result<Auth> {
-    if let Some(key) = credentials
+    let api_key = credentials
         .get(API_KEY_VAR)
-        .filter(|s| !s.trim().is_empty())
-    {
-        return Ok(Auth::ApiKey(key));
-    }
-    if let Some(raw) = credentials
+        .filter(|s| !s.trim().is_empty());
+    let auth_json = credentials
         .get(AUTH_JSON_VAR)
-        .filter(|s| !s.trim().is_empty())
-    {
-        let parsed = serde_json::from_str::<Value>(&raw).ok();
-        if !matches!(parsed, Some(Value::Object(_))) {
-            bail!(
-                "{AUTH_JSON_VAR} is not valid JSON; set it to the contents of ~/.codex/{AUTH_FILE}, not its path."
-            );
+        .filter(|s| !s.trim().is_empty());
+    match (api_key, auth_json) {
+        (Some(_), Some(_)) => bail!(
+            "Both {API_KEY_VAR} and {AUTH_JSON_VAR} are set; remove one so Codex billing mode \
+             (API key vs ChatGPT subscription) is unambiguous."
+        ),
+        (Some(key), None) => return Ok(Auth::ApiKey(key)),
+        (None, Some(raw)) => {
+            let parsed = serde_json::from_str::<Value>(&raw).ok();
+            if !matches!(parsed, Some(Value::Object(_))) {
+                bail!(
+                    "{AUTH_JSON_VAR} is not valid JSON; set it to the contents of ~/.codex/{AUTH_FILE}, not its path."
+                );
+            }
+            return Ok(Auth::SecretJson(raw));
         }
-        return Ok(Auth::SecretJson(raw));
+        (None, None) => {}
     }
     if let Some(source) = codex_home_dir()
         .map(|d| d.join(AUTH_FILE))
@@ -598,16 +603,23 @@ mod tests {
     }
 
     #[test]
-    fn auth_prefers_api_key_over_secret_json_and_validates_json_object() {
+    fn auth_rejects_ambiguous_credentials_and_validates_json_object() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("creds.json");
 
-        // Both set: API key wins.
+        // Both set: rejected as ambiguous so subscription vs API billing is never silent.
         std::fs::write(
             &path,
             r#"{"CODEX_API_KEY": "sk-test", "CODEX_AUTH_JSON": "{\"auth_mode\":\"chatgpt\"}"}"#,
         )
         .unwrap();
+        let creds = Credentials::from_file(&path).unwrap();
+        let err = auth(&creds).unwrap_err().to_string();
+        assert!(err.contains(API_KEY_VAR), "{err}");
+        assert!(err.contains(AUTH_JSON_VAR), "{err}");
+
+        // Only CODEX_API_KEY set: returns ApiKey.
+        std::fs::write(&path, r#"{"CODEX_API_KEY": "sk-test"}"#).unwrap();
         let creds = Credentials::from_file(&path).unwrap();
         assert!(matches!(auth(&creds).unwrap(), Auth::ApiKey(k) if k == "sk-test"));
 
