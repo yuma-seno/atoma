@@ -1,10 +1,14 @@
 #!/usr/bin/env bun
 // @bun
 
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
+
 // src/entrypoints/machinery/decide-reask.ts
 import { spawnSync } from "child_process";
-import { copyFileSync, existsSync as existsSync5, readFileSync as readFileSync6, writeFileSync as writeFileSync2 } from "fs";
-import { join as join2 } from "path";
+import { copyFileSync, existsSync as existsSync5, readFileSync as readFileSync7, writeFileSync as writeFileSync3 } from "fs";
+import { join as join3 } from "path";
 import { parseArgs } from "util";
 
 // src/adapters/runner/agent-definitions.ts
@@ -660,6 +664,24 @@ function actorOfIsBot(isBot) {
   return actorFrom(isBot);
 }
 
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+
 // src/domain/work/closed-target.ts
 function isMerged(target) {
   return target.known && target.kind === "pr" && target.state === "done";
@@ -1070,7 +1092,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -1252,9 +1274,6 @@ function graphqlResult({ code, stdout, stderr }) {
 }
 function ghGraphqlRead(query, variables = {}) {
   return graphqlResult(ghRead(...graphqlArgs(query, variables)));
-}
-function gitRun(...args) {
-  return run(["git", ...args]);
 }
 function mustSucceed(result, what) {
   if (result.code !== 0)
@@ -2289,6 +2308,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -2953,7 +2973,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -4135,10 +4155,98 @@ function sessionDir(type, number) {
   return `${SESSIONS_TREE}${type}-${number}`;
 }
 
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync6, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir } from "os";
+import { join as join2, resolve } from "path";
+var TIMEOUT_MS = 10 * 60 * 1000;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join2(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+var data;
+function dataRepo() {
+  const url = remoteUrl();
+  if (data?.url !== url)
+    data = { url, repo: openPrivateRepo() };
+  return data.repo;
+}
+
 // src/entrypoints/machinery/lib/atomaton-data.ts
 var DATA_BRANCH = "atomaton-data";
 function listSessionRefs(dir) {
-  const head = gitRun("ls-remote", "--exit-code", "origin", DATA_BRANCH);
+  const head = dataGit("ls-remote", "--exit-code", "origin", DATA_BRANCH);
   if (head.code !== 0) {
     if (head.code === 2)
       return { kind: "found", refs: [] };
@@ -4147,12 +4255,12 @@ function listSessionRefs(dir) {
       why: `could not reach ${DATA_BRANCH}: ${head.stderr || head.stdout || `git exited ${head.code}`}`
     };
   }
-  const fetched = gitRun("fetch", "origin", DATA_BRANCH, "--depth=1");
+  const fetched = dataGit("fetch", "origin", DATA_BRANCH, "--depth=1");
   if (fetched.code !== 0) {
     return { kind: "failed", why: `could not fetch ${DATA_BRANCH}: ${fetched.stderr || fetched.stdout || "(no output)"}` };
   }
   const prefix = dir.endsWith("/") ? dir : `${dir}/`;
-  const listed = gitRun("ls-tree", "--name-only", `origin/${DATA_BRANCH}`, "--", prefix);
+  const listed = dataGit("ls-tree", "--name-only", `origin/${DATA_BRANCH}`, "--", prefix);
   if (listed.code !== 0) {
     return { kind: "failed", why: `could not list ${prefix}: ${listed.stderr || listed.stdout || "(no output)"}` };
   }
@@ -4161,6 +4269,9 @@ function listSessionRefs(dir) {
     refs: listed.stdout.split(`
 `).map((line) => line.trim()).filter((line) => line.endsWith(".json"))
   };
+}
+function dataGit(...args) {
+  return dataRepo().git(args);
 }
 var DATA_REFSPEC = `+refs/heads/${DATA_BRANCH}:refs/remotes/origin/${DATA_BRANCH}`;
 
@@ -4277,7 +4388,7 @@ function siblingsOn(repo, parent) {
 // src/entrypoints/machinery/decide-reask.ts
 var ref = defineScript(import.meta.url);
 function sibling(script, args) {
-  const run = spawnSync("bun", ["run", join2(import.meta.dir, script), ...args], { stdio: "inherit" });
+  const run = spawnSync("bun", [...BUN_ISOLATION_FLAGS, "run", join3(import.meta.dir, script), ...args], { stdio: "inherit" });
   if (run.status !== 0) {
     throw new Error(`decide-reask: ${script} exited ${run.status}`);
   }
@@ -4297,18 +4408,18 @@ function main() {
   });
   requireFlags("decide-reask", ["run-dir", "repo", "node", "run", "deadline-at", "min-budget-secs", "exit-code"], values);
   const runDir = values["run-dir"];
-  const session = join2(runDir, "session.json");
-  const sessionBefore = join2(runDir, "session_before_reask.json");
-  const output = join2(runDir, "atomaton_output.txt");
-  const problemFile = join2(runDir, "ending-problem.txt");
-  const routeFile = join2(runDir, "ending-route.txt");
-  const peopleFile = join2(runDir, "callees.json");
+  const session = join3(runDir, "session.json");
+  const sessionBefore = join3(runDir, "session_before_reask.json");
+  const output = join3(runDir, "atomaton_output.txt");
+  const problemFile = join3(runDir, "ending-problem.txt");
+  const routeFile = join3(runDir, "ending-route.txt");
+  const peopleFile = join3(runDir, "callees.json");
   const root = machineryRoot() ?? ".";
   const exitCode = values["exit-code"];
   const record = readRunRecord({
-    session: existsSync5(session) ? readFileSync6(session, "utf8") : undefined,
-    closingMessage: existsSync5(output) ? readFileSync6(output, "utf8") : "",
-    resolveAgent: agentResolver(join2(root, AGENT_DEFINITIONS_DIR)),
+    session: existsSync5(session) ? readFileSync7(session, "utf8") : undefined,
+    closingMessage: existsSync5(output) ? readFileSync7(output, "utf8") : "",
+    resolveAgent: agentResolver(join3(root, AGENT_DEFINITIONS_DIR)),
     humans: readCalleesFile(peopleFile).humans,
     exitCode,
     run: values.run
@@ -4324,8 +4435,8 @@ function main() {
       if (reask === "ending") {
         console.error(`::warning::the closing message ${NOT_ONE_CALL}, and there is no time left to ask again; nothing it calls will be started`);
         endingInvalid = true;
-        writeFileSync2(problemFile, endingCallProblem(record.calls) ?? "");
-        writeFileSync2(routeFile, "no-time");
+        writeFileSync3(problemFile, endingCallProblem(record.calls) ?? "");
+        writeFileSync3(routeFile, "no-time");
       } else {
         console.error("::warning::the loop guard stopped this run and there is no time left to ask again");
       }
@@ -4335,7 +4446,7 @@ function main() {
       copyFileSync(session, sessionBefore);
       if (reask === "ending") {
         console.error(`::warning::the closing message ${NOT_ONE_CALL}; asking for it again`);
-        writeFileSync2(problemFile, endingCallProblem(record.calls) ?? "");
+        writeFileSync3(problemFile, endingCallProblem(record.calls) ?? "");
         sibling("inject-ending-rejection.ts", ["--session", session, "--problem-file", problemFile]);
       } else {
         console.error("::warning::the loop guard stopped this run; asking for one more turn");

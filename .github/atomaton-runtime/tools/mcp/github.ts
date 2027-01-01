@@ -18094,6 +18094,49 @@ async function serveMcpServer(options) {
   await server.connect(new StdioServerTransport);
 }
 
+// src/adapters/github/work-tree-git.ts
+var PASSED = new Set([
+  "PATH",
+  "HOME",
+  "LANG",
+  "LC_ALL",
+  "LC_CTYPE",
+  "TZ",
+  "TMPDIR",
+  "XDG_CACHE_HOME",
+  "XDG_CONFIG_HOME",
+  "XDG_DATA_HOME",
+  "BUN_INSTALL_CACHE_DIR",
+  "npm_config_cache",
+  "PIP_CACHE_DIR",
+  "CARGO_HOME"
+]);
+function passes(name) {
+  if (PASSED.has(name))
+    return true;
+  if (name === "GIT_CONFIG_GLOBAL" || name === "GIT_CONFIG_NOSYSTEM")
+    return true;
+  return name.startsWith("GIT_") && !name.startsWith("GIT_CONFIG");
+}
+function workTreeGit(args, added = {}) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && passes(name))
+      env[name] = value;
+  }
+  const user = process.env.ATOMATON_UNTRUSTED_USER ?? "";
+  if (user === "")
+    return { cmd: ["git", ...args], env: { ...env, ...added } };
+  if (process.env.ATOMATON_UNTRUSTED_BUN_CACHE)
+    env.BUN_INSTALL_CACHE_DIR = process.env.ATOMATON_UNTRUSTED_BUN_CACHE;
+  const carried = Object.entries({ ...env, ...added, USER: user, LOGNAME: user }).map(([name, value]) => `${name}=${value}`);
+  return { cmd: ["sudo", "-n", "-u", user, "--", "env", "-i", ...carried, "git", ...args], env: { ...env, ...added } };
+}
+
+// src/domain/machinery/bun-isolation.ts
+var BUN_ISOLATION_FLAGS = ["--config=/dev/null", "--no-env-file"];
+var ISOLATED_BUN = ["bun", ...BUN_ISOLATION_FLAGS].join(" ");
+
 // src/domain/work/closed-target.ts
 function isMerged(target) {
   return target.known && target.kind === "pr" && target.state === "done";
@@ -18604,7 +18647,7 @@ ${reason}` : reason };
 }
 function ghCommand() {
   const fake = (process.env.ATOMATON_FAKE_GH ?? "").trim();
-  return fake ? [process.execPath, fake] : ["gh"];
+  return fake ? [process.execPath, ...BUN_ISOLATION_FLAGS, fake] : ["gh"];
 }
 var METHOD_FLAGS = ["-X", "--method"];
 var BODY_FLAGS = ["-f", "--raw-field", "-F", "--field", "--input", "--field-file"];
@@ -18809,24 +18852,11 @@ function nothingToCommit(result) {
   return /nothing to commit|no changes added to commit/i.test(`${result.stdout} ${result.stderr}`);
 }
 function gitRun(...args) {
-  return run(["git", ...args]);
+  const { cmd, env } = workTreeGit(args);
+  return run(cmd, env);
 }
-function gitRemoteRead(command, ...args) {
-  return retryRead(`git ${command}`, () => gitRun(command, ...args), (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
-}
-function gitRunWith(options, ...args) {
-  const proc = Bun.spawnSync({
-    cmd: ["git", ...args],
-    stdout: "pipe",
-    stderr: "pipe",
-    ...options.stdin !== undefined ? { stdin: Buffer.from(options.stdin) } : {},
-    env: { ...process.env, ...options.env }
-  });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8").trim() : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8").trim() : ""
-  };
+function retryGitRemoteRead(command, run) {
+  return retryRead(`git ${command}`, run, (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
 }
 function mustSucceed(result, what) {
   if (result.code !== 0)
@@ -21019,6 +21049,7 @@ var AGENT_ENV_NAMES = [
   "ATOMATON_UNTRUSTED_BUN_CACHE",
   MACHINERY_ROOT_VAR,
   "GITHUB_REPOSITORY",
+  "GITHUB_SERVER_URL",
   "BRANCH",
   "NUMBER",
   "NOTIFY",
@@ -21731,7 +21762,7 @@ var REQUIRED_AGENT_KEYS = [
 var CONFIG_SCHEMA = {
   children: {
     base_branch: null,
-    environment: { children: { setup_commands: null, extras: null, max_reloads: null } },
+    environment: { children: { system_commands: null, setup_commands: null, extras: null, max_reloads: null } },
     checks: {
       children: {
         jobs: null,
@@ -22434,6 +22465,195 @@ function refuseWhileHeld(dispatch, readOnly) {
   };
 }
 
+// src/adapters/github/git-network.ts
+import { chmodSync, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2, statSync as statSync2, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir } from "os";
+import { join as join2, resolve } from "path";
+var TIMEOUT_MS = 10 * 60 * 1000;
+var SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+function remoteUrl() {
+  const repo = process.env.GITHUB_REPOSITORY ?? "";
+  if (repo === "")
+    throw new Error("GITHUB_REPOSITORY is not set, so there is no remote git may be handed the token for.");
+  return `${process.env.GITHUB_SERVER_URL || "https://github.com"}/${repo}`;
+}
+function isolatedGitEnv(gitDir, remote) {
+  const env = {};
+  for (const [name, value] of Object.entries(process.env)) {
+    if (value !== undefined && !name.startsWith("GIT_"))
+      env[name] = value;
+  }
+  Object.assign(env, {
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_DIR: gitDir,
+    GIT_TERMINAL_PROMPT: "0"
+  });
+  const token = process.env.ATOMATON_GIT_TOKEN || process.env.GH_TOKEN || "";
+  if (token !== "" && remote.startsWith("https://")) {
+    env.GIT_CONFIG_COUNT = "1";
+    env.GIT_CONFIG_KEY_0 = `http.${new URL(remote).origin}/.extraheader`;
+    env.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  }
+  return env;
+}
+function borrowWorkTree(repo) {
+  const common = gitRun("rev-parse", "--git-common-dir");
+  if (common.code !== 0)
+    return;
+  const source = resolve(common.stdout);
+  writeFileSync2(join2(repo.dir, "objects", "info", "alternates"), `${join2(source, "objects")}
+`);
+  try {
+    const path = join2(source, "shallow");
+    if (statSync2(path).isFile()) {
+      const shallow = readFileSync5(path, "utf8").split(`
+`).filter((line) => SHA.test(line));
+      if (shallow.length > 0)
+        writeFileSync2(join2(repo.dir, "shallow"), `${shallow.join(`
+`)}
+`);
+    }
+  } catch {}
+  const listed = gitRun("for-each-ref", "--format=%(objectname)");
+  const shas = [...new Set(listed.stdout.split(`
+`).filter((line) => SHA.test(line)))];
+  if (shas.length === 0)
+    return;
+  const held = repo.git(["cat-file", "--batch-check=%(objectname)"], { stdin: `${shas.join(`
+`)}
+` });
+  const updates = held.stdout.split(`
+`).filter((line) => SHA.test(line)).map((sha) => `create refs/have/${sha} ${sha}
+`);
+  repo.git(["update-ref", "--stdin"], { stdin: updates.join("") });
+}
+function openPrivateRepo() {
+  const url = remoteUrl();
+  const dir = mkdtempSync(join2(tmpdir(), "atomaton-git-"));
+  const remove = () => rmSync2(dir, { recursive: true, force: true });
+  process.once("exit", remove);
+  const repo = {
+    dir,
+    git(args, options = {}) {
+      const env = { ...isolatedGitEnv(dir, url), ...options.env };
+      if (options.cwd !== undefined)
+        delete env.GIT_DIR;
+      const proc = Bun.spawnSync({
+        cmd: ["git", ...args],
+        cwd: options.cwd ?? dir,
+        env,
+        stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: TIMEOUT_MS
+      });
+      const stdout = proc.stdout?.toString("utf8") ?? "";
+      const stderr = proc.stderr?.toString("utf8").trim() ?? "";
+      return {
+        bytes: proc.stdout ?? Buffer.alloc(0),
+        code: proc.exitedDueToTimeout ? 1 : proc.exitCode ?? 1,
+        stdout: options.raw ? stdout : stdout.trim(),
+        stderr: proc.exitedDueToTimeout ? `${stderr}
+git timed out after ${TIMEOUT_MS / 1000}s and was stopped`.trim() : stderr
+      };
+    },
+    dispose() {
+      process.off("exit", remove);
+      remove();
+    }
+  };
+  const init = repo.git(["init", "--quiet", "--bare", "--template=", "--shared=0644", dir]);
+  if (init.code !== 0)
+    throw new Error(`could not create a private git directory: ${init.stderr}`);
+  chmodSync(dir, 493);
+  for (const [name, value] of [
+    ["core.hooksPath", "/dev/null"],
+    ["core.alternateRefsCommand", "true"],
+    ["remote.origin.url", url],
+    ["remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"]
+  ]) {
+    repo.git(["config", name, value]);
+  }
+  return repo;
+}
+var data;
+function dataRepo() {
+  const url = remoteUrl();
+  if (data?.url !== url)
+    data = { url, repo: openPrivateRepo() };
+  return data.repo;
+}
+function openBorrowingRepo() {
+  const repo = openPrivateRepo();
+  borrowWorkTree(repo);
+  return repo;
+}
+function split(args) {
+  return {
+    flags: args.filter((arg) => arg.startsWith("-")),
+    specs: args.filter((arg) => !arg.startsWith("-")).map((spec) => {
+      const [src = "", dst] = spec.replace(/^\+/, "").split(":");
+      return { force: spec.startsWith("+"), src, dst };
+    })
+  };
+}
+function gitFetch(...args) {
+  const { flags, specs } = split(args);
+  const repo = openBorrowingRepo();
+  try {
+    const fetched = retryGitRemoteRead("fetch", () => repo.git([
+      "fetch",
+      "--no-tags",
+      ...flags,
+      "origin",
+      ...specs.map((spec, i) => `+${spec.src}:refs/fetched/${i}`)
+    ]));
+    if (fetched.code !== 0)
+      return fetched;
+    const safe = `safe.directory=${repo.dir}`.replaceAll("'", `'\\''`);
+    return gitRun("fetch", "--no-tags", "--update-shallow", `--upload-pack=git -c '${safe}' upload-pack`, ...flags, repo.dir, ...specs.map((spec, i) => {
+      const dst = spec.dst ?? `refs/remotes/origin/${spec.src.replace(/^refs\/heads\//, "")}`;
+      return `${spec.force || spec.dst === undefined ? "+" : ""}refs/fetched/${i}:${dst}`;
+    }));
+  } finally {
+    repo.dispose();
+  }
+}
+function gitPush(...args) {
+  const { flags, specs } = split(args);
+  const refspecs = [];
+  for (const spec of specs) {
+    let sha = "";
+    if (spec.src !== "") {
+      const read = gitRun("rev-parse", "--verify", spec.src);
+      if (read.code !== 0 || !SHA.test(read.stdout))
+        return { ...read, code: read.code || 1 };
+      sha = read.stdout;
+    }
+    refspecs.push(`${spec.force ? "+" : ""}${sha}:${spec.dst ?? `refs/heads/${spec.src}`}`);
+  }
+  const repo = openBorrowingRepo();
+  try {
+    return repo.git(["push", ...flags, "origin", ...refspecs]);
+  } finally {
+    repo.dispose();
+  }
+}
+function gitLsRemote(...args) {
+  const repo = openPrivateRepo();
+  try {
+    return retryGitRemoteRead("ls-remote", () => repo.git([
+      "ls-remote",
+      ...args.filter((arg) => arg.startsWith("-")),
+      remoteUrl(),
+      ...args.filter((arg) => !arg.startsWith("-"))
+    ]));
+  } finally {
+    repo.dispose();
+  }
+}
+
 // src/domain/record/issue-family.ts
 var ELSEWHERE = "Missing here does not mean it does not exist: read it with get_issue or get_pr.";
 function rows(role, issue) {
@@ -22487,10 +22707,10 @@ var KEPT_UNTOUCHED_MS = 14 * 24 * 60 * 60 * 1000;
 function readDashboardData() {
   const source = `${DASHBOARD_DATA_PATH} on the ${DASHBOARD_BRANCH} branch`;
   const tracking = `refs/remotes/origin/${DASHBOARD_BRANCH}`;
-  const fetched = gitRun("fetch", "--depth=1", "origin", `+refs/heads/${DASHBOARD_BRANCH}:${tracking}`);
+  const fetched = dataRepo().git(["fetch", "--depth=1", "origin", `+refs/heads/${DASHBOARD_BRANCH}:${tracking}`]);
   if (fetched.code !== 0)
     return `Could not fetch ${source}: ${fetched.stderr || fetched.stdout}`;
-  const shown = gitRun("show", `${tracking}:${DASHBOARD_DATA_PATH}`);
+  const shown = dataRepo().git(["show", `${tracking}:${DASHBOARD_DATA_PATH}`]);
   if (shown.code !== 0)
     return `Could not read ${source}: ${shown.stderr || shown.stdout}`;
   let data;
@@ -22513,7 +22733,7 @@ function getIssueFamily() {
 }
 
 // src/entrypoints/tools/lib/harden.ts
-import { statSync as statSync2 } from "fs";
+import { statSync as statSync3 } from "fs";
 
 // src/domain/machinery/tool-hardening.ts
 function pathWithoutWorldWritable(path, isWorldWritable) {
@@ -22541,7 +22761,7 @@ var PR_SET_DUMPABLE = 4;
 var PR_GET_DUMPABLE = 3;
 function inspect(directory) {
   try {
-    return (statSync2(directory).mode & 2) !== 0 ? "writable" : "safe";
+    return (statSync3(directory).mode & 2) !== 0 ? "writable" : "safe";
   } catch {
     return "unreadable";
   }
@@ -22814,7 +23034,7 @@ function turnCommentBody(h) {
 }
 
 // src/adapters/github/ending-comment.ts
-import { existsSync as existsSync4, readFileSync as readFileSync5, writeFileSync as writeFileSync2 } from "fs";
+import { existsSync as existsSync4, readFileSync as readFileSync6, writeFileSync as writeFileSync3 } from "fs";
 
 // src/adapters/github/ops/comment.ts
 function commentOn(repo, number, body) {
@@ -22902,7 +23122,7 @@ function recordEndingComment(commentId, node) {
   if (!path)
     return;
   try {
-    writeFileSync2(path, JSON.stringify({ commentId, node }));
+    writeFileSync3(path, JSON.stringify({ commentId, node }));
   } catch (e) {
     console.error(`could not record the ending comment: ${e.message}`);
   }
@@ -24485,7 +24705,7 @@ function checkedOutBranch() {
   return isLocalBranch(name) ? name : undefined;
 }
 function readOriginBranch(branch) {
-  const { code, stdout, stderr } = gitRemoteRead("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
+  const { code, stdout, stderr } = gitLsRemote("--heads", `refs/heads/${branch}`);
   if (code !== 0) {
     const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
     log6(`WARN ${why}`);
@@ -24504,7 +24724,7 @@ function defaultBranchFrom(lsRemoteSymref) {
   return /^ref:\s+refs\/heads\/([^\s]+)\s+HEAD$/m.exec(lsRemoteSymref)?.[1];
 }
 function readRemoteDefaultBranch() {
-  const symref = gitRemoteRead("ls-remote", "--symref", "origin", "HEAD");
+  const symref = gitLsRemote("--symref", "HEAD");
   if (symref.code !== 0) {
     const why = `could not read origin, so its default branch is unknown: ${symref.stderr || symref.stdout}`;
     log6(`WARN ${why}`);
@@ -24595,7 +24815,7 @@ function materialize(repo, plan, headFallback = true) {
   if (plan.kind === "unknown")
     return { known: false, why: plan.why };
   if (plan.kind === "branch") {
-    const fetched = gitRun("fetch", "origin", `refs/heads/${plan.name}:refs/remotes/origin/${plan.name}`);
+    const fetched = gitFetch(`refs/heads/${plan.name}:refs/remotes/origin/${plan.name}`);
     if (fetched.code)
       return unknownBase(`could not fetch ${plan.name}`);
     return { known: true, branch: plan.name };
@@ -24627,7 +24847,7 @@ function materialize(repo, plan, headFallback = true) {
   const { code, stderr, stdout } = createBranch(repo, parentBranch, sha);
   if (code)
     return unknownBase(`could not create ${parentBranch}: ${stderr || stdout}`);
-  const fetched = gitRun("fetch", "origin", `refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
+  const fetched = gitFetch(`refs/heads/${parentBranch}:refs/remotes/origin/${parentBranch}`);
   if (fetched.code)
     return unknownBase(`could not fetch the new ${parentBranch}`);
   log7(`created parent branch ${parentBranch}`);
@@ -25398,7 +25618,7 @@ function findOpenIssueWithDefect(repo, key) {
 }
 
 // src/entrypoints/tools/mcp/lib/github/issues.ts
-import { readFileSync as readFileSync7 } from "fs";
+import { readFileSync as readFileSync8 } from "fs";
 import { posix } from "path";
 
 // src/domain/machinery/machinery-code.ts
@@ -25725,17 +25945,17 @@ function applyTurnLabels(phase, repo, number, options = {}) {
 }
 
 // src/domain/machinery/shipped-servers.ts
-import { readFileSync as readFileSync6 } from "fs";
-import { dirname, join as join2 } from "path";
+import { readFileSync as readFileSync7 } from "fs";
+import { dirname, join as join3 } from "path";
 import { fileURLToPath as fileURLToPath2 } from "url";
 function defaultPath() {
-  return join2(dirname(fileURLToPath2(import.meta.url)), "..", "..", ...sourceOf(DEFAULTS_FILE).split("/"));
+  return join3(dirname(fileURLToPath2(import.meta.url)), "..", "..", ...sourceOf(DEFAULTS_FILE).split("/"));
 }
 var cached2;
 function toolDefaults(path = defaultPath()) {
   if (cached2)
     return cached2;
-  const parsed = Bun.YAML.parse(readFileSync6(path, "utf8"));
+  const parsed = Bun.YAML.parse(readFileSync7(path, "utf8"));
   cached2 = { watch: parsed.tools?.watch ?? {}, servers: parsed.tools?.servers ?? {} };
   return cached2;
 }
@@ -26116,7 +26336,7 @@ function refuseDeliveredCopy(given, title, body) {
     return;
   let manifest;
   try {
-    manifest = JSON.parse(readFileSync7(machineryPath(RELEASE_MANIFEST), "utf8"));
+    manifest = JSON.parse(readFileSync8(machineryPath(RELEASE_MANIFEST), "utf8"));
   } catch (error) {
     mcpFail(`Nothing was filed: ${RELEASE_MANIFEST} could not be read, so whether \`${path}\` is a delivered copy is unknown (${error.message}).`);
   }
@@ -26872,13 +27092,13 @@ async function requestCloseIssue(args) {
 }
 
 // src/entrypoints/machinery/lib/agent-env.ts
-import { readFileSync as readFileSync8 } from "fs";
+import { readFileSync as readFileSync9 } from "fs";
 function changedSoFar(opsLogPath) {
   if (!opsLogPath)
     return false;
   let content;
   try {
-    content = readFileSync8(opsLogPath, "utf8");
+    content = readFileSync9(opsLogPath, "utf8");
   } catch {
     return false;
   }
@@ -26975,24 +27195,22 @@ function baseEditPrBody(body) {
 }
 
 // src/adapters/github/base-edit.ts
-import { mkdtempSync, rmSync as rmSync2 } from "fs";
-import { tmpdir } from "os";
-import { join as join3 } from "path";
+import { mkdtempSync as mkdtempSync2, rmSync as rmSync3 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join4 } from "path";
 function commitIdentity() {
   const agent = (process.env.AGENT ?? "").trim() || "engineer";
   const name = `atomaton-${agent}`;
   return ["-c", `user.name=${name}`, "-c", `user.email=${name}@users.noreply.github.com`];
 }
-function gitRaw(...args) {
-  const proc = Bun.spawnSync({ cmd: ["git", ...args], stdout: "pipe", stderr: "pipe" });
-  return {
-    code: proc.exitCode ?? 1,
-    stdout: proc.stdout ? proc.stdout.toString("utf8") : "",
-    stderr: proc.stderr ? proc.stderr.toString("utf8") : ""
-  };
+var editing;
+function repo() {
+  if (editing?.cwd !== process.cwd())
+    editing = { cwd: process.cwd(), repo: openBorrowingRepo() };
+  return editing.repo;
 }
 function readBaseFile(baseSha, path) {
-  const listing = gitRun("ls-tree", baseSha, "--", path);
+  const listing = repo().git(["ls-tree", baseSha, "--", path]);
   mustSucceed(listing, `read the tree of ${baseSha.slice(0, 12)}`);
   const line = listing.stdout.split(`
 `).find((entry) => entry.trim() !== "");
@@ -27002,7 +27220,7 @@ function readBaseFile(baseSha, path) {
   if (type !== "blob" || mode === undefined) {
     throw new Error(`\`${path}\` is not a file on this branch (\`${line.trim()}\`), so it cannot be amended.`);
   }
-  const blob = gitRaw("cat-file", "blob", `${baseSha}:${path}`);
+  const blob = repo().git(["cat-file", "blob", `${baseSha}:${path}`], { raw: true });
   mustSucceed(blob, `read \`${path}\` from this branch`);
   return { present: true, text: blob.stdout, mode };
 }
@@ -27017,9 +27235,9 @@ function fetchBaseTip() {
   if (!tip.present)
     throw new Error(`origin has no \`${base}\` branch, so there is nothing to amend.`);
   const remoteRef = `refs/remotes/origin/${base}`;
-  const fetched = gitRun("fetch", "--no-tags", "--no-write-fetch-head", "origin", `+refs/heads/${base}:${remoteRef}`);
+  const fetched = repo().git(["fetch", "--no-tags", "--no-write-fetch-head", "origin", `+refs/heads/${base}:${remoteRef}`]);
   mustSucceed(fetched, `fetch \`${base}\` from origin`);
-  const commit = gitRun("rev-parse", `${remoteRef}^{commit}`);
+  const commit = repo().git(["rev-parse", `${remoteRef}^{commit}`]);
   if (commit.code !== 0) {
     throw new Error(`\`${base}\` was fetched but its commit could not be resolved: ${commit.stderr || commit.stdout}`);
   }
@@ -27029,34 +27247,34 @@ function indexInfoFor(entries) {
   return entries.map((entry) => `${entry.mode} blob ${entry.blob}	${entry.target}\x00`).join("");
 }
 function buildCommitOnBase(baseSha, files, message) {
-  const dir = mkdtempSync(join3(tmpdir(), "atomaton-amend-"));
-  const env = { env: { GIT_INDEX_FILE: join3(dir, "index") } };
+  const dir = mkdtempSync2(join4(tmpdir2(), "atomaton-amend-"));
+  const env = { env: { GIT_INDEX_FILE: join4(dir, "index") } };
   try {
-    const seeded = gitRunWith(env, "read-tree", baseSha);
+    const seeded = repo().git(["read-tree", baseSha], env);
     mustSucceed(seeded, "start from the base branch's tree");
     const staged = [];
     for (const file of files) {
-      const hashed = gitRunWith({ ...env, stdin: file.text }, "hash-object", "-w", "--stdin", "--no-filters");
+      const hashed = repo().git(["hash-object", "-w", "--stdin", "--no-filters"], { ...env, stdin: file.text });
       mustSucceed(hashed, `write \`${file.path}\` into the object store`);
       staged.push({ blob: hashed.stdout, mode: file.mode, target: file.path });
     }
-    const indexed = gitRunWith({ ...env, stdin: indexInfoFor(staged) }, "update-index", "-z", "--index-info");
+    const indexed = repo().git(["update-index", "-z", "--index-info"], { ...env, stdin: indexInfoFor(staged) });
     mustSucceed(indexed, "stage the change");
-    const tree = gitRunWith(env, "write-tree");
+    const tree = repo().git(["write-tree"], env);
     mustSucceed(tree, "write the tree");
-    const missing = files.filter((file) => gitRun("cat-file", "-e", `${tree.stdout}:${file.path}`).code !== 0);
+    const missing = files.filter((file) => repo().git(["cat-file", "-e", `${tree.stdout}:${file.path}`]).code !== 0);
     if (missing.length > 0) {
       throw new Error(`git did not accept ${missing.map((file) => `\`${file.path}\``).join(", ")} into the tree, so nothing was ` + "pushed. A path must be repository-relative and may not contain `..`.");
     }
-    const commit = gitRun(...commitIdentity(), "commit-tree", tree.stdout, "-p", baseSha, "-m", message);
+    const commit = repo().git([...commitIdentity(), "commit-tree", tree.stdout, "-p", baseSha, "-m", message]);
     mustSucceed(commit, "create the commit");
     return commit.stdout.trim();
   } finally {
-    rmSync2(dir, { recursive: true, force: true });
+    rmSync3(dir, { recursive: true, force: true });
   }
 }
 function pushCommit(commit, branch) {
-  const pushed = gitRun("push", "origin", `${commit}:refs/heads/${branch}`);
+  const pushed = repo().git(["push", "origin", `${commit}:refs/heads/${branch}`]);
   if (pushed.code === 0)
     return;
   const output = `${pushed.stderr || pushed.stdout}`;
@@ -27453,14 +27671,14 @@ function handOffAfterCi(a) {
 }
 
 // src/entrypoints/tools/mcp/lib/github/git.ts
-import { readFileSync as readFileSync9 } from "fs";
-import { join as join4 } from "path";
+import { readFileSync as readFileSync10 } from "fs";
+import { join as join5 } from "path";
 function mergeMessage() {
   const dir = gitRun("rev-parse", "--git-dir");
   if (dir.code)
     return "";
   try {
-    const text = readFileSync9(join4(dir.stdout.trim(), "MERGE_MSG"), "utf8");
+    const text = readFileSync10(join5(dir.stdout.trim(), "MERGE_MSG"), "utf8");
     return text.split(`
 `).map((line) => line.trim()).find((line) => line && !line.startsWith("#")) ?? "";
   } catch {
@@ -27476,7 +27694,7 @@ function unresolvedConflictPaths() {
 }
 function holdsConflictMarkers(path) {
   try {
-    const bytes = readFileSync9(path);
+    const bytes = readFileSync10(path);
     if (bytes.includes(0))
       return false;
     return /^(?:<{7} |>{7} )/m.test(bytes.toString("utf8"));
@@ -27517,14 +27735,20 @@ GitHub refused this push permanently. The commit it carried (${from.slice(0, 12)
 GitHub refused this push permanently, so the commit it carried (${from.slice(0, 12)}) was taken ` + `back off '${branch}', which is at ${undo.to.slice(0, 12)} again. ${where} Retrying the same content meets the ` + `same refusal: the message above names the path and the permission, and neither changes on its own.`;
 }
 function pushBranch(branch, undo) {
-  const { code, stdout, stderr } = timed("push", () => gitRun("push", "-u", "origin", branch));
+  const { code, stdout, stderr } = timed("push", () => gitPush(branch));
   if (code) {
     const refusal = stderr || stdout;
     mcpFail(undo && permanentPushRejection(refusal) ? undoRefusedPush(refusal, branch, undo) : refusal);
   }
+  trackPushed(branch);
   const pushed = !/Everything up-to-date/i.test(`${stdout} ${stderr}`);
   timed("dispatch", () => dispatchAfterPush(branch, { retried: !pushed }));
   return pushed;
+}
+function trackPushed(branch) {
+  gitRun("update-ref", `refs/remotes/origin/${branch}`, `refs/heads/${branch}`);
+  gitRun("config", `branch.${branch}.remote`, "origin");
+  gitRun("config", `branch.${branch}.merge`, `refs/heads/${branch}`);
 }
 function dispatchAfterPush(branch, options = {}) {
   const retried = options.retried === true;
@@ -27650,7 +27874,7 @@ function syncBranch(a) {
     mcpFail("Cannot synchronize a branch with uncommitted changes. Commit or discard them first.");
   }
   const remoteRef = `refs/remotes/origin/${branch}`;
-  const fetch = gitRun("fetch", "origin", `refs/heads/${branch}:${remoteRef}`);
+  const fetch = gitFetch(`refs/heads/${branch}:${remoteRef}`);
   if (fetch.code) {
     if (/couldn't find remote ref|not our ref/i.test(fetch.stderr)) {
       return JSON.stringify({
@@ -27707,7 +27931,7 @@ function mergeBaseWith(ref) {
 }
 function deepenToMergeBase(base, branch) {
   const remoteRef = `refs/remotes/origin/${base}`;
-  const fetch = gitRun("fetch", "--unshallow", "origin", `+refs/heads/${base}:${remoteRef}`, `refs/heads/${branch}`);
+  const fetch = gitFetch("--unshallow", `+refs/heads/${base}:${remoteRef}`, `refs/heads/${branch}`);
   if (fetch.code) {
     log2(`this checkout is shallow, and deepening it failed: ${fetch.stderr || fetch.stdout}`);
     return false;
@@ -27732,7 +27956,7 @@ function moveToParentTip(parent) {
     mcpFail("This run has commits that are on no branch of origin yet. Call commit_and_push first.");
   }
   const remoteRef = `refs/remotes/origin/${parent}`;
-  const fetch = timed("fetch", () => gitRun("fetch", "origin", `refs/heads/${parent}:${remoteRef}`));
+  const fetch = timed("fetch", () => gitFetch(`refs/heads/${parent}:${remoteRef}`));
   if (fetch.code)
     mcpFail(`Cannot fetch base branch '${parent}': ${fetch.stderr || fetch.stdout}`);
   const moved = gitRun("checkout", "--detach", remoteRef);
@@ -27771,7 +27995,7 @@ function mergeBaseIntoBranchOrThrow() {
     mcpFail(`'${base}' is both the branch this run is on and its base, so there is nothing to bring in.`);
   }
   const remoteRef = `refs/remotes/origin/${base}`;
-  const fetch = timed("fetch", () => gitRun("fetch", "origin", `refs/heads/${base}:${remoteRef}`));
+  const fetch = timed("fetch", () => gitFetch(`refs/heads/${base}:${remoteRef}`));
   if (fetch.code)
     mcpFail(`Cannot fetch base branch '${base}': ${fetch.stderr || fetch.stdout}`);
   const remoteTip = () => {
@@ -27835,7 +28059,7 @@ function searchCodeOnce(repo, query) {
 }
 
 // src/entrypoints/tools/mcp/lib/github/pr-diff.ts
-import { mkdirSync, writeFileSync as writeFileSync3 } from "fs";
+import { mkdirSync, writeFileSync as writeFileSync4 } from "fs";
 
 // src/domain/work/workspace.ts
 var WORKSPACE_PATH = "/tmp/atomaton-workspace";
@@ -27864,7 +28088,7 @@ function savePrDiff(repo, number, diff) {
   const kept = capText(diff, PR_DIFF_FILE_BUDGET, "head");
   try {
     mkdirSync(PR_DIFF_DIR, { recursive: true });
-    writeFileSync3(saved_to, kept.text);
+    writeFileSync4(saved_to, kept.text);
   } catch (error) {
     throw new Error(`the diff could not be saved to ${saved_to}: ${error.message}`);
   }
@@ -27878,15 +28102,15 @@ function savePrDiff(repo, number, diff) {
 
 // src/entrypoints/tools/mcp/lib/saved-output.ts
 import { createHash as createHash2, randomUUID } from "crypto";
-import { lstatSync as lstatSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync3, renameSync as renameSync2, rmSync as rmSync3, writeFileSync as writeFileSync4 } from "fs";
-import { join as join5 } from "path";
+import { lstatSync as lstatSync2, mkdirSync as mkdirSync2, readdirSync as readdirSync3, renameSync as renameSync2, rmSync as rmSync4, writeFileSync as writeFileSync5 } from "fs";
+import { join as join6 } from "path";
 var OUTPUT_DIR = `${WORKSPACE_PATH}/tool-output`;
 var SAVE_LIMITS = { fileBytes: 768 * 1024, totalBytes: 2 * 1024 * 1024, files: 40 };
 var SAVED_NAME = /^(bash-stdout|bash-stderr|job-log)-[0-9a-f]{12}\.log$/;
 function prune(dir, kept, limits) {
   const others = readdirSync3(dir).filter((name) => name !== kept.name && SAVED_NAME.test(name)).flatMap((name) => {
     try {
-      const { size, mtimeMs } = lstatSync2(join5(dir, name));
+      const { size, mtimeMs } = lstatSync2(join6(dir, name));
       return [{ name, size, mtimeMs }];
     } catch {
       return [];
@@ -27898,7 +28122,7 @@ function prune(dir, kept, limits) {
   for (const file of others) {
     full ||= count + 1 > limits.files || bytes + file.size > limits.totalBytes;
     if (full) {
-      rmSync3(join5(dir, file.name), { force: true });
+      rmSync4(join6(dir, file.name), { force: true });
     } else {
       count += 1;
       bytes += file.size;
@@ -27910,17 +28134,17 @@ function saveOutput(label, text, dir = OUTPUT_DIR, limits = SAVE_LIMITS) {
   const complete = bytes <= limits.fileBytes;
   const content = complete ? text : capText(text, Math.floor(limits.fileBytes / 3), "both").text;
   const name = `${label}-${createHash2("sha256").update(text).digest("hex").slice(0, 12)}.log`;
-  const path = join5(dir, name);
-  const temporary = join5(dir, `.${randomUUID()}.tmp`);
+  const path = join6(dir, name);
+  const temporary = join6(dir, `.${randomUUID()}.tmp`);
   try {
     mkdirSync2(dir, { recursive: true });
     if (!lstatSync2(dir).isDirectory())
       throw new Error(`${dir} is not a directory`);
-    writeFileSync4(temporary, content, { flag: "wx" });
+    writeFileSync5(temporary, content, { flag: "wx" });
     renameSync2(temporary, path);
   } catch (error) {
     try {
-      rmSync3(temporary, { force: true });
+      rmSync4(temporary, { force: true });
     } catch {}
     return { saved: false, error: error.message };
   }
