@@ -717,7 +717,6 @@ jobs:
         with:
           path: ${{ runner.temp }}/atomaton-tool-cache/atomaton-transformers
           key: ${{ steps.reranker.outputs.cache_key }}
-          restore-keys: atomaton-reranker-
         uses: actions/cache/restore@v4
       - name: Make tool hooks executable
         shell: bash

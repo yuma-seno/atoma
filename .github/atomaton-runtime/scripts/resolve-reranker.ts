@@ -1022,12 +1022,19 @@ function loadConfig() {
   return config;
 }
 var DEFAULT_RERANKER = "onnx-community/bge-reranker-v2-m3-ONNX";
+var DEFAULT_RERANKER_REVISION = "6f5ff65298512715a1e669753bc754d2bc8f367b";
 var NO_RERANKER = "none";
-function getRerankerModel() {
+function getReranker() {
   const settings = loadConfig().tools?.servers?.search?.settings;
   const model = settings?.reranker_model?.trim() || DEFAULT_RERANKER;
-  return model.toLowerCase() === NO_RERANKER ? undefined : model;
+  if (model.toLowerCase() === NO_RERANKER)
+    return;
+  const pinned = model === DEFAULT_RERANKER ? DEFAULT_RERANKER_REVISION : "main";
+  return { model, revision: settings?.reranker_revision?.trim() || pinned };
 }
+
+// src/adapters/runner/reranker-weights.ts
+var RERANKER_DTYPE = "q8";
 
 // src/entrypoints/machinery/lib/script-ref.ts
 import { basename } from "path";
@@ -1065,17 +1072,16 @@ ${body}${delimiter}
 
 // src/entrypoints/machinery/resolve-reranker.ts
 var ref = defineScript(import.meta.url);
-function rerankerCacheKey(model) {
-  return `atomaton-reranker-${model.replace(/[/:]/g, "-")}`;
+function rerankerCacheKey({ model, revision }) {
+  return `atomaton-reranker-${`${model}-${revision}`.replace(/[/:]/g, "-")}-${RERANKER_DTYPE}`;
 }
 function main() {
-  const model = getRerankerModel() ?? "none";
-  console.error(`[atomaton-reranker] ${model}`);
-  writeStepOutput({ cache_key: rerankerCacheKey(model) });
+  const reranker = getReranker();
+  console.error(`[atomaton-reranker] ${reranker ? `${reranker.model}@${reranker.revision}` : "none"}`);
+  writeStepOutput({ cache_key: reranker ? rerankerCacheKey(reranker) : "atomaton-reranker-none" });
 }
 if (import.meta.main)
   main();
 export {
-  ref,
-  rerankerCacheKey
+  ref
 };
