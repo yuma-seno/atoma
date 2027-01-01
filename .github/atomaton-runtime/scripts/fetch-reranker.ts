@@ -1025,20 +1025,51 @@ function loadConfig() {
   return config;
 }
 var DEFAULT_RERANKER = "onnx-community/bge-reranker-v2-m3-ONNX";
+var DEFAULT_RERANKER_REVISION = "6f5ff65298512715a1e669753bc754d2bc8f367b";
 var NO_RERANKER = "none";
-function getRerankerModel() {
+function getReranker() {
   const settings = loadConfig().tools?.servers?.search?.settings;
   const model = settings?.reranker_model?.trim() || DEFAULT_RERANKER;
-  return model.toLowerCase() === NO_RERANKER ? undefined : model;
+  if (model.toLowerCase() === NO_RERANKER)
+    return;
+  const pinned = model === DEFAULT_RERANKER ? DEFAULT_RERANKER_REVISION : "main";
+  return { model, revision: settings?.reranker_revision?.trim() || pinned };
 }
 
 // src/adapters/runner/reranker-weights.ts
-async function loadRerankerWeights(model, cacheDir) {
+import { statSync as statSync2 } from "fs";
+import { join } from "path";
+var RERANKER_DTYPE = "q8";
+var WEIGHTS_FILE = "onnx/model_quantized.onnx";
+async function loadRerankerWeights({ model, revision }, cacheDir) {
   const { AutoTokenizer, AutoModelForSequenceClassification, env } = await import("@huggingface/transformers");
   env.cacheDir = cacheDir;
-  const tokenizer = await AutoTokenizer.from_pretrained(model);
-  const cross = await AutoModelForSequenceClassification.from_pretrained(model, { dtype: "q8" });
+  const tokenizer = await AutoTokenizer.from_pretrained(model, { revision });
+  const cross = await AutoModelForSequenceClassification.from_pretrained(model, { revision, dtype: RERANKER_DTYPE });
   return { tokenizer, cross };
+}
+async function verifyRerankerWeights({ model, revision }, cacheDir) {
+  const url = `https://huggingface.co/api/models/${model}/tree/${encodeURIComponent(revision)}?recursive=true`;
+  const response = await fetch(url);
+  if (!response.ok)
+    throw new Error(`${url} answered ${response.status}`);
+  const listed = await response.json();
+  const sizes = new Map(listed.filter((entry) => entry.type === "file").map((entry) => [entry.path, entry.size]));
+  const required = new Set([
+    "config.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    WEIGHTS_FILE,
+    ...[...sizes.keys()].filter((path) => path.startsWith(WEIGHTS_FILE))
+  ]);
+  const dir = join(cacheDir, model, revision === "main" ? "" : revision);
+  for (const file of required) {
+    const expected = sizes.get(file);
+    const actual = statSync2(join(dir, file), { throwIfNoEntry: false })?.size;
+    if (expected === undefined || actual !== expected) {
+      throw new Error(`${model}@${revision}: ${file} is ${actual ?? "missing"}, the repository lists ${expected ?? "no such file"}`);
+    }
+  }
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -1056,11 +1087,12 @@ async function main() {
     console.error("usage: fetch-reranker.ts --dir DIR");
     process.exit(2);
   }
-  const model = getRerankerModel();
-  if (model === undefined)
+  const reranker = getReranker();
+  if (reranker === undefined)
     return console.log("fetch-reranker: no reranker is configured");
-  await loadRerankerWeights(model, values.dir);
-  console.log(`fetch-reranker: ${model} is in ${values.dir}`);
+  await loadRerankerWeights(reranker, values.dir);
+  await verifyRerankerWeights(reranker, values.dir);
+  console.log(`fetch-reranker: ${reranker.model}@${reranker.revision} is in ${values.dir}`);
 }
 if (import.meta.main)
   await main();

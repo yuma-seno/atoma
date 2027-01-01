@@ -19278,11 +19278,15 @@ function loadConfig() {
   return config;
 }
 var DEFAULT_RERANKER = "onnx-community/bge-reranker-v2-m3-ONNX";
+var DEFAULT_RERANKER_REVISION = "6f5ff65298512715a1e669753bc754d2bc8f367b";
 var NO_RERANKER = "none";
-function getRerankerModel() {
+function getReranker() {
   const settings = loadConfig().tools?.servers?.search?.settings;
   const model = settings?.reranker_model?.trim() || DEFAULT_RERANKER;
-  return model.toLowerCase() === NO_RERANKER ? undefined : model;
+  if (model.toLowerCase() === NO_RERANKER)
+    return;
+  const pinned = model === DEFAULT_RERANKER ? DEFAULT_RERANKER_REVISION : "main";
+  return { model, revision: settings?.reranker_revision?.trim() || pinned };
 }
 function getDeferBelow() {
   const value = loadConfig().api_quota?.defer_below;
@@ -19290,11 +19294,12 @@ function getDeferBelow() {
 }
 
 // src/adapters/runner/reranker-weights.ts
-async function loadRerankerWeights(model, cacheDir) {
+var RERANKER_DTYPE = "q8";
+async function loadRerankerWeights({ model, revision }, cacheDir) {
   const { AutoTokenizer, AutoModelForSequenceClassification, env } = await import("@huggingface/transformers");
   env.cacheDir = cacheDir;
-  const tokenizer = await AutoTokenizer.from_pretrained(model);
-  const cross = await AutoModelForSequenceClassification.from_pretrained(model, { dtype: "q8" });
+  const tokenizer = await AutoTokenizer.from_pretrained(model, { revision });
+  const cross = await AutoModelForSequenceClassification.from_pretrained(model, { revision, dtype: RERANKER_DTYPE });
   return { tokenizer, cross };
 }
 
@@ -21514,14 +21519,14 @@ function cacheDirectory() {
   return `${base}/${MODEL_CACHE_DIR}`;
 }
 async function loadRerankerOnce() {
-  const model = getRerankerModel();
-  if (model === undefined)
+  const reranker = getReranker();
+  if (reranker === undefined)
     return;
   const cacheDir = cacheDirectory();
   log3(`model cache: ${cacheDir}`);
   const started = Date.now();
-  const { tokenizer, cross } = await loadRerankerWeights(model, cacheDir);
-  log3(`reranker ${model} loaded in ${((Date.now() - started) / 1000).toFixed(1)}s`);
+  const { tokenizer, cross } = await loadRerankerWeights(reranker, cacheDir);
+  log3(`reranker ${reranker.model}@${reranker.revision} loaded in ${((Date.now() - started) / 1000).toFixed(1)}s`);
   return {
     async score(query, documents) {
       const scores = [];
