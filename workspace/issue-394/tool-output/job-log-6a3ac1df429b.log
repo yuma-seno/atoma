@@ -1,0 +1,790 @@
+Current runner version: '2.338.2'
+##[group]Runner Image Provisioner
+Hosted Compute Agent
+Version: 20261216.650
+Commit: 986ba954cf47196e0e30b8eb79190c7831863610
+Build Date: 2026-12-16T19:58:31Z
+Worker ID: {1975052d-7657-4f34-ba4a-aca587538ddd}
+Region: eastus2
+Cloud: Azure
+##[endgroup]
+##[group]Operating System
+Ubuntu
+26.04.1
+LTS
+##[endgroup]
+##[group]Runner Image
+Image: ubuntu-26.04
+Version: 20261220.41.1
+Included Software: https://github.com/actions/runner-images/blob/ubuntu26/20261220.41/images/ubuntu/Ubuntu2604-Readme.md
+Image Release: https://github.com/actions/runner-images/releases/tag/ubuntu26%2F20261220.41
+##[endgroup]
+##[group]GITHUB_TOKEN Permissions
+Contents: read
+Metadata: read
+##[endgroup]
+Secret source: Actions
+Cache mode: read
+Prepare workflow directory
+Prepare all required actions
+Getting action download info
+Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Download action repository 'actions/cache@v4' (SHA:0057852bfaa89a56745cba8c7296529d2fc39830)
+Download action repository 'oven-sh/setup-bun@v2' (SHA:0c5077e51419868618aeaa5fe8019c62421857d6)
+Download action repository 'actions/upload-artifact@v4' (SHA:ea165f8d65b6e75b540449e92b4886f43607fa02)
+Complete job name: checks-w1 (test)
+##[group]Run marker="$HOME/.atomaton-runner-used"
+marker="$HOME/.atomaton-runner-used"
+if [ -e "$marker" ]; then
+  echo "::error::This runner has already run an Atomaton job ($marker exists), so what that job left could reach this one."
+  echo "::error::Use runners that are discarded after one job (a fresh container or VM for each). See docs/how-to/run-on-a-self-hosted-runner.md."
+  exit 1
+fi
+: > "$marker"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+##[endgroup]
+##[group]Run echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+echo "ATOMATON_GH_CALLS_FILE=${RUNNER_TEMP}/gh-calls.jsonl" >> "$GITHUB_ENV"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+##[endgroup]
+##[group]Run actions/checkout@v4
+with:
+  ref: b826bb550df80d87511810eb813d118be80280f6
+  fetch-depth: 1
+  persist-credentials: false
+  repository: yuma-seno/atoma
+  token: ***
+  ssh-strict: true
+  ssh-user: git
+  clean: true
+  sparse-checkout-cone-mode: true
+  fetch-tags: false
+  show-progress: true
+  lfs: false
+  submodules: false
+  set-safe-directory: true
+  allow-unsafe-pr-checkout: false
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+##[endgroup]
+Syncing repository: yuma-seno/atoma
+##[group]Getting Git version info
+Working directory is '/home/runner/work/atoma/atoma'
+[command]/usr/bin/git version
+git version 2.56.1
+##[endgroup]
+Temporarily overriding HOME='/home/runner/work/_temp/6c21acb6-22fa-4383-bd66-ee93a515083e' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/runner/work/atoma/atoma
+Deleting the contents of '/home/runner/work/atoma/atoma'
+##[group]Initializing the repository
+[command]/usr/bin/git init /home/runner/work/atoma/atoma
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+Initialized empty Git repository in /home/runner/work/atoma/atoma/.git/
+[command]/usr/bin/git remote add origin https://github.com/yuma-seno/atoma
+##[endgroup]
+##[group]Disabling automatic garbage collection
+[command]/usr/bin/git config --local gc.auto 0
+##[endgroup]
+##[group]Setting up auth
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+[command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+##[endgroup]
+##[group]Fetching the repository
+[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin b826bb550df80d87511810eb813d118be80280f6
+From https://github.com/yuma-seno/atoma
+ * branch            b826bb550df80d87511810eb813d118be80280f6 -> FETCH_HEAD
+##[endgroup]
+##[group]Determining the checkout info
+##[endgroup]
+[command]/usr/bin/git sparse-checkout disable
+[command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+##[group]Checking out the ref
+[command]/usr/bin/git checkout --progress --force b826bb550df80d87511810eb813d118be80280f6
+Note: switching to 'b826bb550df80d87511810eb813d118be80280f6'.
+
+You are in 'detached HEAD' state. You can look around, make experimental
+changes and commit them, and you can discard any commits you make in this
+state without impacting any branches by switching back to a branch.
+
+If you want to create a new branch to retain commits you create, you may
+do so (now or later) by using -c with the switch command. Example:
+
+  git switch -c <new-branch-name>
+
+Or undo this operation with:
+
+  git switch -
+
+Turn off this advice by setting config variable advice.detachedHead to false
+
+HEAD is now at b826bb5 Defer overflowing eager MCP tools behind a small proxy for antigravity
+##[endgroup]
+[command]/usr/bin/git log -1 --format=%H
+b826bb550df80d87511810eb813d118be80280f6
+##[group]Removing auth
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+http.https://github.com/.extraheader
+[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+##[endgroup]
+##[group]Run actions/checkout@v4
+with:
+  ref: main
+  path: atomaton-machinery
+  persist-credentials: false
+  repository: yuma-seno/atoma
+  token: ***
+  ssh-strict: true
+  ssh-user: git
+  clean: true
+  sparse-checkout-cone-mode: true
+  fetch-depth: 1
+  fetch-tags: false
+  show-progress: true
+  lfs: false
+  submodules: false
+  set-safe-directory: true
+  allow-unsafe-pr-checkout: false
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+##[endgroup]
+Syncing repository: yuma-seno/atoma
+##[group]Getting Git version info
+Working directory is '/home/runner/work/atoma/atoma/atomaton-machinery'
+[command]/usr/bin/git version
+git version 2.56.1
+##[endgroup]
+Temporarily overriding HOME='/home/runner/work/_temp/777a3755-c391-48b3-b52c-d49a75f4a69a' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/runner/work/atoma/atoma/atomaton-machinery
+##[group]Initializing the repository
+[command]/usr/bin/git init /home/runner/work/atoma/atoma/atomaton-machinery
+hint: Using 'master' as the name for the initial branch. This default branch name
+hint: will change to "main" in Git 3.0. To configure the initial branch name
+hint: to use in all of your new repositories, which will suppress this warning,
+hint: call:
+hint:
+hint: 	git config --global init.defaultBranch <name>
+hint:
+hint: Names commonly chosen instead of 'master' are 'main', 'trunk' and
+hint: 'development'. The just-created branch can be renamed via this command:
+hint:
+hint: 	git branch -m <name>
+hint:
+hint: Disable this message with "git config set advice.defaultBranchName false"
+Initialized empty Git repository in /home/runner/work/atoma/atoma/atomaton-machinery/.git/
+[command]/usr/bin/git remote add origin https://github.com/yuma-seno/atoma
+##[endgroup]
+##[group]Disabling automatic garbage collection
+[command]/usr/bin/git config --local gc.auto 0
+##[endgroup]
+##[group]Setting up auth
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+[command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+##[endgroup]
+##[group]Fetching the repository
+[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +refs/heads/main*:refs/remotes/origin/main* +refs/tags/main*:refs/tags/main*
+From https://github.com/yuma-seno/atoma
+ * [new branch]      main       -> origin/main
+##[endgroup]
+##[group]Determining the checkout info
+[command]/usr/bin/git branch --list --remote origin/main
+  origin/main
+##[endgroup]
+[command]/usr/bin/git sparse-checkout disable
+[command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+##[group]Checking out the ref
+[command]/usr/bin/git checkout --progress --force -B main refs/remotes/origin/main
+Switched to a new branch 'main'
+branch 'main' set up to track 'origin/main'.
+##[endgroup]
+[command]/usr/bin/git log -1 --format=%H
+e88f89499e123554016a430366555e0996a731fa
+##[group]Removing auth
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+http.https://github.com/.extraheader
+[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+##[endgroup]
+##[group]Run rm -rf "${RUNNER_TEMP}/atomaton-machinery"
+rm -rf "${RUNNER_TEMP}/atomaton-machinery"
+mv "atomaton-machinery" "${RUNNER_TEMP}/atomaton-machinery"
+echo "ATOMATON_MACHINERY_ROOT=${RUNNER_TEMP}/atomaton-machinery" >> "$GITHUB_ENV"
+echo "machinery moved to ${RUNNER_TEMP}/atomaton-machinery; the work tree holds only the repository"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+##[endgroup]
+machinery moved to /home/runner/work/_temp/atomaton-machinery; the work tree holds only the repository
+##[group]Run if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
+layout=$(printf '%s\n%s\n' "$HOME" "$GITHUB_WORKSPACE" | $sum | cut -c1-16)
+if grep -qsw avx2 /proc/cpuinfo; then cpu=avx2; else cpu=baseline; fi
+echo "key=bun-1.4.2-$RUNNER_OS-$RUNNER_ARCH-$cpu-$layout" >> "$GITHUB_OUTPUT"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+##[endgroup]
+##[group]Run actions/cache/restore@v4
+with:
+  path: ~/.bun/bin/bun
+  key: bun-1.4.2-Linux-X64-avx2-6c979076f849cc88
+  enableCrossOsArchive: false
+  fail-on-cache-miss: false
+  lookup-only: false
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+##[endgroup]
+(node:2435) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+Cache hit for: bun-1.4.2-Linux-X64-avx2-6c979076f849cc88
+(node:2435) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+Received 35684131 of 35684131 (100.0%), 187.0 MBs/sec
+Cache Size: ~34 MB (35684131 B)
+[command]/usr/bin/tar -xf /home/runner/work/_temp/8ba6d795-ef48-4746-a095-ef16c6486571/cache.tzst -P -C /home/runner/work/atoma/atoma --use-compress-program unzstd
+Cache restored successfully
+Cache restored from key: bun-1.4.2-Linux-X64-avx2-6c979076f849cc88
+##[group]Run oven-sh/setup-bun@v2
+with:
+  bun-version: 1.4.2
+  no-cache: true
+  token: ***
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+##[endgroup]
+[command]/home/runner/.bun/bin/bun --revision
+1.4.2+744846f84
+Using existing Bun installation: 1.4.2+744846f84
+##[group]Run bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/plan-environment-extras.ts"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+  ATOMATON_EXTRAS: []
+  ATOMATON_EXTRAS_AGENT: 
+##[endgroup]
+##[warning]/home/runner/work/_temp/atomaton-machinery/.github/atomaton/config.yaml: `chain.after_runs_without_change` in config.yaml is a setting Atomaton no longer reads. The line can be deleted.
+##[group]Run bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts" --stage "system"
+bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts" --stage "system"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+  ATOMATON_EXTRAS: []
+##[endgroup]
+##[warning]/home/runner/work/_temp/atomaton-machinery/.github/atomaton/config.yaml: `chain.after_runs_without_change` in config.yaml is a setting Atomaton no longer reads. The line can be deleted.
+Running environment setup command: rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
+info: syncing channel updates for 1.95.0-x86_64-unknown-linux-gnu
+info: latest update on 2026-04-16 for version 1.95.0 (59807616e 2026-04-14)
+info: downloading 5 components
+
+  1.95.0-x86_64-unknown-linux-gnu installed - rustc 1.95.0 (59807616e 2026-04-14)
+
+##[group]Run bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts" --stage "project"
+bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/run-environment-setup.ts" --stage "project"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+##[endgroup]
+##[warning]/home/runner/work/_temp/atomaton-machinery/.github/atomaton/config.yaml: `chain.after_runs_without_change` in config.yaml is a setting Atomaton no longer reads. The line can be deleted.
+No environment.setup_commands configured; skipping.
+##[group]Run echo "$ATOMATON_COMMANDS" | jq -c ".[]" | while IFS= read -r element; do
+echo "$ATOMATON_COMMANDS" | jq -c ".[]" | while IFS= read -r element; do
+  command=$(echo "$element" | jq -r .)
+  title=${command%%$'\n'*}
+  echo "::group::$title"
+  if ! bash -e -c "$command" </dev/null; then
+    echo "::endgroup::"
+    echo "::error::test: $title"
+    exit 1
+  fi
+  echo "::endgroup::"
+done
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+  ATOMATON_COMMANDS: [
+  "cargo fmt --check",
+  "cargo clippy -- -D warnings",
+  "cargo test --locked"
+]
+  ATOMATON_DEFAULT_BRANCH: main
+##[endgroup]
+##[group]cargo fmt --check
+##[endgroup]
+##[group]cargo clippy -- -D warnings
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded equivalent v1.0.2
+  Downloaded anstyle-query v1.1.5
+  Downloaded agent-client-protocol-derive v5.9.0
+  Downloaded anstyle-parse v1.0.0
+  Downloaded is_terminal_polyfill v1.70.2
+  Downloaded darling_macro v0.24.1
+  Downloaded parking_lot v0.12.5
+  Downloaded futures-core v0.3.34
+  Downloaded ident_case v1.0.1
+  Downloaded errno v0.3.14
+  Downloaded clap_lex v1.1.0
+  Downloaded strsim v0.11.1
+  Downloaded lru-slab v0.1.2
+  Downloaded idna_adapter v1.2.2
+  Downloaded powerfmt v0.2.1
+  Downloaded percent-encoding v2.3.2
+  Downloaded fastrand v2.4.1
+  Downloaded sync_wrapper v1.0.2
+  Downloaded indexmap v1.9.3
+  Downloaded toml_write v0.1.2
+  Downloaded jiff-core v0.1.8
+  Downloaded zerovec v0.11.6
+  Downloaded utf8parse v0.2.2
+  Downloaded zeroize v1.8.2
+  Downloaded zmij v1.0.21
+  Downloaded scopeguard v1.2.0
+  Downloaded stable_deref_trait v1.2.1
+  Downloaded serde_spanned v0.6.9
+  Downloaded libc v0.2.186
+  Downloaded zerofrom v0.1.8
+  Downloaded zerotrie v0.2.4
+  Downloaded writeable v0.6.3
+  Downloaded tracing-log v0.2.0
+  Downloaded atomic-waker v1.1.2
+  Downloaded tracing-attributes v0.1.31
+  Downloaded yoke v0.8.3
+  Downloaded unsafe-libyaml v0.2.11
+  Downloaded uuid v1.29.3
+  Downloaded tower v0.5.3
+  Downloaded unicode-segmentation v1.14.0
+  Downloaded rand v0.9.4
+  Downloaded tower-http v0.6.11
+  Downloaded schemars v1.2.3
+  Downloaded serde_json v1.0.157
+  Downloaded winnow v0.7.15
+  Downloaded serde_with v3.25.0
+  Downloaded zerocopy v0.8.52
+  Downloaded jiff v0.2.46
+  Downloaded time v0.3.55
+  Downloaded zerofrom-derive v0.1.7
+  Downloaded bytes v1.11.1
+  Downloaded syn v2.0.117
+  Downloaded syn v3.0.10
+  Downloaded regex-syntax v0.8.11
+  Downloaded quinn-proto v0.11.14
+  Downloaded rustls v0.23.40
+  Downloaded webpki-roots v1.0.7
+  Downloaded tracing-subscriber v0.3.23
+  Downloaded reqwest v0.12.28
+  Downloaded tracing v0.1.44
+  Downloaded schemars v0.9.0
+  Downloaded url v2.5.8
+  Downloaded unicode-ident v1.0.24
+  Downloaded toml_edit v0.22.27
+  Downloaded serde v1.0.228
+  Downloaded ryu v1.0.23
+  Downloaded rustls-webpki v0.103.13
+  Downloaded regex-automata v0.4.14
+  Downloaded quinn v0.11.9
+  Downloaded tracing-core v0.1.36
+  Downloaded tokio-rustls v0.26.4
+  Downloaded tinyvec v1.11.0
+  Downloaded time-macros v0.2.32
+  Downloaded smallvec v1.15.2
+  Downloaded sharded-slab v0.1.7
+  Downloaded serde_yaml v0.9.34+deprecated
+  Downloaded serde_core v1.0.228
+  Downloaded semver v1.0.28
+  Downloaded rustls-pki-types v1.14.1
+  Downloaded proc-macro2 v1.0.106
+  Downloaded toml_datetime v0.6.11
+  Downloaded tinystr v0.8.3
+  Downloaded synstructure v0.13.2
+  Downloaded socket2 v0.6.4
+  Downloaded toml v0.8.23
+  Downloaded thread_local v1.1.9
+  Downloaded quinn-udp v0.5.14
+  Downloaded pin-project v1.2.0
+  Downloaded thiserror-impl v2.0.18
+  Downloaded thiserror v2.0.18
+  Downloaded strum_macros v0.28.0
+  Downloaded slab v0.4.12
+  Downloaded ring v0.17.14
+  Downloaded serde_with_macros v3.25.0
+  Downloaded serde_derive v1.0.228
+  Downloaded hyper v1.10.1
+  Downloaded http v1.4.2
+  Downloaded tokio-macros v2.7.0
+  Downloaded signal-hook-registry v1.4.8
+  Downloaded shlex v2.0.1
+  Downloaded rustc_version v0.4.1
+  Downloaded rustc-hash v2.1.2
+  Downloaded ref-cast v1.0.27
+  Downloaded rand_core v0.9.5
+  Downloaded rand_chacha v0.9.0
+  Downloaded ppv-lite86 v0.2.21
+  Downloaded pin-project-lite v0.2.17
+  Downloaded tokio v1.52.3
+  Downloaded parking_lot_core v0.9.12
+  Downloaded indexmap v2.14.0
+  Downloaded idna v1.1.0
+  Downloaded yoke-derive v0.8.2
+  Downloaded utf8_iter v1.0.4
+  Downloaded untrusted v0.9.0
+  Downloaded unicode-xid v0.2.6
+  Downloaded try-lock v0.2.5
+  Downloaded tower-service v0.3.3
+  Downloaded tower-layer v0.3.3
+  Downloaded tinyvec_macros v0.1.1
+  Downloaded strum v0.28.0
+  Downloaded serde_urlencoded v0.7.1
+  Downloaded ref-cast-impl v1.0.27
+  Downloaded icu_normalizer_data v2.2.0
+  Downloaded icu_collections v2.2.0
+  Downloaded chrono v0.4.46
+  Downloaded cc v1.2.63
+  Downloaded icu_properties_data v2.2.0
+  Downloaded icu_normalizer v2.2.0
+  Downloaded http-body v1.0.1
+  Downloaded hex v0.4.3
+  Downloaded base64 v0.22.1
+  Downloaded zerovec-derive v0.11.3
+  Downloaded log v0.4.32
+  Downloaded jiff-core v1.1.1
+  Downloaded hyper-rustls v0.27.9
+  Downloaded bs58 v0.5.1
+  Downloaded lock_api v0.4.14
+  Downloaded http-body-util v0.1.3
+  Downloaded futures-io v0.3.34
+  Downloaded quote v1.0.45
+  Downloaded pin-project-internal v1.2.0
+  Downloaded parking v2.2.1
+  Downloaded nu-ansi-term v0.50.3
+  Downloaded matchers v0.2.0
+  Downloaded jiff v1.1.1
+  Downloaded iana-time-zone v0.1.65
+  Downloaded autocfg v1.5.2
+  Downloaded agent-client-protocol v5.9.0
+  Downloaded want v0.3.1
+  Downloaded time-core v0.1.9
+  Downloaded num-traits v0.2.19
+  Downloaded lazy_static v1.5.0
+  Downloaded ipnet v2.12.0
+  Downloaded heck v0.5.0
+  Downloaded futures-util v0.3.34
+  Downloaded agent-client-protocol-schema v1.25.0
+  Downloaded hyper-util v0.1.20
+  Downloaded hashbrown v0.17.1
+  Downloaded hashbrown v0.12.3
+  Downloaded derive_more-impl v2.1.1
+  Downloaded derive_more v2.1.1
+  Downloaded darling_core v0.24.1
+  Downloaded clap_builder v4.6.0
+  Downloaded clap v4.6.1
+  Downloaded cfg-if v1.0.4
+  Downloaded bitflags v2.13.0
+  Downloaded base64 v0.23.1
+  Downloaded aho-corasick v1.1.4
+  Downloaded num-conv v0.2.2
+  Downloaded mio v1.2.1
+  Downloaded memchr v2.8.2
+  Downloaded icu_provider v2.2.0
+  Downloaded icu_properties v2.2.0
+  Downloaded icu_locale_core v2.2.0
+  Downloaded futures-concurrency v7.7.1
+  Downloaded getrandom v0.4.2
+  Downloaded getrandom v0.3.4
+  Downloaded futures-lite v2.7.0
+  Downloaded futures-channel v0.3.34
+  Downloaded futures v0.3.34
+  Downloaded find-msvc-tools v0.1.9
+  Downloaded darling v0.24.1
+  Downloaded clap_derive v4.6.1
+  Downloaded async-trait v0.1.89
+  Downloaded anyhow v1.0.102
+  Downloaded subtle v2.6.1
+  Downloaded potential_utf v0.1.5
+  Downloaded once_cell v1.21.4
+  Downloaded litemap v0.8.2
+  Downloaded itoa v1.0.18
+  Downloaded httparse v1.10.1
+  Downloaded getrandom v0.2.17
+  Downloaded displaydoc v0.2.6
+  Downloaded colorchoice v1.0.5
+  Downloaded foldhash v0.2.0
+  Downloaded fixedbitset v0.5.9
+  Downloaded deranged v0.5.9
+  Downloaded convert_case v0.10.0
+  Downloaded futures-sink v0.3.34
+  Downloaded futures-macro v0.3.34
+  Downloaded futures-task v0.3.34
+  Downloaded cfg_aliases v0.2.1
+  Downloaded anstyle v1.0.14
+  Downloaded anstream v1.0.0
+  Downloaded dyn-clone v1.0.20
+  Downloaded form_urlencoded v1.2.2
+   Compiling proc-macro2 v1.0.106
+   Compiling unicode-ident v1.0.24
+   Compiling quote v1.0.45
+   Compiling libc v0.2.186
+    Checking cfg-if v1.0.4
+    Checking smallvec v1.15.2
+    Checking pin-project-lite v0.2.17
+    Checking stable_deref_trait v1.2.1
+   Compiling serde_core v1.0.228
+    Checking itoa v1.0.18
+    Checking futures-core v0.3.34
+   Compiling serde v1.0.228
+   Compiling parking_lot_core v0.9.12
+    Checking bytes v1.11.1
+   Compiling syn v2.0.117
+   Compiling syn v3.0.10
+    Checking memchr v2.8.2
+    Checking futures-sink v0.3.34
+   Compiling shlex v2.0.1
+    Checking scopeguard v1.2.0
+    Checking futures-io v0.3.34
+    Checking once_cell v1.21.4
+   Compiling find-msvc-tools v0.1.9
+   Compiling cc v1.2.63
+    Checking lock_api v0.4.14
+    Checking futures-channel v0.3.34
+    Checking errno v0.3.14
+    Checking litemap v0.8.2
+    Checking hashbrown v0.17.1
+    Checking writeable v0.6.3
+    Checking equivalent v1.0.2
+    Checking indexmap v2.14.0
+   Compiling ring v0.17.14
+    Checking signal-hook-registry v1.4.8
+    Checking parking_lot v0.12.5
+    Checking socket2 v0.6.4
+    Checking mio v1.2.1
+    Checking futures-task v0.3.34
+   Compiling icu_normalizer_data v2.2.0
+    Checking utf8_iter v1.0.4
+   Compiling icu_properties_data v2.2.0
+    Checking slab v0.4.12
+   Compiling synstructure v0.13.2
+    Checking tracing-core v0.1.36
+    Checking http v1.4.2
+   Compiling futures-macro v0.3.34
+   Compiling zmij v1.0.21
+    Checking percent-encoding v2.3.2
+   Compiling zerofrom-derive v0.1.7
+   Compiling yoke-derive v0.8.2
+   Compiling zerovec-derive v0.11.3
+   Compiling displaydoc v0.2.6
+    Checking zerofrom v0.1.8
+    Checking yoke v0.8.3
+   Compiling serde_derive v1.0.228
+    Checking zerovec v0.11.6
+    Checking zerotrie v0.2.4
+   Compiling tokio-macros v2.7.0
+    Checking tinystr v0.8.3
+    Checking icu_locale_core v2.2.0
+    Checking potential_utf v0.1.5
+    Checking icu_collections v2.2.0
+    Checking tokio v1.52.3
+    Checking icu_provider v2.2.0
+    Checking futures-util v0.3.34
+   Compiling ident_case v1.0.1
+   Compiling strsim v0.11.1
+    Checking zeroize v1.8.2
+    Checking rustls-pki-types v1.14.1
+   Compiling darling_core v0.24.1
+   Compiling tracing-attributes v0.1.31
+    Checking http-body v1.0.1
+    Checking getrandom v0.2.17
+   Compiling serde_json v1.0.157
+   Compiling heck v0.5.0
+    Checking untrusted v0.9.0
+   Compiling httparse v1.10.1
+    Checking tracing v0.1.44
+    Checking icu_properties v2.2.0
+    Checking icu_normalizer v2.2.0
+   Compiling darling_macro v0.24.1
+    Checking tower-service v0.3.3
+   Compiling unicode-segmentation v1.14.0
+   Compiling rustls v0.23.40
+    Checking foldhash v0.2.0
+    Checking try-lock v0.2.5
+    Checking rustls-webpki v0.103.13
+    Checking want v0.3.1
+   Compiling convert_case v0.10.0
+    Checking idna_adapter v1.2.2
+   Compiling darling v0.24.1
+    Checking form_urlencoded v1.2.2
+   Compiling unicode-xid v0.2.6
+    Checking utf8parse v0.2.2
+    Checking subtle v2.6.1
+    Checking atomic-waker v1.1.2
+   Compiling getrandom v0.4.2
+   Compiling anyhow v1.0.102
+    Checking hyper v1.10.1
+    Checking anstyle-parse v1.0.0
+   Compiling derive_more-impl v2.1.1
+   Compiling serde_with_macros v3.25.0
+    Checking idna v1.1.0
+   Compiling strum_macros v0.28.0
+   Compiling pin-project-internal v1.2.0
+    Checking sync_wrapper v1.0.2
+    Checking regex-syntax v0.8.11
+    Checking tower-layer v0.3.3
+    Checking is_terminal_polyfill v1.70.2
+    Checking colorchoice v1.0.5
+    Checking log v0.4.32
+    Checking ipnet v2.12.0
+    Checking anstyle v1.0.14
+    Checking parking v2.2.1
+    Checking ryu v1.0.23
+    Checking base64 v0.22.1
+    Checking anstyle-query v1.1.5
+    Checking fastrand v2.4.1
+    Checking anstream v1.0.0
+    Checking regex-automata v0.4.14
+    Checking futures-lite v2.7.0
+    Checking hyper-util v0.1.20
+    Checking strum v0.28.0
+    Checking tokio-rustls v0.26.4
+    Checking tower v0.5.3
+    Checking pin-project v1.2.0
+    Checking derive_more v2.1.1
+    Checking serde_with v3.25.0
+    Checking url v2.5.8
+    Checking toml_datetime v0.6.11
+    Checking serde_spanned v0.6.9
+    Checking webpki-roots v1.0.7
+    Checking bitflags v2.13.0
+    Checking toml_write v0.1.2
+    Checking clap_lex v1.1.0
+    Checking winnow v0.7.15
+    Checking lazy_static v1.5.0
+    Checking fixedbitset v0.5.9
+    Checking clap_builder v4.6.0
+    Checking futures-concurrency v7.7.1
+    Checking agent-client-protocol-schema v1.25.0
+    Checking toml_edit v0.22.27
+    Checking sharded-slab v0.1.7
+    Checking matchers v0.2.0
+    Checking tower-http v0.6.11
+    Checking hyper-rustls v0.27.9
+    Checking uuid v1.29.3
+    Checking serde_urlencoded v0.7.1
+    Checking tracing-log v0.2.0
+   Compiling clap_derive v4.6.1
+    Checking http-body-util v0.1.3
+    Checking futures v0.3.34
+   Compiling agent-client-protocol-derive v5.9.0
+    Checking thread_local v1.1.9
+    Checking nu-ansi-term v0.50.3
+    Checking unsafe-libyaml v0.2.11
+    Checking rustc-hash v2.1.2
+    Checking serde_yaml v0.9.34+deprecated
+    Checking clap v4.6.1
+    Checking tracing-subscriber v0.3.23
+    Checking reqwest v0.12.28
+    Checking toml v0.8.23
+   Compiling async-trait v0.1.89
+    Checking agent-client-protocol v5.9.0
+    Checking atoma v0.12.17 (/home/runner/work/atoma/atoma)
+error: associated function `start` is never used
+   --> src/infra/mcp_bridge.rs:114:18
+    |
+111 | impl McpHttpBridge {
+    | ------------------ associated function in this implementation
+...
+114 |     pub async fn start(host: Arc<dyn AcpToolHost>) -> Result<Self> {
+    |                  ^^^^^
+    |
+    = note: `-D dead-code` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[expect(dead_code)]` or `#[allow(dead_code)]`
+
+error: could not compile `atoma` (bin "atoma") due to 1 previous error
+##[endgroup]
+##[error]test: cargo clippy -- -D warnings
+##[error]Process completed with exit code 1.
+##[group]Run bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --index "1"
+bun --config=/dev/null --no-env-file run "${ATOMATON_MACHINERY_ROOT:?the machinery checkout step has not run}/.github/atomaton-runtime/scripts/record-gh-calls.ts" --out-dir "${RUNNER_TEMP}" --index "1"
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+##[endgroup]
+[gh-calls] workflow=Atomaton Check job=checks-w1 total=0
+##[group]Run actions/upload-artifact@v4
+with:
+  name: gh-calls-53202504805-1-checks-w1-1
+  path: /home/runner/work/_temp/gh-calls-checks-w1.json
+  if-no-files-found: ignore
+  overwrite: true
+  compression-level: 6
+  include-hidden-files: false
+env:
+  ATOMATON_GH_CALLS_FILE: /home/runner/work/_temp/gh-calls.jsonl
+  ATOMATON_MACHINERY_ROOT: /home/runner/work/_temp/atomaton-machinery
+##[endgroup]
+(node:4268) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative instead.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+With the provided path, there will be 1 file uploaded
+Artifact name is valid!
+Root directory input is valid!
+Beginning upload of artifact content to blob storage
+(node:4268) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+Uploaded bytes 275
+Finished uploading artifact content to blob storage!
+SHA256 digest of uploaded artifact zip is fbfee0f12774b70eb0bbc196ffc9b67b6a077e778be6bb96625ecaea4d012909
+Finalizing artifact upload
+Artifact gh-calls-53202504805-1-checks-w1-1.zip successfully finalized. Artifact ID 18426556730
+Artifact gh-calls-53202504805-1-checks-w1-1 has been successfully uploaded! Final size is 275 bytes. Artifact ID is 18426556730
+Artifact download URL: https://github.com/yuma-seno/atoma/actions/runs/53202504805/artifacts/18426556730
+Post job cleanup.
+Post job cleanup.
+[command]/usr/bin/git version
+git version 2.56.1
+Temporarily overriding HOME='/home/runner/work/_temp/fd0bda30-79e7-4767-9e87-5f4fbae5b2ae' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/runner/work/atoma/atoma
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+Cleaning up orphan processes
+##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/cache/restore@v4, actions/checkout@v4, actions/upload-artifact@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
