@@ -48,7 +48,10 @@ impl std::fmt::Debug for Auth {
         match self {
             Self::ApiKey(_) => f.write_str("Auth::ApiKey(<redacted>)"),
             Self::SecretJson(_) => f.write_str("Auth::SecretJson(<redacted>)"),
-            Self::Local { source } => f.debug_struct("Auth::Local").field("source", source).finish(),
+            Self::Local { source } => f
+                .debug_struct("Auth::Local")
+                .field("source", source)
+                .finish(),
             Self::None => f.write_str("Auth::None"),
         }
     }
@@ -641,7 +644,10 @@ mod tests {
         let creds = Credentials::from_file(&path).unwrap();
         let err = auth(&creds).unwrap_err().to_string();
         assert!(err.contains(AUTH_JSON_VAR), "{err}");
-        assert!(!err.contains("secret-user"), "must not echo secret value: {err}");
+        assert!(
+            !err.contains("secret-user"),
+            "must not echo secret value: {err}"
+        );
 
         // Valid JSON but not an object (e.g., array or string) is also rejected.
         std::fs::write(&path, r#"{"CODEX_AUTH_JSON": "[1, 2, 3]"}"#).unwrap();
