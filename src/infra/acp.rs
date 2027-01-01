@@ -2548,4 +2548,42 @@ pub(crate) mod tests {
         );
         assert!(flat_mcp_tool_names(McpToolLoading::AgentDefault, &endpoints).is_empty());
     }
+
+    #[test]
+    fn proxy_tools_are_allowed_only_by_exact_flat_name_and_call_mcp_tool_stays_denied() {
+        let endpoints = [
+            BridgeEndpoint {
+                server_name: Some("files".to_string()),
+                display_name: "files".to_string(),
+                url: String::new(),
+                tool_names: vec!["read".to_string()],
+            },
+            BridgeEndpoint {
+                server_name: Some("deferred".to_string()),
+                display_name: "deferred".to_string(),
+                url: String::new(),
+                tool_names: vec!["tool_search".to_string(), "tool_call".to_string()],
+            },
+        ];
+        let allowed: HashSet<String> = endpoints.iter().map(|e| e.display_name.clone()).collect();
+        let flat = flat_mcp_tool_names(McpToolLoading::MetaAntigravityEager, &endpoints);
+
+        for name in ["mcp_deferred_tool_search", "mcp_deferred_tool_call"] {
+            assert!(
+                is_mcp_permission_allowed(&perm_req(Some(name), None), &allowed, &flat, None),
+                "{name} must be allowed"
+            );
+        }
+        for name in [
+            "call_mcp_tool",
+            "mcp_deferred_other",
+            "mcp_deferredx_tool_call",
+            "mcp_files_tool_call",
+        ] {
+            assert!(
+                !is_mcp_permission_allowed(&perm_req(Some(name), None), &allowed, &flat, None),
+                "{name} must be rejected"
+            );
+        }
+    }
 }

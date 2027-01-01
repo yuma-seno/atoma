@@ -331,10 +331,28 @@ impl Checkout {
     /// Run the built `atoma` once in the planted directory, with nothing inherited
     /// but `PATH`, so no real credential can reach a CLI.
     async fn run_atoma(&self, provider: &str, model: &str, env: &[(&str, &str)]) -> String {
+        self.run_atoma_with_tools(provider, model, &[], None, env)
+            .await
+    }
+
+    async fn run_atoma_with_tools(
+        &self,
+        provider: &str,
+        model: &str,
+        mcp_servers: &[&str],
+        tools_file: Option<&std::path::Path>,
+        env: &[(&str, &str)],
+    ) -> String {
+        let servers_block = if mcp_servers.is_empty() {
+            String::new()
+        } else {
+            let items: String = mcp_servers.iter().map(|s| format!("  - {s}\n")).collect();
+            format!("mcp_servers:\n{items}")
+        };
         let agent = self.path("run").join("agent.md");
         std::fs::write(
             &agent,
-            format!("---\nname: t\ndescription: t\nmodel: '{model}'\n---\nbody\n"),
+            format!("---\nname: t\ndescription: t\nmodel: '{model}'\n{servers_block}---\nbody\n"),
         )
         .unwrap();
         let prompt = self.path("run").join("prompt.md");
@@ -344,7 +362,11 @@ impl Checkout {
             .args(["run", "--max-iterations", "1", "--agent-def"])
             .arg(agent)
             .arg("--prompt-file")
-            .arg(prompt)
+            .arg(prompt);
+        if let Some(path) = tools_file {
+            command.arg("--tools-file").arg(path);
+        }
+        command
             .current_dir(self.path("repo"))
             .env_clear()
             .env("PATH", std::env::var_os("PATH").unwrap())
@@ -725,4 +747,201 @@ async fn real_cli_antigravity_loads_nothing_from_the_checkout() {
         &["session-start", "agents-mcp"],
         &["agentsmd", "geminimd"],
     );
+}
+
+async fn start_mock_mcp_server(tools: Value) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            let tools = tools.clone();
+            tokio::spawn(async move {
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 65536];
+                let body = loop {
+                    let read = socket.read(&mut buffer).await.unwrap_or(0);
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
+                        let len = head
+                            .lines()
+                            .filter_map(|line| line.split_once(':'))
+                            .find(|(name, _)| name.trim() == "content-length")
+                            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
+                            .unwrap_or(0);
+                        let sent = &request[end + 4..];
+                        if sent.len() >= len {
+                            break sent[..len].to_vec();
+                        }
+                    }
+                    if read == 0 {
+                        return;
+                    }
+                };
+                let Ok(message) = serde_json::from_slice::<Value>(&body) else {
+                    return;
+                };
+                let response = match message.get("id") {
+                    None => {
+                        "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                            .to_string()
+                    }
+                    Some(id) => {
+                        let result = match message["method"].as_str() {
+                            Some("initialize") => json!({
+                                "protocolVersion": "2024-11-05",
+                                "capabilities": { "tools": {} },
+                                "serverInfo": { "name": "mock", "version": "0" }
+                            }),
+                            Some("tools/list") => json!({ "tools": tools }),
+                            _ => json!({}),
+                        };
+                        let payload = json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": result,
+                        })
+                        .to_string();
+                        format!(
+                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
+                             content-length: {}\r\nconnection: close\r\n\r\n{payload}",
+                            payload.len()
+                        )
+                    }
+                };
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn real_cli_antigravity_keeps_tools_reachable_over_budget() {
+    if !enabled() {
+        return;
+    }
+    let checkout = Checkout::new();
+    let git = Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(checkout.path("repo"))
+        .status()
+        .await
+        .unwrap();
+    assert!(git.success());
+
+    let stub = Stub::start().await;
+    let typed_schema = json!({
+        "type": "object",
+        "properties": {
+            "path": { "type": "string", "description": "Target path" }
+        },
+        "required": ["path"]
+    });
+    let alpha_url = start_mock_mcp_server(json!([
+        {
+            "name": "small_one",
+            "description": "Small tool one",
+            "inputSchema": typed_schema,
+        },
+        {
+            "name": "small_two",
+            "description": "Small tool two",
+            "inputSchema": typed_schema,
+        }
+    ]))
+    .await;
+    let big_desc = |label: &str| format!("{label} {}", "d".repeat(18_000));
+    let beta_url = start_mock_mcp_server(json!([
+        {
+            "name": "huge_one",
+            "description": big_desc("Huge tool one"),
+            "inputSchema": typed_schema,
+        },
+        {
+            "name": "huge_two",
+            "description": big_desc("Huge tool two"),
+            "inputSchema": typed_schema,
+        },
+        {
+            "name": "huge_three",
+            "description": big_desc("Huge tool three"),
+            "inputSchema": typed_schema,
+        },
+        {
+            "name": "huge_four",
+            "description": big_desc("Huge tool four"),
+            "inputSchema": typed_schema,
+        }
+    ]))
+    .await;
+
+    let tools_file = checkout.path("run").join("tools.yaml");
+    std::fs::write(
+        &tools_file,
+        format!("alpha:\n  url: {alpha_url}\nbeta:\n  url: {beta_url}\n"),
+    )
+    .unwrap();
+
+    let server_log = checkout.path("run").join("agy.log");
+    let agy = checkout.wrapper(&format!(
+        "export CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
+         agy \"$@\" --log-file '{log}'",
+        url = stub.url,
+        log = server_log.display(),
+    ));
+    let token = json!({
+        "token": {"access_token": "made-up", "token_type": "Bearer",
+                  "refresh_token": "made-up", "expiry": "2999-01-01T00:00:00Z"},
+        "auth_method": "consumer"
+    })
+    .to_string();
+
+    let atoma_log = checkout
+        .run_atoma_with_tools(
+            "antigravity",
+            "gemini-3-flash",
+            &["alpha", "beta"],
+            Some(&tools_file),
+            &[
+                ("ANTIGRAVITY_OAUTH_TOKEN_FILE", &token),
+                ("ATOMA_ANTIGRAVITY_BIN", agy.to_str().unwrap()),
+            ],
+        )
+        .await;
+    let agy_log = std::fs::read_to_string(server_log).unwrap_or_default();
+
+    let interesting_agy: Vec<&str> = agy_log
+        .lines()
+        .filter(|l| {
+            let lower = l.to_ascii_lowercase();
+            lower.contains("truncat") || lower.contains("budget") || lower.contains("mcp")
+        })
+        .take(30)
+        .collect();
+    note(&format!(
+        "antigravity over-budget tools: small_one={}, small_two={}, tool_search={}, tool_call={}, \
+         beta__huge_one={}, huge_one={}",
+        stub.told("small_one"),
+        stub.told("small_two"),
+        stub.told("tool_search"),
+        stub.told("tool_call"),
+        stub.told("beta__huge_one"),
+        stub.told("huge_one"),
+    ));
+    if !interesting_agy.is_empty() {
+        note(&format!("agy.log mcp/budget lines:\n{}", interesting_agy.join("\n")));
+    }
+
+    let diag = format!("{atoma_log}\n--- agy log ---\n{}", tail(&agy_log));
+    assert!(stub.told(PROMPT), "no model request carried the prompt: {diag}");
+    for required in ["small_one", "small_two", "tool_search", "tool_call", "beta__huge_one"] {
+        assert!(
+            stub.told(required),
+            "model request missed `{required}`: {diag}"
+        );
+    }
 }
