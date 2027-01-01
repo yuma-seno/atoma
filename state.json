@@ -2686,7 +2686,10 @@
       "parentReadAt": "2027-01-01T21:07:49.173Z"
     },
     {
-      "lastHumanComment": null,
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2027-01-01T21:57:20Z"
+      },
       "number": 394,
       "title": "antigravity：MCP のツールが予算を超えると、大きいツールが無言で消える（eager の一律指定と call_mcp_tool の削除）",
       "labels": [
