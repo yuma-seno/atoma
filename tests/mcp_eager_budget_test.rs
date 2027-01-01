@@ -402,11 +402,7 @@ async fn agent_default_adds_no_proxy_even_over_budget() {
     assert!(session.eager_servers.is_none());
     assert_eq!(
         session.names(),
-        HashSet::from([
-            "alpha".to_string(),
-            "beta".to_string(),
-            "gamma".to_string(),
-        ])
+        HashSet::from(["alpha".to_string(), "beta".to_string(), "gamma".to_string(),])
     );
     session.shutdown().await;
 }
@@ -826,7 +822,11 @@ async fn tool_search_summarizes_long_catalog_description_and_finds_tools() {
         .map(|i| {
             let name = format!("tool_{i:02}");
             let canonical = format!("srv__{name}");
-            let pad = if matches!(i, 0 | 5 | 79) { 2_500 } else { 2_000 };
+            let pad = if matches!(i, 0 | 5 | 79) {
+                2_500
+            } else {
+                2_000
+            };
             let desc = format!("Deferred tool {i:02} {}", "d".repeat(pad));
             exposed_tool(&name, &canonical, &desc)
         })
