@@ -375,6 +375,15 @@ fn with_working_directory(system_prompt: &str, directory: &Path) -> String {
     )
 }
 
+fn with_deferred_tools_note(system_prompt: String) -> String {
+    format!(
+        "{system_prompt}\n\n# Deferred tools\nIf `tool_search` and `tool_call` are available, \
+         large MCP tools that exceeded Antigravity's eager customization budget are exposed \
+         through them. Call `tool_search` with an empty query to list deferred tools or with a \
+         keyword to read a tool's `inputSchema`, then invoke it with `tool_call`."
+    )
+}
+
 /// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
 /// English. Asking for the English letter lets a one-line warning in Japanese stand as an answer.
 fn is_lone_warning_line(answer: &str) -> bool {
@@ -486,7 +495,10 @@ impl AcpAgentPort for AntigravityClient {
     ) -> Result<Box<dyn AcpSessionHandle>> {
         let cfg = self.build_launch_config(spec.resume_state.as_ref())?;
         let spec = AcpSessionSpec {
-            system_prompt: with_working_directory(&spec.system_prompt, &std::env::current_dir()?),
+            system_prompt: with_deferred_tools_note(with_working_directory(
+                &spec.system_prompt,
+                &std::env::current_dir()?,
+            )),
             ..spec
         };
         acp::start_subprocess_session(cfg, spec, host).await

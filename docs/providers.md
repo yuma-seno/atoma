@@ -111,6 +111,18 @@ servers in `.agents/mcp_config.json` and reads the `AGENTS.md` and `GEMINI.md` o
 it works in. Atoma's tools still work in the run's directory, and the model is told to use that
 one rather than the empty directory `agy` names.
 
+`agy` 1.6.7 counts every eager MCP tool definition against its customization token budget
+(`customization-token-budget = 20000`, 3 bytes/token) and drops the largest tools without warning
+when the total exceeds it. When serialized tool definitions exceed Atoma's conservative eager
+budget (45,000 bytes), Atoma keeps the smallest tools eager across servers, omits servers with
+zero eager tools, and exposes the remaining tools behind a small collision-free proxy endpoint
+(`deferred`, or `deferred_2`, etc.) with `tool_search` and `tool_call`. `tool_call` takes a JSON
+object string (`arguments_json`) instead of an untyped object schema so nested arguments pass
+through `agy` intact, and routes execution through the same tool host, permission checks, hooks,
+and image handling as eager tools. Overflow emits a `WARN` log with estimated size, budget,
+eager/deferred counts, and deferred canonical names; an extra `WARN` is logged if even the proxy
+alone exceeds the budget. Within budget, no proxy or `WARN` is added.
+
 `codex` offers the model Atoma's tools and nothing of Codex's own. Codex grants most of its
 built-in tools (`apply_patch`, sub-agents, a clock, and a JavaScript `exec` that the other tools
 are nested inside) from its model catalog rather than from its settings, so each run first reads
