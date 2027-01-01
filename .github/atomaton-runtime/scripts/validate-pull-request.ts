@@ -6741,8 +6741,8 @@ var ADOPT_INSTRUCTIONS = [
   "- Bring the release's changes into the current definitions. Keep what this repository added and what it changed on purpose; where the two cannot both stand, keep this repository's side and report it.",
   "- Search all of `.github/atomaton/`, including skills and definitions this repository added, for calls to tools or arguments the release removed, and fix them.",
   "- Add the files the release added. A file the release changed that is not here was deleted by this repository: do not restore it. A file the release deleted: delete it if it is identical to the old release's, otherwise keep it and report it.",
-  "- Change `config.yaml` or `models.yaml` only where definition validation requires it. Do not touch `.github/atomaton-runtime/` or `.github/workflows/`.",
-  "- Report what you took in, what you left out, and why. If you changed anything, hand it to `reviewer`; if nothing needed changing, say why and hand it to a person, who merges this pull request either way."
+  `- Change \`config.yaml\` or \`models.yaml\` only where one of the following requires it: (1) definition validation, (2) this pull request's body under \`## config.yaml \u306E\u8B66\u544A\` or \`\`## \`setup_commands\` \u304B\u3089\u79FB\u3059\u884C\`\`, or (3) the setup/migration steps at the top of release notes for releases after the old version through the target version (read them at \`https://github.com/${UPSTREAM_REPOSITORY}/releases\` with the web \`fetch\` tool; this repository does not contain upstream \`docs/setup/upgrade-notes.md\`). Do not make any change to \`config.yaml\` or \`models.yaml\` that is not backed by one of those instructions. Do not touch \`.github/atomaton-runtime/\` or \`.github/workflows/\`.`,
+  "- Report what you took in, what you left out, and why; for every change to `config.yaml` or `models.yaml`, cite the validation error, pull request body section, or release note version and step that backs it. If you changed anything, hand it to `reviewer`; if nothing needed changing, say why and hand it to a person, who merges this pull request either way."
 ].join(`
 `);
 function alreadyCalled(repo, number, tag) {
