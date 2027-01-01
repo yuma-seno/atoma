@@ -150,13 +150,16 @@ prompt at or above 80% of it (or, before the first inference of a resumed sessio
 session's estimated size does), Atoma compacts the session: older messages are replaced by a summary
 (one extra summarizing inference; `before_compaction` hooks from the tools file run
 first), logged as `ATOMA_COMPACTION: N of M messages replaced by a summary`, and
-counted in `compactions`. Skills the agent loaded in the replaced messages are not
+counted in `compactions`. The recent messages kept verbatim take at most a third of the
+window, less the system prompt and whatever the provider counted beyond the messages
+(an ACP CLI's own instructions and tools), so a compacted session is about a third of
+the window plus its summary. Skills the agent loaded in the replaced messages are not
 summarized: they follow the summary verbatim, as the same `load_skill` exchange, so the
 agent need not load them again. They are paid from the share of the window kept for
 recent turns, up to half of it; a skill too large for that is summarized like any other
 message. Thinking an ACP executor streams is given to the summarizing inference along
 with the messages it preceded, the newest first, within what the request leaves below the
-compaction trigger (counted at a token and a half a non-ASCII character), and is never sent back to the model otherwise. An ACP executor gets the summary request as one text block, the request first and the system prompt left out; for `antigravity`, whose CLI cuts a prompt after about 190 KB, it is held to 160,000 bytes by shortening the older tool results first, then leaving out the oldest messages after the first. When compaction is not possible — only one exchange in the session,
+compaction trigger (counted at a token and a half a non-ASCII character), and is never sent back to the model otherwise. An ACP executor asks its running session for the summary, as one more turn that the provider has mostly cached already; a tool called in that turn is refused without running. After a second refused call, or when that turn fails, and when the provider refused the prompt as too long, the summary is asked in a separate session instead, as one text block, the request first and the system prompt left out; for `antigravity`, whose CLI cuts a prompt after about 190 KB, it is held to 160,000 bytes by shortening the older tool results first, then leaving out the oldest messages after the first. When compaction is not possible — only one exchange in the session,
 the result would still not fit, or the summarizing inference failed — and the prompt is at or past
 the limit itself, the run stops with `Session exceeded its context limit (N of M tokens) and could not be
 compacted; the session on disk is intact and resumable` (`ended_because:

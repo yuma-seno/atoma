@@ -80,12 +80,18 @@ use crate::domain::skill::{LOADED_SKILL_HEADING, LOAD_SKILL_ARGUMENT, LOAD_SKILL
 /// tokens is `context_limit` times this constant in those quarters.
 pub const CHARS_PER_TOKEN: usize = 4;
 
-/// How much of the context budget the most recent turns keep, as a share.
+/// How much of the window a compacted prompt keeps besides its summary, as a share.
 ///
 /// A third: the summary holds the story, the recent turns hold where the story
 /// stopped. Most of the budget goes to the summary because "what was decided and
 /// why" is what a resumed run cannot reconstruct from tool results alone -- and
 /// because the turns nearest the cut are the ones the summary has seen least of.
+///
+/// The share is of the whole prompt, not of the messages: what the provider sends
+/// beyond them (its own instructions and tools) and the system prompt come out of
+/// it before the recent turns do ([`select`]). Counting only the messages left a
+/// provider that sends a large prompt of its own (an ACP CLI) back at the trigger
+/// within a few turns of a compaction, and compacting again.
 pub const RECENT_SHARE: f64 = 1.0 / 3.0;
 
 /// Why a compaction ran: the usage the provider last reported, against the
@@ -449,16 +455,23 @@ pub fn select(
     let body = &messages[usize::from(has_system)..];
 
     // The whole window, in measurement units: `context_limit` is in tokens and a
-    // token is `CHARS_PER_TOKEN` units, so this multiplies. The recent-turns
-    // budget is a third of the result. `RECENT_SHARE` is a share and the
-    // arithmetic sits here rather than in a constant so it reads in one place.
+    // token is `CHARS_PER_TOKEN` units, so this multiplies. The window is shrunk by
+    // however far the estimate ran below the provider's count. Never grown.
     let limit_units = (context_limit as usize).saturating_mul(CHARS_PER_TOKEN);
-    // The kept tail is chosen by estimate, so the share is shrunk by however far the
-    // estimate ran below the provider's count. Never grown: keeping less is safe.
     let estimated = estimated_prompt_tokens(messages);
     let scale = (estimated as f64 / prompt_tokens.max(1) as f64).min(1.0);
     let window_units = (limit_units as f64 * scale) as usize;
-    let budget_units = (limit_units as f64 * RECENT_SHARE * scale) as usize;
+    // The recent turns get what the share leaves once the rest of the compacted
+    // prompt is counted: what the provider counted beyond the messages (its own
+    // instructions and tools, and however far the estimate ran low -- both stay
+    // after the compaction, so keeping less for them is the safe side) and the
+    // system prompt.
+    let outside_tokens = prompt_tokens.saturating_sub(estimated);
+    let budget_tokens =
+        ((context_limit as f64 * RECENT_SHARE) as u64).saturating_sub(outside_tokens);
+    let budget_units = (budget_tokens as usize)
+        .saturating_mul(CHARS_PER_TOKEN)
+        .saturating_sub(system.map(message_units).unwrap_or(0));
 
     // The skills the summary will not restate are spent from the same budget, so a
     // compacted session is no larger than one without them and does not reach the
@@ -749,6 +762,54 @@ mod tests {
         )
     }
 
+    /// The recent-turns budget `select` spends when nothing was measured: the
+    /// share of the window less the system prompt.
+    fn recent_budget_units(messages: &[Message], context_limit: u64) -> usize {
+        let system = messages
+            .first()
+            .filter(|m| m.role == "system")
+            .map(message_units)
+            .unwrap_or(0);
+        (context_limit as f64 * RECENT_SHARE) as usize * CHARS_PER_TOKEN - system
+    }
+
+    /// A compaction measured with a large prompt outside the messages -- an ACP CLI's
+    /// own instructions and tools -- keeps few enough turns that the compacted prompt,
+    /// that share counted, is a third of the window and its summary: the next
+    /// compaction is most of the window away, not a few turns (a 200k window, 50k of
+    /// the measured prompt outside the messages).
+    #[test]
+    fn a_large_prompt_outside_the_messages_is_taken_from_the_kept_turns() {
+        let mut messages = vec![Message::system("the role"), user("the task")];
+        for i in 0..100 {
+            messages.extend(turn(i, 4_000));
+        }
+        let estimated = estimated_prompt_tokens(&messages);
+        let outside = 50_000;
+        let selection = select(&messages, 200_000, estimated + outside).expect("selects");
+        let out = assemble(selection, "summary", 200_000).expect("fits");
+        let compacted = estimated_prompt_tokens(&out.messages) + outside;
+        assert!(
+            (compacted as f64) <= 200_000.0 * RECENT_SHARE + 1_000.0,
+            "compacted prompt {compacted}"
+        );
+        assert!(out.messages.len() > 10, "the recent turns are still kept");
+    }
+
+    /// When the provider's own share leaves nothing for the recent turns, the newest
+    /// batch is still kept: it is where the resumed run continues from.
+    #[test]
+    fn the_newest_batch_is_kept_when_nothing_is_left_for_recent_turns() {
+        let mut messages = vec![Message::system("the role"), user("the task")];
+        for i in 0..20 {
+            messages.extend(turn(i, 2_000));
+        }
+        let estimated = estimated_prompt_tokens(&messages);
+        let selection = select(&messages, 100_000, estimated + 90_000).expect("selects");
+        assert_eq!(selection.kept.len(), 2, "the newest call and its answer");
+        assert_eq!(selection.kept[1].tool_call_id.as_deref(), Some("call-19"));
+    }
+
     /// A session shaped like a real one: turns of [user, assistant+calls, tool].
     fn turn(turn_index: usize, result_chars: usize) -> Vec<Message> {
         vec![
@@ -1028,7 +1089,7 @@ mod tests {
         let selection = select(&messages, 100_000, 0).expect("selects");
         let plain = select(&without, 100_000, 0).expect("selects");
         assert_eq!(selection.carried_skills(), vec!["big"]);
-        let budget = (100_000 * CHARS_PER_TOKEN) as f64 * RECENT_SHARE;
+        let budget = recent_budget_units(&messages, 100_000) as f64;
         let skill_units: usize = selection.skills.iter().map(carried_skill_units).sum();
         assert!((selection.kept_units + skill_units) as f64 <= budget);
         assert!(selection.kept_units + skill_units <= plain.kept_units);
@@ -1151,7 +1212,7 @@ mod tests {
                 .any(|m| m.tool_call_id.as_deref() == Some("s1")),
             "the load is kept"
         );
-        let budget = ((100_000 * CHARS_PER_TOKEN) as f64 * RECENT_SHARE) as usize;
+        let budget = recent_budget_units(&messages, 100_000);
         let one_turn: usize = turn(0, 2_000).iter().map(message_units).sum();
         assert!(
             selection.kept_units + one_turn > budget,
