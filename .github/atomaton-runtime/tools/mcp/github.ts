@@ -17777,6 +17777,7 @@ var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
 var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
 var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
+var NEXT_ON_RED_TAG = stringTag("next-on-red", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -18761,15 +18762,15 @@ function ghAs(token, ...args) {
 var updateQuotaHooked = false;
 function ghRead(...args) {
   refuseWriteInRead(args);
-  return retryRead(args, () => gh(...args));
+  return retryRead(`gh ${args.slice(0, 2).join(" ")}`, () => gh(...args), looksTransient);
 }
 var READ_RETRY_DELAY_MS = [2000, 6000];
-function retryRead(argv, attempt) {
+function retryRead(what, attempt, transient) {
   let result = attempt();
   for (const delay of READ_RETRY_DELAY_MS) {
-    if (result.code === 0 || !looksTransient(result))
+    if (result.code === 0 || !transient(result))
       return result;
-    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::${what} failed transiently, retrying: ${result.stderr || result.stdout}`);
     pause(delay);
     result = attempt();
   }
@@ -18809,6 +18810,9 @@ function nothingToCommit(result) {
 }
 function gitRun(...args) {
   return run(["git", ...args]);
+}
+function gitRemoteRead(command, ...args) {
+  return retryRead(`git ${command}`, () => gitRun(command, ...args), (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
 }
 function gitRunWith(options, ...args) {
   const proc = Bun.spawnSync({
@@ -18988,6 +18992,7 @@ function requestOf(entries) {
   return {
     to,
     ...to === "agent" && addressee !== undefined ? { addressee } : {},
+    ...to === "agent" && command === undefined && entry.nextOnRed !== undefined ? { onRed: entry.nextOnRed } : {},
     when: ended?.checksSha === undefined ? { kind: "none" } : { kind: "checks", sha: ended.checksSha },
     state,
     ...command === undefined ? {} : { command: true },
@@ -20060,6 +20065,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   const agent = AGENT_TAG.readProse(body);
   const next = NEXT_TAG.readProse(body);
   const ended = ENDED_TAG.readProse(body);
+  const nextOnRed = NEXT_ON_RED_TAG.readProse(body);
   const dispatches = DISPATCHES_TAG.readProse(body);
   const took = TOOK_TAG.readProse(body);
   const frozenCommand = FROZEN_COMMAND_TAG.readProse(body);
@@ -20071,6 +20077,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   return {
     ...sender === undefined ? {} : { agent: sender },
     ...addressee === undefined ? {} : { next: addressee },
+    ...nextOnRed === undefined ? {} : { nextOnRed },
     ...ended !== undefined ? {
       ended: {
         verb: ended.verb,
@@ -22684,7 +22691,13 @@ var LIST_ISSUES_SCHEMA = objectType({
 var CREATE_PR_SCHEMA = objectType({
   title: stringType().min(1).describe("Concise pull request title."),
   body: stringType().optional().describe("Pull request body in GitHub-flavored Markdown. Atomaton adds issue traceability metadata automatically."),
-  reviewer: stringType().describe("The pull request's next holder, as one value -- required, because there is no way to open a " + "pull request without saying who takes it next. Pass an existing agent's name (for example " + `'reviewer') and that agent is dispatched once CI passes. Pass "" to hand the pull request to ` + "a person: nobody is dispatched, a notice is left on the pull request, and it is labelled as " + "waiting for a person once CI is green. A name with no agent definition under " + "`.github/atomaton/agent-definitions` is refused, and the error lists the agents that have one.")
+  reviewer: stringType().describe("The pull request's next holder, as one value -- required, because there is no way to open a " + "pull request without saying who takes it next. Pass an existing agent's name (for example " + `'reviewer') and that agent is dispatched once CI passes. Pass "" to hand the pull request to ` + "a person: nobody is dispatched, a notice is left on the pull request, and it is labelled as " + "waiting for a person once CI is green. A name with no agent definition under " + "`.github/atomaton/agent-definitions` is refused, and the error lists the agents that have one."),
+  on_red: stringType().optional().describe("The agent dispatched when CI does not pass, required when `reviewer` names an agent and refused when " + 'it is "". Name `reviewer`\'s own value when the red is intended (tests committed before the ' + "implementation), and the agent that fixes it otherwise.")
+});
+var HAND_OFF_AFTER_CI_SCHEMA = objectType({
+  on_green: stringType().describe("The agent dispatched when CI passes: an existing agent's name."),
+  on_red: stringType().describe("The agent dispatched when CI does not pass: an existing agent's name."),
+  report: stringType().describe("Your closing report. Posted as the run's comment, which ends the session.")
 });
 var UPDATE_PR_SCHEMA = objectType({
   [PR_NUMBER_ARG]: positiveInt("Positive pull request number, without a leading '#'. Required: the body of any pull request can be " + "replaced, so the target is never inferred from this run."),
@@ -24472,7 +24485,7 @@ function checkedOutBranch() {
   return isLocalBranch(name) ? name : undefined;
 }
 function readOriginBranch(branch) {
-  const { code, stdout, stderr } = gitRun("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
+  const { code, stdout, stderr } = gitRemoteRead("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
   if (code !== 0) {
     const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
     log6(`WARN ${why}`);
@@ -24491,7 +24504,7 @@ function defaultBranchFrom(lsRemoteSymref) {
   return /^ref:\s+refs\/heads\/([^\s]+)\s+HEAD$/m.exec(lsRemoteSymref)?.[1];
 }
 function readRemoteDefaultBranch() {
-  const symref = gitRun("ls-remote", "--symref", "origin", "HEAD");
+  const symref = gitRemoteRead("ls-remote", "--symref", "origin", "HEAD");
   if (symref.code !== 0) {
     const why = `could not read origin, so its default branch is unknown: ${symref.stderr || symref.stdout}`;
     log6(`WARN ${why}`);
@@ -26858,6 +26871,21 @@ async function requestCloseIssue(args) {
   };
 }
 
+// src/entrypoints/machinery/lib/agent-env.ts
+import { readFileSync as readFileSync8 } from "fs";
+function changedSoFar(opsLogPath) {
+  if (!opsLogPath)
+    return false;
+  let content;
+  try {
+    content = readFileSync8(opsLogPath, "utf8");
+  } catch {
+    return false;
+  }
+  return content.split(`
+`).some((line) => /"op":"(commit_and_push|create_pr|merge_pr)"/.test(line) || /"op":"merge_base_into_branch".*"status":"merged"/.test(line));
+}
+
 // src/domain/work/unattended-pull-request.ts
 function isAttended(attendance) {
   if (attendance.next)
@@ -27122,6 +27150,15 @@ function injectParentIssue(body, reviewer) {
 function dispatchValidation(num, branch, options = {}) {
   return dispatchPrValidation(REPO, num, branch, options);
 }
+function agentArgument(name, value) {
+  const resolution = agentResolver()(value);
+  const refusal = unresolvedAddresseeRefusal(resolution);
+  const written = writtenName(resolution);
+  if (refusal || written === "") {
+    mcpFail(`${refusal ?? `\`${name}\` must name an existing agent.`} Pass an existing agent's name as \`${name}\`.`);
+  }
+  return written;
+}
 function createPr(a) {
   const title = a.title;
   let body = a.body ?? "";
@@ -27135,6 +27172,11 @@ function createPr(a) {
   }
   const reviewer = writtenName(resolution);
   const reviewerAgent = acceptedAddressee(resolution);
+  const redGiven = (a.on_red ?? "").trim();
+  if (reviewer === "" && redGiven !== "") {
+    mcpFail(`\`on_red\` names an agent to start after CI, and \`reviewer: ""\` hands the pull request to a person. Drop one of them.`);
+  }
+  const onRed = reviewer === "" ? "" : agentArgument("on_red", redGiven);
   body = injectParentIssue(body, reviewer);
   log2(`createPr: title=${JSON.stringify(title)}, REPO=${JSON.stringify(REPO)}`);
   const branch = resolveBranch();
@@ -27182,7 +27224,7 @@ function createPr(a) {
   let waitingCommentError;
   const unconfirmed = [];
   if (node !== undefined) {
-    const next = reviewer ? `Running CI; \`${reviewer}\` follows if it passes.` : "Running CI.";
+    const next = reviewer ? `Running CI; \`${reviewer}\` follows if it passes, \`${onRed}\` if it does not.` : "Running CI.";
     const text = `Atomaton: PR #${num} created (${stdout.trim()}). ${next}`;
     const posted = postTurnCommentDetailed({
       number: String(node),
@@ -27201,6 +27243,7 @@ function createPr(a) {
     const request = reviewer === "" || headSha === "" ? [] : [
       ...openerAgent === "" ? [] : [AGENT_TAG.write(openerAgent)],
       NEXT_TAG.write(reviewer),
+      NEXT_ON_RED_TAG.write(onRed),
       ENDED_TAG.write({ verb: "waiting", answers: 0, run: 0, to: "agent", checksSha: headSha })
     ];
     const holdBody = withLLMContext("exclude", [
@@ -27360,15 +27403,64 @@ async function openBaseEditPr(a) {
   });
 }
 
+// src/entrypoints/tools/mcp/lib/github/hand-off.ts
+function handOffAfterCi(a) {
+  const number = nodeNumber();
+  if (!isPrRun() || number === undefined) {
+    mcpFail("hand_off_after_ci works on a pull request run. To open a pull request, call create_pr with `reviewer` and `on_red`.");
+  }
+  const onGreen = agentArgument("on_green", a.on_green);
+  const onRed = agentArgument("on_red", a.on_red);
+  const report = withoutTags(a.report).trim();
+  if (!report)
+    mcpFail("`report` must be a non-empty string.");
+  const worktree = gitRun("status", "--porcelain");
+  if (worktree.code)
+    mcpFail(worktree.stderr || worktree.stdout);
+  if (worktree.stdout.trim())
+    mcpFail("The worktree has uncommitted changes, which CI would not judge. Call commit_and_push first.");
+  const local = gitRun("rev-parse", "HEAD");
+  if (local.code)
+    mcpFail(`Cannot resolve local HEAD: ${local.stderr || local.stdout}`);
+  const head = local.stdout.trim();
+  const pull = readPullRequestOrThrow(REPO, number, ["headRefOid", "state"]);
+  if (pull.state !== "OPEN")
+    mcpFail(`Pull request #${number} is not open, so there is nothing to hand on.`);
+  if (pull.headRefOid !== head) {
+    mcpFail(`Local HEAD ${head.slice(0, 7)} is not the head of #${number} (${pull.headRefOid.slice(0, 7)}). ` + "Call sync_branch and inspect its status; if it reports 'ahead', call commit_and_push first.");
+  }
+  const agent = (process.env.AGENT ?? "").trim();
+  const { answers = 0, run = 0 } = endingIdentity();
+  const body = withLLMContext("include", [
+    ...agent === "" ? [] : [AGENT_TAG.write(agent)],
+    CHANGED_TAG.write(changedSoFar(OPS_LOG_PATH) ? "yes" : "no"),
+    ENDED_TAG.write({ verb: "waiting", answers, run, to: "agent", checksSha: head }),
+    NEXT_TAG.write(onGreen),
+    NEXT_ON_RED_TAG.write(onRed),
+    report,
+    "",
+    `Atomaton: waiting for CI on ${head.slice(0, 7)}. \`${onGreen}\` follows if it passes, \`${onRed}\` if it does not.`
+  ].join(`
+`));
+  const posted = postTurnCommentDetailed({ number: String(number), repo: REPO, body, sessionEnds: true });
+  if (!posted.ok)
+    mcpFail(`The comment could not be posted, so nothing waits on CI: ${posted.error}. Call this again.`);
+  logOp("hand_off_after_ci", { number, onGreen, onRed });
+  return {
+    text: `#${number} waits for CI on ${head.slice(0, 7)}: this session ends here.`,
+    meta: { session_ends: true }
+  };
+}
+
 // src/entrypoints/tools/mcp/lib/github/git.ts
-import { readFileSync as readFileSync8 } from "fs";
+import { readFileSync as readFileSync9 } from "fs";
 import { join as join4 } from "path";
 function mergeMessage() {
   const dir = gitRun("rev-parse", "--git-dir");
   if (dir.code)
     return "";
   try {
-    const text = readFileSync8(join4(dir.stdout.trim(), "MERGE_MSG"), "utf8");
+    const text = readFileSync9(join4(dir.stdout.trim(), "MERGE_MSG"), "utf8");
     return text.split(`
 `).map((line) => line.trim()).find((line) => line && !line.startsWith("#")) ?? "";
   } catch {
@@ -27384,7 +27476,7 @@ function unresolvedConflictPaths() {
 }
 function holdsConflictMarkers(path) {
   try {
-    const bytes = readFileSync8(path);
+    const bytes = readFileSync9(path);
     if (bytes.includes(0))
       return false;
     return /^(?:<{7} |>{7} )/m.test(bytes.toString("utf8"));
@@ -29164,10 +29256,16 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
   defineMcpTool({ name: "get_issue_comments", description: "Read a range of one issue's comments, numbered from 1 in the order they were posted. Pass `from` (and optionally `to`) to read exactly the comment a search result pointed at; with no range it returns the last few, and `showing` always names which of how many against GitHub's count of the whole conversation, so a read that is not the whole of it says how to read the rest rather than looking like the end. A comment longer than the read's budget comes back as a marked segment; the marker names the `body_offset` that reads the rest, which needs `from` naming that one comment. Each result also carries the issue's title, state, `kind` (`issue` or `pull_request`), parent, and the pull requests that close it, so a comment read on its own is not mistaken for settled work when its pull request is still open. Returns JSON and does not mutate GitHub.", schema: ISSUE_COMMENTS_SCHEMA, handler: getIssueComments }),
   defineMcpTool({
     name: "create_pr",
-    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch (created here if it is not on origin yet; the call is refused when that fails), and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the agent you named in `reviewer`, on green and on red alike (red is not routed back to the engineer; the named agent reads the failure comment). Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
+    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch (created here if it is not on origin yet; the call is refused when that fails), and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the one named in `reviewer` when CI passes and the one named in `on_red` when it does not. CI cancelled or never concluding starts nobody and leaves it to a person. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
     schema: CREATE_PR_SCHEMA,
     handler: createPr,
     guidance: (args) => ("reviewer" in args) ? undefined : "create_pr needs `reviewer`: name the pull request's next holder with one value -- an " + `existing agent's name (for example "reviewer") to have that agent dispatched once CI ` + 'passes, or "" to hand the pull request to a person. There is no default and no way to ' + "leave it unnamed; call it again with one of those."
+  }),
+  defineMcpTool({
+    name: "hand_off_after_ci",
+    description: "End this pull request run by handing the pull request on once CI has judged its head: `on_green` is dispatched when CI passes and `on_red` when it does not. Call commit_and_push first: local HEAD must be the pull request's head, with a clean worktree. CI that already finished is used as it stands. CI cancelled or never concluding, or a newer commit arriving first, starts nobody and tells a person. Use a `/<agent>` line in your closing message instead when the next agent should start at once. THE SESSION ENDS: pass `report`, your closing report.",
+    schema: HAND_OFF_AFTER_CI_SCHEMA,
+    handler: handOffAfterCi
   }),
   defineMcpTool({
     name: "update_pr",

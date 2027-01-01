@@ -700,15 +700,15 @@ function runDispatch(argv) {
 }
 function ghRead(...args) {
   refuseWriteInRead(args);
-  return retryRead(args, () => gh(...args));
+  return retryRead(`gh ${args.slice(0, 2).join(" ")}`, () => gh(...args), looksTransient);
 }
 var READ_RETRY_DELAY_MS = [2000, 6000];
-function retryRead(argv, attempt) {
+function retryRead(what, attempt, transient) {
   let result = attempt();
   for (const delay of READ_RETRY_DELAY_MS) {
-    if (result.code === 0 || !looksTransient(result))
+    if (result.code === 0 || !transient(result))
       return result;
-    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::${what} failed transiently, retrying: ${result.stderr || result.stdout}`);
     pause(delay);
     result = attempt();
   }
@@ -889,6 +889,7 @@ function requestOf(entries) {
   return {
     to,
     ...to === "agent" && addressee !== undefined ? { addressee } : {},
+    ...to === "agent" && command === undefined && entry.nextOnRed !== undefined ? { onRed: entry.nextOnRed } : {},
     when: ended?.checksSha === undefined ? { kind: "none" } : { kind: "checks", sha: ended.checksSha },
     state,
     ...command === undefined ? {} : { command: true },
@@ -1323,11 +1324,16 @@ function noConclusionLead(runStatus) {
   return `${seen} This validation recorded a failing check on this commit, so the pull request will not merge until a verdict that passes is written.`;
 }
 function notStartedBecause(request) {
+  if (request?.staleSha !== undefined) {
+    return `the request on the thread waited for the checks of ${request.staleSha.slice(0, 7)}, and a newer commit has arrived since`;
+  }
   return request === undefined ? "no request on the thread is waiting for this commit's checks" : "the request waiting for this commit's checks names nobody who can be started";
 }
 function decideValidationOutcome(input) {
   const { conclusion, request, engineerAgent } = input;
-  const next = handTo(request, request?.to === "agent" ? request.addressee : undefined);
+  const split = request !== undefined && "onRed" in request;
+  const chosen = split && !conclusionPassed(conclusion) ? request?.onRed : request?.addressee;
+  const next = handTo(request, request?.to === "agent" ? chosen : undefined);
   const handedOn = next.next !== undefined;
   const turnIsOpen = input.hold?.kind === "free" || input.hold?.kind === "parked";
   const repair = turnIsOpen && !handedOn && input.updatePull === true && !input.repairCalled ? input.repairAgent : undefined;
@@ -1400,13 +1406,12 @@ function decideValidationOutcome(input) {
       summary: `CI concluded ${normalised}, and nothing was dispatched: ${notStartedBecause(request)}.${exemptClause}`
     };
   }
-  if (!normalised) {
-    const lead = noConclusionLead(input.ciRunStatus ?? "");
-    if (handedOn)
-      return { verdict: "no-conclusion", ...next, summary: lead };
+  const cancelled = normalised === "cancelled";
+  if (!normalised || cancelled) {
+    const lead = cancelled ? "CI was cancelled, so it judged nothing." : noConclusionLead(input.ciRunStatus ?? "");
     const clause = "No agent was started. Comment `/<agent>` here to have this commit checked again.";
     return {
-      verdict: "no-conclusion",
+      verdict: cancelled ? "failed" : "no-conclusion",
       handOver: { lead, clause },
       summary: `${lead} ${clause}`
     };
@@ -1571,6 +1576,7 @@ var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
 var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
 var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
+var NEXT_ON_RED_TAG = stringTag("next-on-red", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -2183,6 +2189,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   const agent = AGENT_TAG.readProse(body);
   const next = NEXT_TAG.readProse(body);
   const ended = ENDED_TAG.readProse(body);
+  const nextOnRed = NEXT_ON_RED_TAG.readProse(body);
   const dispatches = DISPATCHES_TAG.readProse(body);
   const took = TOOK_TAG.readProse(body);
   const frozenCommand = FROZEN_COMMAND_TAG.readProse(body);
@@ -2194,6 +2201,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   return {
     ...sender === undefined ? {} : { agent: sender },
     ...addressee === undefined ? {} : { next: addressee },
+    ...nextOnRed === undefined ? {} : { nextOnRed },
     ...ended !== undefined ? {
       ended: {
         verb: ended.verb,
@@ -4883,12 +4891,12 @@ function reusableVerdict(run) {
 function waitable(run) {
   return run.status !== "completed" && run.event === "workflow_dispatch";
 }
-function findReusableCiRun(runs, workflow, headSha) {
+function findReusableCiRun(runs, workflow, headSha, adoptFailure = false) {
   const onThisCommit = runs.filter((run) => VERDICT_EVENTS.has(run.event)).filter((run) => aboutHead(run, headSha)).filter((run) => run.path.endsWith(`/${workflow}`));
   const newest = (candidates) => [...candidates].sort((a, b) => startedAt(a) < startedAt(b) ? 1 : -1)[0];
   const latestJudged = newest(onThisCommit.filter((run) => run.display_title.includes(headSha) && ciRunJudged(run)));
   const failedAt = latestJudged !== undefined && !reusableVerdict(latestJudged) ? startedAt(latestJudged) : "";
-  const run = newest(onThisCommit.filter((candidate) => reusableVerdict(candidate) && startedAt(candidate) > failedAt)) ?? newest(onThisCommit.filter(waitable));
+  const run = newest(onThisCommit.filter((candidate) => reusableVerdict(candidate) && startedAt(candidate) > failedAt)) ?? newest(onThisCommit.filter(waitable)) ?? (adoptFailure ? newest(onThisCommit.filter((candidate) => ciRunJudged(candidate))) : undefined);
   return run ? { id: run.id, status: run.status, conclusion: run.conclusion } : undefined;
 }
 function listCiRuns(repo, workflow) {
@@ -6764,7 +6772,7 @@ function ownCiPollSeconds() {
   return Number(process.env.ATOMATON_CI_POLL_SECONDS) || OWN_CI_POLL_SECONDS;
 }
 var LATE_CONCLUSION_POLL_SECONDS = 10;
-function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, askedByPerson, ask, ciRunId) {
+function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, askedByPerson, ask, ciRunId, adoptFailure) {
   const runUrlFor = (id) => `https://github.com/${repo}/actions/runs/${id}`;
   const found = (run, conclusion) => ({
     conclusion: conclusion ?? "",
@@ -6827,7 +6835,7 @@ function runCiAndWait(repo, number, workflow, branch, headSha, timeoutSeconds, a
     }
     log10(`run ${ciRunId} is not ${workflow} on ${headSha.slice(0, 7)}, so it is not adopted`);
   }
-  const existing = findReusableCiRun(listRuns(), workflow, headSha);
+  const existing = findReusableCiRun(listRuns(), workflow, headSha, adoptFailure);
   if (existing?.status === "completed") {
     log10(`reusing CI run ${existing.id} for ${headSha.slice(0, 7)}: ${existing.conclusion}`);
     return found(existing, existing.conclusion);
@@ -6976,8 +6984,17 @@ function validationRequestOf(request, resolve) {
   return {
     claim: { kind: "comment", id: request.ask },
     to: request.to,
-    ...addressee === undefined ? {} : { addressee }
+    ...addressee === undefined ? {} : { addressee },
+    ...request.onRed === undefined ? {} : { onRed: addresseeOf(resolve(request.onRed)) }
   };
+}
+function namesRedAgent(repo, number, headSha) {
+  try {
+    return waitingForChecks(readRequest(repo, number), headSha)?.onRed !== undefined;
+  } catch (e) {
+    log10(`could not read the thread for the request, so a failed CI run is not reused: ${e.message}`);
+    return false;
+  }
 }
 
 class ValidationFailed extends Error {
@@ -7182,7 +7199,7 @@ function validate(values) {
         cannotCheck = why;
     }
   }
-  const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" || unfinished !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]), (values.ask ?? "").trim(), Number((values["ci-run"] ?? "").trim()) || 0);
+  const ci = machineryProblems.length > 0 || deliverableProblems.length > 0 || cannotCheck !== "" || unfinished !== "" ? { conclusion: "", runId: 0, runStatus: "", runUrl: "", refused: "" } : runCiAndWait(repo, values.number ?? "", workflow, branch, headSha, Number(values["timeout-seconds"] ?? "") || checksWaitMinutes() * 60, isTrue(values["asked-by-person"]), (values.ask ?? "").trim(), Number((values["ci-run"] ?? "").trim()) || 0, namesRedAgent(repo, values.number ?? "", headSha));
   if (ci.parked) {
     log10(`waiting for CI on ${headSha.slice(0, 7)}; its last job starts the validation again`);
     writeStepOutput({ parked: true, next_agent: "", conclusion: "", hand_to_person: false, auto_merge: false });
@@ -7214,7 +7231,15 @@ function validate(values) {
   const waiting = waitingForChecks(asked, headSha);
   const command = asked?.command === true && asked.state === "waiting" ? asked : undefined;
   const inBody = asked?.to !== "agent" && latest?.newestRequest?.claim.kind === "body" ? latest.newestRequest : undefined;
-  const request = requestToStart(waiting === undefined ? undefined : validationRequestOf(waiting, resolver), command !== undefined ? validationRequestOf(command, resolver) : inBody === undefined ? undefined : { claim: inBody.claim, to: "agent", addressee: inBody.agent }, latest?.hold ?? { kind: "unreadable" });
+  const waitsElsewhere = asked?.state === "waiting" && asked.when.kind === "checks" && waiting === undefined;
+  let stillTheHead = false;
+  if (waitsElsewhere) {
+    const head = readPullRequest(repo, Number(values.number), ["headRefOid"]);
+    stillTheHead = head.known && head.value.headRefOid === headSha;
+  }
+  const stale = waiting === undefined && asked?.state === "waiting" && asked.when.kind === "checks" && asked.to === "agent" && stillTheHead ? { claim: { kind: "comment", id: asked.ask }, to: "agent", staleSha: asked.when.sha } : undefined;
+  const current = requestToStart(waiting === undefined ? undefined : validationRequestOf(waiting, resolver), command !== undefined ? validationRequestOf(command, resolver) : inBody === undefined ? undefined : { claim: inBody.claim, to: "agent", addressee: inBody.agent }, latest?.hold ?? { kind: "unreadable" });
+  const request = current ?? stale;
   const bodyRead = readPullRequest(repo, Number(values.number), [
     "body",
     "author"
@@ -7278,11 +7303,15 @@ function validate(values) {
   }
   const conclusionForContexts = contextsPassed(outcome.verdict) ? "success" : "failure";
   const mirrorRefusal = mirrorNames(requiredContexts).map((name) => writeCheckRun(repo, headSha, name, conclusionForContexts, conclusion)).find(Boolean);
+  const queueNotStarted = queued && !dispatchMergeQueue(repo, baseRef, Number(values.number));
+  const brief = queued ? queueNotStarted ? "CI did not pass on a queued head, and the merge queue could not be started." : "CI did not pass on a queued head. The merge queue decides what happens next." : outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
   let parkRecord;
-  if (outcome.next === undefined && !queued) {
+  if (outcome.next === undefined && !queued && !(waitsElsewhere && !stillTheHead)) {
     const standing = threadStandingOn({ repo, number: values.number ?? "" });
-    if (standing.readable && standing.machineryHold !== undefined && standing.newestTurnEvent?.id === standing.machineryHold) {
-      const released = commentOnWithIdDetailed(repo, values.number ?? "", holdReleasedRecord());
+    const answers = stale !== undefined && request === stale && standing.readable && standing.openClaim === undefined ? asked?.ask : undefined;
+    const holding = standing.readable && standing.machineryHold !== undefined && standing.newestTurnEvent?.id === standing.machineryHold;
+    if (holding || answers !== undefined) {
+      const released = commentOnWithIdDetailed(repo, values.number ?? "", holdReleasedRecord(answers));
       if (!released.ok)
         log10(`could not give the turn back after the hold: ${released.stderr || released.stdout}`);
       parkRecord = released.id ?? undefined;
@@ -7290,8 +7319,6 @@ function validate(values) {
       parkRecord = liftChecksPark({ repo, number: values.number ?? "", askId, standing });
     }
   }
-  const queueNotStarted = queued && !dispatchMergeQueue(repo, baseRef, Number(values.number));
-  const brief = queued ? queueNotStarted ? "CI did not pass on a queued head, and the merge queue could not be started." : "CI did not pass on a queued head. The merge queue decides what happens next." : outcome.handOver === undefined ? outcome.summary : failureBrief(outcome.handOver, threadStandingOn({ repo, number: values.number ?? "", nodeClosed: false }), Number.isInteger(askId) && askId > 0 ? { newest: askId, ask: askId } : {});
   if (conflictMarkers.length > 0) {
     if (scannedHeadIsStillTheHead(repo, values.number ?? "", headSha)) {
       reportConflictMarkers(repo, values.number ?? "", headSha, conflictMarkers, outcome.verdict !== "passed" ? runUrl : "", outcome.verdict !== "passed" ? runLabel : "");
@@ -7306,6 +7333,14 @@ function validate(values) {
       }
     }
     reportFailure(repo, values.number ?? "", headSha, nothingJudged ? "" : runUrl, brief, [...machineryProblems, ...deliverableProblems], runLabel, owner);
+  } else if (request !== undefined && request === stale && outcome.next === undefined) {
+    let owner = "";
+    try {
+      owner = resolveNotify(repo, Number(values.number));
+    } catch (error) {
+      log10(`WARN could not resolve who to notify: ${error.message}`);
+    }
+    reportFailure(repo, values.number ?? "", headSha, "", outcome.summary, [], "", owner);
   }
   if (outcome.next === undefined && isTrue(values["asked-by-person"]) && Number.isInteger(askId) && askId > 0) {
     const closing = autoMerge ? { kind: "auto-merge" } : { kind: "never-run", reason: outcome.summary };

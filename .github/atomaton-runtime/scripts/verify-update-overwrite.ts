@@ -573,15 +573,15 @@ function runPaginated(args, env) {
 }
 function ghRead(...args) {
   refuseWriteInRead(args);
-  return retryRead(args, () => gh(...args));
+  return retryRead(`gh ${args.slice(0, 2).join(" ")}`, () => gh(...args), looksTransient);
 }
 var READ_RETRY_DELAY_MS = [2000, 6000];
-function retryRead(argv, attempt) {
+function retryRead(what, attempt, transient) {
   let result = attempt();
   for (const delay of READ_RETRY_DELAY_MS) {
-    if (result.code === 0 || !looksTransient(result))
+    if (result.code === 0 || !transient(result))
       return result;
-    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::${what} failed transiently, retrying: ${result.stderr || result.stdout}`);
     pause(delay);
     result = attempt();
   }

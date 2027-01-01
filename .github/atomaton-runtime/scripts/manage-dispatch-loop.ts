@@ -13,7 +13,7 @@ function trailingHandoffs(comments, handoffOf, isSkipped) {
     const body = comments[i]?.body ?? "";
     if (isSkipped(body))
       continue;
-    const handoff = handoffOf(body);
+    const handoff = handoffOf(body, handoffs.at(-1));
     if (!handoff)
       break;
     handoffs.push(handoff);
@@ -900,15 +900,15 @@ function runPaginated(args, env) {
 }
 function ghRead(...args) {
   refuseWriteInRead(args);
-  return retryRead(args, () => gh(...args));
+  return retryRead(`gh ${args.slice(0, 2).join(" ")}`, () => gh(...args), looksTransient);
 }
 var READ_RETRY_DELAY_MS = [2000, 6000];
-function retryRead(argv, attempt) {
+function retryRead(what, attempt, transient) {
   let result = attempt();
   for (const delay of READ_RETRY_DELAY_MS) {
-    if (result.code === 0 || !looksTransient(result))
+    if (result.code === 0 || !transient(result))
       return result;
-    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::${what} failed transiently, retrying: ${result.stderr || result.stdout}`);
     pause(delay);
     result = attempt();
   }
@@ -1102,6 +1102,7 @@ var DISPATCH_TAG = stringTag("dispatch", AGENT_NAME_PATTERN);
 var DISPATCHED_BY_TAG = stringTag("dispatched-by", AGENT_NAME_PATTERN);
 var DISPATCHES_TAG = makeTag("dispatches", String.raw`\d+|self`, (raw) => raw === "self" ? { kind: "self" } : Number(raw) === 0 ? { kind: "body" } : { kind: "comment", id: Number(raw) }, (value) => value.kind === "self" ? "self" : value.kind === "body" ? "0" : String(value.id));
 var NEXT_TAG = stringTag("next", AGENT_NAME_PATTERN);
+var NEXT_ON_RED_TAG = stringTag("next-on-red", AGENT_NAME_PATTERN);
 var AGENT_TAG = stringTag("agent", AGENT_NAME_PATTERN);
 var EXPIRY_HEAD_TAG = stringTag("expiry-head", "[0-9a-f]{7,40}");
 var REPORT_HEAD_TAG = stringTag("report-head", "[0-9a-f]{7,40}");
@@ -1187,6 +1188,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   const agent = AGENT_TAG.readProse(body);
   const next = NEXT_TAG.readProse(body);
   const ended = ENDED_TAG.readProse(body);
+  const nextOnRed = NEXT_ON_RED_TAG.readProse(body);
   const dispatches = DISPATCHES_TAG.readProse(body);
   const took = TOOK_TAG.readProse(body);
   const frozenCommand = FROZEN_COMMAND_TAG.readProse(body);
@@ -1198,6 +1200,7 @@ function requestFieldsOf(body, author = { isHuman: false }, repo = process.env.G
   return {
     ...sender === undefined ? {} : { agent: sender },
     ...addressee === undefined ? {} : { next: addressee },
+    ...nextOnRed === undefined ? {} : { nextOnRed },
     ...ended !== undefined ? {
       ended: {
         verb: ended.verb,
@@ -1736,11 +1739,14 @@ ${body}${delimiter}
 
 // src/entrypoints/machinery/manage-dispatch-loop.ts
 var ref = defineScript(import.meta.url);
-function handoffOf(body) {
+function handoffOf(body, newer) {
   if (!isResultComment(body) || CHANGED_TAG.readProse(body) === "yes")
     return;
   const from = AGENT_TAG.readProse(body);
-  const to = NEXT_TAG.readProse(body);
+  const green = NEXT_TAG.readProse(body);
+  const red = NEXT_ON_RED_TAG.readProse(body);
+  const ranRed = red !== undefined && red === (newer === undefined ? from : newer.from);
+  const to = ranRed ? red : green;
   return from !== undefined && to !== undefined ? { from, to } : undefined;
 }
 function readComments(repo, number) {

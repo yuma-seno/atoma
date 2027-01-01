@@ -85,6 +85,17 @@ var toolCall = new AsyncLocalStorage;
 // src/adapters/github/gh-conditional.ts
 var VALUE_FLAGS2 = new Set(["--jq", "-q", "-H", "--header"]);
 
+// src/adapters/runner/pause.ts
+var PAUSE_CAP_VAR = "ATOMATON_PAUSE_CAP_MS";
+function capped(ms) {
+  const raw = (process.env[PAUSE_CAP_VAR] ?? "").trim();
+  const cap = raw === "" ? NaN : Number(raw);
+  return cap >= 0 ? Math.min(ms, cap) : ms;
+}
+function pause(ms) {
+  Bun.sleepSync(capped(ms));
+}
+
 // src/adapters/github/gh.ts
 var calls = new CallCounter;
 var RUN_TIMEOUT_MS = 10 * 60000;
@@ -126,8 +137,29 @@ var READ_COMMANDS = new Set([
   "workflow list",
   "workflow view"
 ]);
+var READ_RETRY_DELAY_MS = [2000, 6000];
+function retryRead(what, attempt, transient) {
+  let result = attempt();
+  for (const delay of READ_RETRY_DELAY_MS) {
+    if (result.code === 0 || !transient(result))
+      return result;
+    console.error(`::warning::${what} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    pause(delay);
+    result = attempt();
+  }
+  return result;
+}
+function looksTransient(result) {
+  const text = `${result.stderr} ${result.stdout}`;
+  if (/HTTP (429|5[0-9][0-9])(?![0-9])/.test(text))
+    return true;
+  return /(timeout|timed out|connection reset|unexpected EOF|TLS handshake|temporary failure)/i.test(text);
+}
 function gitRun(...args) {
   return run(["git", ...args]);
+}
+function gitRemoteRead(command, ...args) {
+  return retryRead(`git ${command}`, () => gitRun(command, ...args), (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
 }
 
 // src/entrypoints/machinery/lib/script-ref.ts
@@ -170,6 +202,14 @@ function writeGitHubEnv(variables) {
 `).join(""));
 }
 
+// src/entrypoints/machinery/lib/setup-failure.ts
+var SETUP_FAILURE_VAR = "ATOMATON_SETUP_FAILURE";
+function recordSetupFailure(reason) {
+  const line = reason.replace(/\s*[\r\n]+\s*/g, " ").replaceAll("`", "'").slice(0, 500);
+  console.error(`::error::${line}`);
+  writeGitHubEnv({ [SETUP_FAILURE_VAR]: line });
+}
+
 // src/entrypoints/machinery/checkout-pr-branch.ts
 var ref = defineScript(import.meta.url);
 function main() {
@@ -178,15 +218,15 @@ function main() {
     console.log("no pull request head branch to check out; this run stays on the detached checkout");
     return 0;
   }
-  const fetched = gitRun("fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`);
+  const fetched = gitRemoteRead("fetch", "origin", `refs/heads/${branch}:refs/remotes/origin/${branch}`);
   if (fetched.code !== 0) {
-    console.log(`::warning::could not fetch ${branch} from origin; this run stays on the detached checkout`);
-    return 0;
+    recordSetupFailure(`could not fetch ${branch} from origin: ${fetched.stderr || fetched.stdout}`);
+    return 1;
   }
   const labelled = gitRun("checkout", "-B", branch, `refs/remotes/origin/${branch}`);
   if (labelled.code !== 0) {
-    console.log(`::warning::could not check out ${branch}; this run stays on the detached checkout`);
-    return 0;
+    recordSetupFailure(`could not check out ${branch}: ${labelled.stderr || labelled.stdout}`);
+    return 1;
   }
   writeGitHubEnv({ BRANCH: branch });
   console.log(`on the pull request's head branch: ${branch}`);

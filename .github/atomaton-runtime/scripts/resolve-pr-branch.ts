@@ -20,7 +20,7 @@ function describePrHeadRefusal(number, refusal) {
     case "not-a-branch-name":
       return `pull request #${number} names '${refusal.branch}', which is not a branch name`;
     case "not-on-origin":
-      return `pull request #${number}'s head branch '${refusal.branch}' is not a branch of this repository`;
+      return `pull request #${number}'s head branch '${refusal.branch}' is not a branch of this repository` + (refusal.closed ? " (the pull request is closed)" : "");
     case "origin-unreadable":
       return `pull request #${number}'s head branch could not be checked against this repository: ${refusal.detail}`;
   }
@@ -589,15 +589,15 @@ function runPaginated(args, env) {
 }
 function ghRead(...args) {
   refuseWriteInRead(args);
-  return retryRead(args, () => gh(...args));
+  return retryRead(`gh ${args.slice(0, 2).join(" ")}`, () => gh(...args), looksTransient);
 }
 var READ_RETRY_DELAY_MS = [2000, 6000];
-function retryRead(argv, attempt) {
+function retryRead(what, attempt, transient) {
   let result = attempt();
   for (const delay of READ_RETRY_DELAY_MS) {
-    if (result.code === 0 || !looksTransient(result))
+    if (result.code === 0 || !transient(result))
       return result;
-    console.error(`::warning::gh ${argv.slice(0, 2).join(" ")} failed transiently, retrying: ${result.stderr || result.stdout}`);
+    console.error(`::warning::${what} failed transiently, retrying: ${result.stderr || result.stdout}`);
     pause(delay);
     result = attempt();
   }
@@ -611,6 +611,9 @@ function looksTransient(result) {
 }
 function gitRun(...args) {
   return run(["git", ...args]);
+}
+function gitRemoteRead(command, ...args) {
+  return retryRead(`git ${command}`, () => gitRun(command, ...args), (result) => looksTransient(result) || /(could not resolve host|failed to connect|couldn't connect|connection (refused|timed out)|returned error: (429|5[0-9][0-9])|early EOF|RPC failed|hung up unexpectedly|GnuTLS|SSL_ERROR|HTTP\/2 stream)/i.test(result.stderr));
 }
 
 // src/domain/machinery/machinery-layout.ts
@@ -978,7 +981,7 @@ function log(message) {
   console.error(`[atomaton-branch-reads] ${message}`);
 }
 function readOriginBranch(branch) {
-  const { code, stdout, stderr } = gitRun("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
+  const { code, stdout, stderr } = gitRemoteRead("ls-remote", "--heads", "origin", `refs/heads/${branch}`);
   if (code !== 0) {
     const why = `could not read '${branch}' from origin: ${stderr || stdout || `git ls-remote exited ${code}`}`;
     log(`WARN ${why}`);
@@ -1019,7 +1022,7 @@ var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it do
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 
 // src/entrypoints/machinery/lib/pr-head-branch.ts
-var PR_HEAD_FIELDS = "headRefName,isCrossRepository";
+var PR_HEAD_FIELDS = "headRefName,isCrossRepository,state";
 function prHead(pr) {
   return {
     branch: typeof pr?.headRefName === "string" ? pr.headRefName.trim() : "",
@@ -1049,7 +1052,9 @@ function resolvePrHeadBranch(repo, number) {
     return { branch: "", refusal: { kind: "origin-unreadable", detail: onOrigin.why } };
   }
   if (!onOrigin.present) {
-    return { branch: "", refusal: { kind: "not-on-origin", branch: head.branch } };
+    const state = read.value?.state;
+    const closed = state === "MERGED" || state === "CLOSED";
+    return { branch: "", refusal: { kind: "not-on-origin", branch: head.branch, closed } };
   }
   return { branch: head.branch, refusal: null };
 }
@@ -1087,6 +1092,21 @@ function block(name, value) {
 ${body}${delimiter}
 `;
 }
+function writeGitHubEnv(variables) {
+  const path = process.env.GITHUB_ENV;
+  if (!path)
+    return;
+  appendFileSync2(path, Object.entries(variables).map(([name, value]) => `${name}=${value}
+`).join(""));
+}
+
+// src/entrypoints/machinery/lib/setup-failure.ts
+var SETUP_FAILURE_VAR = "ATOMATON_SETUP_FAILURE";
+function recordSetupFailure(reason) {
+  const line = reason.replace(/\s*[\r\n]+\s*/g, " ").replaceAll("`", "'").slice(0, 500);
+  console.error(`::error::${line}`);
+  writeGitHubEnv({ [SETUP_FAILURE_VAR]: line });
+}
 
 // src/entrypoints/machinery/resolve-pr-branch.ts
 var ref = defineScript(import.meta.url);
@@ -1102,14 +1122,23 @@ function main() {
   const number = Number((values.number ?? "").trim());
   let branch = "";
   if (!repo || !Number.isInteger(number) || number <= 0) {
-    log2("missing --repo or --number; this run has no branch to check out");
+    recordSetupFailure("missing --repo or --number; there is no pull request to read");
+    process.exitCode = 1;
   } else {
-    const resolved = resolvePrHeadBranch(repo, number);
-    if (resolved.refusal)
-      log2(describePrHeadRefusal(number, resolved.refusal));
-    branch = resolved.branch;
+    const { branch: resolved, refusal } = resolvePrHeadBranch(repo, number);
+    branch = resolved;
+    if (refusal) {
+      const reason = describePrHeadRefusal(number, refusal);
+      if (refusal.kind === "fork" || refusal.kind === "not-on-origin" && refusal.closed) {
+        log2(`${reason}; staying on the detached checkout`);
+      } else {
+        recordSetupFailure(reason);
+        process.exitCode = 1;
+      }
+    }
   }
-  log2(branch ? `the pull request's head branch is ${branch}` : "no head branch to check out; staying on the detached checkout");
+  if (branch)
+    log2(`the pull request's head branch is ${branch}`);
   writeStepOutput({ branch });
 }
 if (import.meta.main)

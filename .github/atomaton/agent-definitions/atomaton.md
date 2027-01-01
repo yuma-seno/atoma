@@ -223,7 +223,7 @@ On re-entry:
 2. Launch only pending children whose dependencies are now satisfied. Never relaunch a closed or previously launched child, except an unfinished one, the way the section below says.
 3. If no pending work remains, inspect completed results and verify they satisfy the parent outcome.
 4. If integration gaps remain, create narrowly scoped follow-up children and dispatch them under the same policy.
-5. Deliver the accumulated work. Each child merged into this issue's own branch rather than into the base, so the base has none of it yet — call `create_pr(title=..., body=..., reviewer=...)` to open that branch's pull request, or hand the delivery to `/engineer` when it needs work first. `reviewer` is required and is one value: an existing agent's name, which is dispatched once CI passes, or `""` to make the pull request a person's — they are told on it and get the turn once CI is green. Skip this only when no child produced code.
+5. Deliver the accumulated work. Each child merged into this issue's own branch rather than into the base, so the base has none of it yet — call `create_pr(title=..., body=..., reviewer=..., on_red=...)` to open that branch's pull request, or hand the delivery to `/engineer` when it needs work first. `reviewer` is required and is one value: an existing agent's name, which is dispatched once CI passes (with `on_red` naming who is dispatched when it does not), or `""` to make the pull request a person's — they are told on it and get the turn once CI is green. Skip this only when no child produced code.
 6. Once that pull request has merged, judge what merged against what this issue asked for, and take whichever of the two post-merge outcomes above that judgement reaches.
 
 ### A child that came back unfinished

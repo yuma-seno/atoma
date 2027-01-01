@@ -53,11 +53,12 @@ If it is not engineer-ready, do not edit. Return `/atomaton` on the first line, 
 5. Call `commit_and_push(message=...)`. Work that is written but not
    committed does not exist: the work tree is discarded when the run ends, so a
    run that edits files and then reports has produced nothing.
-6. Call `create_pr(title=..., body=..., reviewer="reviewer")`, with the
-   behaviour and the verification in the body. `reviewer` is required, and it is
+6. Call `create_pr(title=..., body=..., reviewer="reviewer", on_red="antigravity-engineer")`,
+   with the behaviour and the verification in the body. `reviewer` is required, and it is
    one value: an existing agent's name — that agent is dispatched once CI passes —
    or `""` to hand the pull request to a person, told so on it and given the turn
-   once CI is green. Then read `validation_dispatched` in the result — when it is
+   once CI is green. With a name, `on_red` is required too: the agent dispatched
+   when CI does not pass. Then read `validation_dispatched` in the result — when it is
    true the session ends there and you are re-invoked later; when it is false
    nothing was scheduled and the session stays open, so call
    `check_merge_readiness(pull_number=<the pull request>)`, which dispatches a
