@@ -1,0 +1,874 @@
+diff --git a/src/infra/acp.rs b/src/infra/acp.rs
+index 3083ce5f..99f34bec 100644
+--- a/src/infra/acp.rs
++++ b/src/infra/acp.rs
+@@ -2548,4 +2548,42 @@ pub(crate) mod tests {
+         );
+         assert!(flat_mcp_tool_names(McpToolLoading::AgentDefault, &endpoints).is_empty());
+     }
++
++    #[test]
++    fn proxy_tools_are_allowed_only_by_exact_flat_name_and_call_mcp_tool_stays_denied() {
++        let endpoints = [
++            BridgeEndpoint {
++                server_name: Some("files".to_string()),
++                display_name: "files".to_string(),
++                url: String::new(),
++                tool_names: vec!["read".to_string()],
++            },
++            BridgeEndpoint {
++                server_name: Some("deferred".to_string()),
++                display_name: "deferred".to_string(),
++                url: String::new(),
++                tool_names: vec!["tool_search".to_string(), "tool_call".to_string()],
++            },
++        ];
++        let allowed: HashSet<String> = endpoints.iter().map(|e| e.display_name.clone()).collect();
++        let flat = flat_mcp_tool_names(McpToolLoading::MetaAntigravityEager, &endpoints);
++
++        for name in ["mcp_deferred_tool_search", "mcp_deferred_tool_call"] {
++            assert!(
++                is_mcp_permission_allowed(&perm_req(Some(name), None), &allowed, &flat, None),
++                "{name} must be allowed"
++            );
++        }
++        for name in [
++            "call_mcp_tool",
++            "mcp_deferred_other",
++            "mcp_deferredx_tool_call",
++            "mcp_files_tool_call",
++        ] {
++            assert!(
++                !is_mcp_permission_allowed(&perm_req(Some(name), None), &allowed, &flat, None),
++                "{name} must be rejected"
++            );
++        }
++    }
+ }
+diff --git a/src/infra/mcp_bridge.rs b/src/infra/mcp_bridge.rs
+index 569390f9..6ef8f777 100644
+--- a/src/infra/mcp_bridge.rs
++++ b/src/infra/mcp_bridge.rs
+@@ -733,6 +733,9 @@ mod tests {
+         servers: Vec<AcpExposedServer>,
+         flushed_calls: Mutex<Vec<usize>>,
+         last_canonical: Mutex<Option<String>>,
++        last_args: Mutex<Option<Value>>,
++        call_count: AtomicUsize,
++        images: Mutex<Vec<Value>>,
+         response_first: AtomicBool,
+     }
+ 
+@@ -742,6 +745,9 @@ mod tests {
+                 servers,
+                 flushed_calls: Mutex::new(Vec::new()),
+                 last_canonical: Mutex::new(None),
++                last_args: Mutex::new(None),
++                call_count: AtomicUsize::new(0),
++                images: Mutex::new(Vec::new()),
+                 response_first: AtomicBool::new(false),
+             }
+         }
+@@ -754,10 +760,12 @@ mod tests {
+         }
+ 
+         async fn call_tool(&self, canonical_name: &str, arguments: &Value) -> BridgedToolResult {
++            self.call_count.fetch_add(1, Ordering::SeqCst);
+             *self.last_canonical.lock().unwrap() = Some(canonical_name.to_string());
++            *self.last_args.lock().unwrap() = Some(arguments.clone());
+             BridgedToolResult {
+                 content: format!("called:{canonical_name}:{arguments}"),
+-                images: Vec::new(),
++                images: self.images.lock().unwrap().clone(),
+                 is_error: false,
+             }
+         }
+@@ -768,6 +776,52 @@ mod tests {
+         }
+     }
+ 
++    fn exposed_tool(advertised: &str, canonical: &str, description: &str) -> AcpExposedTool {
++        AcpExposedTool {
++            advertised_name: advertised.into(),
++            canonical_name: canonical.into(),
++            description: description.into(),
++            input_schema: json!({
++                "type": "object",
++                "properties": {
++                    "target_field": { "type": "string" }
++                }
++            }),
++        }
++    }
++
++    async fn rpc_post(
++        client: &reqwest::Client,
++        url: &str,
++        token: &str,
++        method: &str,
++        params: Value,
++    ) -> Value {
++        client
++            .post(url)
++            .bearer_auth(token)
++            .json(&json!({
++                "jsonrpc": "2.0",
++                "id": 1,
++                "method": method,
++                "params": params,
++            }))
++            .send()
++            .await
++            .unwrap()
++            .json()
++            .await
++            .unwrap()
++    }
++
++    fn proxy_endpoint(bridge: &McpHttpBridge) -> Option<BridgeEndpoint> {
++        bridge
++            .endpoints()
++            .iter()
++            .find(|e| e.tool_names.iter().any(|t| t == "tool_search"))
++            .cloned()
++    }
++
+     fn sample_host() -> Arc<StubHost> {
+         Arc::new(StubHost::new(vec![
+             AcpExposedServer {
+@@ -921,4 +975,487 @@ mod tests {
+         let taken = HashSet::from(["builtin".to_string(), "builtin_skills".to_string()]);
+         assert_eq!(unique_builtin_display_name(&taken), "builtin_skills_2");
+     }
++
++    #[tokio::test]
++    async fn budget_none_and_within_budget_leave_endpoints_unchanged() {
++        let host = sample_host();
++        let unbounded = McpHttpBridge::start_with_eager_budget(host.clone(), None)
++            .await
++            .unwrap();
++        assert!(proxy_endpoint(&unbounded).is_none());
++        let unbounded_names: Vec<String> = unbounded
++            .endpoints()
++            .iter()
++            .map(|e| e.display_name.clone())
++            .collect();
++        unbounded.shutdown().await;
++
++        let within = McpHttpBridge::start_with_eager_budget(host, Some(100_000))
++            .await
++            .unwrap();
++        assert!(proxy_endpoint(&within).is_none());
++        let within_names: Vec<String> = within
++            .endpoints()
++            .iter()
++            .map(|e| e.display_name.clone())
++            .collect();
++        assert_eq!(within_names, unbounded_names);
++        within.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn over_budget_keeps_smallest_tools_eager_defers_largest_and_drops_empty_servers() {
++        let big_desc_a = "a".repeat(2_000);
++        let big_desc_b = "b".repeat(2_000);
++        let host = Arc::new(StubHost::new(vec![
++            AcpExposedServer {
++                server_name: Some("small_srv".into()),
++                tools: vec![
++                    exposed_tool("small_a", "small_srv__small_a", "Small A"),
++                    exposed_tool("small_b", "small_srv__small_b", "Small B"),
++                ],
++            },
++            AcpExposedServer {
++                server_name: Some("mixed_srv".into()),
++                tools: vec![
++                    exposed_tool("small_c", "mixed_srv__small_c", "Small C"),
++                    exposed_tool("huge_a", "mixed_srv__huge_a", &big_desc_a),
++                ],
++            },
++            AcpExposedServer {
++                server_name: Some("huge_srv".into()),
++                tools: vec![exposed_tool("huge_b", "huge_srv__huge_b", &big_desc_b)],
++            },
++        ]));
++
++        let budget = 2_000;
++        let bridge = McpHttpBridge::start_with_eager_budget(host, Some(budget))
++            .await
++            .unwrap();
++
++        let names: HashSet<String> = bridge
++            .endpoints()
++            .iter()
++            .map(|e| e.display_name.clone())
++            .collect();
++        assert!(names.contains("small_srv"));
++        assert!(names.contains("mixed_srv"));
++        assert!(
++            !names.contains("huge_srv"),
++            "server with zero eager tools must be omitted: {names:?}"
++        );
++
++        let mixed = bridge
++            .endpoints()
++            .iter()
++            .find(|e| e.display_name == "mixed_srv")
++            .unwrap();
++        assert_eq!(mixed.tool_names, vec!["small_c".to_string()]);
++
++        let proxy = proxy_endpoint(&bridge).expect("proxy endpoint must exist");
++        assert!(!proxy.display_name.contains("atoma"));
++        assert_eq!(
++            proxy.tool_names.iter().cloned().collect::<HashSet<_>>(),
++            HashSet::from(["tool_search".to_string(), "tool_call".to_string()])
++        );
++
++        let client = reqwest::Client::new();
++        let mut total_bytes = 0usize;
++        let mut proxy_tools = Vec::new();
++        for ep in bridge.endpoints() {
++            let list = rpc_post(
++                &client,
++                &ep.url,
++                bridge.bearer_token(),
++                "tools/list",
++                json!({}),
++            )
++            .await;
++            let tools = list["result"]["tools"].as_array().unwrap();
++            for t in tools {
++                total_bytes += serde_json::to_vec(t).unwrap().len();
++            }
++            if ep.display_name == proxy.display_name {
++                proxy_tools = tools.clone();
++            }
++        }
++        assert!(
++            total_bytes <= budget,
++            "exposed tool JSON bytes {total_bytes} exceeded budget {budget}"
++        );
++
++        let search_tool = proxy_tools
++            .iter()
++            .find(|t| t["name"] == "tool_search")
++            .unwrap();
++        let search_desc = search_tool["description"].as_str().unwrap();
++        assert!(search_desc.contains("mixed_srv__huge_a"), "{search_desc}");
++        assert!(search_desc.contains("huge_srv__huge_b"), "{search_desc}");
++
++        let call_tool = proxy_tools
++            .iter()
++            .find(|t| t["name"] == "tool_call")
++            .unwrap();
++        for tool_def in [search_tool, call_tool] {
++            let props = tool_def["inputSchema"]["properties"].as_object().unwrap();
++            for (prop_name, prop_schema) in props {
++                let is_untyped_object = prop_schema.get("type") == Some(&json!("object"))
++                    && prop_schema.get("properties").is_none();
++                assert!(
++                    !is_untyped_object,
++                    "proxy tool '{}' property '{prop_name}' must not be an untyped object",
++                    tool_def["name"]
++                );
++            }
++        }
++        assert_eq!(call_tool["inputSchema"]["properties"]["name"]["type"], "string");
++        assert_eq!(
++            call_tool["inputSchema"]["properties"]["arguments_json"]["type"],
++            "string"
++        );
++
++        bridge.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn proxy_display_name_avoids_collisions_with_existing_servers() {
++        let host = Arc::new(StubHost::new(vec![
++            AcpExposedServer {
++                server_name: None,
++                tools: vec![exposed_tool("load_skill", "load_skill", "Load skill")],
++            },
++            AcpExposedServer {
++                server_name: Some("builtin".into()),
++                tools: vec![exposed_tool("ping", "builtin__ping", "Ping")],
++            },
++            AcpExposedServer {
++                server_name: Some("deferred".into()),
++                tools: vec![exposed_tool("big", "deferred__big", &"x".repeat(2_000))],
++            },
++        ]));
++
++        let bridge = McpHttpBridge::start_with_eager_budget(host, Some(2_000))
++            .await
++            .unwrap();
++        let proxy = proxy_endpoint(&bridge).expect("proxy endpoint must exist");
++        assert_ne!(proxy.display_name, "deferred");
++        assert_ne!(proxy.display_name, "builtin");
++        assert!(!proxy.display_name.contains("atoma"));
++
++        let unique_names: HashSet<&str> = bridge
++            .endpoints()
++            .iter()
++            .map(|e| e.display_name.as_str())
++            .collect();
++        assert_eq!(unique_names.len(), bridge.endpoints().len());
++
++        bridge.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn tool_search_lists_all_when_empty_and_filters_without_calling_host() {
++        let host = Arc::new(StubHost::new(vec![
++            AcpExposedServer {
++                server_name: Some("eager".into()),
++                tools: vec![exposed_tool("tiny", "eager__tiny", "Tiny eager tool")],
++            },
++            AcpExposedServer {
++                server_name: Some("alpha".into()),
++                tools: vec![exposed_tool(
++                    "deploy_release",
++                    "alpha__deploy_release",
++                    &format!("Deploy a release artifact {}", "a".repeat(2_000)),
++                )],
++            },
++            AcpExposedServer {
++                server_name: Some("beta".into()),
++                tools: vec![exposed_tool(
++                    "audit_logs",
++                    "beta__audit_logs",
++                    &format!("Inspect audit logs {}", "b".repeat(2_000)),
++                )],
++            },
++        ]));
++
++        let bridge = McpHttpBridge::start_with_eager_budget(host.clone(), Some(2_000))
++            .await
++            .unwrap();
++        let proxy = proxy_endpoint(&bridge).unwrap();
++        let client = reqwest::Client::new();
++
++        let all = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({ "name": "tool_search", "arguments": { "query": "" } }),
++        )
++        .await;
++        assert_eq!(all["result"]["isError"], false);
++        let all_text = all["result"]["content"][0]["text"].as_str().unwrap();
++        assert!(all_text.contains("alpha__deploy_release"), "{all_text}");
++        assert!(all_text.contains("beta__audit_logs"), "{all_text}");
++        assert!(!all_text.contains("eager__tiny"), "{all_text}");
++
++        let filtered = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({ "name": "tool_search", "arguments": { "query": "deploy" } }),
++        )
++        .await;
++        assert_eq!(filtered["result"]["isError"], false);
++        let filtered_text = filtered["result"]["content"][0]["text"].as_str().unwrap();
++        assert!(
++            filtered_text.contains("alpha__deploy_release"),
++            "{filtered_text}"
++        );
++        assert!(filtered_text.contains("inputSchema"), "{filtered_text}");
++        assert!(filtered_text.contains("target_field"), "{filtered_text}");
++        assert!(
++            !filtered_text.contains("beta__audit_logs"),
++            "{filtered_text}"
++        );
++
++        let missing = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({ "name": "tool_search", "arguments": { "query": "nonexistent" } }),
++        )
++        .await;
++        assert_eq!(missing["result"]["isError"], false);
++
++        assert_eq!(host.call_count.load(Ordering::SeqCst), 0);
++        assert!(host.flushed_calls.lock().unwrap().is_empty());
++
++        bridge.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn tool_call_delegates_nested_args_images_and_flushes_hook() {
++        let host = Arc::new(StubHost::new(vec![AcpExposedServer {
++            server_name: Some("defer".into()),
++            tools: vec![exposed_tool("big", "defer__big", &"x".repeat(2_000))],
++        }]));
++        host.images
++            .lock()
++            .unwrap()
++            .push(json!({"data": "aGVsbG8=", "mimeType": "image/png"}));
++
++        let bridge = McpHttpBridge::start_with_eager_budget(host.clone(), Some(1_500))
++            .await
++            .unwrap();
++        let proxy = proxy_endpoint(&bridge).unwrap();
++        let client = reqwest::Client::new();
++
++        let nested = json!({
++            "target_field": "ok",
++            "nested": { "items": [1, { "flag": true }] }
++        });
++        let resp = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({
++                "name": "tool_call",
++                "arguments": {
++                    "name": "defer__big",
++                    "arguments_json": nested.to_string(),
++                }
++            }),
++        )
++        .await;
++        assert_eq!(resp["result"]["isError"], false);
++        let content = resp["result"]["content"].as_array().unwrap();
++        assert_eq!(content.len(), 2);
++        assert_eq!(content[1]["type"], "image");
++        assert_eq!(content[1]["data"], "aGVsbG8=");
++        assert_eq!(content[1]["mimeType"], "image/png");
++        assert_eq!(
++            host.last_canonical.lock().unwrap().as_deref(),
++            Some("defer__big")
++        );
++        assert_eq!(host.last_args.lock().unwrap().as_ref(), Some(&nested));
++        assert_eq!(*host.flushed_calls.lock().unwrap(), vec![0]);
++
++        bridge.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn tool_call_rejects_invalid_json_non_object_and_non_deferred_targets() {
++        let host = Arc::new(StubHost::new(vec![
++            AcpExposedServer {
++                server_name: Some("eager".into()),
++                tools: vec![exposed_tool("small", "eager__small", "Small")],
++            },
++            AcpExposedServer {
++                server_name: Some("defer".into()),
++                tools: vec![exposed_tool("big", "defer__big", &"x".repeat(2_000))],
++            },
++        ]));
++
++        let bridge = McpHttpBridge::start_with_eager_budget(host.clone(), Some(1_500))
++            .await
++            .unwrap();
++        let proxy = proxy_endpoint(&bridge).unwrap();
++        let client = reqwest::Client::new();
++
++        for bad_args in ["{broken", "[1, 2, 3]"] {
++            let resp = rpc_post(
++                &client,
++                &proxy.url,
++                bridge.bearer_token(),
++                "tools/call",
++                json!({
++                    "name": "tool_call",
++                    "arguments": {
++                        "name": "defer__big",
++                        "arguments_json": bad_args,
++                    }
++                }),
++            )
++            .await;
++            assert_eq!(resp["result"]["isError"], true, "{bad_args}");
++            let text = resp["result"]["content"][0]["text"].as_str().unwrap();
++            assert!(text.contains("inputSchema"), "{text}");
++            assert!(text.contains("target_field"), "{text}");
++        }
++
++        for forbidden_name in ["tool_search", "tool_call", "eager__small", "missing__tool"] {
++            let resp = rpc_post(
++                &client,
++                &proxy.url,
++                bridge.bearer_token(),
++                "tools/call",
++                json!({
++                    "name": "tool_call",
++                    "arguments": {
++                        "name": forbidden_name,
++                        "arguments_json": "{}",
++                    }
++                }),
++            )
++            .await;
++            assert_eq!(resp["result"]["isError"], true, "{forbidden_name}");
++        }
++
++        assert_eq!(host.call_count.load(Ordering::SeqCst), 0);
++        bridge.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn tiny_budget_defers_all_tools_and_still_exposes_proxy() {
++        let host = Arc::new(StubHost::new(vec![
++            AcpExposedServer {
++                server_name: Some("alpha".into()),
++                tools: vec![exposed_tool("one", "alpha__one", "One")],
++            },
++            AcpExposedServer {
++                server_name: Some("beta".into()),
++                tools: vec![exposed_tool("two", "beta__two", "Two")],
++            },
++        ]));
++
++        let bridge = McpHttpBridge::start_with_eager_budget(host, Some(100))
++            .await
++            .unwrap();
++        assert_eq!(bridge.endpoints().len(), 1);
++        let proxy = proxy_endpoint(&bridge).expect("proxy endpoint must remain");
++
++        let client = reqwest::Client::new();
++        let all = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({ "name": "tool_search", "arguments": { "query": "" } }),
++        )
++        .await;
++        assert_eq!(all["result"]["isError"], false);
++        let text = all["result"]["content"][0]["text"].as_str().unwrap();
++        assert!(text.contains("alpha__one"), "{text}");
++        assert!(text.contains("beta__two"), "{text}");
++
++        bridge.shutdown().await;
++    }
++
++    #[tokio::test]
++    async fn tool_search_summarizes_long_catalog_description_and_finds_tools() {
++        let tools: Vec<AcpExposedTool> = (0..80)
++            .map(|i| {
++                let name = format!("tool_{i:02}");
++                let canonical = format!("srv__{name}");
++                let desc = format!("Deferred tool {i:02} {}", "d".repeat(780));
++                exposed_tool(&name, &canonical, &desc)
++            })
++            .collect();
++        let host = Arc::new(StubHost::new(vec![AcpExposedServer {
++            server_name: Some("srv".into()),
++            tools,
++        }]));
++
++        let bridge = McpHttpBridge::start_with_eager_budget(host, Some(2_000))
++            .await
++            .unwrap();
++        let proxy = proxy_endpoint(&bridge).unwrap();
++        let client = reqwest::Client::new();
++
++        let list = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/list",
++            json!({}),
++        )
++        .await;
++        let search_def = list["result"]["tools"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .find(|t| t["name"] == "tool_search")
++            .unwrap();
++        let desc = search_def["description"].as_str().unwrap();
++        assert!(
++            desc.len() < 4_000,
++            "tool_search description must stay bounded, got {} bytes",
++            desc.len()
++        );
++
++        let all = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({ "name": "tool_search", "arguments": { "query": "" } }),
++        )
++        .await;
++        assert_eq!(all["result"]["isError"], false);
++        let all_text = all["result"]["content"][0]["text"].as_str().unwrap();
++        assert!(
++            all_text.len() <= 40_000,
++            "tool_search empty query response must stay bounded, got {} bytes",
++            all_text.len()
++        );
++        assert!(all_text.contains("srv__tool_00"), "{all_text}");
++        assert!(all_text.contains("srv__tool_79"), "{all_text}");
++
++        let found = rpc_post(
++            &client,
++            &proxy.url,
++            bridge.bearer_token(),
++            "tools/call",
++            json!({ "name": "tool_search", "arguments": { "query": "tool_05" } }),
++        )
++        .await;
++        assert_eq!(found["result"]["isError"], false);
++        let found_text = found["result"]["content"][0]["text"].as_str().unwrap();
++        assert!(found_text.contains("srv__tool_05"), "{found_text}");
++        assert!(found_text.contains("inputSchema"), "{found_text}");
++
++        bridge.shutdown().await;
++    }
+ }
+diff --git a/tests/real_cli_test.rs b/tests/real_cli_test.rs
+index e53a4843..d7aff3a2 100644
+--- a/tests/real_cli_test.rs
++++ b/tests/real_cli_test.rs
+@@ -331,10 +331,28 @@ impl Checkout {
+     /// Run the built `atoma` once in the planted directory, with nothing inherited
+     /// but `PATH`, so no real credential can reach a CLI.
+     async fn run_atoma(&self, provider: &str, model: &str, env: &[(&str, &str)]) -> String {
++        self.run_atoma_with_tools(provider, model, &[], None, env)
++            .await
++    }
++
++    async fn run_atoma_with_tools(
++        &self,
++        provider: &str,
++        model: &str,
++        mcp_servers: &[&str],
++        tools_file: Option<&std::path::Path>,
++        env: &[(&str, &str)],
++    ) -> String {
++        let servers_block = if mcp_servers.is_empty() {
++            String::new()
++        } else {
++            let items: String = mcp_servers.iter().map(|s| format!("  - {s}\n")).collect();
++            format!("mcp_servers:\n{items}")
++        };
+         let agent = self.path("run").join("agent.md");
+         std::fs::write(
+             &agent,
+-            format!("---\nname: t\ndescription: t\nmodel: '{model}'\n---\nbody\n"),
++            format!("---\nname: t\ndescription: t\nmodel: '{model}'\n{servers_block}---\nbody\n"),
+         )
+         .unwrap();
+         let prompt = self.path("run").join("prompt.md");
+@@ -344,7 +362,11 @@ impl Checkout {
+             .args(["run", "--max-iterations", "1", "--agent-def"])
+             .arg(agent)
+             .arg("--prompt-file")
+-            .arg(prompt)
++            .arg(prompt);
++        if let Some(path) = tools_file {
++            command.arg("--tools-file").arg(path);
++        }
++        command
+             .current_dir(self.path("repo"))
+             .env_clear()
+             .env("PATH", std::env::var_os("PATH").unwrap())
+@@ -726,3 +748,200 @@ async fn real_cli_antigravity_loads_nothing_from_the_checkout() {
+         &["agentsmd", "geminimd"],
+     );
+ }
++
++async fn start_mock_mcp_server(tools: Value) -> String {
++    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
++    tokio::spawn(async move {
++        loop {
++            let Ok((mut socket, _)) = listener.accept().await else {
++                break;
++            };
++            let tools = tools.clone();
++            tokio::spawn(async move {
++                let mut request = Vec::new();
++                let mut buffer = [0u8; 65536];
++                let body = loop {
++                    let read = socket.read(&mut buffer).await.unwrap_or(0);
++                    request.extend_from_slice(&buffer[..read]);
++                    if let Some(end) = request.windows(4).position(|w| w == b"\r\n\r\n") {
++                        let head = String::from_utf8_lossy(&request[..end]).to_ascii_lowercase();
++                        let len = head
++                            .lines()
++                            .filter_map(|line| line.split_once(':'))
++                            .find(|(name, _)| name.trim() == "content-length")
++                            .and_then(|(_, value)| value.trim().parse::<usize>().ok())
++                            .unwrap_or(0);
++                        let sent = &request[end + 4..];
++                        if sent.len() >= len {
++                            break sent[..len].to_vec();
++                        }
++                    }
++                    if read == 0 {
++                        return;
++                    }
++                };
++                let Ok(message) = serde_json::from_slice::<Value>(&body) else {
++                    return;
++                };
++                let response = match message.get("id") {
++                    None => {
++                        "HTTP/1.1 202 Accepted\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
++                            .to_string()
++                    }
++                    Some(id) => {
++                        let result = match message["method"].as_str() {
++                            Some("initialize") => json!({
++                                "protocolVersion": "2024-11-05",
++                                "capabilities": { "tools": {} },
++                                "serverInfo": { "name": "mock", "version": "0" }
++                            }),
++                            Some("tools/list") => json!({ "tools": tools }),
++                            _ => json!({}),
++                        };
++                        let payload = json!({
++                            "jsonrpc": "2.0",
++                            "id": id,
++                            "result": result,
++                        })
++                        .to_string();
++                        format!(
++                            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\
++                             content-length: {}\r\nconnection: close\r\n\r\n{payload}",
++                            payload.len()
++                        )
++                    }
++                };
++                let _ = socket.write_all(response.as_bytes()).await;
++            });
++        }
++    });
++    url
++}
++
++#[tokio::test]
++async fn real_cli_antigravity_keeps_tools_reachable_over_budget() {
++    if !enabled() {
++        return;
++    }
++    let checkout = Checkout::new();
++    let git = Command::new("git")
++        .args(["init", "--quiet"])
++        .arg(checkout.path("repo"))
++        .status()
++        .await
++        .unwrap();
++    assert!(git.success());
++
++    let stub = Stub::start().await;
++    let typed_schema = json!({
++        "type": "object",
++        "properties": {
++            "path": { "type": "string", "description": "Target path" }
++        },
++        "required": ["path"]
++    });
++    let alpha_url = start_mock_mcp_server(json!([
++        {
++            "name": "small_one",
++            "description": "Small tool one",
++            "inputSchema": typed_schema,
++        },
++        {
++            "name": "small_two",
++            "description": "Small tool two",
++            "inputSchema": typed_schema,
++        }
++    ]))
++    .await;
++    let big_desc = |label: &str| format!("{label} {}", "d".repeat(18_000));
++    let beta_url = start_mock_mcp_server(json!([
++        {
++            "name": "huge_one",
++            "description": big_desc("Huge tool one"),
++            "inputSchema": typed_schema,
++        },
++        {
++            "name": "huge_two",
++            "description": big_desc("Huge tool two"),
++            "inputSchema": typed_schema,
++        },
++        {
++            "name": "huge_three",
++            "description": big_desc("Huge tool three"),
++            "inputSchema": typed_schema,
++        },
++        {
++            "name": "huge_four",
++            "description": big_desc("Huge tool four"),
++            "inputSchema": typed_schema,
++        }
++    ]))
++    .await;
++
++    let tools_file = checkout.path("run").join("tools.yaml");
++    std::fs::write(
++        &tools_file,
++        format!("alpha:\n  url: {alpha_url}\nbeta:\n  url: {beta_url}\n"),
++    )
++    .unwrap();
++
++    let server_log = checkout.path("run").join("agy.log");
++    let agy = checkout.wrapper(&format!(
++        "export CLOUD_CODE_URL={url} USER_INFO_OVERRIDE_URL={url}/userinfo\n\
++         agy \"$@\" --log-file '{log}'",
++        url = stub.url,
++        log = server_log.display(),
++    ));
++    let token = json!({
++        "token": {"access_token": "made-up", "token_type": "Bearer",
++                  "refresh_token": "made-up", "expiry": "2999-01-01T00:00:00Z"},
++        "auth_method": "consumer"
++    })
++    .to_string();
++
++    let atoma_log = checkout
++        .run_atoma_with_tools(
++            "antigravity",
++            "gemini-3-flash",
++            &["alpha", "beta"],
++            Some(&tools_file),
++            &[
++                ("ANTIGRAVITY_OAUTH_TOKEN_FILE", &token),
++                ("ATOMA_ANTIGRAVITY_BIN", agy.to_str().unwrap()),
++            ],
++        )
++        .await;
++    let agy_log = std::fs::read_to_string(server_log).unwrap_or_default();
++
++    let interesting_agy: Vec<&str> = agy_log
++        .lines()
++        .filter(|l| {
++            let lower = l.to_ascii_lowercase();
++            lower.contains("truncat") || lower.contains("budget") || lower.contains("mcp")
++        })
++        .take(30)
++        .collect();
++    note(&format!(
++        "antigravity over-budget tools: small_one={}, small_two={}, tool_search={}, tool_call={}, \
++         beta__huge_one={}, huge_one={}",
++        stub.told("small_one"),
++        stub.told("small_two"),
++        stub.told("tool_search"),
++        stub.told("tool_call"),
++        stub.told("beta__huge_one"),
++        stub.told("huge_one"),
++    ));
++    if !interesting_agy.is_empty() {
++        note(&format!("agy.log mcp/budget lines:\n{}", interesting_agy.join("\n")));
++    }
++
++    let diag = format!("{atoma_log}\n--- agy log ---\n{}", tail(&agy_log));
++    assert!(stub.told(PROMPT), "no model request carried the prompt: {diag}");
++    for required in ["small_one", "small_two", "tool_search", "tool_call", "beta__huge_one"] {
++        assert!(
++            stub.told(required),
++            "model request missed `{required}`: {diag}"
++        );
++    }
++}
