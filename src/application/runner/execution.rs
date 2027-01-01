@@ -474,45 +474,6 @@ pub(super) const IMAGE_WITHHELD: &str =
     "[image withheld: this agent's model is not configured to read images. \
      Set `vision: true` in its agent definition if the model supports them.]";
 
-/// Compact the session in place: summarize the old history, keep the recent turns.
-///
-/// The order is the whole design (#12, #436):
-///
-/// 1. the `before_compaction` hooks run FIRST, each told the session's path and the
-///    numbers that triggered this -- so whoever embeds atoma archives the session
-///    BEFORE it is replaced. Archiving is the embedder's decision; atoma is a
-///    stateless CLI and does not know where archives live;
-/// 2. `context_budget::select` chooses the recent turns to keep, BEFORE the summary
-///    is asked for. The request then carries the system prompt and only the part
-///    being replaced -- not the tail that survives -- so the summarizer does not pay
-///    for turns it will keep, and the summary prompt can name the kept count exactly;
-/// 3. ONE inference with [`context_budget::summary_prompt`] produces the summary.
-///    The request is a prefix of the session the model has been reading, so the
-///    provider's prefix cache can match it;
-/// 4. `context_budget::assemble` builds the replacement -- system prompt, notice,
-///    summary, recent turns, never splitting a tool batch -- and it is written over
-///    the session in place.
-///
-/// The summarizing inference's usage is added to `facts.usage` and not to
-/// `facts.last_prompt_tokens`: the summary request is a separate prompt, and the
-/// budget's measurement has to stay the one the conversation's next inference will
-/// carry. Dropping this usage made 31 observed compactions spend at least six
-/// million tokens that no report counted (#436).
-///
-/// `Err(ContextBudgetExceeded)` whatever the cause: nothing to compact (`select` found
-/// no older history, or even the smallest replacement would overflow the window), the
-/// summarizing inference failed, or it returned nothing. The session is untouched on
-/// every failure path, and the cause is logged here. Every caller -- the HTTP loop and
-/// both ACP call sites -- therefore ends in the soft stop whose message says the
-/// session on disk is intact and resumable (#9, #441). The error text is deliberately
-/// not inspected: splitting on "Prompt is too long" would leave other failures `failed`.
-///
-/// On success `facts.compactions` is counted here, so no caller can forget it.
-///
-/// Ten parameters, and the clippy lint is allowed rather than obeyed for the same
-/// reason `inference_loop`'s is: they are one call's own facts, and a struct to carry
-/// them would move the names one hop away from the code that reads them.
-#[allow(clippy::too_many_arguments)]
 /// Where a compaction's summary comes from.
 ///
 /// Everything else about a compaction -- the hooks, what survives, the replacement --
@@ -625,6 +586,45 @@ pub(super) fn record_summary_usage(
     accumulate_usage(&mut facts.usage, u);
 }
 
+/// Compact the session in place: summarize the old history, keep the recent turns.
+///
+/// The order is the whole design (#12, #436):
+///
+/// 1. the `before_compaction` hooks run FIRST, each told the session's path and the
+///    numbers that triggered this -- so whoever embeds atoma archives the session
+///    BEFORE it is replaced. Archiving is the embedder's decision; atoma is a
+///    stateless CLI and does not know where archives live;
+/// 2. `context_budget::select` chooses the recent turns to keep, BEFORE the summary
+///    is asked for. The request then carries the system prompt and only the part
+///    being replaced -- not the tail that survives -- so the summarizer does not pay
+///    for turns it will keep, and the summary prompt can name the kept count exactly;
+/// 3. the [`Summarize`] the caller passed produces the summary: one inference whose
+///    request is a prefix of the session the model has been reading, or, for an ACP
+///    session, the session's own next turn -- either way the provider's cache of the
+///    conversation can be read;
+/// 4. `context_budget::assemble` builds the replacement -- system prompt, notice,
+///    summary, recent turns, never splitting a tool batch -- and it is written over
+///    the session in place.
+///
+/// The summarizing inference's usage is added to `facts.usage` and not to
+/// `facts.last_prompt_tokens`: the summary request is a separate prompt, and the
+/// budget's measurement has to stay the one the conversation's next inference will
+/// carry. Dropping this usage made 31 observed compactions spend at least six
+/// million tokens that no report counted (#436).
+///
+/// `Err(ContextBudgetExceeded)` whatever the cause: nothing to compact (`select` found
+/// no older history, or even the smallest replacement would overflow the window), the
+/// summarizing inference failed, or it returned nothing. The session is untouched on
+/// every failure path, and the cause is logged here. Every caller -- the HTTP loop and
+/// both ACP call sites -- therefore ends in the soft stop whose message says the
+/// session on disk is intact and resumable (#9, #441). The error text is deliberately
+/// not inspected: splitting on "Prompt is too long" would leave other failures `failed`.
+///
+/// On success `facts.compactions` is counted here, so no caller can forget it.
+///
+/// Eight parameters, and the clippy lint is allowed rather than obeyed for the same
+/// reason `inference_loop`'s is: they are one call's own facts, and a struct to carry
+/// them would move the names one hop away from the code that reads them.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn compact_session(
     session: &mut Session,

@@ -3328,8 +3328,10 @@ async fn acp_turn_cut_after_a_tool_call_resumes_when_its_compaction_is_refused()
             observer.on_context_usage(45_000);
             host.on_response_flushed(0);
             async move {
-                match &prompt[0] {
-                    atoma::domain::ports::AcpPromptBlock::Text(t) => assert!(
+                // The summary turn ran before the refusal, so the session was started
+                // again: the stored history comes first and the continuation note last.
+                match prompt.last() {
+                    Some(atoma::domain::ports::AcpPromptBlock::Text(t)) => assert!(
                         t.contains("cut off"),
                         "the cut turn must be resumed with the continuation prompt, got: {t}"
                     ),

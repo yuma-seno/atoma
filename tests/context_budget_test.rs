@@ -1661,6 +1661,8 @@ enum SummaryTurn {
     /// Keeps calling a tool until the turn is cancelled (at most ten times), then
     /// answers -- which is reached only when nothing cancels it.
     KeepsCalling,
+    /// Answers with a summary too long for any replacement to fit the window.
+    AnswersTooLong,
 }
 
 /// The first turn passes the trigger; the summary turn does what `summary` says; every
@@ -1672,6 +1674,9 @@ struct SummaryTurnAcp {
     prompts: Arc<Mutex<Vec<String>>>,
     refusals: Arc<Mutex<Vec<(String, bool)>>>,
     outside: Arc<Mutex<usize>>,
+    starts: Arc<Mutex<usize>>,
+    /// Whether the first turn is cut off after passing the trigger.
+    interrupt_first: bool,
 }
 
 impl SummaryTurnAcp {
@@ -1681,6 +1686,8 @@ impl SummaryTurnAcp {
             prompts: Arc::default(),
             refusals: Arc::default(),
             outside: Arc::default(),
+            starts: Arc::default(),
+            interrupt_first: false,
         }
     }
 }
@@ -1714,7 +1721,7 @@ impl AcpSessionHandle for SummaryTurnSession {
         };
         if is_summary_turn(&prompt) {
             let calls = match self.agent.summary {
-                SummaryTurn::Answers => 0,
+                SummaryTurn::Answers | SummaryTurn::AnswersTooLong => 0,
                 SummaryTurn::CallsOnceThenAnswers => 1,
                 SummaryTurn::KeepsCalling => 10,
             };
@@ -1741,10 +1748,20 @@ impl AcpSessionHandle for SummaryTurnSession {
                     usage: None,
                 });
             }
+            if self.agent.summary == SummaryTurn::AnswersTooLong {
+                return Ok(answer(&"S".repeat(400_000)));
+            }
             return Ok(answer("IN-SESSION-SUMMARY"));
         }
         if first {
             observer.on_context_usage(33_000);
+            if self.agent.interrupt_first {
+                let _ = observer.on_text_delta("PARTIAL-WORK");
+                return Ok(AcpTurnOutcome::Interrupted {
+                    text: "PARTIAL-WORK".to_string(),
+                    usage: None,
+                });
+            }
         }
         Ok(answer("done"))
     }
@@ -1765,6 +1782,7 @@ impl AcpAgentPort for SummaryTurnAcp {
         _spec: AcpSessionSpec,
         host: Arc<dyn AcpToolHost>,
     ) -> Result<Box<dyn AcpSessionHandle>> {
+        *self.starts.lock().unwrap() += 1;
         Ok(Box::new(SummaryTurnSession {
             agent: self.clone(),
             host,
@@ -1930,5 +1948,42 @@ async fn a_summary_turn_that_keeps_calling_tools_falls_back_to_a_summary_outside
         prompts.last().unwrap().contains("OUTSIDE-SUMMARY"),
         "the fresh session is told the fallback summary: {}",
         prompts.last().unwrap()
+    );
+}
+
+/// A compaction refused after its summary turn leaves the summary exchange in the
+/// provider's session but not in the stored one, so the session is started again and
+/// sent the stored history -- here with the note that resumes the cut-off turn.
+#[tokio::test]
+async fn a_compaction_refused_after_its_summary_turn_restarts_the_session_from_the_stored_history()
+{
+    let llm = SummaryTurnAcp {
+        interrupt_first: true,
+        ..SummaryTurnAcp::new(SummaryTurn::AnswersTooLong)
+    };
+    let (facts, _) = run_summary_turn(&llm).await;
+
+    assert_eq!(facts.compactions, 0, "the compaction was refused");
+    assert_eq!(*llm.outside.lock().unwrap(), 0, "the summary turn answered");
+    assert_eq!(
+        *llm.starts.lock().unwrap(),
+        2,
+        "the session was started again"
+    );
+    let prompts = llm.prompts.lock().unwrap();
+    assert_eq!(
+        prompts.len(),
+        3,
+        "the turn, the summary turn, the resumed turn"
+    );
+    let resumed = &prompts[2];
+    assert!(
+        resumed.contains("PARTIAL-WORK"),
+        "the stored history is replayed: {resumed}"
+    );
+    assert!(resumed.contains("cut off before it finished"), "{resumed}");
+    assert!(
+        !resumed.contains("about to be compacted"),
+        "the summary request is not replayed: {resumed}"
     );
 }

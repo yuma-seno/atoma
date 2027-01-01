@@ -149,6 +149,10 @@ struct PolicyHostState {
     /// `Some` while a summary turn runs (see [`InSessionSummary`]): the tool calls it
     /// attempted, every one refused.
     summarizing: Option<u32>,
+    /// The provider session was restarted and has not been sent a turn since, so it
+    /// holds none of the history: its state is not saved at the end of the run, and a
+    /// resumed run sends the history again rather than trusting a session that lacks it.
+    unprimed_session: bool,
 }
 
 /// Application-owned tool host wired into `infra::mcp_bridge`.
@@ -200,6 +204,7 @@ impl AcpPolicyHost {
                 tools_called_this_turn: 0,
                 iterations: 0,
                 summarizing: None,
+                unprimed_session: false,
             }),
             cancel_tx,
         }
@@ -227,12 +232,34 @@ impl AcpPolicyHost {
     /// A budget stop left by the turn that triggered the compaction is dropped here,
     /// as after the compaction itself: left in place, the first refused call's flush
     /// would cancel the summary turn (`on_response_flushed`).
-    fn begin_summary(&self) {
+    ///
+    /// Refused while another stop is pending -- the run's deadline or stop file fired
+    /// while the compaction hooks ran: the run is ending, and a summary would only delay
+    /// it. The budget's own stop is what asked for this summary, and is cleared.
+    fn begin_summary(&self) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        state.summarizing = Some(0);
-        if matches!(state.pending_stop, Some(PendingStop::ContextBudget(_))) {
-            state.pending_stop = None;
+        match state.pending_stop {
+            None | Some(PendingStop::ContextBudget(_)) => state.pending_stop = None,
+            Some(_) => anyhow::bail!("a stop is pending"),
         }
+        state.summarizing = Some(0);
+        Ok(())
+    }
+
+    /// Whether a stop other than the context budget's is pending.
+    fn stop_pending(&self) -> bool {
+        !matches!(
+            self.state.lock().unwrap().pending_stop,
+            None | Some(PendingStop::ContextBudget(_))
+        )
+    }
+
+    fn mark_unprimed(&self) {
+        self.state.lock().unwrap().unprimed_session = true;
+    }
+
+    fn take_unprimed(&self) -> bool {
+        std::mem::take(&mut self.state.lock().unwrap().unprimed_session)
     }
 
     /// End a summary turn; the number of tool calls it attempted.
@@ -276,6 +303,7 @@ impl AcpPolicyHost {
         state.pending_text.clear();
         state.pending_thought.clear();
         state.tools_called_this_turn = 0;
+        state.unprimed_session = false;
         let next_iter = state.iterations + 1;
         if let Some(max) = self.max_iterations {
             if next_iter > max {
@@ -856,8 +884,11 @@ pub async fn run_acp_loop(
         .filter(|m| m.role != "system")
         .count();
     if let Some(h) = handle.take() {
+        let unprimed = host.take_unprimed();
         if let Some(ps) = h.shutdown(covered).await {
-            session.provider_session = Some(ps);
+            if !unprimed {
+                session.provider_session = Some(ps);
+            }
         }
     }
 
@@ -908,13 +939,17 @@ const SUMMARY_TOOL_REFUSAL: &str = "Error: tools are unavailable while the conve
 /// ([`AcpPolicyHost::refuse_during_summary`]). Nothing the turn says is recorded.
 ///
 /// Any failure -- the turn erred, was cancelled, or answered with no text -- falls back
-/// to [`OutsideSession`], the summary as it was asked before.
+/// to [`OutsideSession`], the summary as it was asked before, unless the run is being
+/// stopped. Once the turn has run, the provider's session holds the request and its
+/// answer, which the stored session does not: `ran` tells the caller, which restarts
+/// the provider's session if the compaction then fails.
 struct InSessionSummary<'a> {
     handle: &'a mut dyn AcpSessionHandle,
     host: &'a AcpPolicyHost,
     cancel_tx: &'a watch::Sender<bool>,
     cancel_rx: &'a watch::Receiver<bool>,
     fallback: OutsideSession<'a>,
+    ran: bool,
 }
 
 impl InSessionSummary<'_> {
@@ -928,7 +963,8 @@ impl InSessionSummary<'_> {
             selection.kept_messages(),
             &selection.carried_skills(),
         );
-        self.host.begin_summary();
+        self.host.begin_summary()?;
+        self.ran = true;
         let _ = self.cancel_tx.send(false);
         let mut observer = SummaryObserver {
             repetition: RepetitionDetector::new(),
@@ -968,6 +1004,7 @@ impl Summarize for InSessionSummary<'_> {
     ) -> Result<String> {
         match self.in_session(selection, iteration, facts).await {
             Ok(summary) => Ok(summary),
+            Err(e) if self.host.stop_pending() => Err(e),
             Err(e) => {
                 tracing::warn!("summarizing outside the session instead: {e:#}");
                 self.fallback.summarize(selection, iteration, facts).await
@@ -1023,6 +1060,7 @@ async fn restart_session(
         )
         .await?;
     *handle_slot = Some(fresh);
+    host.mark_unprimed();
     Ok(())
 }
 
@@ -1061,6 +1099,9 @@ async fn drive_acp_turns(
     // Turns sent on the current provider session, counted from 1. Reset when the
     // session is restarted, so the usage line shows which turns a cold cache costs.
     let mut session_turn: u32 = 0;
+    // The provider session was restarted after the history it holds diverged from the
+    // stored one, and the next turn must carry the whole stored history.
+    let mut replay_history = false;
 
     let mut next_prompt = {
         let h = handle_slot.as_ref().expect("handle open");
@@ -1094,28 +1135,31 @@ async fn drive_acp_turns(
             }
             compacted_without_progress = true;
             let iter = host.current_iteration();
-            match compact_session(
+            let mut summarizer = InSessionSummary {
+                handle: handle_slot.as_mut().expect("handle open").as_mut(),
+                host: host.as_ref(),
+                cancel_tx,
+                cancel_rx,
+                fallback: OutsideSession {
+                    llm_client: llm_for_summary,
+                    model: &agent.model,
+                    extra_body: extra_empty_body,
+                },
+                ran: false,
+            };
+            let compacted = compact_session(
                 session,
                 session_path,
-                &mut InSessionSummary {
-                    handle: handle_slot.as_mut().expect("handle open").as_mut(),
-                    host: host.as_ref(),
-                    cancel_tx,
-                    cancel_rx,
-                    fallback: OutsideSession {
-                        llm_client: llm_for_summary,
-                        model: &agent.model,
-                        extra_body: extra_empty_body,
-                    },
-                },
+                &mut summarizer,
                 &agent.name,
                 compaction_hooks,
                 exceeded,
                 iter,
                 facts,
             )
-            .await
-            {
+            .await;
+            let summary_turn_ran = summarizer.ran;
+            match compacted {
                 Ok(()) => {
                     compaction_refused = false;
                     host.reset_after_compaction();
@@ -1132,6 +1176,21 @@ async fn drive_acp_turns(
                 Err(_) if exceeded.prompt_tokens < exceeded.context_limit => {
                     compacted_without_progress = false;
                     compaction_refused = true;
+                    if summary_turn_ran {
+                        // The provider's session holds the summary request and its answer,
+                        // which the stored session does not: start again from the stored one.
+                        restart_session(
+                            acp_agent,
+                            agent,
+                            system_prompt,
+                            host,
+                            session,
+                            handle_slot,
+                        )
+                        .await?;
+                        session_turn = 0;
+                        replay_history = true;
+                    }
                 }
                 Err(stop) => return Err(stop.into()),
             }
@@ -1141,6 +1200,9 @@ async fn drive_acp_turns(
             return Err(MaxIterationsReached(limit).into());
         }
         let _ = cancel_tx.send(false);
+        if std::mem::take(&mut replay_history) {
+            next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
+        }
 
         let mut observer = TurnObserver {
             host: host.as_ref(),
@@ -1309,28 +1371,31 @@ async fn drive_acp_turns(
                         ..Message::assistant(Some(&turn_text), None)
                     });
                 }
-                match compact_session(
+                let mut summarizer = InSessionSummary {
+                    handle: handle_slot.as_mut().expect("handle open").as_mut(),
+                    host: host.as_ref(),
+                    cancel_tx,
+                    cancel_rx,
+                    fallback: OutsideSession {
+                        llm_client: llm_for_summary,
+                        model: &agent.model,
+                        extra_body: extra_empty_body,
+                    },
+                    ran: false,
+                };
+                let compacted = compact_session(
                     session,
                     session_path,
-                    &mut InSessionSummary {
-                        handle: handle_slot.as_mut().expect("handle open").as_mut(),
-                        host: host.as_ref(),
-                        cancel_tx,
-                        cancel_rx,
-                        fallback: OutsideSession {
-                            llm_client: llm_for_summary,
-                            model: &agent.model,
-                            extra_body: extra_empty_body,
-                        },
-                    },
+                    &mut summarizer,
                     &agent.name,
                     compaction_hooks,
                     exceeded,
                     iter,
                     facts,
                 )
-                .await
-                {
+                .await;
+                let summary_turn_ran = summarizer.ran;
+                match compacted {
                     Ok(()) => {
                         compaction_refused = false;
                         host.reset_after_compaction();
@@ -1357,15 +1422,39 @@ async fn drive_acp_turns(
                         host.restore_pending_thought(turn_thought);
                         compacted_without_progress = false;
                         compaction_refused = true;
+                        if summary_turn_ran {
+                            // As on the pre-turn path: the provider's session holds the
+                            // summary exchange, so it is started again from the stored one.
+                            restart_session(
+                                acp_agent,
+                                agent,
+                                system_prompt,
+                                host,
+                                session,
+                                handle_slot,
+                            )
+                            .await?;
+                            session_turn = 0;
+                            replay_history = true;
+                        }
                         if interrupted {
                             // Cut before it finished: its text becomes a message, and the work
                             // is resumed rather than answered. Nothing is re-asked as empty.
                             host.flush_partial_text(session);
-                            next_prompt = vec![AcpPromptBlock::Text(
+                            let resume = AcpPromptBlock::Text(
                                 "Your previous response was cut off before it finished. \
                                  Continue the work from where it stopped."
                                     .to_string(),
-                            )];
+                            );
+                            // The note is not stored, so a replayed history is sent with it.
+                            next_prompt = if std::mem::take(&mut replay_history) {
+                                let mut prompt =
+                                    format_prompt_from_slice(&session.messages, agent.vision);
+                                prompt.push(resume);
+                                prompt
+                            } else {
+                                vec![resume]
+                            };
                             continue;
                         }
                         // A finished turn falls through to the answer below, which reads its
@@ -1482,5 +1571,109 @@ mod tests {
             .collect();
         assert!(text.contains("reading f2"), "{text}");
         assert!(!text.contains("NOTE: f1 is read"), "{text}");
+    }
+
+    /// A stop that fired while the compaction was being prepared (the deadline, the stop
+    /// file) ends the run: no summary turn is sent and nothing is asked outside the
+    /// session, because either would only delay the stop.
+    #[tokio::test]
+    async fn a_pending_stop_asks_for_no_summary_at_all() {
+        use crate::domain::ports::{LlmResponse, ToolCallResult};
+        use crate::domain::session::ProviderSession;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct NoTools;
+        #[async_trait]
+        impl ToolPort for NoTools {
+            fn tool_definitions(&self) -> Vec<serde_json::Value> {
+                Vec::new()
+            }
+            fn server_for(&self, _name: &str) -> Option<String> {
+                None
+            }
+            async fn call_tool(
+                &self,
+                _agent_name: &str,
+                _name: &str,
+                _arguments: &serde_json::Value,
+            ) -> Result<ToolCallResult> {
+                unreachable!("no tool is called")
+            }
+        }
+        struct NeverPrompted;
+        #[async_trait]
+        impl AcpSessionHandle for NeverPrompted {
+            fn did_resume(&self) -> bool {
+                false
+            }
+            async fn run_prompt(
+                &mut self,
+                _prompt: Vec<AcpPromptBlock>,
+                _observer: &mut dyn AcpTurnObserver,
+                _cancel_rx: watch::Receiver<bool>,
+            ) -> Result<AcpTurnOutcome> {
+                panic!("a summary turn was sent while a stop was pending")
+            }
+            async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
+                None
+            }
+        }
+        struct Counting(AtomicUsize);
+        #[async_trait]
+        impl LlmPort for Counting {
+            async fn chat_completion(
+                &self,
+                _model: &str,
+                _messages: &[Message],
+                _tools: Option<&[serde_json::Value]>,
+                _extra_body: &HashMap<String, serde_json::Value>,
+            ) -> Result<LlmResponse> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                anyhow::bail!("asked outside the session")
+            }
+        }
+
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let host = AcpPolicyHost::new(
+            "agent".into(),
+            Arc::new(NoTools),
+            false,
+            0,
+            None,
+            cancel_tx.clone(),
+        );
+        host.request_immediate_cancel(PendingStop::StopFile);
+        let outside = Counting(AtomicUsize::new(0));
+        let mut handle = NeverPrompted;
+        let extra = HashMap::new();
+        let mut summarizer = InSessionSummary {
+            handle: &mut handle,
+            host: &host,
+            cancel_tx: &cancel_tx,
+            cancel_rx: &cancel_rx,
+            fallback: OutsideSession {
+                llm_client: &outside,
+                model: "m",
+                extra_body: &extra,
+            },
+            ran: false,
+        };
+        let messages: Vec<Message> = std::iter::once(Message::system("sys"))
+            .chain((0..20).flat_map(|i| {
+                [
+                    Message::user(&format!("question {i} {}", "x".repeat(400))),
+                    Message::assistant(Some(&format!("answer {i} {}", "y".repeat(400))), None),
+                ]
+            }))
+            .collect();
+        let selection =
+            context_budget::select(&messages, 2_000, 2_000).expect("something to compact");
+        let mut facts = RunFacts::default();
+        let result = summarizer.summarize(&selection, 1, &mut facts).await;
+
+        assert!(result.is_err(), "the stop ends the compaction");
+        assert!(!summarizer.ran, "no summary turn was sent");
+        assert_eq!(outside.0.load(Ordering::SeqCst), 0, "nothing asked outside");
+        assert!(host.stop_pending(), "the stop is still pending");
     }
 }
