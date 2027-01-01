@@ -820,6 +820,26 @@ pub async fn run_acp_loop(
 
 /// Replace the provider's session with a fresh one, after the session was compacted:
 /// the old one still holds the history the summary replaced.
+/// One `ATOMA_INFERENCE_USAGE` line per ACP turn (`kind=acp_turn`).
+///
+/// The HTTP loop writes this line per inference; an ACP turn wrote nothing, so the
+/// cache rate of a CLI provider could only be read from the run's totals, which cannot
+/// say whether a cold turn came from a restarted session or from the provider itself.
+/// `session_turn` tells those apart: 1 is the first turn of a fresh session.
+fn log_acp_turn_usage(iteration: u32, session_turn: u32, u: &crate::domain::ports::LlmUsage) {
+    tracing::info!(
+        "ATOMA_INFERENCE_USAGE: iteration={} prompt={} completion={} cached={} written={} request=unknown kind=acp_turn session_turn={}",
+        iteration,
+        u.prompt_tokens,
+        u.completion_tokens,
+        u.cached_prompt_tokens
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        u.written_prompt_tokens
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        session_turn,
+    );
+}
+
 async fn restart_session(
     acp_agent: &dyn AcpAgentPort,
     agent: &AgentDef,
@@ -883,6 +903,9 @@ async fn drive_acp_turns(
     // cut for the budget again until the prompt reaches the window itself: each cut would
     // ask for the same summary again, and a cut turn is one the model has not finished.
     let mut compaction_refused = false;
+    // Turns sent on the current provider session, counted from 1. Reset when the
+    // session is restarted, so the usage line shows which turns a cold cache costs.
+    let mut session_turn: u32 = 0;
 
     let mut next_prompt = {
         let h = handle_slot.as_ref().expect("handle open");
@@ -935,6 +958,7 @@ async fn drive_acp_turns(
                     host.reset_after_compaction();
                     restart_session(acp_agent, agent, system_prompt, host, session, handle_slot)
                         .await?;
+                    session_turn = 0;
                     // The fresh session holds no history: the prompt must carry the summary
                     // and the kept turns, as on the refusal path below.
                     next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
@@ -1007,6 +1031,7 @@ async fn drive_acp_turns(
                 host.reset_after_compaction();
                 restart_session(acp_agent, agent, system_prompt, host, session, handle_slot)
                     .await?;
+                session_turn = 0;
                 // A fresh session holds no history, so the prompt carries the whole of it.
                 next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
                 continue;
@@ -1032,7 +1057,9 @@ async fn drive_acp_turns(
             AcpTurnOutcome::Interrupted { text, usage } => (text, FinishReason::Stop, usage),
         };
 
+        session_turn += 1;
         if let Some(u) = usage.as_ref() {
+            log_acp_turn_usage(host.current_iteration(), session_turn, u);
             accumulate_usage(&mut facts.usage, u);
             if !saw_context_usage {
                 facts.last_prompt_tokens = Some(u.prompt_tokens);
@@ -1143,6 +1170,7 @@ async fn drive_acp_turns(
                             handle_slot,
                         )
                         .await?;
+                        session_turn = 0;
                         next_prompt = format_prompt_from_slice(&session.messages, agent.vision);
                         continue;
                     }

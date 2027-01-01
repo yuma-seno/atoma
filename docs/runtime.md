@@ -413,6 +413,7 @@ Each is an `ATOMA_` name, a colon, then space-separated `key=value`, except
 ATOMA_TOKEN_USAGE: prompt=… completion=… total=… cached=… written=…
 ATOMA_INFERENCE_USAGE: iteration=… prompt=… completion=… cached=… written=… request=…
 ATOMA_INFERENCE_USAGE: iteration=… prompt=… completion=… cached=… written=… request=… kind=compaction
+ATOMA_INFERENCE_USAGE: iteration=… prompt=… completion=… cached=… written=… request=unknown kind=acp_turn session_turn=…
 ATOMA_CONFIG_FINDING: kind=dead_guard severity=warn server=files_ro pattern=files_ro__read tools=read,grep
 ATOMA_LLM_ERROR: label=Anthropic code=free_rate_limited type=orcarouter_api_error
 ATOMA_COMPACTION: 12 of 40 messages replaced by a summary
@@ -422,6 +423,9 @@ ATOMA_COMPACTION: 12 of 40 messages replaced by a summary
   `unknown` when no inference reported one.
 - `ATOMA_INFERENCE_USAGE` is written once per round trip; `request=` is the provider's
   own request id, or `unknown`.
+  A CLI provider (ACP) writes one per turn with `kind=acp_turn`; `session_turn=` counts
+  the turns of the current provider session from 1, so `session_turn=1` is a turn sent
+  to a freshly started session (a cold cache), and `request=` is always `unknown`.
 - `ATOMA_CONFIG_FINDING` is written once per tool-server configuration finding, fatal
   ones included (see `--fail-on-tool-findings` below).
 
