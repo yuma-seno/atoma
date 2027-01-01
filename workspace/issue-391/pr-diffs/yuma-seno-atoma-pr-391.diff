@@ -16209,6 +16209,25 @@ index 79a419bd3..b80cd46a2 100644
  | `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
  | `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | person, like `validation-not-started`: report it and end by calling the person this work belongs to — they must start "Atomaton Validate PR" to rewrite the mirror; readiness starts nothing, so do not wait and do not retry the merge. Beside `checks-failing`, that row's return still wins |
  | `conflicting` | the branch and its base changed the same lines | return to whoever opened the pull request, as "A conflict with the base comes first" says |
+diff --git a/.github/atomaton/config.yaml b/.github/atomaton/config.yaml
+index d455495f3..81e095433 100644
+--- a/.github/atomaton/config.yaml
++++ b/.github/atomaton/config.yaml
+@@ -17,12 +17,13 @@ base_branch: ""
+ 
+ # Run before checks, before deployments, and before an agent starts.
+ environment:
+-  setup_commands:
++  system_commands:
+     # `rust-toolchain.toml` pins 1.95.0 and the image ships only stable, so a
+     # run's first `cargo` would have rustup fetch the pin itself, into a rustup
+     # home the agent's user cannot write. The components are named because this
+     # image sets rustup's `profile = "minimal"`, which leaves them out.
+     - rustup toolchain install 1.95.0 --profile minimal --component rustfmt --component clippy
++  setup_commands: []
+   # Rebuilds of the environment one piece of work may ask for. The refusal goes
+   # to the agent, which carries on -- unlike the counters under `chain`.
+   max_reloads: 3
 diff --git a/.github/atomaton/delegates/delegate/tools.yaml b/.github/atomaton/delegates/delegate/tools.yaml
 index ad297341f..2dfa6003b 100644
 --- a/.github/atomaton/delegates/delegate/tools.yaml
