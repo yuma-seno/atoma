@@ -1288,8 +1288,17 @@ async fn an_acp_prompt_still_refused_after_compaction_is_the_context_limit_stop(
 
 // ── #327: several reports inside one ACP turn ────────────────────────────────
 
+/// Whether an ACP prompt is a compaction's summary request, asked in the session.
+fn is_summary_turn(prompt: &[AcpPromptBlock]) -> bool {
+    prompt.iter().any(|block| {
+        matches!(block, AcpPromptBlock::Text(text)
+            if text.starts_with("This conversation is about to be compacted"))
+    })
+}
+
 /// Plays one list of context-usage reports per prompt, then answers. A turn cut for
-/// the budget stops reporting where a real agent would be cancelled.
+/// the budget stops reporting where a real agent would be cancelled. A summary request
+/// is answered without using up a turn.
 #[derive(Clone)]
 struct ReportingAcp {
     turns: Arc<Mutex<std::collections::VecDeque<Vec<u64>>>>,
@@ -1311,10 +1320,17 @@ impl AcpSessionHandle for ReportingAcp {
 
     async fn run_prompt(
         &mut self,
-        _prompt: Vec<AcpPromptBlock>,
+        prompt: Vec<AcpPromptBlock>,
         observer: &mut dyn AcpTurnObserver,
         _cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<AcpTurnOutcome> {
+        if is_summary_turn(&prompt) {
+            return Ok(AcpTurnOutcome::Completed {
+                text: "THE-SUMMARY".to_string(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            });
+        }
         let reports = self.turns.lock().unwrap().pop_front().unwrap_or_default();
         for used in reports {
             observer.on_context_usage(used);
@@ -1422,7 +1438,8 @@ async fn an_acp_turn_that_stays_past_the_trigger_after_compaction_is_the_context
 
 /// Thinks before each of two tool calls, then reports a prompt past the trigger; the
 /// next turn answers. Each tool answers with more than the recent-turns window, so
-/// only the newest call is kept and the first one is summarized.
+/// only the newest call is kept and the first one is summarized. It cannot summarize
+/// in its session, so the summary is asked outside it, where the thinking is sent.
 #[derive(Clone, Default)]
 struct ThinkingAcp {
     turns: Arc<Mutex<u32>>,
@@ -1444,10 +1461,13 @@ impl AcpSessionHandle for ThinkingAcpSession {
 
     async fn run_prompt(
         &mut self,
-        _prompt: Vec<AcpPromptBlock>,
+        prompt: Vec<AcpPromptBlock>,
         observer: &mut dyn AcpTurnObserver,
         _cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<AcpTurnOutcome> {
+        if is_summary_turn(&prompt) {
+            anyhow::bail!("this session cannot summarize");
+        }
         let turn = {
             let mut turns = self.agent.turns.lock().unwrap();
             *turns += 1;
@@ -1627,4 +1647,288 @@ async fn a_refused_summary_gives_the_thinking_back_to_the_turn() {
         Some("ANSWER")
     );
     assert_eq!(last.thought.as_deref(), Some("NOTE-C: the answer is ready"));
+}
+
+// ── A1: the summary is asked in the live ACP session ─────────────────────────
+
+/// What the summary turn of [`SummaryTurnAcp`] does.
+#[derive(Clone, Copy, PartialEq)]
+enum SummaryTurn {
+    /// Answers with the summary.
+    Answers,
+    /// Calls a tool once, then answers with the summary.
+    CallsOnceThenAnswers,
+    /// Keeps calling a tool until the turn is cancelled (at most ten times), then
+    /// answers -- which is reached only when nothing cancels it.
+    KeepsCalling,
+}
+
+/// The first turn passes the trigger; the summary turn does what `summary` says; every
+/// other turn answers. Records each prompt, each answer a summary-turn tool call got,
+/// and each summary asked outside the session.
+#[derive(Clone)]
+struct SummaryTurnAcp {
+    summary: SummaryTurn,
+    prompts: Arc<Mutex<Vec<String>>>,
+    refusals: Arc<Mutex<Vec<(String, bool)>>>,
+    outside: Arc<Mutex<usize>>,
+}
+
+impl SummaryTurnAcp {
+    fn new(summary: SummaryTurn) -> Self {
+        Self {
+            summary,
+            prompts: Arc::default(),
+            refusals: Arc::default(),
+            outside: Arc::default(),
+        }
+    }
+}
+
+struct SummaryTurnSession {
+    agent: SummaryTurnAcp,
+    host: Arc<dyn AcpToolHost>,
+}
+
+#[async_trait]
+impl AcpSessionHandle for SummaryTurnSession {
+    fn did_resume(&self) -> bool {
+        false
+    }
+
+    async fn run_prompt(
+        &mut self,
+        prompt: Vec<AcpPromptBlock>,
+        observer: &mut dyn AcpTurnObserver,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome> {
+        let first = {
+            let mut prompts = self.agent.prompts.lock().unwrap();
+            prompts.push(format!("{prompt:?}"));
+            prompts.len() == 1
+        };
+        let answer = |text: &str| AcpTurnOutcome::Completed {
+            text: text.to_string(),
+            finish_reason: FinishReason::Stop,
+            usage: None,
+        };
+        if is_summary_turn(&prompt) {
+            let calls = match self.agent.summary {
+                SummaryTurn::Answers => 0,
+                SummaryTurn::CallsOnceThenAnswers => 1,
+                SummaryTurn::KeepsCalling => 10,
+            };
+            for _ in 0..calls {
+                if *cancel_rx.borrow() {
+                    return Ok(AcpTurnOutcome::Interrupted {
+                        text: String::new(),
+                        usage: None,
+                    });
+                }
+                let result = self
+                    .host
+                    .call_tool("stub__read", &serde_json::json!({}))
+                    .await;
+                self.agent
+                    .refusals
+                    .lock()
+                    .unwrap()
+                    .push((result.content, result.is_error));
+            }
+            if *cancel_rx.borrow() {
+                return Ok(AcpTurnOutcome::Interrupted {
+                    text: String::new(),
+                    usage: None,
+                });
+            }
+            return Ok(answer("IN-SESSION-SUMMARY"));
+        }
+        if first {
+            observer.on_context_usage(33_000);
+        }
+        Ok(answer("done"))
+    }
+
+    async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
+        None
+    }
+}
+
+#[async_trait]
+impl AcpAgentPort for SummaryTurnAcp {
+    fn provider_name(&self) -> &'static str {
+        "summary-turn"
+    }
+
+    async fn start_session(
+        &self,
+        _spec: AcpSessionSpec,
+        host: Arc<dyn AcpToolHost>,
+    ) -> Result<Box<dyn AcpSessionHandle>> {
+        Ok(Box::new(SummaryTurnSession {
+            agent: self.clone(),
+            host,
+        }))
+    }
+
+    async fn summarize_compaction(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+    ) -> Result<LlmResponse> {
+        unreachable!("the runner summarizes through the LLM port")
+    }
+}
+
+#[async_trait]
+impl LlmPort for SummaryTurnAcp {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        *self.outside.lock().unwrap() += 1;
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("OUTSIDE-SUMMARY"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+
+    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
+        Some(self)
+    }
+}
+
+struct SmallReadMcpFactory;
+#[async_trait::async_trait]
+impl McpFactory for SmallReadMcpFactory {
+    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
+        Ok(Box::new(
+            MockMcpRegistry::new()
+                .with_tool("stub__read", "read")
+                .with_response("stub__read", "FILE-CONTENTS"),
+        ))
+    }
+}
+
+async fn run_summary_turn(llm: &SummaryTurnAcp) -> (RunFacts, Vec<Vec<Message>>) {
+    let dir = ::tempfile::tempdir().unwrap();
+    let session = SeededSessionPort::default();
+    let mut facts = RunFacts::default();
+    let outcome = run_with_tools(
+        llm,
+        &session,
+        &SmallReadMcpFactory,
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("the compaction made progress");
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    let saved = session.saved.lock().unwrap().clone();
+    (facts, saved)
+}
+
+/// A compaction over ACP asks the live session for the summary, so the provider reads
+/// the conversation from its cache; nothing is asked outside it. The summary is what
+/// the fresh session is told, and the request says no tool can be called.
+#[tokio::test]
+async fn an_acp_compaction_asks_the_live_session_for_the_summary() {
+    let llm = SummaryTurnAcp::new(SummaryTurn::Answers);
+    let (facts, _) = run_summary_turn(&llm).await;
+
+    assert_eq!(facts.compactions, 1);
+    assert_eq!(
+        *llm.outside.lock().unwrap(),
+        0,
+        "nothing asked outside the session"
+    );
+    let prompts = llm.prompts.lock().unwrap();
+    assert_eq!(
+        prompts.len(),
+        3,
+        "the turn, the summary turn, the fresh session"
+    );
+    assert!(
+        prompts[1].contains("Do not call any tool"),
+        "the summary request: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[2].contains("IN-SESSION-SUMMARY"),
+        "the fresh session is told the summary: {}",
+        prompts[2]
+    );
+}
+
+/// A tool called during the summary turn is refused: it does not run, it is not
+/// recorded, and the model is told why, so it can still answer with the summary.
+#[tokio::test]
+async fn a_tool_called_during_the_summary_turn_is_refused_and_not_run() {
+    let llm = SummaryTurnAcp::new(SummaryTurn::CallsOnceThenAnswers);
+    let (facts, saved) = run_summary_turn(&llm).await;
+
+    let refusals = llm.refusals.lock().unwrap();
+    assert_eq!(refusals.len(), 1);
+    let (content, is_error) = &refusals[0];
+    assert!(is_error, "the call is answered as an error");
+    assert!(content.contains("tools are unavailable"), "{content}");
+    assert!(
+        !content.contains("FILE-CONTENTS"),
+        "the tool ran: {content}"
+    );
+    assert!(
+        facts.server_calls.is_empty(),
+        "a call ran: {:?}",
+        facts.server_calls
+    );
+    assert!(
+        saved.iter().flatten().all(|m| !m
+            .content
+            .as_ref()
+            .and_then(|c| c.as_str())
+            .is_some_and(|t| t.contains("tools are unavailable"))),
+        "the refused call was recorded in the session"
+    );
+    assert_eq!(*llm.outside.lock().unwrap(), 0);
+    assert_eq!(facts.compactions, 1);
+    assert!(llm.prompts.lock().unwrap()[2].contains("IN-SESSION-SUMMARY"));
+}
+
+/// A model that keeps calling tools in the summary turn is cut off after the second
+/// refusal, and the summary is asked outside the session instead.
+#[tokio::test]
+async fn a_summary_turn_that_keeps_calling_tools_falls_back_to_a_summary_outside_the_session() {
+    let llm = SummaryTurnAcp::new(SummaryTurn::KeepsCalling);
+    let (facts, _) = run_summary_turn(&llm).await;
+
+    assert_eq!(
+        llm.refusals.lock().unwrap().len(),
+        2,
+        "cut off at the second call"
+    );
+    assert!(
+        facts.server_calls.is_empty(),
+        "a call ran: {:?}",
+        facts.server_calls
+    );
+    assert_eq!(*llm.outside.lock().unwrap(), 1, "asked outside once");
+    assert_eq!(facts.compactions, 1);
+    let prompts = llm.prompts.lock().unwrap();
+    assert!(
+        prompts.last().unwrap().contains("OUTSIDE-SUMMARY"),
+        "the fresh session is told the fallback summary: {}",
+        prompts.last().unwrap()
+    );
 }

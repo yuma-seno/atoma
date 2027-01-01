@@ -9,9 +9,9 @@
 
 use super::execution::{
     accumulate_usage, compact_session, content_blocks, is_soft_stop, messages_for_provider,
-    reads_as_introduction, reask_contentless, tool_result_message, CompletionReason,
-    ContextBudgetExceeded, InferenceResult, MaxIterationsReached, RunTimeExceeded, StopRequested,
-    IMAGE_WITHHELD, MAX_LOOP_RECOVERIES,
+    reads_as_introduction, reask_contentless, record_summary_usage, tool_result_message,
+    CompletionReason, ContextBudgetExceeded, InferenceResult, MaxIterationsReached, OutsideSession,
+    RunTimeExceeded, StopRequested, Summarize, IMAGE_WITHHELD, MAX_LOOP_RECOVERIES,
 };
 use super::report::RunFacts;
 use crate::domain::agent::AgentDef;
@@ -146,6 +146,9 @@ struct PolicyHostState {
     pending_stop: Option<PendingStop>,
     tools_called_this_turn: usize,
     iterations: u32,
+    /// `Some` while a summary turn runs (see [`InSessionSummary`]): the tool calls it
+    /// attempted, every one refused.
+    summarizing: Option<u32>,
 }
 
 /// Application-owned tool host wired into `infra::mcp_bridge`.
@@ -196,6 +199,7 @@ impl AcpPolicyHost {
                 pending_stop: None,
                 tools_called_this_turn: 0,
                 iterations: 0,
+                summarizing: None,
             }),
             cancel_tx,
         }
@@ -216,6 +220,45 @@ impl AcpPolicyHost {
             Self::set_stop_if_higher(&mut state, stop);
         }
         let _ = self.cancel_tx.send(true);
+    }
+
+    /// Start a summary turn: every tool call is refused until [`Self::end_summary`].
+    ///
+    /// A budget stop left by the turn that triggered the compaction is dropped here,
+    /// as after the compaction itself: left in place, the first refused call's flush
+    /// would cancel the summary turn (`on_response_flushed`).
+    fn begin_summary(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.summarizing = Some(0);
+        if matches!(state.pending_stop, Some(PendingStop::ContextBudget(_))) {
+            state.pending_stop = None;
+        }
+    }
+
+    /// End a summary turn; the number of tool calls it attempted.
+    fn end_summary(&self) -> u32 {
+        self.state.lock().unwrap().summarizing.take().unwrap_or(0)
+    }
+
+    /// The answer to a tool call made during a summary turn, or `None` outside one.
+    ///
+    /// Nothing runs and nothing is recorded: the summary turn is not part of the
+    /// conversation, and a tool it ran would act on the world for a turn whose only
+    /// output is text. The call is answered as an error, so the model can still write
+    /// the summary; after [`SUMMARY_TOOL_ATTEMPTS`] the turn is cancelled, and the
+    /// summary is asked outside the session instead.
+    fn refuse_during_summary(&self) -> Option<BridgedToolResult> {
+        let mut state = self.state.lock().unwrap();
+        let attempts = state.summarizing.as_mut()?;
+        *attempts += 1;
+        if *attempts >= SUMMARY_TOOL_ATTEMPTS {
+            let _ = self.cancel_tx.send(true);
+        }
+        Some(BridgedToolResult {
+            content: SUMMARY_TOOL_REFUSAL.to_string(),
+            images: Vec::new(),
+            is_error: true,
+        })
     }
 
     fn reset_after_compaction(&self) {
@@ -313,6 +356,9 @@ impl AcpToolHost for AcpPolicyHost {
     }
 
     async fn call_tool(&self, canonical_name: &str, arguments: &Value) -> BridgedToolResult {
+        if let Some(refused) = self.refuse_during_summary() {
+            return refused;
+        }
         // Execute the tool WITHOUT holding `self.state` mutex so parallel calls run concurrently.
         let call_outcome = self
             .tools
@@ -818,8 +864,6 @@ pub async fn run_acp_loop(
     result
 }
 
-/// Replace the provider's session with a fresh one, after the session was compacted:
-/// the old one still holds the history the summary replaced.
 /// One `ATOMA_INFERENCE_USAGE` line per ACP turn (`kind=acp_turn`).
 ///
 /// The HTTP loop writes this line per inference; an ACP turn wrote nothing, so the
@@ -840,6 +884,117 @@ fn log_acp_turn_usage(iteration: u32, session_turn: u32, u: &crate::domain::port
     );
 }
 
+/// How many tool calls a summary turn may attempt before it is cancelled.
+///
+/// Two: the first refusal tells the model tools are unavailable, which a model that
+/// follows its prompt reads and answers with text. A second call is a model that will
+/// not, and waiting longer only spends the window the compaction is there to free.
+const SUMMARY_TOOL_ATTEMPTS: u32 = 2;
+
+/// What a tool call made during a summary turn is answered with.
+const SUMMARY_TOOL_REFUSAL: &str = "Error: tools are unavailable while the conversation is \
+     being summarized. Answer with the summary text only.";
+
+/// A compaction's summary asked as the next turn of the live session.
+///
+/// The session already holds the conversation, so the provider's cache of it is read
+/// and only the request is new. The old way -- a separate process with no system prompt
+/// and no tools, whose prompt started with the request -- shared no prefix with
+/// anything, and every compaction was billed as fresh input (#A1).
+///
+/// The turn runs with the session's own guards: each CLI's built-in tools are off for
+/// the whole session (`disableBuiltInTools`, Codex's feature switches and read-only
+/// sandbox, `agy`'s deny list), and Atoma's tools are refused by the host
+/// ([`AcpPolicyHost::refuse_during_summary`]). Nothing the turn says is recorded.
+///
+/// Any failure -- the turn erred, was cancelled, or answered with no text -- falls back
+/// to [`OutsideSession`], the summary as it was asked before.
+struct InSessionSummary<'a> {
+    handle: &'a mut dyn AcpSessionHandle,
+    host: &'a AcpPolicyHost,
+    cancel_tx: &'a watch::Sender<bool>,
+    cancel_rx: &'a watch::Receiver<bool>,
+    fallback: OutsideSession<'a>,
+}
+
+impl InSessionSummary<'_> {
+    async fn in_session(
+        &mut self,
+        selection: &context_budget::Selection<'_>,
+        iteration: u32,
+        facts: &mut RunFacts,
+    ) -> Result<String> {
+        let prompt = context_budget::summary_prompt_in_session(
+            selection.kept_messages(),
+            &selection.carried_skills(),
+        );
+        self.host.begin_summary();
+        let _ = self.cancel_tx.send(false);
+        let mut observer = SummaryObserver {
+            repetition: RepetitionDetector::new(),
+        };
+        let outcome = self
+            .handle
+            .run_prompt(
+                vec![AcpPromptBlock::Text(prompt)],
+                &mut observer,
+                self.cancel_rx.clone(),
+            )
+            .await;
+        let attempts = self.host.end_summary();
+        let (text, usage, interrupted) = match outcome? {
+            AcpTurnOutcome::Completed { text, usage, .. } => (text, usage, false),
+            AcpTurnOutcome::Interrupted { text, usage } => (text, usage, true),
+        };
+        if let Some(u) = usage.as_ref() {
+            record_summary_usage(iteration, u, None, facts);
+        }
+        anyhow::ensure!(
+            !interrupted,
+            "the summary turn was cut off ({attempts} tool calls refused)"
+        );
+        anyhow::ensure!(!text.trim().is_empty(), "the summary turn returned no text");
+        Ok(text)
+    }
+}
+
+#[async_trait]
+impl Summarize for InSessionSummary<'_> {
+    async fn summarize(
+        &mut self,
+        selection: &context_budget::Selection<'_>,
+        iteration: u32,
+        facts: &mut RunFacts,
+    ) -> Result<String> {
+        match self.in_session(selection, iteration, facts).await {
+            Ok(summary) => Ok(summary),
+            Err(e) => {
+                tracing::warn!("summarizing outside the session instead: {e:#}");
+                self.fallback.summarize(selection, iteration, facts).await
+            }
+        }
+    }
+}
+
+/// The summary turn's observer: nothing it streams is the conversation's, so it only
+/// watches for a repeating answer, which it cuts off.
+struct SummaryObserver {
+    repetition: RepetitionDetector,
+}
+
+impl AcpTurnObserver for SummaryObserver {
+    fn on_text_delta(&mut self, delta: &str) -> ControlFlow<()> {
+        if self.repetition.observe(delta).is_some() {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    }
+    fn on_context_usage(&mut self, _used_prompt_tokens: u64) {}
+    fn on_model_round_started(&mut self) {}
+}
+
+/// Replace the provider's session with a fresh one, after the session was compacted:
+/// the old one still holds the history the summary replaced.
 async fn restart_session(
     acp_agent: &dyn AcpAgentPort,
     agent: &AgentDef,
@@ -942,9 +1097,17 @@ async fn drive_acp_turns(
             match compact_session(
                 session,
                 session_path,
-                llm_for_summary,
-                &agent.model,
-                extra_empty_body,
+                &mut InSessionSummary {
+                    handle: handle_slot.as_mut().expect("handle open").as_mut(),
+                    host: host.as_ref(),
+                    cancel_tx,
+                    cancel_rx,
+                    fallback: OutsideSession {
+                        llm_client: llm_for_summary,
+                        model: &agent.model,
+                        extra_body: extra_empty_body,
+                    },
+                },
                 &agent.name,
                 compaction_hooks,
                 exceeded,
@@ -1013,9 +1176,11 @@ async fn drive_acp_turns(
                 if compact_session(
                     session,
                     session_path,
-                    llm_for_summary,
-                    &agent.model,
-                    extra_empty_body,
+                    &mut OutsideSession {
+                        llm_client: llm_for_summary,
+                        model: &agent.model,
+                        extra_body: extra_empty_body,
+                    },
                     &agent.name,
                     compaction_hooks,
                     refused,
@@ -1147,9 +1312,17 @@ async fn drive_acp_turns(
                 match compact_session(
                     session,
                     session_path,
-                    llm_for_summary,
-                    &agent.model,
-                    extra_empty_body,
+                    &mut InSessionSummary {
+                        handle: handle_slot.as_mut().expect("handle open").as_mut(),
+                        host: host.as_ref(),
+                        cancel_tx,
+                        cancel_rx,
+                        fallback: OutsideSession {
+                            llm_client: llm_for_summary,
+                            model: &agent.model,
+                            extra_body: extra_empty_body,
+                        },
+                    },
                     &agent.name,
                     compaction_hooks,
                     exceeded,

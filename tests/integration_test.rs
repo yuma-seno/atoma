@@ -2628,6 +2628,25 @@ impl atoma::domain::ports::AcpSessionHandle for MockAcpHandle<'_> {
         observer: &mut dyn atoma::domain::ports::AcpTurnObserver,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<atoma::domain::ports::AcpTurnOutcome> {
+        // A compaction asks the live session for its summary; it answers what the
+        // summarizing inference would, and a mock that refuses those refuses this too.
+        let asks_summary = prompt.iter().any(|block| {
+            matches!(block, atoma::domain::ports::AcpPromptBlock::Text(t)
+                if t.starts_with("This conversation is about to be compacted"))
+        });
+        if asks_summary {
+            let summary = self
+                .llm
+                .summary
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("MockAcpLlm: summary refused"))?;
+            let _ = observer.on_text_delta(&summary);
+            return Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                text: summary,
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            });
+        }
         let mut script = self
             .llm
             .scripts

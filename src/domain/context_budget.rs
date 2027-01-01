@@ -178,6 +178,33 @@ pub fn compaction_notice(dropped_messages: usize, kept_messages: usize) -> Strin
 /// The skills it loaded are carried over too ([`Selection::carried_skills`]), and the
 /// request names them, so the summary does not spend words restating them either.
 pub fn summary_prompt(kept_messages: usize, carried_skills: &[&str]) -> String {
+    summary_request(
+        &format!(
+            "The final {kept_messages} messages are not shown here; they continue verbatim \
+             after your summary."
+        ),
+        carried_skills,
+    )
+}
+
+/// [`summary_prompt`] for a request sent as the next turn of the session itself.
+///
+/// The model has the whole conversation in front of it there, the kept tail included,
+/// so the request cannot say the tail is not shown. It says instead that the most
+/// recent part continues after the summary, and that no tool can be called: the
+/// request is a turn of a session that has tools, and a call made in it is refused.
+pub fn summary_prompt_in_session(kept_messages: usize, carried_skills: &[&str]) -> String {
+    summary_request(
+        &format!(
+            "The most recent {kept_messages} messages continue verbatim after your summary, \
+             so concentrate on what came before them. Do not call any tool: tools are \
+             unavailable for this answer, and the answer is the summary itself."
+        ),
+        carried_skills,
+    )
+}
+
+fn summary_request(tail: &str, carried_skills: &[&str]) -> String {
     let skills = if carried_skills.is_empty() {
         String::new()
     } else {
@@ -191,8 +218,7 @@ pub fn summary_prompt(kept_messages: usize, carried_skills: &[&str]) -> String {
         "This conversation is about to be compacted: everything before your answer \
          will be replaced by your summary, and the run continues from it. The agent's \
          system prompt is preserved, so do not restate the role or its instructions.{skills} \
-         The final {kept_messages} messages are not shown here; they continue verbatim \
-         after your summary. Write the state of the work: what the work is, what has \
+         {tail} Write the state of the work: what the work is, what has \
          been decided and why, what is done, what is still open, and anything a \
          continuing run must not redo or must not forget. Do not narrate the transcript; \
          write the state of the work."
