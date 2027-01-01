@@ -8059,7 +8059,10 @@
       "readAt": "2027-01-01T12:35:47.910Z"
     },
     {
-      "lastHumanComment": null,
+      "lastHumanComment": {
+        "login": "yuma-seno",
+        "at": "2027-01-01T12:37:29Z"
+      },
       "number": 391,
       "title": "Take Atomaton v0.46.0 onto this tree",
       "state": "OPEN",
