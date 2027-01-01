@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T21:57:35.655Z",
+  "generatedAt": "2027-01-01T21:58:24.193Z",
   "fullReadAt": "2027-01-01T21:07:49.173Z",
   "truncated": [],
   "issues": [
@@ -9,8 +9,8 @@
       "number": 394,
       "title": "antigravity：MCP のツールが予算を超えると、大きいツールが無言で消える（eager の一律指定と call_mcp_tool の削除）",
       "url": "https://github.com/yuma-seno/atoma/issues/394",
-      "state": "needs",
-      "subtreeState": "needs",
+      "state": "done",
+      "subtreeState": "done",
       "labels": [
         "atomaton/waiting-for-person"
       ],
@@ -35,7 +35,7 @@
         "done": 0,
         "total": 0
       },
-      "updatedAt": "2027-01-01T21:51:22Z",
+      "updatedAt": "2027-01-01T21:57:21Z",
       "prs": [
         {
           "number": 395,
@@ -1781,6 +1781,24 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 397,
+      "title": "Take Atomaton v0.46.3 onto this tree",
+      "url": "https://github.com/yuma-seno/atoma/pull/397",
+      "state": "OPEN",
+      "turnState": "open",
+      "draft": false,
+      "checks": "PENDING",
+      "labels": [],
+      "updatedAt": "2027-01-01T21:54:25Z",
+      "author": {
+        "login": "github-actions",
+        "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+      },
+      "commenters": [],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 396,
       "title": "feat(codex): support ChatGPT subscription login via CODEX_AUTH_JSON",
