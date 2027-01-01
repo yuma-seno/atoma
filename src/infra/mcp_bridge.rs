@@ -111,6 +111,8 @@ pub struct McpHttpBridge {
 impl McpHttpBridge {
     /// Bind `127.0.0.1:0`, generate an ephemeral Bearer token, and start serving
     /// `/mcp/builtin` and `/mcp/s/<server>` routes from `host` with no eager tool budget.
+    // Kept for library callers and tests; `bin "atoma"` routes through `start_with_eager_budget`.
+    #[allow(dead_code)]
     pub async fn start(host: Arc<dyn AcpToolHost>) -> Result<Self> {
         Self::start_with_eager_budget(host, None).await
     }
