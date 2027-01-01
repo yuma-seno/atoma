@@ -1,6 +1,6 @@
 diff --git a/tests/mcp_eager_budget_test.rs b/tests/mcp_eager_budget_test.rs
 new file mode 100644
-index 00000000..836017d7
+index 00000000..4a31d8a3
 --- /dev/null
 +++ b/tests/mcp_eager_budget_test.rs
 @@ -0,0 +1,952 @@
@@ -408,11 +408,7 @@ index 00000000..836017d7
 +    assert!(session.eager_servers.is_none());
 +    assert_eq!(
 +        session.names(),
-+        HashSet::from([
-+            "alpha".to_string(),
-+            "beta".to_string(),
-+            "gamma".to_string(),
-+        ])
++        HashSet::from(["alpha".to_string(), "beta".to_string(), "gamma".to_string(),])
 +    );
 +    session.shutdown().await;
 +}
@@ -832,7 +828,11 @@ index 00000000..836017d7
 +        .map(|i| {
 +            let name = format!("tool_{i:02}");
 +            let canonical = format!("srv__{name}");
-+            let pad = if matches!(i, 0 | 5 | 79) { 2_500 } else { 2_000 };
++            let pad = if matches!(i, 0 | 5 | 79) {
++                2_500
++            } else {
++                2_000
++            };
 +            let desc = format!("Deferred tool {i:02} {}", "d".repeat(pad));
 +            exposed_tool(&name, &canonical, &desc)
 +        })
