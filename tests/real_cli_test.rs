@@ -333,6 +333,7 @@ impl Checkout {
     async fn run_atoma(&self, provider: &str, model: &str, env: &[(&str, &str)]) -> String {
         self.run_atoma_with_tools(provider, model, &[], None, env)
             .await
+            .0
     }
 
     async fn run_atoma_with_tools(
@@ -342,7 +343,7 @@ impl Checkout {
         mcp_servers: &[&str],
         tools_file: Option<&std::path::Path>,
         env: &[(&str, &str)],
-    ) -> String {
+    ) -> (String, String) {
         let servers_block = if mcp_servers.is_empty() {
             String::new()
         } else {
@@ -379,10 +380,14 @@ impl Checkout {
         match tokio::time::timeout(Duration::from_secs(180), command.output()).await {
             Ok(output) => {
                 let output = output.unwrap();
-                let log = String::from_utf8_lossy(&output.stderr);
-                format!("{}\n{}", output.status, tail(&log))
+                let log = String::from_utf8_lossy(&output.stderr).into_owned();
+                let summary = format!("{}\n{}", output.status, tail(&log));
+                (summary, log)
             }
-            Err(_) => "atoma did not finish".to_string(),
+            Err(_) => {
+                let msg = "atoma did not finish".to_string();
+                (msg.clone(), msg)
+            }
         }
     }
 }
@@ -900,7 +905,7 @@ async fn real_cli_antigravity_keeps_tools_reachable_over_budget() {
     })
     .to_string();
 
-    let atoma_log = checkout
+    let (atoma_log, atoma_stderr) = checkout
         .run_atoma_with_tools(
             "antigravity",
             "gemini-3-flash",
@@ -924,24 +929,60 @@ async fn real_cli_antigravity_keeps_tools_reachable_over_budget() {
         .collect();
     note(&format!(
         "antigravity over-budget tools: small_one={}, small_two={}, tool_search={}, tool_call={}, \
-         beta__huge_one={}, huge_one={}",
+         huge=[{}, {}, {}, {}], deferred=[{}, {}, {}, {}]",
         stub.told("small_one"),
         stub.told("small_two"),
         stub.told("tool_search"),
         stub.told("tool_call"),
-        stub.told("beta__huge_one"),
         stub.told("huge_one"),
+        stub.told("huge_two"),
+        stub.told("huge_three"),
+        stub.told("huge_four"),
+        stub.told("beta__huge_one"),
+        stub.told("beta__huge_two"),
+        stub.told("beta__huge_three"),
+        stub.told("beta__huge_four"),
     ));
     if !interesting_agy.is_empty() {
-        note(&format!("agy.log mcp/budget lines:\n{}", interesting_agy.join("\n")));
+        note(&format!(
+            "agy.log mcp/budget lines:\n{}",
+            interesting_agy.join("\n")
+        ));
     }
 
     let diag = format!("{atoma_log}\n--- agy log ---\n{}", tail(&agy_log));
-    assert!(stub.told(PROMPT), "no model request carried the prompt: {diag}");
-    for required in ["small_one", "small_two", "tool_search", "tool_call", "beta__huge_one"] {
+    assert!(
+        stub.told(PROMPT),
+        "no model request carried the prompt: {diag}"
+    );
+    for required in ["small_one", "small_two", "tool_search", "tool_call"] {
         assert!(
             stub.told(required),
             "model request missed `{required}`: {diag}"
         );
     }
+    let huge_tools = ["huge_one", "huge_two", "huge_three", "huge_four"];
+    for name in huge_tools {
+        let eager = format!("mcp_beta_{name}");
+        let deferred = format!("beta__{name}");
+        assert!(
+            stub.told(&eager) || stub.told(&deferred),
+            "model request missed `{name}` (neither `{eager}` nor `{deferred}`): {diag}"
+        );
+    }
+    assert!(
+        huge_tools
+            .iter()
+            .any(|name| stub.told(&format!("beta__{name}"))),
+        "expected at least one deferred `beta__huge_*` tool in model requests: {diag}"
+    );
+    let warned = atoma_stderr.lines().any(|line| {
+        let lower = line.to_ascii_lowercase();
+        line.contains("WARN")
+            && (line.contains("mcp_bridge")
+                || lower.contains("budget")
+                || lower.contains("defer")
+                || lower.contains("huge_"))
+    });
+    assert!(warned, "expected WARN log on overflow: {diag}");
 }
