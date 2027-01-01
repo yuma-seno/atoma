@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T12:47:36.820Z",
+  "generatedAt": "2027-01-01T12:50:05.849Z",
   "fullReadAt": "2027-01-01T12:13:06.926Z",
   "runNumber": "473",
   "truncated": [],
@@ -1785,13 +1785,13 @@
       "title": "Take Atomaton v0.46.0 onto this tree",
       "url": "https://github.com/yuma-seno/atoma/pull/391",
       "state": "OPEN",
-      "turnState": "running",
+      "turnState": "needs",
       "draft": false,
       "checks": "SUCCESS",
       "labels": [
-        "atomaton/in-progress"
+        "atomaton/waiting-for-person"
       ],
-      "updatedAt": "2027-01-01T12:47:22Z",
+      "updatedAt": "2027-01-01T12:50:01Z",
       "author": {
         "login": "github-actions",
         "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
@@ -1801,7 +1801,7 @@
         "login": "yuma-seno",
         "at": "2027-01-01T12:37:29Z"
       },
-      "agent": "engineer",
+      "agent": "reviewer",
       "issues": []
     },
     {
