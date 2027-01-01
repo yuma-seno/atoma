@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-01T09:10:14.773Z",
-  "fullReadAt": "2027-01-01T09:10:14.773Z",
+  "generatedAt": "2027-01-01T10:08:51.029Z",
+  "fullReadAt": "2027-01-01T10:08:51.029Z",
   "truncated": [],
   "issues": [
     {
@@ -1160,80 +1160,6 @@
           "agent": "reviewer",
           "issues": [
             274
-          ]
-        }
-      ]
-    },
-    {
-      "number": 270,
-      "title": "要約の推論が、画像を含む履歴で「Prompt is too long」になる",
-      "url": "https://github.com/yuma-seno/atoma/issues/270",
-      "state": "done",
-      "subtreeState": "done",
-      "labels": [],
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-18T10:06:33Z"
-      },
-      "agent": "engineer",
-      "parent": null,
-      "children": [],
-      "progress": {
-        "done": 0,
-        "total": 0
-      },
-      "updatedAt": "2026-12-18T10:06:46Z",
-      "prs": [
-        {
-          "number": 272,
-          "title": "Wire-level test for the ACP summary request, and soft-stop test for a rejected summary",
-          "url": "https://github.com/yuma-seno/atoma/pull/272",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-18T09:11:55Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            270
-          ]
-        },
-        {
-          "number": 271,
-          "title": "ACP summary request: `[N image(s)]` and a no-base64 regression test",
-          "url": "https://github.com/yuma-seno/atoma/pull/271",
-          "state": "MERGED",
-          "turnState": "done",
-          "draft": false,
-          "checks": "SUCCESS",
-          "labels": [],
-          "updatedAt": "2026-12-18T09:01:19Z",
-          "author": {
-            "login": "github-actions",
-            "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-          },
-          "commenters": [],
-          "lastHumanComment": null,
-          "agent": "reviewer",
-          "issues": [
-            270
           ]
         }
       ]
