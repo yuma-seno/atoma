@@ -27106,6 +27106,22 @@ function changedSoFar(opsLogPath) {
 `).some((line) => /"op":"(commit_and_push|create_pr|merge_pr)"/.test(line) || /"op":"merge_base_into_branch".*"status":"merged"/.test(line));
 }
 
+// src/domain/work/opened-by.ts
+var OPENED_BY_LINE = /_Opened by ([^\n]+)_/;
+function openedByValue(agent, runUrl = "") {
+  const who = agent.trim();
+  if (!who)
+    return "";
+  const url = runUrl.trim();
+  return url ? `[\`${who}\`](${url})` : `\`${who}\``;
+}
+function openedByFootnote(who) {
+  return who ? `
+---
+_Opened by ${who}_
+` : "";
+}
+
 // src/domain/work/unattended-pull-request.ts
 function isAttended(attendance) {
   if (attendance.next)
@@ -27295,24 +27311,13 @@ function composePrBody(text, furniture) {
 `;
   const notify = furniture.notify ? `${NOTIFY_TAG.write(furniture.notify)}
 ` : "";
-  return `${reviewer}${parentTag}${originAgent}${partOf}${notify}${text}${footnote(furniture.openedBy ?? "")}`;
+  return `${reviewer}${parentTag}${originAgent}${partOf}${notify}${text}${openedByFootnote(furniture.openedBy ?? "")}`;
 }
 function openedBy() {
-  const agent = (process.env.AGENT ?? "").trim();
-  if (!agent)
-    return "";
-  const runUrl = (process.env.ATOMATON_RUN_URL ?? "").trim();
-  return runUrl ? `[\`${agent}\`](${runUrl})` : `\`${agent}\``;
-}
-function footnote(who) {
-  return who ? `
----
-_Opened by ${who}_
-` : "";
+  return openedByValue(process.env.AGENT ?? "", process.env.ATOMATON_RUN_URL ?? "");
 }
 var REVIEWER_LINE = new RegExp(`^\\/(${AGENT_NAME_PATTERN})[ \\t]*\\r?\\n`);
 var PART_OF_LINE = /^Part of #(\d+)[ \t]*$/m;
-var OPENED_BY_LINE = /_Opened by ([^\n]+)_/;
 function refuseFurniture(body) {
   const present = [
     ...PARENT_ISSUE_TAG.has(body) ? ["a parent-issue tag"] : [],
@@ -27578,7 +27583,7 @@ async function openBaseEditPr(a) {
   const commit = buildCommitOnBase(tip.sha, staged, a.message);
   const branch = amendBranchName(Date.now());
   pushCommit(commit, branch);
-  const fullBody = originAgent ? `${body}${footnote(openedBy())}` : body;
+  const fullBody = originAgent ? `${body}${openedByFootnote(openedBy())}` : body;
   const created = createPullRequest(REPO, { title: a.title, head: branch, base: tip.base, body: fullBody });
   if (created.code) {
     throw new Error(`The commit ${commit} is pushed to \`${branch}\`, but the pull request could not be opened: ` + `${created.stderr || created.stdout}. Open one from that branch against \`${tip.base}\` by hand; nothing else ` + "is missing.");

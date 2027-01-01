@@ -4890,6 +4890,9 @@ var init_post_merge = __esm(() => {
   init_close_request();
   init_handoff();
 });
+
+// src/domain/work/opened-by.ts
+var init_opened_by = () => {};
 // src/entrypoints/machinery/resume-waiting-issue.ts
 var ref2;
 var init_resume_waiting_issue = __esm(() => {
@@ -4929,6 +4932,7 @@ var init_merge_queue_ports = __esm(() => {
   init_auto_merge();
   init_addressee();
   init_mention();
+  init_opened_by();
   init_resume_waiting_issue();
   init_turn_labels();
 });

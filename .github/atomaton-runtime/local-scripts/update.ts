@@ -4065,6 +4065,21 @@ function setupLinesToMove(commands) {
   });
 }
 
+// src/domain/work/opened-by.ts
+function openedByValue(agent, runUrl = "") {
+  const who = agent.trim();
+  if (!who)
+    return "";
+  const url = runUrl.trim();
+  return url ? `[\`${who}\`](${url})` : `\`${who}\``;
+}
+function openedByFootnote(who) {
+  return who ? `
+---
+_Opened by ${who}_
+` : "";
+}
+
 // src/entrypoints/machinery/lib/release-files.ts
 import { existsSync as existsSync4, mkdtempSync as mkdtempSync2, readFileSync as readFileSync7, rmSync as rmSync3 } from "fs";
 import { tmpdir as tmpdir2 } from "os";
@@ -8655,9 +8670,10 @@ function updateBody(report, diffComments = "unconfirmed") {
   lines.push("## What happens next", "", differences > 0 ? "The repository's checks run on this pull request. When the first-stage check passes, the machinery " + "opens the follow-up issue that names the paths above; the restoring commits land here, and the " + "merge is left to the ordinary review that follows them." + (adoption && `
 
 ${adoption}`) : adoption ? `The repository's checks run on this pull request. ${adoption}` : report.checks.headDecides ? "The repository's checks run on this pull request; when they pass, the update merges it and closes " + "the notice." : "The repository's checks run on this pull request, and the machinery does not merge it on their " + "result: this one is a person's to read and merge.", "", "## What the verdict rests on", "", report.checks.basis);
-  return `${lines.join(`
+  const body = `${lines.join(`
 `).trimEnd()}
 `;
+  return report.hasEngineer && !diffMissing ? `${body}${openedByFootnote(openedByValue("engineer"))}` : body;
 }
 var DEFINITIONS_HEADING = "## \u5B9A\u7FA9\u306E\u5DEE\u5206";
 function definitionsSection(plan, diff, state) {
@@ -9016,7 +9032,8 @@ function openUpdatePullRequest(run) {
     definitionsDiff,
     instructionsChanged: changesAgentInstructions(baseRelease.files.files, targetRelease.files.files),
     configProblems: configProblemList,
-    setupLinesToMove: setupLinesToMove([treeConfig()?.environment?.setup_commands ?? []].flat())
+    setupLinesToMove: setupLinesToMove([treeConfig()?.environment?.setup_commands ?? []].flat()),
+    hasEngineer: definedAgents().includes("engineer")
   };
   const atUse = prOnHead(repo, branch, token);
   if (atUse.kind === "closed")

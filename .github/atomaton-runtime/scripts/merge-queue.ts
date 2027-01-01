@@ -7982,6 +7982,15 @@ var init_post_merge = __esm(() => {
   init_handoff();
 });
 
+// src/domain/work/opened-by.ts
+function openedByAgent(body) {
+  return OPENED_BY_AGENT.exec(body)?.[1] ?? "";
+}
+var OPENED_BY_AGENT;
+var init_opened_by = __esm(() => {
+  OPENED_BY_AGENT = /_Opened by \[?`([^`\n]+)`/;
+});
+
 // src/entrypoints/tools/lib/turn-identity.ts
 function endingIdentity() {
   const ask = Number(process.env.ATOMATON_ASK_ID ?? "");
@@ -8494,7 +8503,7 @@ Atomaton: the base branch was merged in and CI is running.`);
       }
     },
     startAuthor: (pull, why) => {
-      const agent = acceptedAddressee(agentResolver()(OPENED_BY.exec(pull.body)?.[1] ?? ""));
+      const agent = acceptedAddressee(agentResolver()(openedByAgent(pull.body)));
       if (agent === undefined)
         return "no-author";
       return dispatchReturnedPullRequest(repo, pull.number, addresseeName(agent), why);
@@ -8502,7 +8511,7 @@ Atomaton: the base branch was merged in and CI is running.`);
     handToPerson
   };
 }
-var OPENED_BY, COMPARE_FILES_MAX = 300;
+var COMPARE_FILES_MAX = 300;
 var init_merge_queue_ports = __esm(() => {
   init_dispatch_targets();
   init_comment();
@@ -8520,9 +8529,9 @@ var init_merge_queue_ports = __esm(() => {
   init_auto_merge();
   init_addressee();
   init_mention();
+  init_opened_by();
   init_resume_waiting_issue();
   init_turn_labels();
-  OPENED_BY = /_Opened by \[?`([^`\n]+)`/;
 });
 
 // src/entrypoints/machinery/merge-queue.ts
