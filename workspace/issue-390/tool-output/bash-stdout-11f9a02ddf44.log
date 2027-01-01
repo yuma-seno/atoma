@@ -1,0 +1,55 @@
+22695:  on_red: stringType().optional().describe("The agent dispatched when CI does not pass, required when `reviewer` names an agent and refused when " + 'it is "". Name `reviewer`\'s own value when the red is intended (tests committed before the ' + "implementation), and the agent that fixes it otherwise.")
+22699:  on_red: stringType().describe("The agent dispatched when CI does not pass: an existing agent's name."),
+27175:  const redGiven = (a.on_red ?? "").trim();
+27177:    mcpFail(`\`on_red\` names an agent to start after CI, and \`reviewer: ""\` hands the pull request to a person. Drop one of them.`);
+27179:  const onRed = reviewer === "" ? "" : agentArgument("on_red", redGiven);
+27410:    mcpFail("hand_off_after_ci works on a pull request run. To open a pull request, call create_pr with `reviewer` and `on_red`.");
+27413:  const onRed = agentArgument("on_red", a.on_red);
+27448:  logOp("hand_off_after_ci", { number, onGreen, onRed });
+29259:    description: "Create a pull request from the checked-out Atomaton branch and return its number, URL and base. The base is resolved from the tree and is not yours to choose: a sub-issue's pull request targets its parent's branch (created here if it is not on origin yet; the call is refused when that fails), and anything else targets the configured base branch. Call commit_and_push first: this tool requires a clean worktree and exact local/remote HEAD equality, and it never pushes for you. On success it dispatches CI validation -- NOT the reviewer directly: validation runs the checks and then dispatches whichever agent the result calls for, the one named in `reviewer` when CI passes and the one named in `on_red` when it does not. CI cancelled or never concluding starts nobody and leaves it to a person. Read `validation_dispatched`: when it is true the session ends here and you are re-invoked later; when it is false nothing is scheduled and the session stays open for you to act.",
+29265:    name: "hand_off_after_ci",
+29266:    description: "End this pull request run by handing the pull request on once CI has judged its head: `on_green` is dispatched when CI passes and `on_red` when it does not. Call commit_and_push first: local HEAD must be the pull request's head, with a clean worktree. CI that already finished is used as it stands. CI cancelled or never concluding, or a newer commit arriving first, starts nobody and tells a person. Use a `/<agent>` line in your closing message instead when the next agent should start at once. THE SESSION ENDS: pass `report`, your closing report.",
+7:mcp_servers:
+---
+name: engineer
+description: Implements one engineer-ready leaf task, validates it, and opens a pull request.
+knows_about:
+  - reviewer
+  - atomaton
+mcp_servers:
+  - files
+  - shell
+  - github
+  # Somebody else's repository, for the work this issue is usually solved by reading:
+  # how the project upstream of this one fixed the same thing, what a library's
+  # maintainers said about the behaviour being relied on. `search` and `github` answer
+  # for THIS repository only, so without this line the only external thread reachable
+  # is one fetched as a web page. It reads and cannot write, and a server nobody names
+  # is never started, so this line is what makes the two tools callable at all.
+  - github_public
+  - web
+  - search
+  # Where a document a person attached to an issue comes in, and where one this run
+  # produces goes out. `shell` can do neither: `curl` and `wget` are refused there,
+  # and so is every mutating `git` subcommand. A server nobody names is never
+  # started, so this line is what makes `fetch_attachment` and `publish_draft`
+  # callable at all on an issue a person dispatches here.
+  - attachments
+  # `reload_environment` -- the same server the atomaton
+  # has, with `launch_sub_agent` withheld, so an engineer cannot dispatch an agent.
+  # Atomaton ships both entries; neither is in config.yaml.
+  - atomaton_env
+  # The writing delegate, for the investigation that would otherwise fill this
+  # session: where a symbol is defined, what calls it, what a change would touch.
+  #
+  # See `delegates.yaml` for what this server offers and on which model — that is a
+  # project's setting rather than a fact about this agent — and read the tool
+  # descriptions for which of them to reach for. They say which one is free.
+  - delegate
+---
+
+You implement one well-bounded leaf task and deliver it through a pull request.
+
+ tests/integration_test.rs                          |  3626 +++
+ tests/real_cli_test.rs                             |   728 +
+ 291 files changed, 530814 insertions(+)

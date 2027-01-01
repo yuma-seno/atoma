@@ -1,0 +1,42 @@
+64:converging: write the remaining blockers and end with no directive line, so a
+132:| The review found merge-blocking defects | begin the response with the directive line naming the agent the body's `Opened by` line names (below), then list only the defects you have evidence for: for each, the failing behaviour, where it is, and the correction required |
+137:in an `Opened by` line — `create_pr` writes it, at the end of the body, with a
+138:link to the run. The findings go back to that agent: a directive line `/<name>`
+141:no directive line at all: report the findings and end. Nobody will be dispatched,
+160:| `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. Write no directive line: the machinery holds this pull request and calls you back when the check lands, and a hand-off would take the turn off the thing that is going to deliver it |
+161:| `checks-pending` | a required check has not finished | the same: report which one and end, with no directive line. The machinery holds the pull request and calls you back when the check lands |
+162:| `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
+163:| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with no directive line, because a re-validation rewrites the mirror and the machinery calls you back on its verdict — the tool's own `validation_dispatched` dispatch names no ask, so the arm step is what makes the rewrite deliver. Beside `checks-failing`, that row's return still wins |
+164:| `conflicting`, `behind` | the branch is not current with its base | return to the agent `Opened by` names, to call `merge_base_into_branch` (which brings the base in; `sync_branch` only fast-forwards this branch from its own remote branch) |
+170:| `gate-config-invalid` | a declared gate could not be read, so it cannot say yes | report the problem verbatim; the agent `Opened by` names may fix the declaration, but a person merges that fix |
+../config.yaml:81:          && curl -fsSL -o "$dir/agy.tar.gz" https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.7-6098544143237120/linux-x64/cli_linux_x64.tar.gz
+../config.yaml:83:          && tar -xzf "$dir/agy.tar.gz" -C "$dir" antigravity
+../config.yaml:84:          && install -m 755 "$dir/antigravity" "$(npm prefix -g)/bin/agy"
+../models.yaml:20:#                  claude-code | antigravity | codex. Once per list.
+../models.yaml:26:#   extra_headers  sent with every request. Not for claude-code, codex, antigravity.
+../models.yaml:36:      - { provider: antigravity, model: gemini-4-neon-high, context_limit: 200000 }
+../models.yaml:43:      - { provider: antigravity, model: gemini-helium-high, context_limit: 200000 }
+../models.yaml:50:      - { provider: antigravity, model: gemini-helium-high, context_limit: 200000 }
+../models.yaml:57:      - { provider: antigravity, model: gemini-4-carbon-medium, context_limit: 200000 }
+../models.yaml:64:      - { provider: antigravity, model: gemini-helium-high, context_limit: 200000 }
+../models.yaml:71:      - { provider: antigravity, model: gemini-4-carbon-high, context_limit: 200000 }
+../models.yaml:78:      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
+../models.yaml:85:      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
+../models.yaml:92:      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
+../models.yaml:99:      - { provider: antigravity, model: gemini-helium-medium, context_limit: 200000 }
+../models.yaml:103:  antigravity-engineer:
+../models.yaml:106:      - { provider: antigravity, model: "Gemini 4 Hydrogen (High)", context_limit: 200000 }
+../models.yaml:108:  antigravity-reviewer:
+../models.yaml:111:      - { provider: antigravity, model: "Gemini 4 Hydrogen (High)", context_limit: 200000 }
+7:mcp_servers:
+9:  - github
+11:  - github_public
+16:  # A sub-run's servers must be a subset of its caller's: `mcp/delegate.ts` checks
+reviewer.md:239:| `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. End with `/reviewer` as a line of its own: a verdict routes only the call a comment asks for, so that line is what brings you back once the check lands |
+reviewer.md:241:| `checks-pending` | a required check has not finished | the same: report which one and end, with `/reviewer` on a line of its own to be called back on the verdict |
+reviewer.md:242:| `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
+reviewer.md:243:| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | person, like `validation-not-started`: report it and end by calling the person this work belongs to — they must start "Atomaton Validate PR" to rewrite the mirror; readiness starts nothing, so do not wait and do not retry the merge. Beside `checks-failing`, that row's return still wins |
+antigravity-reviewer.md:160:| `checks-missing` | a required check has not run on the head commit | report which one and end — you cannot wait for it inside your turn, and retrying the merge does not make it land. Write no directive line: the machinery holds this pull request and calls you back when the check lands, and a hand-off would take the turn off the thing that is going to deliver it |
+antigravity-reviewer.md:161:| `checks-pending` | a required check has not finished | the same: report which one and end, with no directive line. The machinery holds the pull request and calls you back when the check lands |
+antigravity-reviewer.md:162:| `checks-failing` | a real defect | return to the agent the body's `Opened by` line names, with the failing check and its location; never retry the merge hoping it passes |
+antigravity-reviewer.md:163:| `checks-stale` | the mirror the ruleset reads holds an older verdict than CI's own run of the same name — CI has moved on and the check run the merge is judged by has not | alone, the same as the two rows above: report it and end with no directive line, because a re-validation rewrites the mirror and the machinery calls you back on its verdict — the tool's own `validation_dispatched` dispatch names no ask, so the arm step is what makes the rewrite deliver. Beside `checks-failing`, that row's return still wins |

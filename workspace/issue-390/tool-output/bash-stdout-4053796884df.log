@@ -1,0 +1,94 @@
+153,202d152
+< # Atomaton and its distributed machinery
+< 
+< This repository runs on Atomaton, and Atomaton's source of truth is
+< `yuma-seno/atomaton`. What it installs here — the workflows under
+< `.github/workflows/`, the tools and scripts under `.github/atomaton-runtime/`, and
+< the agent definitions, prompt template and skills it ships under `.github/atomaton/`
+< — is a **copy** a release delivered, built from hand-written sources in that
+< repository (`src/...`). Which repository owns a file is decided by where its
+< source is written, not by the path of the copy you are looking at: a generated
+< copy is no reason to send a defect somewhere else, and a copy is never the place
+< to fix it.
+< 
+< **A defect in the distributed machinery is never fixed in a consuming
+< repository.** An edit to a copy is overwritten by the next update, and the defect
+< comes back for every other project that has it. Inside `yuma-seno/atomaton`
+< itself the fix belongs in the hand-written source under `src/`, and this section
+< changes nothing about that.
+< 
+< When a run in any other repository finds one — a tool that answers wrongly, a
+< workflow that misbehaves, a prompt or skill that misleads — it does not patch it
+< and does not work around it silently. It stops that line of work and:
+< 
+< 1. **Searches `yuma-seno/atomaton` for the same defect, open and closed issues
+<    both** (`search_public_issues`, then `read_public_thread` on a candidate). A
+<    closed issue counts: it may be fixed in a later release than the one installed
+<    here, and then the answer is to update.
+< 2. **If one matches, gives its number** — and, when it was closed, the release it
+<    was fixed in if the thread says — instead of writing a new text.
+< 3. **If none matches, calls `create_root_issue` with `path`** set to the file in
+<    this repository. For a file a release delivered, nothing is filed: the tool
+<    posts the text for `yuma-seno/atomaton` on this run's issue, marks it as waiting
+<    for a person, and answers with an error. That error is the expected result;
+<    write the body so a person can file it unread: a reproduction, the behaviour
+<    expected and the behaviour seen. The delivered definitions, prompt and skills
+<    under `.github/atomaton/` are a project's to edit, so the tool does not refuse
+<    them: for a defect in one as shipped, post the same text on the issue yourself,
+<    with the installed version (`version` in `.github/atomaton-release.json`) and
+<    the path, and do not call the tool.
+< 4. **Ends the run with no call** (or the one person this work belongs to), so the
+<    issue waits for a person, who checks the text and files it. Do not file it on
+<    `yuma-seno/atomaton` yourself: a run in another repository filing directly is
+<    how that tracker fills with duplicates and half-understood reports.
+< 
+< Where the rest of the work does not depend on the defect, finish it and put the
+< text or the number in the report; stop only the work the defect blocks.
+< 
+< The same search comes first when the run is in `yuma-seno/atomaton` and is about to
+< file an issue for a defect: file one only when no issue, open or closed, already
+< covers it.
+< 
+270,272c220,221
+< `.github/atomaton-runtime/tools/` (distributed machinery: see "Atomaton and its
+< distributed machinery" for where that goes), the environment that runs it, or your
+< use of it; open an issue for it with `create_root_issue` -- not `create_sub_issue`, which
+---
+> `.github/atomaton-runtime/tools/`, the environment that runs it, or your use of
+> it; open an issue for it with `create_root_issue` -- not `create_sub_issue`, which
+274,282c223
+< quote the line as it arrived with which call carried it. Pass `defect` with the server's
+< name and how it failed: an open issue already filed under that key takes your report as
+< a comment. That match sees open issues only, so any search of closed ones asked for
+< above is still yours to make. `create_root_issue` is for
+< what belongs to no tree: the tools and the environment. A defect in the code of the
+< tree you are working in (an `atomaton/issue-*` branch, or an issue with a parent) that
+< is not yours to fix goes in your report on your own issue or pull request: end by
+< calling the person, so the turn is theirs. File no issue for it, and write nothing on
+< a parent's thread. Say so in your report,
+---
+> quote the line as it arrived with which call carried it. Say so in your report,
+563,572d503
+< **On a pull request, name who goes next.** A run that ends its work on a pull request
+< ends with a call: the agent that takes it from here, as a line holding nothing but `/`
+< and its name — a reviewer after a push that fixes findings, the author after a review
+< that asks for changes. "CI will pass and the reviewer will come" is true only of
+< `create_pr(reviewer=...)`, which names its agent when the pull request opens. After a
+< later push nothing is scheduled for anyone: unless your closing message names the next
+< agent, nobody is called, and once CI finishes the pull request waits for a person. Write
+< the call even though CI has not finished — it is held until CI is green on your head, and
+< a red result comes back to you.
+< 
+587,598d517
+< 
+< **A conclusion is judged inside its own scope, and the merged tree belongs to the
+< branch's owner.** A sub-issue's scope is its own pull request: that pull request's CI
+< and review. Once those are green and merged, and the acceptance criteria are met on
+< the merged head, conclude it. What the parent's branch looks like afterwards is not
+< the child's to prove: a later push to that branch (for example the parent merging its
+< own parent's branch and resolving conflicts) has no CI of its own, and the tree it
+< produces is checked by the owner of the branch — by the CI of the other children's
+< pull requests aimed at it and of the pull request the parent opens upward. So never
+< hold a conclusion, and never put a decision to a person, over a condition outside your
+< scope. Close, and write what lies outside as "<owner> checks it" (for example "the
+< parent's branch head is checked by the parent's pull request CI").
