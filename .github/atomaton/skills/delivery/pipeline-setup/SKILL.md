@@ -36,6 +36,7 @@ What the project needs *installed* is separate from what verifies it:
 
 ```yaml
 environment:
+  system_commands: []
   setup_commands:
     - bun install --frozen-lockfile
 ```
@@ -47,13 +48,18 @@ shell then has the dependencies and CI installs them again, or the reverse, and 
 two environments drift. A test that passes for the agent and fails in CI comes back
 to an engineer as a defect that does not reproduce.
 
+`system_commands` run first, with `sudo`, in the default branch's tree: system
+packages, global installs, writes to `$HOME`, `$GITHUB_ENV` or `$GITHUB_PATH`.
+`setup_commands` installs what a tree declares and, in an agent run, has none of
+those.
+
 **A pull request that adds a dependency needs nothing extra.** The setup step runs
 in the pull request's own tree, from the default branch's `setup_commands`, before
 that pull request's checks — so a new dependency in the manifest is installed there
 and the same pull request proves it. Do not add an install command to a check to
 make this work.
 
-System packages belong here too, and only here. An agent cannot install one during
+System packages belong in `system_commands`, and only there. An agent cannot install one during
 a run.
 
 ## Verification
