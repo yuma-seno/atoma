@@ -15682,6 +15682,19 @@
       "runs": []
     },
     {
+      "path": "sessions/issue-394/archive/reviewer-1.json",
+      "agent": "reviewer",
+      "messages": 6,
+      "calls": 0,
+      "failed": 0,
+      "refused": 0,
+      "skills": [],
+      "reported": false,
+      "tools": {},
+      "acts": {},
+      "runs": []
+    },
+    {
       "path": "sessions/issue-394/atomaton.json",
       "agent": "atomaton",
       "messages": 79,
@@ -15790,6 +15803,69 @@
               "create_pr": 1,
               "get_issue_comments": 1,
               "list_prs": 1
+            }
+          },
+          "loop_recoveries": 0
+        }
+      ]
+    },
+    {
+      "path": "sessions/issue-394/reviewer.json",
+      "agent": "reviewer",
+      "messages": 130,
+      "calls": 65,
+      "failed": 0,
+      "refused": 0,
+      "skills": [
+        "testing",
+        "object-design",
+        "japanese",
+        "invariant-shape"
+      ],
+      "reported": true,
+      "tools": {
+        "load_skill": 4,
+        "list_prs": 1,
+        "read": 44,
+        "get_issue_comments": 4,
+        "grep": 6,
+        "list": 1,
+        "get_pr": 1,
+        "get_pr_reviews": 1,
+        "get_issue": 1,
+        "get_workflow_run": 1,
+        "check_merge_readiness": 1
+      },
+      "acts": {},
+      "runs": [
+        {
+          "started": "2027-01-01T20:26:36Z",
+          "ended": "2027-01-01T20:38:10Z",
+          "seconds": 694,
+          "ended_because": "completed",
+          "messages": 130,
+          "compactions": 1,
+          "iterations": 34,
+          "server_calls": {
+            "files_readonly": {
+              "grep": 7,
+              "list": 1,
+              "read": 60
+            },
+            "github": {
+              "check_merge_readiness": 1,
+              "get_issue": 1,
+              "get_issue_comments": 4,
+              "get_job_log": 2,
+              "get_pr": 1,
+              "get_pr_diff": 1,
+              "get_pr_reviews": 2,
+              "get_workflow_run": 2,
+              "list_pr_review_comments": 1,
+              "list_prs": 1
+            },
+            "search": {
+              "search_issues": 1
             }
           },
           "loop_recoveries": 0
