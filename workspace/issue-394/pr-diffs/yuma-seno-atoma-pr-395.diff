@@ -1,3 +1,846 @@
+diff --git a/docs/providers.md b/docs/providers.md
+index 2aa36356..37e819cd 100644
+--- a/docs/providers.md
++++ b/docs/providers.md
+@@ -111,6 +111,18 @@ servers in `.agents/mcp_config.json` and reads the `AGENTS.md` and `GEMINI.md` o
+ it works in. Atoma's tools still work in the run's directory, and the model is told to use that
+ one rather than the empty directory `agy` names.
+ 
++`agy` 1.6.7 counts every eager MCP tool definition against its customization token budget
++(`customization-token-budget = 20000`, 3 bytes/token) and drops the largest tools without warning
++when the total exceeds it. When serialized tool definitions exceed Atoma's conservative eager
++budget (45,000 bytes), Atoma keeps the smallest tools eager across servers, omits servers with
++zero eager tools, and exposes the remaining tools behind a small collision-free proxy endpoint
++(`deferred`, or `deferred_2`, etc.) with `tool_search` and `tool_call`. `tool_call` takes a JSON
++object string (`arguments_json`) instead of an untyped object schema so nested arguments pass
++through `agy` intact, and routes execution through the same tool host, permission checks, hooks,
++and image handling as eager tools. Overflow emits a `WARN` log with estimated size, budget,
++eager/deferred counts, and deferred canonical names; an extra `WARN` is logged if even the proxy
++alone exceeds the budget. Within budget, no proxy or `WARN` is added.
++
+ `codex` offers the model Atoma's tools and nothing of Codex's own. Codex grants most of its
+ built-in tools (`apply_patch`, sub-agents, a clock, and a JavaScript `exec` that the other tools
+ are nested inside) from its model catalog rather than from its settings, so each run first reads
+diff --git a/src/infra/acp.rs b/src/infra/acp.rs
+index 3083ce5f..54960b06 100644
+--- a/src/infra/acp.rs
++++ b/src/infra/acp.rs
+@@ -127,6 +127,12 @@ pub struct AcpLaunchConfig {
+     pub state_sync: Option<StateSyncCallback>,
+ }
+ 
++/// Conservative byte budget for serialized MCP tool JSON exposed via
++/// `_meta.antigravity.eagerMcpServers`. `agy` 1.6.7 enforces
++/// `customization-token-budget = 20000` at 3 bytes/token; reserving headroom
++/// keeps wrapper metadata and built-in customization overhead inside the cap.
++const ANTIGRAVITY_EAGER_MCP_BUDGET_BYTES: usize = 45_000;
++
+ /// Spawn the configured CLI subprocess, bring up `McpHttpBridge` for `host`, and
+ /// establish an initialized ACP session.
+ pub async fn start_subprocess_session(
+@@ -134,7 +140,11 @@ pub async fn start_subprocess_session(
+     spec: AcpSessionSpec,
+     host: Arc<dyn AcpToolHost>,
+ ) -> Result<Box<dyn AcpSessionHandle>> {
+-    let bridge = McpHttpBridge::start(host).await?;
++    let eager_budget = match config.mcp_tool_loading {
++        McpToolLoading::AgentDefault => None,
++        McpToolLoading::MetaAntigravityEager => Some(ANTIGRAVITY_EAGER_MCP_BUDGET_BYTES),
++    };
++    let bridge = McpHttpBridge::start_with_eager_budget(host, eager_budget).await?;
+ 
+     let mut cmd = cli_env::clean_child_command(
+         &config.binary,
+diff --git a/src/infra/llm/antigravity.rs b/src/infra/llm/antigravity.rs
+index 3cbf94bd..5f604bb8 100644
+--- a/src/infra/llm/antigravity.rs
++++ b/src/infra/llm/antigravity.rs
+@@ -375,6 +375,15 @@ fn with_working_directory(system_prompt: &str, directory: &Path) -> String {
+     )
+ }
+ 
++fn with_deferred_tools_note(system_prompt: String) -> String {
++    format!(
++        "{system_prompt}\n\n# Deferred tools\nIf `tool_search` and `tool_call` are available, \
++         large MCP tools that exceeded Antigravity's eager customization budget are exposed \
++         through them. Call `tool_search` with an empty query to list deferred tools or with a \
++         keyword to read a tool's `inputSchema`, then invoke it with `tool_call`."
++    )
++}
++
+ /// Whether `answer` has the shape of an `agy` failure message: one line, a warning mark, then
+ /// English. Asking for the English letter lets a one-line warning in Japanese stand as an answer.
+ fn is_lone_warning_line(answer: &str) -> bool {
+@@ -486,7 +495,10 @@ impl AcpAgentPort for AntigravityClient {
+     ) -> Result<Box<dyn AcpSessionHandle>> {
+         let cfg = self.build_launch_config(spec.resume_state.as_ref())?;
+         let spec = AcpSessionSpec {
+-            system_prompt: with_working_directory(&spec.system_prompt, &std::env::current_dir()?),
++            system_prompt: with_deferred_tools_note(with_working_directory(
++                &spec.system_prompt,
++                &std::env::current_dir()?,
++            )),
+             ..spec
+         };
+         acp::start_subprocess_session(cfg, spec, host).await
+diff --git a/src/infra/mcp_bridge.rs b/src/infra/mcp_bridge.rs
+index 569390f9..75cf8f79 100644
+--- a/src/infra/mcp_bridge.rs
++++ b/src/infra/mcp_bridge.rs
+@@ -6,7 +6,7 @@
+ //! ACP clients advertise `mcp__<server>__<tool>` cleanly with zero double-prefixing,
+ //! while built-in skills live at `/mcp/builtin`.
+ 
+-use crate::domain::ports::{AcpExposedTool, AcpToolHost};
++use crate::domain::ports::{AcpExposedServer, AcpExposedTool, AcpToolHost, BridgedToolResult};
+ use anyhow::{Context, Result};
+ use serde_json::{json, Value};
+ use std::collections::{HashMap, HashSet};
+@@ -19,6 +19,14 @@ use tokio::task::JoinHandle;
+ 
+ const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+ const MCP_PROTOCOL_VERSION: &str = "2025-11-25";
++const PROXY_ROUTE_PATH: &str = "/mcp/deferred";
++const PROXY_TOOL_SEARCH: &str = "tool_search";
++const PROXY_TOOL_CALL: &str = "tool_call";
++const MAX_SEARCH_DESC_NAMES_BYTES: usize = 1_600;
++const MAX_SEARCH_MATCHES: usize = 10;
++const MAX_SEARCH_RESPONSE_BYTES: usize = 24_000;
++const MAX_LIST_RESPONSE_BYTES: usize = 32_000;
++const MAX_SUMMARY_CHARS: usize = 80;
+ 
+ /// One HTTP MCP endpoint registered with an ACP session.
+ #[derive(Debug, Clone)]
+@@ -31,11 +39,56 @@ pub struct BridgeEndpoint {
+     pub tool_names: Vec<String>,
+ }
+ 
++#[derive(Clone)]
++struct DeferredCatalog {
++    /// Sorted alphabetically by canonical name for deterministic descriptions and search output.
++    entries: Vec<AcpExposedTool>,
++    by_canonical: HashMap<String, usize>,
++}
++
++impl DeferredCatalog {
++    fn new(mut entries: Vec<AcpExposedTool>) -> Self {
++        entries.sort_by(|a, b| a.canonical_name.cmp(&b.canonical_name));
++        let by_canonical = entries
++            .iter()
++            .enumerate()
++            .map(|(idx, tool)| (tool.canonical_name.clone(), idx))
++            .collect();
++        Self {
++            entries,
++            by_canonical,
++        }
++    }
++
++    fn get(&self, canonical_name: &str) -> Option<&AcpExposedTool> {
++        self.by_canonical
++            .get(canonical_name)
++            .map(|&idx| &self.entries[idx])
++    }
++
++    fn canonical_names(&self) -> Vec<&str> {
++        self.entries
++            .iter()
++            .map(|t| t.canonical_name.as_str())
++            .collect()
++    }
++}
++
++#[derive(Clone)]
++enum RouteKind {
++    Server {
++        canonical_by_advertised: HashMap<String, String>,
++    },
++    DeferredProxy {
++        catalog: DeferredCatalog,
++    },
++}
++
+ #[derive(Clone)]
+ struct RouteEntry {
+     server_label: String,
+     tool_list_json: Value,
+-    canonical_by_advertised: HashMap<String, String>,
++    kind: RouteKind,
+ }
+ 
+ struct BridgeShared {
+@@ -57,8 +110,23 @@ pub struct McpHttpBridge {
+ 
+ impl McpHttpBridge {
+     /// Bind `127.0.0.1:0`, generate an ephemeral Bearer token, and start serving
+-    /// `/mcp/builtin` and `/mcp/s/<server>` routes from `host`.
++    /// `/mcp/builtin` and `/mcp/s/<server>` routes from `host` with no eager tool budget.
++    // Kept for library callers and tests; `bin "atoma"` routes through `start_with_eager_budget`.
++    #[allow(dead_code)]
+     pub async fn start(host: Arc<dyn AcpToolHost>) -> Result<Self> {
++        Self::start_with_eager_budget(host, None).await
++    }
++
++    /// Bind `127.0.0.1:0` and optionally enforce a serialized tool JSON byte budget.
++    ///
++    /// When `eager_budget_bytes` is `Some(limit)` and the total serialized tool JSON
++    /// exceeds `limit`, the smallest tools across all servers remain eager, servers with
++    /// zero eager tools are omitted, and the remaining tools are exposed behind a small
++    /// collision-free proxy endpoint (`/mcp/deferred`).
++    pub async fn start_with_eager_budget(
++        host: Arc<dyn AcpToolHost>,
++        eager_budget_bytes: Option<usize>,
++    ) -> Result<Self> {
+         let listener = TcpListener::bind("127.0.0.1:0")
+             .await
+             .context("Failed to bind loopback HTTP MCP bridge")?;
+@@ -66,20 +134,40 @@ impl McpHttpBridge {
+         let token = generate_bearer_token()?;
+ 
+         let servers = host.servers();
+-        let taken_names: HashSet<String> = servers
++        let mut taken_names: HashSet<String> = servers
+             .iter()
+             .filter_map(|s| s.server_name.clone())
+             .collect();
++        let builtin_display_name = if servers.iter().any(|s| s.server_name.is_none()) {
++            let name = unique_builtin_display_name(&taken_names);
++            taken_names.insert(name.clone());
++            Some(name)
++        } else {
++            None
++        };
++
++        let (active_servers, deferred) = match eager_budget_bytes {
++            Some(limit_bytes) => match allocate_with_budget(servers, limit_bytes) {
++                BudgetPlan::WithinBudget(all) => (all, None),
++                BudgetPlan::Overflow {
++                    eager_servers,
++                    overflow,
++                } => (eager_servers, Some((overflow, limit_bytes))),
++            },
++            None => (servers, None),
++        };
+ 
+         let mut routes = HashMap::new();
+         let mut endpoints = Vec::new();
+ 
+-        for server in servers {
++        for server in active_servers {
+             let (path, display_name) = match &server.server_name {
+-                None => {
+-                    let name = unique_builtin_display_name(&taken_names);
+-                    ("/mcp/builtin".to_string(), name)
+-                }
++                None => (
++                    "/mcp/builtin".to_string(),
++                    builtin_display_name
++                        .clone()
++                        .unwrap_or_else(|| unique_builtin_display_name(&taken_names)),
++                ),
+                 Some(name) => (
+                     format!("/mcp/s/{}", percent_encode_segment(name)),
+                     name.clone(),
+@@ -101,6 +189,47 @@ impl McpHttpBridge {
+             });
+         }
+ 
++        if let Some((allocation, limit_bytes)) = deferred {
++            let proxy_name = unique_proxy_display_name(&taken_names);
++            let catalog = DeferredCatalog::new(allocation.deferred_tools);
++            let deferred_names: Vec<String> = catalog
++                .canonical_names()
++                .into_iter()
++                .map(str::to_string)
++                .collect();
++            let entry = build_proxy_route_entry(&proxy_name, catalog);
++            routes.insert(PROXY_ROUTE_PATH.to_string(), entry);
++            endpoints.push(BridgeEndpoint {
++                #[cfg(test)]
++                server_name: Some(proxy_name.clone()),
++                display_name: proxy_name.clone(),
++                url: format!("http://127.0.0.1:{}{}", addr.port(), PROXY_ROUTE_PATH),
++                tool_names: vec![PROXY_TOOL_SEARCH.to_string(), PROXY_TOOL_CALL.to_string()],
++            });
++
++            tracing::warn!(
++                target: "atoma::infra::mcp_bridge",
++                estimated_bytes = allocation.total_bytes,
++                estimated_tokens = allocation.total_bytes.div_ceil(3),
++                budget_bytes = limit_bytes,
++                eager_tools = allocation.eager_count,
++                deferred_tools = deferred_names.len(),
++                deferred_names = %deferred_names.join(", "),
++                "MCP tool definitions exceeded eager budget; deferred largest tools behind '{}'",
++                proxy_name
++            );
++            if allocation.eager_count == 0 && allocation.proxy_bytes > limit_bytes {
++                tracing::warn!(
++                    target: "atoma::infra::mcp_bridge",
++                    proxy_bytes = allocation.proxy_bytes,
++                    budget_bytes = limit_bytes,
++                    deferred_tools = deferred_names.len(),
++                    "Deferred MCP proxy '{}' alone exceeds eager budget; all tools were deferred",
++                    proxy_name
++                );
++            }
++        }
++
+         let shared = Arc::new(BridgeShared {
+             token: token.clone(),
+             expected_port: addr.port(),
+@@ -220,24 +349,407 @@ fn unique_builtin_display_name(taken: &HashSet<String>) -> String {
+     candidate
+ }
+ 
++/// Display name for the deferred tool proxy. Avoids the `atoma` stem for the same
++/// reason as `unique_builtin_display_name`.
++fn unique_proxy_display_name(taken: &HashSet<String>) -> String {
++    if !taken.contains("deferred") {
++        return "deferred".to_string();
++    }
++    let mut suffix = 2usize;
++    loop {
++        let candidate = format!("deferred_{suffix}");
++        if !taken.contains(&candidate) {
++            return candidate;
++        }
++        suffix += 1;
++    }
++}
++
++enum BudgetPlan {
++    WithinBudget(Vec<AcpExposedServer>),
++    Overflow {
++        eager_servers: Vec<AcpExposedServer>,
++        overflow: BudgetOverflow,
++    },
++}
++
++struct BudgetOverflow {
++    deferred_tools: Vec<AcpExposedTool>,
++    total_bytes: usize,
++    eager_count: usize,
++    proxy_bytes: usize,
++}
++
++fn serialized_tool_json(tool: &AcpExposedTool) -> Value {
++    json!({
++        "name": tool.advertised_name,
++        "description": tool.description,
++        "inputSchema": tool.input_schema,
++    })
++}
++
++fn serialized_tools_bytes(tools: &[Value]) -> usize {
++    tools
++        .iter()
++        .map(|tool| serde_json::to_vec(tool).map(|v| v.len()).unwrap_or(0))
++        .sum()
++}
++
++fn tool_json_bytes(tool: &AcpExposedTool) -> usize {
++    serde_json::to_vec(&serialized_tool_json(tool))
++        .map(|v| v.len())
++        .unwrap_or(0)
++}
++
++fn allocate_with_budget(servers: Vec<AcpExposedServer>, limit_bytes: usize) -> BudgetPlan {
++    let mut flat: Vec<(usize, usize, usize, String)> = Vec::new();
++    let mut total_bytes = 0usize;
++    for (srv_idx, server) in servers.iter().enumerate() {
++        for (tool_idx, tool) in server.tools.iter().enumerate() {
++            let bytes = tool_json_bytes(tool);
++            total_bytes = total_bytes.saturating_add(bytes);
++            flat.push((srv_idx, tool_idx, bytes, tool.canonical_name.clone()));
++        }
++    }
++    if total_bytes <= limit_bytes {
++        return BudgetPlan::WithinBudget(servers);
++    }
++
++    flat.sort_by(|a, b| {
++        a.2.cmp(&b.2)
++            .then_with(|| a.3.cmp(&b.3))
++            .then_with(|| a.0.cmp(&b.0))
++            .then_with(|| a.1.cmp(&b.1))
++    });
++
++    let mut prefix = Vec::with_capacity(flat.len() + 1);
++    prefix.push(0usize);
++    for item in &flat {
++        let next = prefix.last().copied().unwrap_or(0).saturating_add(item.2);
++        prefix.push(next);
++    }
++
++    let mut chosen_k = 0usize;
++    let mut chosen_proxy_bytes = 0usize;
++    let mut found_fit = false;
++    for k in (0..flat.len()).rev() {
++        let eager_bytes = prefix[k];
++        if eager_bytes > limit_bytes {
++            continue;
++        }
++        let mut deferred_names: Vec<&str> = flat[k..].iter().map(|item| item.3.as_str()).collect();
++        deferred_names.sort_unstable();
++        let proxy_bytes = serialized_tools_bytes(&build_proxy_tools_json(&deferred_names));
++        if eager_bytes.saturating_add(proxy_bytes) <= limit_bytes {
++            chosen_k = k;
++            chosen_proxy_bytes = proxy_bytes;
++            found_fit = true;
++            break;
++        }
++    }
++    if !found_fit {
++        let mut deferred_names: Vec<&str> = flat.iter().map(|item| item.3.as_str()).collect();
++        deferred_names.sort_unstable();
++        chosen_proxy_bytes = serialized_tools_bytes(&build_proxy_tools_json(&deferred_names));
++    }
++
++    let eager_set: HashSet<(usize, usize)> = flat[..chosen_k]
++        .iter()
++        .map(|item| (item.0, item.1))
++        .collect();
++
++    let mut eager_servers = Vec::new();
++    let mut deferred_tools = Vec::with_capacity(flat.len() - chosen_k);
++    let mut eager_count = 0usize;
++
++    for (srv_idx, server) in servers.into_iter().enumerate() {
++        let mut kept = Vec::new();
++        for (tool_idx, tool) in server.tools.into_iter().enumerate() {
++            if eager_set.contains(&(srv_idx, tool_idx)) {
++                kept.push(tool);
++                eager_count += 1;
++            } else {
++                deferred_tools.push(tool);
++            }
++        }
++        if !kept.is_empty() {
++            eager_servers.push(AcpExposedServer {
++                server_name: server.server_name,
++                tools: kept,
++            });
++        }
++    }
++
++    BudgetPlan::Overflow {
++        eager_servers,
++        overflow: BudgetOverflow {
++            deferred_tools,
++            total_bytes,
++            eager_count,
++            proxy_bytes: chosen_proxy_bytes,
++        },
++    }
++}
++
++fn build_search_description(deferred_names: &[&str]) -> String {
++    let header = "Search deferred MCP tools omitted from the eager list to stay within the \
++                  customization budget. Pass an empty query to list all deferred tools with short \
++                  summaries, or a keyword to inspect matching inputSchema definitions.";
++    if deferred_names.is_empty() {
++        return header.to_string();
++    }
++    let count = deferred_names.len();
++    let mut out = format!("{header} Deferred tools ({count}): ");
++    let mut used_bytes = 0usize;
++    let mut shown = 0usize;
++    for (idx, name) in deferred_names.iter().enumerate() {
++        let sep_len = if idx == 0 { 0 } else { 2 };
++        let needed = sep_len + name.len();
++        if idx > 0 && used_bytes + needed > MAX_SEARCH_DESC_NAMES_BYTES {
++            break;
++        }
++        if idx > 0 {
++            out.push_str(", ");
++        }
++        out.push_str(name);
++        used_bytes += needed;
++        shown += 1;
++    }
++    let remaining = count - shown;
++    if remaining > 0 {
++        use std::fmt::Write;
++        let _ = write!(
++            &mut out,
++            ", ... (+{remaining} more; call tool_search with query=\"\" for the full list)"
++        );
++    }
++    out
++}
++
++fn build_proxy_tools_json(deferred_names: &[&str]) -> Vec<Value> {
++    vec![
++        json!({
++            "name": PROXY_TOOL_SEARCH,
++            "description": build_search_description(deferred_names),
++            "inputSchema": {
++                "type": "object",
++                "properties": {
++                    "query": {
++                        "type": "string",
++                        "description": "Substring to match against deferred tool names and \
++                                        descriptions. Pass an empty string to list all deferred \
++                                        tools."
++                    }
++                }
++            }
++        }),
++        json!({
++            "name": PROXY_TOOL_CALL,
++            "description": "Invoke a deferred MCP tool by its canonical name returned by \
++                            tool_search. Pass tool arguments as a JSON object string.",
++            "inputSchema": {
++                "type": "object",
++                "properties": {
++                    "name": {
++                        "type": "string",
++                        "description": "Exact canonical name of the deferred tool to call."
++                    },
++                    "arguments_json": {
++                        "type": "string",
++                        "description": "JSON-encoded object containing the tool arguments, \
++                                        for example \"{}\"."
++                    }
++                },
++                "required": ["name", "arguments_json"]
++            }
++        }),
++    ]
++}
++
++fn build_proxy_route_entry(label: &str, catalog: DeferredCatalog) -> RouteEntry {
++    let names = catalog.canonical_names();
++    let tools = build_proxy_tools_json(&names);
++    RouteEntry {
++        server_label: label.to_string(),
++        tool_list_json: json!({ "tools": tools }),
++        kind: RouteKind::DeferredProxy { catalog },
++    }
++}
++
+ fn build_route_entry(label: &str, tools: &[AcpExposedTool]) -> RouteEntry {
+     let mut list = Vec::with_capacity(tools.len());
+     let mut canonical_by_advertised = HashMap::with_capacity(tools.len());
+     for tool in tools {
+         canonical_by_advertised.insert(tool.advertised_name.clone(), tool.canonical_name.clone());
+-        list.push(json!({
+-            "name": tool.advertised_name,
+-            "description": tool.description,
+-            "inputSchema": tool.input_schema,
+-        }));
++        list.push(serialized_tool_json(tool));
+     }
+     RouteEntry {
+         server_label: label.to_string(),
+         tool_list_json: json!({ "tools": list }),
+-        canonical_by_advertised,
++        kind: RouteKind::Server {
++            canonical_by_advertised,
++        },
+     }
+ }
+ 
++fn build_text_result_json(req_id: &Value, text: &str, is_error: bool) -> Value {
++    json!({
++        "jsonrpc": "2.0",
++        "id": req_id,
++        "result": {
++            "content": [{ "type": "text", "text": text }],
++            "isError": is_error
++        }
++    })
++}
++
++fn truncate_summary(description: &str) -> String {
++    let first_line = description.lines().next().unwrap_or("").trim();
++    if first_line.chars().count() <= MAX_SUMMARY_CHARS {
++        return first_line.to_string();
++    }
++    let mut out: String = first_line.chars().take(MAX_SUMMARY_CHARS).collect();
++    out.push_str("...");
++    out
++}
++
++fn handle_tool_search(req_id: &Value, catalog: &DeferredCatalog, args: &Value) -> Value {
++    let query = args
++        .get("query")
++        .and_then(Value::as_str)
++        .unwrap_or("")
++        .trim();
++
++    if query.is_empty() {
++        let with_summaries: String = catalog
++            .entries
++            .iter()
++            .map(|tool| {
++                let summary = truncate_summary(&tool.description);
++                if summary.is_empty() {
++                    tool.canonical_name.clone()
++                } else {
++                    format!("{}: {summary}", tool.canonical_name)
++                }
++            })
++            .collect::<Vec<_>>()
++            .join("\n");
++        let text = if with_summaries.len() <= MAX_LIST_RESPONSE_BYTES {
++            with_summaries
++        } else {
++            let mut out = String::new();
++            let mut shown = 0usize;
++            for tool in &catalog.entries {
++                let sep = if shown == 0 { 0 } else { 1 };
++                let next_len = out.len() + sep + tool.canonical_name.len();
++                if shown > 0 && next_len > MAX_LIST_RESPONSE_BYTES {
++                    break;
++                }
++                if shown > 0 {
++                    out.push('\n');
++                }
++                out.push_str(&tool.canonical_name);
++                shown += 1;
++            }
++            let remaining = catalog.entries.len() - shown;
++            if remaining > 0 {
++                use std::fmt::Write;
++                let _ = write!(&mut out, "\n... (+{remaining} more)");
++            }
++            out
++        };
++        return build_text_result_json(req_id, &text, false);
++    }
++
++    let query_lower = query.to_lowercase();
++    let mut matches: Vec<(bool, &AcpExposedTool)> = catalog
++        .entries
++        .iter()
++        .filter_map(|tool| {
++            let name_match = tool.canonical_name.to_lowercase().contains(&query_lower)
++                || tool.advertised_name.to_lowercase().contains(&query_lower);
++            let desc_match = tool.description.to_lowercase().contains(&query_lower);
++            if name_match || desc_match {
++                Some((!name_match, tool))
++            } else {
++                None
++            }
++        })
++        .collect();
++
++    if matches.is_empty() {
++        let msg = format!("No deferred tools matched query '{query}'.");
++        return build_text_result_json(req_id, &msg, false);
++    }
++
++    matches.sort_by(|a, b| {
++        let by_kind = a.0.cmp(&b.0);
++        by_kind.then_with(|| a.1.canonical_name.cmp(&b.1.canonical_name))
++    });
++
++    let mut selected = Vec::new();
++    let mut total_bytes = 0usize;
++    for (_, tool) in &matches {
++        if selected.len() >= MAX_SEARCH_MATCHES {
++            break;
++        }
++        let item = json!({
++            "name": tool.canonical_name,
++            "description": tool.description,
++            "inputSchema": tool.input_schema,
++        });
++        let item_bytes = serde_json::to_vec(&item).map(|v| v.len()).unwrap_or(0);
++        let would_exceed = total_bytes.saturating_add(item_bytes) > MAX_SEARCH_RESPONSE_BYTES;
++        if !selected.is_empty() && would_exceed {
++            break;
++        }
++        total_bytes = total_bytes.saturating_add(item_bytes);
++        selected.push(item);
++    }
++
++    let omitted = matches.len() - selected.len();
++    let payload = if omitted > 0 {
++        json!({ "matches": selected, "omitted": omitted })
++    } else {
++        json!({ "matches": selected })
++    };
++    build_text_result_json(req_id, &payload.to_string(), false)
++}
++
++fn resolve_proxy_call<'a>(
++    catalog: &'a DeferredCatalog,
++    args: &Value,
++) -> std::result::Result<(&'a str, Value), String> {
++    let Some(target_name) = args.get("name").and_then(Value::as_str) else {
++        return Err("Missing required string parameter 'name'.".to_string());
++    };
++    let Some(tool) = catalog.get(target_name) else {
++        return Err(format!(
++            "Tool '{target_name}' is not a deferred tool and cannot be called via tool_call."
++        ));
++    };
++    let schema = &tool.input_schema;
++    let Some(raw_args) = args.get("arguments_json").and_then(Value::as_str) else {
++        return Err(format!(
++            "Missing required string parameter 'arguments_json'. Expected inputSchema: {schema}"
++        ));
++    };
++    let parsed: Value = match serde_json::from_str(raw_args) {
++        Ok(value) => value,
++        Err(err) => {
++            return Err(format!(
++                "Invalid JSON in 'arguments_json': {err}. Expected inputSchema: {schema}"
++            ));
++        }
++    };
++    if !parsed.is_object() {
++        return Err(format!(
++            "'arguments_json' must decode to a JSON object. Expected inputSchema: {schema}"
++        ));
++    }
++    Ok((tool.canonical_name.as_str(), parsed))
++}
++
+ fn generate_bearer_token() -> Result<String> {
+     let mut bytes = [0u8; 32];
+     getrandom::fill(&mut bytes).map_err(|e| anyhow::anyhow!("CSPRNG failed: {e}"))?;
+@@ -658,52 +1170,41 @@ async fn handle_jsonrpc_post(
+                 .cloned()
+                 .unwrap_or_else(|| json!({}));
+ 
+-            let Some(canonical_name) = route.canonical_by_advertised.get(tool_name) else {
+-                let err_resp = json!({
+-                    "jsonrpc": "2.0",
+-                    "id": req_id,
+-                    "error": {
+-                        "code": -32602,
+-                        "message": format!("Unknown tool '{}' on server '{}'", tool_name, route.server_label)
++            match &route.kind {
++                RouteKind::DeferredProxy { catalog } if tool_name == PROXY_TOOL_SEARCH => {
++                    handle_tool_search(&req_id, catalog, &args)
++                }
++                RouteKind::DeferredProxy { catalog } if tool_name == PROXY_TOOL_CALL => {
++                    match resolve_proxy_call(catalog, &args) {
++                        Ok((canonical_name, parsed_args)) => {
++                            let guard = InFlightGuard::new(shared.clone());
++                            let result = shared.host.call_tool(canonical_name, &parsed_args).await;
++                            guard_to_flush = Some(guard);
++                            format_bridged_result(&req_id, result)
++                        }
++                        Err(message) => build_text_result_json(&req_id, &message, true),
+                     }
+-                });
+-                let bytes = serde_json::to_vec(&err_resp).unwrap_or_default();
+-                let _ = write_http_response(
+-                    write_half,
+-                    "200 OK",
+-                    &[],
+-                    Some("application/json"),
+-                    &bytes,
+-                )
+-                .await;
+-                return;
+-            };
+-
+-            let guard = InFlightGuard::new(shared.clone());
+-            let result = shared.host.call_tool(canonical_name, &args).await;
+-            guard_to_flush = Some(guard);
+-
+-            let mut content_blocks = vec![json!({ "type": "text", "text": result.content })];
+-            for img in result.images {
+-                if let (Some(data), Some(mime)) = (
+-                    img.get("data").and_then(Value::as_str),
+-                    img.get("mimeType").and_then(Value::as_str),
+-                ) {
+-                    content_blocks.push(json!({
+-                        "type": "image",
+-                        "data": data,
+-                        "mimeType": mime
+-                    }));
+                 }
+-            }
+-            json!({
+-                "jsonrpc": "2.0",
+-                "id": req_id,
+-                "result": {
+-                    "content": content_blocks,
+-                    "isError": result.is_error
++                RouteKind::Server {
++                    canonical_by_advertised,
++                } => {
++                    let Some(canonical_name) = canonical_by_advertised.get(tool_name) else {
++                        let label = &route.server_label;
++                        send_unknown_tool_error(write_half, &req_id, tool_name, label).await;
++                        return;
++                    };
++
++                    let guard = InFlightGuard::new(shared.clone());
++                    let result = shared.host.call_tool(canonical_name, &args).await;
++                    guard_to_flush = Some(guard);
++                    format_bridged_result(&req_id, result)
+                 }
+-            })
++                RouteKind::DeferredProxy { .. } => {
++                    let label = &route.server_label;
++                    send_unknown_tool_error(write_half, &req_id, tool_name, label).await;
++                    return;
++                }
++            }
+         }
+         other => json!({
+             "jsonrpc": "2.0",
+@@ -722,10 +1223,51 @@ async fn handle_jsonrpc_post(
+     }
+ }
+ 
++fn format_bridged_result(req_id: &Value, result: BridgedToolResult) -> Value {
++    let mut content_blocks = vec![json!({ "type": "text", "text": result.content })];
++    for img in result.images {
++        if let (Some(data), Some(mime)) = (
++            img.get("data").and_then(Value::as_str),
++            img.get("mimeType").and_then(Value::as_str),
++        ) {
++            content_blocks.push(json!({
++                "type": "image",
++                "data": data,
++                "mimeType": mime
++            }));
++        }
++    }
++    json!({
++        "jsonrpc": "2.0",
++        "id": req_id,
++        "result": {
++            "content": content_blocks,
++            "isError": result.is_error
++        }
++    })
++}
++
++async fn send_unknown_tool_error(
++    write_half: &mut tokio::net::tcp::OwnedWriteHalf,
++    req_id: &Value,
++    tool_name: &str,
++    server_label: &str,
++) {
++    let err_resp = json!({
++        "jsonrpc": "2.0",
++        "id": req_id,
++        "error": {
++            "code": -32602,
++            "message": format!("Unknown tool '{tool_name}' on server '{server_label}'")
++        }
++    });
++    let bytes = serde_json::to_vec(&err_resp).unwrap_or_default();
++    let _ = write_http_response(write_half, "200 OK", &[], Some("application/json"), &bytes).await;
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::domain::ports::{AcpExposedServer, BridgedToolResult};
+     use async_trait::async_trait;
+     use std::sync::atomic::AtomicBool;
+ 
 diff --git a/tests/mcp_eager_budget_test.rs b/tests/mcp_eager_budget_test.rs
 new file mode 100644
 index 00000000..4a31d8a3
