@@ -693,12 +693,13 @@ function explainRefusal(result, env) {
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 var RUN_TIMEOUT_MS = 10 * 60000;
-function run(cmd, env) {
+function run(cmd, env, stdin) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
     stderr: "pipe",
     timeout: RUN_TIMEOUT_MS,
+    ...stdin === undefined ? {} : { stdin: Buffer.from(stdin) },
     ...env === undefined ? {} : { env }
   });
   const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
@@ -806,18 +807,18 @@ function refuseDispatch(args) {
   const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
   throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
 }
-function runGh(args, env) {
+function runGh(args, env, stdin) {
   refuseDispatch(args);
-  const result = runCounted(args, env);
+  const result = runCounted(args, env, stdin);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
   if (isSearchCall(args))
     sampleRateLimit(env);
   return result;
 }
-function runCounted(args, env) {
-  const plan = env === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
+function runCounted(args, env, stdin) {
+  const plan = env === undefined && stdin === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
   if (plan.kind === "plain")
-    return runPlain(args, env);
+    return runPlain(args, env, stdin);
   countCall(args);
   const settled = settleRead(plan, run([...ghCommand(), ...plan.argv]), readStore());
   if (settled.kind === "done") {
@@ -827,11 +828,11 @@ function runCounted(args, env) {
   }
   return runPlain(args);
 }
-function runPlain(args, env) {
+function runPlain(args, env, stdin) {
   if (args.includes("--paginate"))
     return runPaginated(args, env);
   countCall(args);
-  return run([...ghCommand(), ...args], env);
+  return run([...ghCommand(), ...args], env, stdin);
 }
 function countNotModified() {
   calls.recordNotModified();
@@ -5886,7 +5887,9 @@ function closeAskOf(d, closing) {
 function servedBy(d) {
   if (d.claim !== undefined)
     return d.claim.kind === "comment" ? { kind: "comment", id: d.claim.id } : { kind: "body" };
-  return d.fulfils === undefined ? undefined : { kind: "comment", id: d.fulfils };
+  if (d.fulfils !== undefined)
+    return { kind: "comment", id: d.fulfils };
+  return d.fulfilsBody === true ? { kind: "body" } : undefined;
 }
 function postDispatchMarker(seen, d) {
   const log = d.log ?? ((message) => console.error(message));
@@ -5904,10 +5907,11 @@ function postDispatchMarker(seen, d) {
 `));
   const { code, stdout, stderr } = commentFromViewWithId(seen, body);
   if (code !== 0) {
-    log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
-    return;
+    const cause = (stderr || stdout).trim();
+    log(`${d.context}: could not post the dispatch marker on #${d.number}: ${cause}`);
+    return { ok: false, cause };
   }
-  return stdout.trim();
+  return { ok: true, id: stdout.trim() };
 }
 function othersLive(repo) {
   const live = rememberingRuns(repo, "finished");
@@ -5966,21 +5970,21 @@ function refuseOutstandingRequest(d, markerId, ownMarker, started) {
   if (check === undefined || !check.markerVisible) {
     if (ownMarker) {
       const reposted = postDispatchMarker(check ?? started, d);
-      if (reposted !== undefined) {
+      if (reposted.ok) {
         try {
-          const again = restandDispatchMarker(repoPath, d.number, reposted, undefined, d.fulfils, d.restart?.judgedThrough);
+          const again = restandDispatchMarker(repoPath, d.number, reposted.id, undefined, d.fulfils, d.restart?.judgedThrough);
           if (again.markerVisible) {
             removeMarker(again);
             if (again.carried === undefined || String(again.carried) === markerId)
               return again;
-            deleteCommentFromView(again, reposted);
+            deleteCommentFromView(again, reposted.id);
             log(`${d.context}: the marker #${again.carried} already dispatched ${d.agent} for this request, so it was not started again`);
             return "refused-peer";
           }
         } catch (e) {
           log(`${d.context}: could not read the thread on #${d.number} after reposting the marker: ${e}`);
         }
-        deleteComment(repoPath, reposted);
+        deleteComment(repoPath, reposted.id);
       }
     }
     takeBackMarker();
@@ -6313,12 +6317,23 @@ function dispatchRunner(d) {
     if (typeof verified === "string")
       return verified;
     seen = verified;
-    markerId = postDispatchMarker(seen, d);
-    ask = markerId ?? (d.claim.kind === "comment" ? d.claim.id : undefined);
+    const posted = postDispatchMarker(seen, d);
+    if (!posted.ok) {
+      if (defers(d, posted.cause))
+        return deferDispatch(d, posted.cause);
+      return refuseUnconfirmed(d, `could not post the dispatch marker on #${d.number}: ${posted.cause}`);
+    }
+    markerId = posted.id;
+    ask = markerId;
   } else {
     const provided = d.markerCommentId === undefined ? "" : String(d.markerCommentId).trim();
     const marked = commandedAt === undefined ? d : { ...d, commandedAt };
-    markerId = provided === "" ? postDispatchMarker(started, marked) : provided;
+    if (provided === "") {
+      const posted = postDispatchMarker(started, marked);
+      markerId = posted.ok ? posted.id : undefined;
+    } else {
+      markerId = provided;
+    }
     const checked = refuseOutstandingRequest(marked, markerId, provided === "", started);
     if (typeof checked === "string")
       return checked;
