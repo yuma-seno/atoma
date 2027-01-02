@@ -185,6 +185,15 @@ pub trait Provider: Sync + std::fmt::Debug {
         self.credential_names()
     }
 
+    /// The names whose presence selects this provider during credential auto-detection.
+    ///
+    /// Defaults to `[self.credential()]`. Providers with a second dedicated credential
+    /// (such as `codex`'s `CODEX_AUTH_JSON`) override this so auto-detection finds them
+    /// without opening up shared tokens like `GH_TOKEN` on `github-copilot`.
+    fn detect_credentials(&self) -> Vec<&'static str> {
+        vec![self.credential()]
+    }
+
     /// Whether the CLI behind this provider has a login of its own that a run can use.
     ///
     /// False for every provider reached over HTTP: its credential is the only way in.
@@ -570,9 +579,20 @@ impl Provider for Codex {
         codex::NAME
     }
 
-    /// The API key, and the only credential this provider reads.
+    /// The API key, advertised as the primary credential.
     fn credential(&self) -> &'static str {
         codex::API_KEY_VAR
+    }
+
+    /// Both the API key and the subscription `auth.json` secret: either authenticates a run
+    /// and both must be kept out of tool server environments.
+    fn credential_names(&self) -> Vec<&'static str> {
+        vec![codex::API_KEY_VAR, codex::AUTH_JSON_VAR]
+    }
+
+    /// Both are dedicated to Codex, so either selects `codex` during auto-detection.
+    fn detect_credentials(&self) -> Vec<&'static str> {
+        vec![codex::API_KEY_VAR, codex::AUTH_JSON_VAR]
     }
 
     /// The binary, because a subprocess is where this provider's requests go.
@@ -1052,10 +1072,14 @@ pub fn check_credentials(
     local_login: LocalLogins<'_>,
 ) -> Result<String> {
     let provider = credentials_checked(PROVIDERS, provider_hint, present, local_login)?;
-    if authenticated_by(provider, present) {
+    if let Some(matched) = provider
+        .authenticating_credentials()
+        .into_iter()
+        .find(|name| present.iter().any(|set| set.as_str() == *name))
+    {
         Ok(format!(
             "{} is set, and the {} provider authenticates with it",
-            provider.credential(),
+            matched,
             provider.name()
         ))
     } else {
@@ -1100,6 +1124,20 @@ fn credentials_checked<'a>(
     // `authenticating_credentials` rather than `credential_names`, because the other
     // direction of the same mistake is passing a run that cannot work: antigravity reads
     // the session half of its login, which cannot authenticate on its own.
+    let matched_dedicated: Vec<&str> = provider
+        .detect_credentials()
+        .into_iter()
+        .filter(|name| present.iter().any(|set| set.as_str() == *name))
+        .collect();
+    if matched_dedicated.len() > 1 {
+        anyhow::bail!(
+            "More than one credential is set for the {} provider ({}); remove one so which \
+             account to bill is unambiguous.",
+            provider.name(),
+            matched_dedicated.join(", "),
+        );
+    }
+
     if authenticated_by(provider, present) {
         return Ok(provider);
     }
@@ -1170,14 +1208,16 @@ fn detect<'a>(
     providers: &'a [&'a dyn Provider],
     present: impl Fn(&str) -> bool,
 ) -> Result<&'a dyn Provider> {
-    let mut found: Vec<&'a dyn Provider> = Vec::new();
+    let mut found: Vec<(&'a dyn Provider, &'static str)> = Vec::new();
     for provider in providers.iter().copied() {
-        if present(provider.credential())
-            && !found
-                .iter()
-                .any(|p| p.credential() == provider.credential())
+        for matched in provider
+            .detect_credentials()
+            .into_iter()
+            .filter(|name| present(name))
         {
-            found.push(provider);
+            if !found.iter().any(|(_, cred)| *cred == matched) {
+                found.push((provider, matched));
+            }
         }
     }
 
@@ -1204,7 +1244,7 @@ fn detect<'a>(
                  ATOMA_PROVIDER (one of: {}).{local}",
                 providers
                     .iter()
-                    .map(|p| p.credential())
+                    .flat_map(|p| p.detect_credentials())
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
                     .collect::<Vec<_>>()
@@ -1216,14 +1256,14 @@ fn detect<'a>(
                     .join(", "),
             )
         }
-        [only] => Ok(*only),
+        [(only, _)] => Ok(*only),
         several => anyhow::bail!(
             "More than one provider credential is set ({}), so which one to use is not decided by \
              the credentials. Name the provider with ATOMA_PROVIDER or the agent definition's \
              `provider:` field, or remove the credentials this run should not use.",
             several
                 .iter()
-                .map(|p| p.credential())
+                .map(|(_, cred)| *cred)
                 .collect::<Vec<_>>()
                 .join(", "),
         ),
@@ -1704,24 +1744,57 @@ mod tests {
         assert_eq!(provider.credential(), "CODEX_API_KEY");
         assert_eq!(
             provider.credential_names(),
-            vec!["CODEX_API_KEY"],
-            "one name, and it is still stripped from every tool server"
+            vec!["CODEX_API_KEY", "CODEX_AUTH_JSON"],
+            "both Codex credentials are stripped from every tool server"
         );
         assert!(!provider.over_http());
         assert!(!provider.accepts_extra());
         assert_eq!(provider.base_url_var(), "ATOMA_CODEX_BIN");
         assert_eq!(provider.dialect(), "acp");
         assert!(provider_credential_names().contains(&"CODEX_API_KEY"));
+        assert!(provider_credential_names().contains(&"CODEX_AUTH_JSON"));
+
+        let detected = detect(PROVIDERS, |name| name == "CODEX_AUTH_JSON").expect("one provider");
+        assert_eq!(detected.name(), "codex");
+
+        // Holding both Codex credentials is an ambiguity error so billing mode is never silent.
+        let error = detect(PROVIDERS, |name| {
+            matches!(name, "CODEX_API_KEY" | "CODEX_AUTH_JSON")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("CODEX_API_KEY"), "{error}");
+        assert!(error.contains("CODEX_AUTH_JSON"), "{error}");
+
+        let error = detect(PROVIDERS, |name| {
+            matches!(name, "CODEX_AUTH_JSON" | "OPENAI_API_KEY")
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("CODEX_AUTH_JSON"), "{error}");
+        assert!(error.contains("OPENAI_API_KEY"), "{error}");
     }
 
     /// The early check asks the same question of the same one credential: a run whose only
-    /// secret is the Codex key passes, and one holding just the endpoint's key is told which
-    /// name to set rather than offered the other as an alternative.
+    /// secret is the Codex key or auth.json passes, both together are rejected as ambiguous,
+    /// and one holding just the endpoint's key is told which name to set.
     #[test]
     fn codex_is_checked_against_its_own_key() {
         let key = vec!["CODEX_API_KEY".to_string()];
         let message = check_credentials(Some("codex"), &key, &no_login).expect("the one it reads");
         assert!(message.contains("CODEX_API_KEY"), "{message}");
+
+        let auth_json = vec!["CODEX_AUTH_JSON".to_string()];
+        let message = check_credentials(Some("codex"), &auth_json, &no_login)
+            .expect("subscription auth.json satisfies codex");
+        assert!(message.contains("CODEX_AUTH_JSON"), "{message}");
+
+        let both = vec!["CODEX_API_KEY".to_string(), "CODEX_AUTH_JSON".to_string()];
+        let error = check_credentials(Some("codex"), &both, &no_login)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("CODEX_API_KEY"), "{error}");
+        assert!(error.contains("CODEX_AUTH_JSON"), "{error}");
 
         let endpoint = vec!["OPENAI_API_KEY".to_string()];
         let error = check_credentials(Some("codex"), &endpoint, &no_login)
