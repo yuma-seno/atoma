@@ -217,9 +217,9 @@ other branches. The secret scan fetches the history it reads by itself. A comman
 of yours that reads history (`git log`, `git blame`, `git describe`, a merge base)
 has to fetch it, and can only on a public repository:
 `git fetch --tags --unshallow origin`. On a private repository nothing can be
-fetched; the job holds the history of HEAD and of the base branch (put there for the
-scan), with no tags, no other branches, and file contents only for HEAD and this
-branch's commits. A check that needs more belongs in `your_workflow`.
+fetched; the checkout stays one commit, and the secret scan keeps the history it
+fetches in a temporary git directory outside the work tree. A check that reads
+history belongs in `your_workflow`.
 
 **`tools.secrets` needs a second step, and the others do not.** Naming a secret
 there authorises the run to hold it; it does not deliver it to any tool. The tool

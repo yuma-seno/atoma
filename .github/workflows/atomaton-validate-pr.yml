@@ -258,7 +258,7 @@ jobs:
         id: atoma-cache-key
         shell: bash
         run: |
-          VERSION="v0.12.18"
+          VERSION="v0.12.19"
           key=""
           if [ "$VERSION" != "latest" ] && [ "$VERSION" != "source" ]; then
             if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
@@ -285,7 +285,7 @@ jobs:
         env:
           ATOMA_CACHE_HIT: ${{ steps.atoma-cache-restore.outputs.cache-hit }}
         run: |
-          VERSION="v0.12.18"
+          VERSION="v0.12.19"
           CACHED=~/.atomaton/atoma-cli/atoma
           if [ "$VERSION" = "source" ]; then
             echo "Building Atoma from source (atoma-src/) ..."
@@ -458,7 +458,7 @@ jobs:
         id: atoma-cache-key
         shell: bash
         run: |
-          VERSION="v0.12.18"
+          VERSION="v0.12.19"
           key=""
           if [ "$VERSION" != "latest" ] && [ "$VERSION" != "source" ]; then
             if command -v sha256sum >/dev/null; then sum="sha256sum"; else sum="shasum -a 256"; fi
@@ -485,7 +485,7 @@ jobs:
         env:
           ATOMA_CACHE_HIT: ${{ steps.atoma-cache-restore.outputs.cache-hit }}
         run: |
-          VERSION="v0.12.18"
+          VERSION="v0.12.19"
           CACHED=~/.atomaton/atoma-cli/atoma
           if [ "$VERSION" = "source" ]; then
             echo "Building Atoma from source (atoma-src/) ..."
