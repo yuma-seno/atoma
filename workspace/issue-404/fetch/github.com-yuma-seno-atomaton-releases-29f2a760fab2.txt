@@ -1,0 +1,884 @@
+[Skip to content](#start-of-content)
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+-
+-
+-
+-
+-
+-
+
+## Navigation Menu
+
+[Sign in](/login?return_to=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton%2Freleases)
+
+[Sign in](/login?return_to=https%3A%2F%2Fgithub.com%2Fyuma-seno%2Fatomaton%2Freleases)
+
+[Sign up](/signup?ref_cta=Sign+up&ref_loc=header+logged+out&ref_page=%2F%3Cuser-name%3E%2F%3Crepo-name%3E%2Freleases%2Findex&source=header-repo&source_repo=yuma-seno%2Fatomaton)Appearance settings
+
+ You signed in with another tab or window. Reload to refresh your session.
+ You signed out in another tab or window. Reload to refresh your session.
+ You switched accounts on another tab or window. Reload to refresh your session.
+
+ Dismiss alert
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+-
+
+## Repository navigation
+
+# Releases
+
+Releases · yuma-seno/atomaton
+
+## v0.46.6
+
+ [v0.46.6](/yuma-seno/atomaton/releases/tag/v0.46.6)
+
+ [Latest](/yuma-seno/atomaton/releases/latest)
+
+ [Latest](/yuma-seno/atomaton/releases/latest)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 02 Jan 08:30
+
+ [v0.46.6](/yuma-seno/atomaton/tree/v0.46.6)
+
+ [4b2a474](/yuma-seno/atomaton/commit/4b2a4749dde3eca2b522c2d92eb73c1e408955df)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- Take Atomaton v0.46.5 onto this tree by @github-actions[bot] in [#2581](https://github.com/yuma-seno/atomaton/pull/2581)
+
+- Report omitted patches and unreadable entries as truncated in get_pr_diff by @github-actions[bot] in [#2586](https://github.com/yuma-seno/atomaton/pull/2586)
+
+- test: pin pull request body delivery outside argv ([#2583](https://github.com/yuma-seno/atomaton/issues/2583)) by @github-actions[bot] in [#2585](https://github.com/yuma-seno/atomaton/pull/2585)
+
+- 本文の依頼の同時起動と claim 経路の印投稿失敗を防ぐ再現試験を追加 ([#2565](https://github.com/yuma-seno/atomaton/issues/2565)) by @github-actions[bot] in [#2582](https://github.com/yuma-seno/atomaton/pull/2582)
+
+- explainer-video スキルに冒頭のゴール・現物の指差し・選択肢比較・シンプルな動き・音声解説の決まりを追加 by @github-actions[bot] in [#2588](https://github.com/yuma-seno/atomaton/pull/2588)
+
+- release: v0.46.6 by @github-actions[bot] in [#2589](https://github.com/yuma-seno/atomaton/pull/2589)
+
+**Full Changelog**: [v0.46.5...v0.46.6](https://github.com/yuma-seno/atomaton/compare/v0.46.5...v0.46.6)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.46.5
+
+ [v0.46.5](/yuma-seno/atomaton/releases/tag/v0.46.5)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 02 Jan 03:22
+
+ [v0.46.5](/yuma-seno/atomaton/tree/v0.46.5)
+
+ [b27d1ad](/yuma-seno/atomaton/commit/b27d1ad3de0f92f994415e00d9eb2332dbc8d965)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- 段 1: 組み立て関数 standNode と読み込み readNodeSnapshot を作る（読み手は変えない） ([#2347](https://github.com/yuma-seno/atomaton/issues/2347)) by @github-actions[bot] in [#2348](https://github.com/yuma-seno/atomaton/pull/2348)
+
+- standNode の答えを機械・子・人の 3 つの番にし、guard を移す ([#2370](https://github.com/yuma-seno/atomaton/issues/2370)) by @github-actions[bot] in [#2371](https://github.com/yuma-seno/atomaton/pull/2371)
+
+- !stop・close・prune・PR を閉じたときの停止を standNode の番に移す by @github-actions[bot] in [#2373](https://github.com/yuma-seno/atomaton/pull/2373)
+
+- 終了処理・Run Watch・通知の番の判断を standNode に移す ([#2397](https://github.com/yuma-seno/atomaton/issues/2397)) by @github-actions[bot] in [#2404](https://github.com/yuma-seno/atomaton/pull/2404)
+
+- 終了処理と通知の読みを 1 クエリにまとめる ([#2397](https://github.com/yuma-seno/atomaton/issues/2397)) by @github-actions[bot] in [#2417](https://github.com/yuma-seno/atomaton/pull/2417)
+
+- fix: 親の完了後に人が指示したら子を起動できるようにし、手番の読みを standNode に寄せる by @github-actions[bot] in [#2407](https://github.com/yuma-seno/atomaton/pull/2407)
+
+- 巡回（patrol-turns）を standNode の番に移す ([#2396](https://github.com/yuma-seno/atomaton/issues/2396)) by @github-actions[bot] in [#2405](https://github.com/yuma-seno/atomaton/pull/2405)
+
+- 終了時の「次の run が来るか」を standNode の番から読む ([#2397](https://github.com/yuma-seno/atomaton/issues/2397)) by @github-actions[bot] in [#2425](https://github.com/yuma-seno/atomaton/pull/2425)
+
+- Run Watch の手番判定を standNode に移す ([#2397](https://github.com/yuma-seno/atomaton/issues/2397)) by @github-actions[bot] in [#2433](https://github.com/yuma-seno/atomaton/pull/2433)
+
+- 段 2 子 6: ラベルは standNode の番を写し、呼び手のない古い判定を消す ([#2453](https://github.com/yuma-seno/atomaton/issues/2453)) by @github-actions[bot] in [#2461](https://github.com/yuma-seno/atomaton/pull/2461)
+
+- 段 2: 番の読み手を standNode に移す ([#2350](https://github.com/yuma-seno/atomaton/issues/2350)) by @github-actions[bot] in [#2471](https://github.com/yuma-seno/atomaton/pull/2471)
+
+- 終わりの印は起きたことだけにする（ended=waiting と to=subtree をやめ、legacyTarget を消す） by @github-actions[bot] in [#2482](https://github.com/yuma-seno/atomaton/pull/2482)
+
+- 起動の判断と依頼の記録を一か所にし、同じ依頼の二重起動を止める ([#2478](https://github.com/yuma-seno/atomaton/issues/2478)) by @github-actions[bot] in [#2485](https://github.com/yuma-seno/atomaton/pull/2485)
+
+- 起動の応答が失われたときに、claim の経路のマーカーを残す ([#2478](https://github.com/yuma-seno/atomaton/issues/2478)) by @github-actions[bot] in [#2490](https://github.com/yuma-seno/atomaton/pull/2490)
+
+- ラベル書き込みは書く直前の読み取りから決め、reviewer の呼び直し中は機械の番にする ([#2492](https://github.com/yuma-seno/atomaton/issues/2492)) by @github-actions[bot] in [#2495](https://github.com/yuma-seno/atomaton/pull/2495)
+
+- 段 3-3b-1: 起動と claim の書き込みを、直前に読んだビューから決める ([#2517](https://github.com/yuma-seno/atomaton/issues/2517)) by @github-actions[bot] in [#2521](https://github.com/yuma-seno/atomaton/pull/2521)
+
+- 段 3-3b-2: 停止・クローズ・マージの書き込みを、直前に読んだビューから決める ([#2518](https://github.com/yuma-seno/atomaton/issues/2518)) by @github-actions[bot] in [#2527](https://github.com/yuma-seno/atomaton/pull/2527)
+
+- 段 3-3b-3: 集約・人への返事・patrol の書き込みも、直前に読んだビューから決める ([#2519](https://github.com/yuma-seno/atomaton/issues/2519)) by @github-actions[bot] in [#2532](https://github.com/yuma-seno/atomaton/pull/2532)
+
+- 段 3-3b: 機械側のコメント・印・起動・クローズ・マージを、直前に読んだビューから書く ([#2493](https://github.com/yuma-seno/atomaton/issues/2493)) by @github-actions[bot] in [#2535](https://github.com/yuma-seno/atomaton/pull/2535)
+
+- 段 3-3c: agent の道具の書き込みを、直前に読んだビューから行う ([#2494](https://github.com/yuma-seno/atomaton/issues/2494)) by @github-actions[bot] in [#2539](https://github.com/yuma-seno/atomaton/pull/2539)
+
+- 段 3-3: 外に書く直前に組み立て直し、古い姿は型エラーにする ([#2479](https://github.com/yuma-seno/atomaton/issues/2479)) by @github-actions[bot] in [#2541](https://github.com/yuma-seno/atomaton/pull/2541)
+
+- 段 3-4: 呼び手のなくなった判定を消し、親 [#2475](https://github.com/yuma-seno/atomaton/issues/2475) の条件を確かめる ([#2480](https://github.com/yuma-seno/atomaton/issues/2480)) by @github-actions[bot] in [#2542](https://github.com/yuma-seno/atomaton/pull/2542)
+
+- 段 3: 書き手を直す（書き込み直前の組み立て直し・起動の場所を 1 つに・終わりの印は起きたことだけ・古い読み手の削除） ([#2475](https://github.com/yuma-seno/atomaton/issues/2475)) by @github-actions[bot] in [#2544](https://github.com/yuma-seno/atomaton/pull/2544)
+
+- Take Atomaton v0.46.4 onto this tree by @github-actions[bot] in [#2575](https://github.com/yuma-seno/atomaton/pull/2575)
+
+- Fix atoma summary images e2e test for v0.12.18 in-session summary by @github-actions[bot] in [#2578](https://github.com/yuma-seno/atomaton/pull/2578)
+
+- feat(codex): support ChatGPT subscription login via CODEX_AUTH_JSON by [@yuma-seno](https://github.com/yuma-seno) in [#2570](https://github.com/yuma-seno/atomaton/pull/2570)
+
+- 誰の番か・何を待つかを standNode に一本化し、全ワークフロー・道具を移行する ([#1974](https://github.com/yuma-seno/atomaton/issues/1974)) by @github-actions[bot] in [#2576](https://github.com/yuma-seno/atomaton/pull/2576)
+
+- scan-secrets: 作業ツリーの .git/config と部分クローン状態を変更しないテストを追加 by @github-actions[bot] in [#2569](https://github.com/yuma-seno/atomaton/pull/2569)
+
+- Raise the Atoma pin to v0.12.19 by [@yuma-seno](https://github.com/yuma-seno) in [#2579](https://github.com/yuma-seno/atomaton/pull/2579)
+
+- release: v0.46.5 by @github-actions[bot] in [#2580](https://github.com/yuma-seno/atomaton/pull/2580)
+
+**Full Changelog**: [v0.46.4...v0.46.5](https://github.com/yuma-seno/atomaton/compare/v0.46.4...v0.46.5)
+
+### Contributors
+
+-
+
+ yuma-seno
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.46.4
+
+ [v0.46.4](/yuma-seno/atomaton/releases/tag/v0.46.4)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 02 Jan 00:52
+
+ [v0.46.4](/yuma-seno/atomaton/tree/v0.46.4)
+
+ [f89a367](/yuma-seno/atomaton/commit/f89a367083d5b5455aea012573f2ebe58c84b8cb)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- Take Atomaton v0.46.3 onto this tree by @github-actions[bot] in [#2572](https://github.com/yuma-seno/atomaton/pull/2572)
+
+- Raise the Atoma pin to v0.12.18 by [@yuma-seno](https://github.com/yuma-seno) in [#2573](https://github.com/yuma-seno/atomaton/pull/2573)
+
+- release: v0.46.4 by @github-actions[bot] in [#2574](https://github.com/yuma-seno/atomaton/pull/2574)
+
+**Full Changelog**: [v0.46.3...v0.46.4](https://github.com/yuma-seno/atomaton/compare/v0.46.3...v0.46.4)
+
+### Contributors
+
+-
+
+ yuma-seno
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.46.3
+
+ [v0.46.3](/yuma-seno/atomaton/releases/tag/v0.46.3)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 01 Jan 21:52
+
+ [v0.46.3](/yuma-seno/atomaton/tree/v0.46.3)
+
+ [e3ccf11](/yuma-seno/atomaton/commit/e3ccf110914b8c7aab5f06c32cacdfae7e35e9e8)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- Take Atomaton v0.46.2 onto this tree by @github-actions[bot] in [#2564](https://github.com/yuma-seno/atomaton/pull/2564)
+
+- MCP ツール定義を短縮し、合計サイズの上限テストを追加 by @github-actions[bot] in [#2567](https://github.com/yuma-seno/atomaton/pull/2567)
+
+- release: v0.46.3 by @github-actions[bot] in [#2571](https://github.com/yuma-seno/atomaton/pull/2571)
+
+**Full Changelog**: [v0.46.2...v0.46.3](https://github.com/yuma-seno/atomaton/compare/v0.46.2...v0.46.3)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.46.2
+
+ [v0.46.2](/yuma-seno/atomaton/releases/tag/v0.46.2)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 01 Jan 16:01
+
+ [v0.46.2](/yuma-seno/atomaton/tree/v0.46.2)
+
+ [cc08410](/yuma-seno/atomaton/commit/cc084108898422fdea3bbeaaef2a002693397eb5)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- Take Atomaton v0.46.1 onto this tree by @github-actions[bot] in [#2562](https://github.com/yuma-seno/atomaton/pull/2562)
+
+- Add Opened by footnote to update PRs and allow instruction-backed config migrations by @github-actions[bot] in [#2561](https://github.com/yuma-seno/atomaton/pull/2561)
+
+- release: v0.46.2 by @github-actions[bot] in [#2563](https://github.com/yuma-seno/atomaton/pull/2563)
+
+**Full Changelog**: [v0.46.1...v0.46.2](https://github.com/yuma-seno/atomaton/compare/v0.46.1...v0.46.2)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.46.1
+
+ [v0.46.1](/yuma-seno/atomaton/releases/tag/v0.46.1)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 01 Jan 14:58
+
+ [v0.46.1](/yuma-seno/atomaton/tree/v0.46.1)
+
+ [cd27754](/yuma-seno/atomaton/commit/cd27754ad36c55101ef1d00954d65a6b5fb74e64)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- search: reranker のキャッシュ鍵に版と dtype を入れ、揃ったモデルだけを保存する by @github-actions[bot] in [#2554](https://github.com/yuma-seno/atomaton/pull/2554)
+
+- Take Atomaton v0.46.0 onto this tree by @github-actions[bot] in [#2555](https://github.com/yuma-seno/atomaton/pull/2555)
+
+- テストを周りの ATOMATON_UNTRUSTED_USER に左右されないようにする by @github-actions[bot] in [#2557](https://github.com/yuma-seno/atomaton/pull/2557)
+
+- ダッシュボードのテストが書き換えた環境変数を、後のテストに残さないようにする by @github-actions[bot] in [#2558](https://github.com/yuma-seno/atomaton/pull/2558)
+
+- release: v0.46.1 by @github-actions[bot] in [#2560](https://github.com/yuma-seno/atomaton/pull/2560)
+
+**Full Changelog**: [v0.46.0...v0.46.1](https://github.com/yuma-seno/atomaton/compare/v0.46.0...v0.46.1)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.46.0
+
+ [v0.46.0](/yuma-seno/atomaton/releases/tag/v0.46.0)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 01 Jan 11:37
+
+ [v0.46.0](/yuma-seno/atomaton/tree/v0.46.0)
+
+ [118afae](/yuma-seno/atomaton/commit/118afae3ae4bbca121cb3431fd2759333b2239d4)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## Before you upgrade: steps for the release that separates pull request code
+
+This release runs a pull request's code apart from the keys and tokens of an agent run. Check these three things. The update pull request for this release is written by your old version's scripts, so it does not list the lines to move. Make the changes as your own commits on that pull request.
+
+-
+**Move some lines from `environment.setup_commands` to `environment.system_commands`.** In an agent run, `setup_commands` now run as a user without `sudo`. Move every line that:
+
+- uses `sudo`,
+
+- installs globally, or
+
+- writes to `$HOME`, `$GITHUB_ENV` or `$GITHUB_PATH`.
+
+Also move lines that call `sudo` internally, such as `npx playwright install --with-deps`. No later update lists those for you. `system_commands` run in the default branch's tree, before `setup_commands`.
+
+-
+**Self-hosted runners must be discarded after one job.** A runner that is reused now stops at its second job.
+
+-
+**If you wrote a delegate's `tools.yaml` yourself**, add `--config=/dev/null --no-env-file` directly after `bun` in each server it starts with bun. It is not added for you. Without it, a `bunfig.toml` or `.env` in the pull request's tree is loaded.
+
+## What's Changed
+
+- 使い回しのセルフホスト runner では、全ジョブを最初のステップで止める by @github-actions[bot] in [#2509](https://github.com/yuma-seno/atomaton/pull/2509)
+
+- 鍵を持つ bun の起動で、PR の木の bunfig.toml と .env を読ませない by @github-actions[bot] in [#2507](https://github.com/yuma-seno/atomaton/pull/2507)
+
+- git を作業ツリー用と通信用に分け、checkout にトークンを残さない（テスト先行） by @github-actions[bot] in [#2522](https://github.com/yuma-seno/atomaton/pull/2522)
+
+- PR の木の setup_commands を、sudo のないユーザーで動かす by @github-actions[bot] in [#2534](https://github.com/yuma-seno/atomaton/pull/2534)
+
+- PR のコードからキャッシュを書き換えられないようにする（cache-mode: read） by @github-actions[bot] in [#2538](https://github.com/yuma-seno/atomaton/pull/2538)
+
+- docs: セキュリティの説明を PR のコードを分ける守りに合わせる ([#2504](https://github.com/yuma-seno/atomaton/issues/2504)) by @github-actions[bot] in [#2540](https://github.com/yuma-seno/atomaton/pull/2540)
+
+- Take Atomaton v0.45.56 onto this tree by @github-actions[bot] in [#2548](https://github.com/yuma-seno/atomaton/pull/2548)
+
+- reviewer の checks-missing は hand_off_after_ci で CI を待つ ([#2549](https://github.com/yuma-seno/atomaton/issues/2549)) by @github-actions[bot] in [#2550](https://github.com/yuma-seno/atomaton/pull/2550)
+
+- このリポジトリの reviewer 定義にも checks-missing の修正を反映する ([#2549](https://github.com/yuma-seno/atomaton/issues/2549)) by @github-actions[bot] in [#2551](https://github.com/yuma-seno/atomaton/pull/2551)
+
+- 悪意のある PR への守り：PR のコードを、書き込みトークンとモデルの鍵から切り離す ([#2262](https://github.com/yuma-seno/atomaton/issues/2262)) by @github-actions[bot] in [#2543](https://github.com/yuma-seno/atomaton/pull/2543)
+
+- release: v0.46.0 by @github-actions[bot] in [#2553](https://github.com/yuma-seno/atomaton/pull/2553)
+
+**Full Changelog**: [v0.45.56...v0.46.0](https://github.com/yuma-seno/atomaton/compare/v0.45.56...v0.46.0)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.45.56
+
+ [v0.45.56](/yuma-seno/atomaton/releases/tag/v0.45.56)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 01 Jan 04:28
+
+ [v0.45.56](/yuma-seno/atomaton/tree/v0.45.56)
+
+ [b75fd80](/yuma-seno/atomaton/commit/b75fd80b52a693edda6a420aac025a05da5e4836)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- Take Atomaton v0.45.55 onto this tree by @github-actions[bot] in [#2533](https://github.com/yuma-seno/atomaton/pull/2533)
+
+- PR の run が head ブランチを checkout できないときは LLM を起動せず失敗する ([#2536](https://github.com/yuma-seno/atomaton/issues/2536)) by @github-actions[bot] in [#2537](https://github.com/yuma-seno/atomaton/pull/2537)
+
+- CI の結果で次の担当を分ける hand_off_after_ci と create_pr の on_red を追加 by @github-actions[bot] in [#2546](https://github.com/yuma-seno/atomaton/pull/2546)
+
+- release: v0.45.56 by @github-actions[bot] in [#2547](https://github.com/yuma-seno/atomaton/pull/2547)
+
+**Full Changelog**: [v0.45.55...v0.45.56](https://github.com/yuma-seno/atomaton/compare/v0.45.55...v0.45.56)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.45.55
+
+ [v0.45.55](/yuma-seno/atomaton/releases/tag/v0.45.55)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 31 Dec 16:51
+
+ [v0.45.55](/yuma-seno/atomaton/tree/v0.45.55)
+
+ [f60b922](/yuma-seno/atomaton/commit/f60b9226307cee78d598de9ed0f4a2f4cecb7fe9)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- PR の CI のテストを 8 ジョブに分ける（bun test --shard） by @github-actions[bot] in [#2390](https://github.com/yuma-seno/atomaton/pull/2390)
+
+- テスト内の固定待ちを消す（再試行の待ちに上限を掛けられるようにする） by @github-actions[bot] in [#2392](https://github.com/yuma-seno/atomaton/pull/2392)
+
+- Take Atomaton v0.45.54 onto this tree by @github-actions[bot] in [#2491](https://github.com/yuma-seno/atomaton/pull/2491)
+
+- ワークフローの検査で、ジョブの `cache-mode` を通す by @github-actions[bot] in [#2506](https://github.com/yuma-seno/atomaton/pull/2506)
+
+- .github/atomaton の写しを v0.45.54 の src/content にそろえる by @github-actions[bot] in [#2512](https://github.com/yuma-seno/atomaton/pull/2512)
+
+- 読み取り関数での書き込みと、シェルからのコメント投稿を契約テストで止める ([#2217](https://github.com/yuma-seno/atomaton/issues/2217)) by @github-actions[bot] in [#2497](https://github.com/yuma-seno/atomaton/pull/2497)
+
+- checks / deploy の複数行コマンドを 1 要素 1 シェルで実行する ([#2508](https://github.com/yuma-seno/atomaton/issues/2508)) by @github-actions[bot] in [#2510](https://github.com/yuma-seno/atomaton/pull/2510)
+
+- 依存先が not planned で閉じたときも、待っている issue を再開する by @github-actions[bot] in [#2515](https://github.com/yuma-seno/atomaton/pull/2515)
+
+- delegate_large / delegate_readonly_large の claude-code モデルを sonnet に揃える ([#2516](https://github.com/yuma-seno/atomaton/issues/2516)) by @github-actions[bot] in [#2520](https://github.com/yuma-seno/atomaton/pull/2520)
+
+- fix: 人が手でマージした PR のブランチを後始末で削除し、削除の報告から「未マージ」の断定を外す ([#2511](https://github.com/yuma-seno/atomaton/issues/2511)) by @github-actions[bot] in [#2513](https://github.com/yuma-seno/atomaton/pull/2513)
+
+- PR の CI を短くする：テストを 8 ジョブに分け、テスト内の固定待ちを消す ([#2380](https://github.com/yuma-seno/atomaton/issues/2380)) by @github-actions[bot] in [#2408](https://github.com/yuma-seno/atomaton/pull/2408)
+
+- コミットのないサブ Issue のブランチを道具の呼び出しで作らない by @github-actions[bot] in [#2524](https://github.com/yuma-seno/atomaton/pull/2524)
+
+- 大きな bash・ログ出力はファイルに書き、会話には抜粋とパスだけ返す by @github-actions[bot] in [#2528](https://github.com/yuma-seno/atomaton/pull/2528)
+
+- ci(check): check ジョブの checkout を 1 コミットにし、秘密スキャンが読む履歴だけを取る by @github-actions[bot] in [#2530](https://github.com/yuma-seno/atomaton/pull/2530)
+
+- release: v0.45.55 by @github-actions[bot] in [#2531](https://github.com/yuma-seno/atomaton/pull/2531)
+
+**Full Changelog**: [v0.45.54...v0.45.55](https://github.com/yuma-seno/atomaton/compare/v0.45.54...v0.45.55)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## v0.45.54
+
+ [v0.45.54](/yuma-seno/atomaton/releases/tag/v0.45.54)
+
+#
+ Choose a tag to compare
+
+## Sorry, something went wrong.
+
+ Filter
+
+ Loading
+
+-
+
+## Sorry, something went wrong.
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+## No results found
+
+ [View all tags](/yuma-seno/atomaton/tags)
+
+ [image: @github-actions]
+ [github-actions](/apps/github-actions)
+
+ released this
+
+ 31 Dec 05:54
+
+ [v0.45.54](/yuma-seno/atomaton/tree/v0.45.54)
+
+ [d314308](/yuma-seno/atomaton/commit/d3143087a2688f59bd2eb5bc723ae1694bf7babe)
+
+ This commit was created on GitHub.com and signed with GitHub’s **verified signature**.
+
+ GPG key ID: B5690EEEBB952194
+
+ Verified
+
+ [Learn about vigilant mode](https://docs.github.com/github/authenticating-to-github/displaying-verification-statuses-for-all-of-your-commits).
+
+## What's Changed
+
+- コメントの書き込みを ops/comment.ts に寄せ、書き込み関数の import を一覧で固定する（部品化 1/6） by @github-actions[bot] in [#2451](https://github.com/yuma-seno/atomaton/pull/2451)
+
+- `!stop` の停止が run の終わりで解けないようにし、止めの判定を `treeHold` にまとめる by @github-actions[bot] in [#2450](https://github.com/yuma-seno/atomaton/pull/2450)
+
+- GitHub 部品化 2/6：Issue のクローズを部品に寄せる by @github-actions[bot] in [#2454](https://github.com/yuma-seno/atomaton/pull/2454)
+
+- 停止の解け方の 2 つの規則をテストで固定する by @github-actions[bot] in [#2457](https://github.com/yuma-seno/atomaton/pull/2457)
+
+- GitHub 部品化 3/6：ラベルの付け外しを部品に寄せる by @github-actions[bot] in [#2462](https://github.com/yuma-seno/atomaton/pull/2462)
+
+- GitHub 部品化 4/6：PR の検索と作成を部品に寄せる by @github-actions[bot] in [#2465](https://github.com/yuma-seno/atomaton/pull/2465)
+
+- GitHub 部品化 5/6：通知 Issue の作成・更新を 1 つの部品にそろえる by @github-actions[bot] in [#2467](https://github.com/yuma-seno/atomaton/pull/2467)
+
+- 凍結中は仕組みが何も書かないように、すべての入口に関門を置く ([#2439](https://github.com/yuma-seno/atomaton/issues/2439)) by @github-actions[bot] in [#2468](https://github.com/yuma-seno/atomaton/pull/2468)
+
+- GitHub 部品化 6/6：gh・ghAs・ghGraphql を import できるのを部品だけにする ([#2449](https://github.com/yuma-seno/atomaton/issues/2449)) by @github-actions[bot] in [#2473](https://github.com/yuma-seno/atomaton/pull/2473)
+
+- GitHub の書き込みを概念ごとの部品にまとめ、部品の外からの書き込みを契約テストで止める ([#2217](https://github.com/yuma-seno/atomaton/issues/2217)) by @github-actions[bot] in [#2481](https://github.com/yuma-seno/atomaton/pull/2481)
+
+- Take Atomaton v0.45.53 onto this tree by @github-actions[bot] in [#2483](https://github.com/yuma-seno/atomaton/pull/2483)
+
+- !freeze と !unfreeze を足し、凍結時に動いていた葉だけを戻す（[#2440](https://github.com/yuma-seno/atomaton/issues/2440)、テスト先行） by @github-actions[bot] in [#2474](https://github.com/yuma-seno/atomaton/pull/2474)
+
+- !stop で配下の Issue と PR を閉じ、親の集約と !resume を合わせる ([#2441](https://github.com/yuma-seno/atomaton/issues/2441)) by @github-actions[bot] in [#2484](https://github.com/yuma-seno/atomaton/pull/2484)
+
+- 停止が残る子は、開き直す前に断る ([#2441](https://github.com/yuma-seno/atomaton/issues/2441)) by @github-actions[bot] in [#2486](https://github.com/yuma-seno/atomaton/pull/2486)
+
+- 木の止め方を 2 つにする：!stop は配下を閉じ、!freeze / !unfreeze は配下を止めたまま戻す ([#2148](https://github.com/yuma-seno/atomaton/issues/2148)) by @github-actions[bot] in [#2487](https://github.com/yuma-seno/atomaton/pull/2487)
+
+- 停止と凍結の後始末: 閉じる操作もテストの「書き込み」に数え、使われないコードを消す ([#2148](https://github.com/yuma-seno/atomaton/issues/2148)) by @github-actions[bot] in [#2488](https://github.com/yuma-seno/atomaton/pull/2488)
+
+- release: v0.45.54 by @github-actions[bot] in [#2489](https://github.com/yuma-seno/atomaton/pull/2489)
+
+**Full Changelog**: [v0.45.53...v0.45.54](https://github.com/yuma-seno/atomaton/compare/v0.45.53...v0.45.54)
+
+ Assets
+ 3
+
+ Loading
+
+### Uh oh!
+
+ There was an error while loading. Please reload this page.
+
+ Previous [1](/yuma-seno/atomaton/releases?page=1) [2](/yuma-seno/atomaton/releases?page=2) [3](/yuma-seno/atomaton/releases?page=3) [4](/yuma-seno/atomaton/releases?page=4) [5](/yuma-seno/atomaton/releases?page=5) … [21](/yuma-seno/atomaton/releases?page=21) [22](/yuma-seno/atomaton/releases?page=22) [Next](/yuma-seno/atomaton/releases?page=2)
+
+ Previous [Next](/yuma-seno/atomaton/releases?page=2)
+
+ You can’t perform that action at this time.
