@@ -2628,6 +2628,25 @@ impl atoma::domain::ports::AcpSessionHandle for MockAcpHandle<'_> {
         observer: &mut dyn atoma::domain::ports::AcpTurnObserver,
         cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<atoma::domain::ports::AcpTurnOutcome> {
+        // A compaction asks the live session for its summary; it answers what the
+        // summarizing inference would, and a mock that refuses those refuses this too.
+        let asks_summary = prompt.iter().any(|block| {
+            matches!(block, atoma::domain::ports::AcpPromptBlock::Text(t)
+                if t.starts_with("This conversation is about to be compacted"))
+        });
+        if asks_summary {
+            let summary = self
+                .llm
+                .summary
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("MockAcpLlm: summary refused"))?;
+            let _ = observer.on_text_delta(&summary);
+            return Ok(atoma::domain::ports::AcpTurnOutcome::Completed {
+                text: summary,
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            });
+        }
         let mut script = self
             .llm
             .scripts
@@ -3309,8 +3328,10 @@ async fn acp_turn_cut_after_a_tool_call_resumes_when_its_compaction_is_refused()
             observer.on_context_usage(45_000);
             host.on_response_flushed(0);
             async move {
-                match &prompt[0] {
-                    atoma::domain::ports::AcpPromptBlock::Text(t) => assert!(
+                // The summary turn ran before the refusal, so the session was started
+                // again: the stored history comes first and the continuation note last.
+                match prompt.last() {
+                    Some(atoma::domain::ports::AcpPromptBlock::Text(t)) => assert!(
                         t.contains("cut off"),
                         "the cut turn must be resumed with the continuation prompt, got: {t}"
                     ),

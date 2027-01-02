@@ -474,6 +474,118 @@ pub(super) const IMAGE_WITHHELD: &str =
     "[image withheld: this agent's model is not configured to read images. \
      Set `vision: true` in its agent definition if the model supports them.]";
 
+/// Where a compaction's summary comes from.
+///
+/// Everything else about a compaction -- the hooks, what survives, the replacement --
+/// is the same whoever writes the summary, so only this is swapped: an HTTP provider is
+/// asked outside the conversation ([`OutsideSession`]), and an ACP session is asked as
+/// its own next turn, which keeps the provider's cache of the conversation.
+#[async_trait::async_trait]
+pub(super) trait Summarize: Send {
+    async fn summarize(
+        &mut self,
+        selection: &context_budget::Selection<'_>,
+        iteration: u32,
+        facts: &mut RunFacts,
+    ) -> Result<String>;
+}
+
+/// A summary asked of the provider as a request of its own: the system prompt and the
+/// part being replaced, then the summary prompt.
+pub(super) struct OutsideSession<'a> {
+    pub llm_client: &'a dyn LlmPort,
+    pub model: &'a str,
+    pub extra_body: &'a HashMap<String, Value>,
+}
+
+#[async_trait::async_trait]
+impl Summarize for OutsideSession<'_> {
+    async fn summarize(
+        &mut self,
+        selection: &context_budget::Selection<'_>,
+        iteration: u32,
+        facts: &mut RunFacts,
+    ) -> Result<String> {
+        // A prefix of the session rather than the whole of it (#436), which is what lets
+        // the provider's prefix cache match, and is also why the request can tell the
+        // model that the tail follows verbatim.
+        let mut summary_request: Vec<Message> = Vec::with_capacity(selection.replaced().len() + 2);
+        if let Some(system) = selection.system() {
+            summary_request.push(system.clone());
+        }
+        summary_request.extend(selection.replaced_for_summary());
+        summary_request.push(Message::user(&context_budget::summary_prompt(
+            selection.kept_messages(),
+            &selection.carried_skills(),
+        )));
+        let mut detector = RepetitionDetector::new();
+        let mut on_delta = |delta: &str| -> Result<()> {
+            match detector.observe(delta) {
+                Some(repetition) => Err(anyhow::Error::new(repetition)),
+                None => Ok(()),
+            }
+        };
+        // Not a turn of the session: `chat_completion_outside_session` is what keeps a
+        // provider that keeps session state from resuming it for a request built from a
+        // prefix, or from recording the summary as the conversation (#107).
+        let response = self
+            .llm_client
+            .chat_completion_outside_session(
+                self.model,
+                &summary_request,
+                None,
+                self.extra_body,
+                &mut on_delta,
+            )
+            .await
+            .context("the summarizing inference failed")?;
+        if let Some(u) = response.usage {
+            record_summary_usage(iteration, &u, response.request_id.as_deref(), facts);
+        }
+        let summary = response
+            .choices
+            .into_iter()
+            .next()
+            .context("the summarizing inference returned no choices")?
+            .message
+            .content
+            .as_ref()
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_owned();
+        anyhow::ensure!(
+            !summary.trim().is_empty(),
+            "the summarizing inference returned no text"
+        );
+        Ok(summary)
+    }
+}
+
+/// The summary's usage: a round trip the run paid for, so it belongs in the run's
+/// totals (#436). It is deliberately NOT `last_prompt_tokens`: that number measures the
+/// conversation the next inference carries, and the summary request is not it --
+/// recording it would make the budget compare a prompt that no longer exists against
+/// the limit.
+pub(super) fn record_summary_usage(
+    iteration: u32,
+    u: &crate::domain::ports::LlmUsage,
+    request_id: Option<&str>,
+    facts: &mut RunFacts,
+) {
+    tracing::info!(
+        "ATOMA_INFERENCE_USAGE: iteration={} prompt={} completion={} cached={} written={} request={} kind=compaction",
+        iteration,
+        u.prompt_tokens,
+        u.completion_tokens,
+        u.cached_prompt_tokens
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        u.written_prompt_tokens
+            .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
+        request_id.unwrap_or("unknown"),
+    );
+    accumulate_usage(&mut facts.usage, u);
+}
+
 /// Compact the session in place: summarize the old history, keep the recent turns.
 ///
 /// The order is the whole design (#12, #436):
@@ -486,9 +598,10 @@ pub(super) const IMAGE_WITHHELD: &str =
 ///    is asked for. The request then carries the system prompt and only the part
 ///    being replaced -- not the tail that survives -- so the summarizer does not pay
 ///    for turns it will keep, and the summary prompt can name the kept count exactly;
-/// 3. ONE inference with [`context_budget::summary_prompt`] produces the summary.
-///    The request is a prefix of the session the model has been reading, so the
-///    provider's prefix cache can match it;
+/// 3. the [`Summarize`] the caller passed produces the summary: one inference whose
+///    request is a prefix of the session the model has been reading, or, for an ACP
+///    session, the session's own next turn -- either way the provider's cache of the
+///    conversation can be read;
 /// 4. `context_budget::assemble` builds the replacement -- system prompt, notice,
 ///    summary, recent turns, never splitting a tool batch -- and it is written over
 ///    the session in place.
@@ -509,16 +622,14 @@ pub(super) const IMAGE_WITHHELD: &str =
 ///
 /// On success `facts.compactions` is counted here, so no caller can forget it.
 ///
-/// Ten parameters, and the clippy lint is allowed rather than obeyed for the same
+/// Eight parameters, and the clippy lint is allowed rather than obeyed for the same
 /// reason `inference_loop`'s is: they are one call's own facts, and a struct to carry
 /// them would move the names one hop away from the code that reads them.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn compact_session(
     session: &mut Session,
     session_path: Option<&Path>,
-    llm_client: &dyn LlmPort,
-    model: &str,
-    extra_body: &HashMap<String, Value>,
+    summarizer: &mut dyn Summarize,
     agent_name: &str,
     compaction_hooks: &[String],
     exceeded: context_budget::BudgetExceeded,
@@ -528,9 +639,7 @@ pub(super) async fn compact_session(
     match summarize_and_replace(
         session,
         session_path,
-        llm_client,
-        model,
-        extra_body,
+        summarizer,
         agent_name,
         compaction_hooks,
         exceeded,
@@ -557,9 +666,7 @@ pub(super) async fn compact_session(
 async fn summarize_and_replace(
     session: &mut Session,
     session_path: Option<&Path>,
-    llm_client: &dyn LlmPort,
-    model: &str,
-    extra_body: &HashMap<String, Value>,
+    summarizer: &mut dyn Summarize,
     agent_name: &str,
     compaction_hooks: &[String],
     exceeded: context_budget::BudgetExceeded,
@@ -606,77 +713,8 @@ async fn summarize_and_replace(
         );
     };
 
-    // 3. The summary: one inference over the system prompt and the part being
-    // replaced. A prefix of the session rather than the whole of it (#436), which
-    // is what lets the provider's prefix cache match, and is also why the request
-    // can tell the model that the tail follows verbatim.
-    let mut summary_request: Vec<Message> = Vec::with_capacity(selection.replaced().len() + 2);
-    if let Some(system) = selection.system() {
-        summary_request.push(system.clone());
-    }
-    summary_request.extend(selection.replaced_for_summary());
-    summary_request.push(Message::user(&context_budget::summary_prompt(
-        selection.kept_messages(),
-        &selection.carried_skills(),
-    )));
-    let mut detector = RepetitionDetector::new();
-    let mut on_delta = |delta: &str| -> Result<()> {
-        match detector.observe(delta) {
-            Some(repetition) => Err(anyhow::Error::new(repetition)),
-            None => Ok(()),
-        }
-    };
-    // Not a turn of the session: `chat_completion_outside_session` is what keeps a provider
-    // that keeps session state from resuming it for a request built from a prefix, or from
-    // recording the summary as the conversation (#107).
-    let response = llm_client
-        .chat_completion_outside_session(model, &summary_request, None, extra_body, &mut on_delta)
-        .await
-        .context("the summarizing inference failed")?;
-    // The summary is a round trip the run paid for, so its usage belongs in the
-    // run's totals (#436). It is deliberately NOT `last_prompt_tokens`: that number
-    // measures the conversation the next inference carries, and the summary request
-    // is not it -- recording it would make the budget compare a prompt that no
-    // longer exists against the limit.
-    if let Some(u) = response.usage {
-        tracing::info!(
-            "ATOMA_INFERENCE_USAGE: iteration={} prompt={} completion={} cached={} written={} request={} kind=compaction",
-            iteration,
-            u.prompt_tokens,
-            u.completion_tokens,
-            u.cached_prompt_tokens
-                .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
-            u.written_prompt_tokens
-                .map_or_else(|| "unknown".to_string(), |n| n.to_string()),
-            response.request_id.as_deref().unwrap_or("unknown"),
-        );
-        facts.usage.prompt_tokens += u.prompt_tokens;
-        facts.usage.completion_tokens += u.completion_tokens;
-        facts.usage.total_tokens += u.total_tokens;
-        if let Some(cached) = u.cached_prompt_tokens {
-            facts.usage.cached_prompt_tokens =
-                Some(facts.usage.cached_prompt_tokens.unwrap_or(0) + cached);
-        }
-        if let Some(written) = u.written_prompt_tokens {
-            facts.usage.written_prompt_tokens =
-                Some(facts.usage.written_prompt_tokens.unwrap_or(0) + written);
-        }
-    }
-    let summary = response
-        .choices
-        .into_iter()
-        .next()
-        .context("the summarizing inference returned no choices")?
-        .message
-        .content
-        .as_ref()
-        .and_then(|c| c.as_str())
-        .unwrap_or("")
-        .to_owned();
-    anyhow::ensure!(
-        !summary.trim().is_empty(),
-        "the summarizing inference returned no text"
-    );
+    // 3. The summary, from whichever source the caller chose.
+    let summary = summarizer.summarize(&selection, iteration, facts).await?;
 
     // 4. The replacement, over the session in place. The caller saves it -- this
     // function only builds it, because saving is the caller's one remaining act
@@ -910,9 +948,11 @@ pub async fn inference_loop(
             match compact_session(
                 session,
                 out_session_path,
-                llm_client,
-                model,
-                extra_body,
+                &mut OutsideSession {
+                    llm_client,
+                    model,
+                    extra_body,
+                },
                 agent_name,
                 compaction_hooks,
                 exceeded,
@@ -1090,9 +1130,11 @@ pub async fn inference_loop(
                         if compact_session(
                             session,
                             out_session_path,
-                            llm_client,
-                            model,
-                            extra_body,
+                            &mut OutsideSession {
+                                llm_client,
+                                model,
+                                extra_body,
+                            },
                             agent_name,
                             compaction_hooks,
                             refused,
@@ -1611,9 +1653,11 @@ mod tests {
         let err = compact_session(
             &mut session,
             None,
-            &Rejecting,
-            "m",
-            &HashMap::new(),
+            &mut OutsideSession {
+                llm_client: &Rejecting,
+                model: "m",
+                extra_body: &HashMap::new(),
+            },
             "agent",
             &[],
             context_budget::BudgetExceeded {

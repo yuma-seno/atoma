@@ -387,7 +387,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
             // its usage is distinct from the run's so the totals say whether it
             // was counted (#436).
             let (prompt_tokens, total_tokens) = match n {
-                1 => (50_000, 50_001),
+                1 => (22_000, 22_001),
                 2 => {
                     *self.summary_request.lock().unwrap() = messages.to_vec();
                     (7_000, 7_001)
@@ -454,7 +454,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     };
     tool_def.name = "stub".to_string();
 
-    let mut agent = agent_with_limit(Some(40_000));
+    let mut agent = agent_with_limit(Some(27_000));
     agent.mcp_servers = vec!["stub".to_string()];
 
     let out_session = dir.path().join("session.json");
@@ -511,8 +511,8 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     let seen = std::fs::read_to_string(&marker).expect("the hook should have written what it saw");
     let payload: serde_json::Value = serde_json::from_str(&seen).expect("the payload is JSON");
     assert_eq!(payload["agent"], "BudgetAgent");
-    assert_eq!(payload["prompt_tokens"], 50_000);
-    assert_eq!(payload["context_limit"], 40_000);
+    assert_eq!(payload["prompt_tokens"], 22_000);
+    assert_eq!(payload["context_limit"], 27_000);
     assert_eq!(
         payload["session_path"].as_str().unwrap(),
         out_session.display().to_string(),
@@ -566,11 +566,11 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     // None because this scripted provider reports none, on the same rule as the
     // per-inference path.
     assert_eq!(
-        facts.usage.prompt_tokens, 58_000,
+        facts.usage.prompt_tokens, 30_000,
         "the summary's prompt is part of the run's usage"
     );
     assert_eq!(facts.usage.completion_tokens, 3);
-    assert_eq!(facts.usage.total_tokens, 58_003);
+    assert_eq!(facts.usage.total_tokens, 30_003);
     // ...but it is not the budget's measurement: that stays the last inference of
     // the conversation, whose replacement prompt no longer holds the old history.
     assert_eq!(
@@ -1288,8 +1288,17 @@ async fn an_acp_prompt_still_refused_after_compaction_is_the_context_limit_stop(
 
 // ── #327: several reports inside one ACP turn ────────────────────────────────
 
+/// Whether an ACP prompt is a compaction's summary request, asked in the session.
+fn is_summary_turn(prompt: &[AcpPromptBlock]) -> bool {
+    prompt.iter().any(|block| {
+        matches!(block, AcpPromptBlock::Text(text)
+            if text.starts_with("This conversation is about to be compacted"))
+    })
+}
+
 /// Plays one list of context-usage reports per prompt, then answers. A turn cut for
-/// the budget stops reporting where a real agent would be cancelled.
+/// the budget stops reporting where a real agent would be cancelled. A summary request
+/// is answered without using up a turn.
 #[derive(Clone)]
 struct ReportingAcp {
     turns: Arc<Mutex<std::collections::VecDeque<Vec<u64>>>>,
@@ -1311,10 +1320,17 @@ impl AcpSessionHandle for ReportingAcp {
 
     async fn run_prompt(
         &mut self,
-        _prompt: Vec<AcpPromptBlock>,
+        prompt: Vec<AcpPromptBlock>,
         observer: &mut dyn AcpTurnObserver,
         _cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<AcpTurnOutcome> {
+        if is_summary_turn(&prompt) {
+            return Ok(AcpTurnOutcome::Completed {
+                text: "THE-SUMMARY".to_string(),
+                finish_reason: FinishReason::Stop,
+                usage: None,
+            });
+        }
         let reports = self.turns.lock().unwrap().pop_front().unwrap_or_default();
         for used in reports {
             observer.on_context_usage(used);
@@ -1422,7 +1438,8 @@ async fn an_acp_turn_that_stays_past_the_trigger_after_compaction_is_the_context
 
 /// Thinks before each of two tool calls, then reports a prompt past the trigger; the
 /// next turn answers. Each tool answers with more than the recent-turns window, so
-/// only the newest call is kept and the first one is summarized.
+/// only the newest call is kept and the first one is summarized. It cannot summarize
+/// in its session, so the summary is asked outside it, where the thinking is sent.
 #[derive(Clone, Default)]
 struct ThinkingAcp {
     turns: Arc<Mutex<u32>>,
@@ -1444,10 +1461,13 @@ impl AcpSessionHandle for ThinkingAcpSession {
 
     async fn run_prompt(
         &mut self,
-        _prompt: Vec<AcpPromptBlock>,
+        prompt: Vec<AcpPromptBlock>,
         observer: &mut dyn AcpTurnObserver,
         _cancel_rx: tokio::sync::watch::Receiver<bool>,
     ) -> Result<AcpTurnOutcome> {
+        if is_summary_turn(&prompt) {
+            anyhow::bail!("this session cannot summarize");
+        }
         let turn = {
             let mut turns = self.agent.turns.lock().unwrap();
             *turns += 1;
@@ -1627,4 +1647,343 @@ async fn a_refused_summary_gives_the_thinking_back_to_the_turn() {
         Some("ANSWER")
     );
     assert_eq!(last.thought.as_deref(), Some("NOTE-C: the answer is ready"));
+}
+
+// ── A1: the summary is asked in the live ACP session ─────────────────────────
+
+/// What the summary turn of [`SummaryTurnAcp`] does.
+#[derive(Clone, Copy, PartialEq)]
+enum SummaryTurn {
+    /// Answers with the summary.
+    Answers,
+    /// Calls a tool once, then answers with the summary.
+    CallsOnceThenAnswers,
+    /// Keeps calling a tool until the turn is cancelled (at most ten times), then
+    /// answers -- which is reached only when nothing cancels it.
+    KeepsCalling,
+    /// Answers with a summary too long for any replacement to fit the window.
+    AnswersTooLong,
+}
+
+/// The first turn passes the trigger; the summary turn does what `summary` says; every
+/// other turn answers. Records each prompt, each answer a summary-turn tool call got,
+/// and each summary asked outside the session.
+#[derive(Clone)]
+struct SummaryTurnAcp {
+    summary: SummaryTurn,
+    prompts: Arc<Mutex<Vec<String>>>,
+    refusals: Arc<Mutex<Vec<(String, bool)>>>,
+    outside: Arc<Mutex<usize>>,
+    starts: Arc<Mutex<usize>>,
+    /// Whether the first turn is cut off after passing the trigger.
+    interrupt_first: bool,
+}
+
+impl SummaryTurnAcp {
+    fn new(summary: SummaryTurn) -> Self {
+        Self {
+            summary,
+            prompts: Arc::default(),
+            refusals: Arc::default(),
+            outside: Arc::default(),
+            starts: Arc::default(),
+            interrupt_first: false,
+        }
+    }
+}
+
+struct SummaryTurnSession {
+    agent: SummaryTurnAcp,
+    host: Arc<dyn AcpToolHost>,
+}
+
+#[async_trait]
+impl AcpSessionHandle for SummaryTurnSession {
+    fn did_resume(&self) -> bool {
+        false
+    }
+
+    async fn run_prompt(
+        &mut self,
+        prompt: Vec<AcpPromptBlock>,
+        observer: &mut dyn AcpTurnObserver,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<AcpTurnOutcome> {
+        let first = {
+            let mut prompts = self.agent.prompts.lock().unwrap();
+            prompts.push(format!("{prompt:?}"));
+            prompts.len() == 1
+        };
+        let answer = |text: &str| AcpTurnOutcome::Completed {
+            text: text.to_string(),
+            finish_reason: FinishReason::Stop,
+            usage: None,
+        };
+        if is_summary_turn(&prompt) {
+            let calls = match self.agent.summary {
+                SummaryTurn::Answers | SummaryTurn::AnswersTooLong => 0,
+                SummaryTurn::CallsOnceThenAnswers => 1,
+                SummaryTurn::KeepsCalling => 10,
+            };
+            for _ in 0..calls {
+                if *cancel_rx.borrow() {
+                    return Ok(AcpTurnOutcome::Interrupted {
+                        text: String::new(),
+                        usage: None,
+                    });
+                }
+                let result = self
+                    .host
+                    .call_tool("stub__read", &serde_json::json!({}))
+                    .await;
+                self.agent
+                    .refusals
+                    .lock()
+                    .unwrap()
+                    .push((result.content, result.is_error));
+            }
+            if *cancel_rx.borrow() {
+                return Ok(AcpTurnOutcome::Interrupted {
+                    text: String::new(),
+                    usage: None,
+                });
+            }
+            if self.agent.summary == SummaryTurn::AnswersTooLong {
+                return Ok(answer(&"S".repeat(400_000)));
+            }
+            return Ok(answer("IN-SESSION-SUMMARY"));
+        }
+        if first {
+            observer.on_context_usage(33_000);
+            if self.agent.interrupt_first {
+                let _ = observer.on_text_delta("PARTIAL-WORK");
+                return Ok(AcpTurnOutcome::Interrupted {
+                    text: "PARTIAL-WORK".to_string(),
+                    usage: None,
+                });
+            }
+        }
+        Ok(answer("done"))
+    }
+
+    async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
+        None
+    }
+}
+
+#[async_trait]
+impl AcpAgentPort for SummaryTurnAcp {
+    fn provider_name(&self) -> &'static str {
+        "summary-turn"
+    }
+
+    async fn start_session(
+        &self,
+        _spec: AcpSessionSpec,
+        host: Arc<dyn AcpToolHost>,
+    ) -> Result<Box<dyn AcpSessionHandle>> {
+        *self.starts.lock().unwrap() += 1;
+        Ok(Box::new(SummaryTurnSession {
+            agent: self.clone(),
+            host,
+        }))
+    }
+
+    async fn summarize_compaction(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+    ) -> Result<LlmResponse> {
+        unreachable!("the runner summarizes through the LLM port")
+    }
+}
+
+#[async_trait]
+impl LlmPort for SummaryTurnAcp {
+    async fn chat_completion(
+        &self,
+        _model: &str,
+        _messages: &[Message],
+        _tools: Option<&[serde_json::Value]>,
+        _extra_body: &HashMap<String, serde_json::Value>,
+    ) -> Result<LlmResponse> {
+        *self.outside.lock().unwrap() += 1;
+        Ok(LlmResponse {
+            session_ended: false,
+            choices: vec![LlmChoice {
+                message: Message::assistant(Some("OUTSIDE-SUMMARY"), None),
+                finish_reason: Some(FinishReason::Stop),
+            }],
+            usage: None,
+            request_id: None,
+        })
+    }
+
+    fn as_acp_agent(&self) -> Option<&dyn AcpAgentPort> {
+        Some(self)
+    }
+}
+
+struct SmallReadMcpFactory;
+#[async_trait::async_trait]
+impl McpFactory for SmallReadMcpFactory {
+    async fn build(&self, _defs: &[ToolDef]) -> Result<Box<dyn ToolPort>> {
+        Ok(Box::new(
+            MockMcpRegistry::new()
+                .with_tool("stub__read", "read")
+                .with_response("stub__read", "FILE-CONTENTS"),
+        ))
+    }
+}
+
+async fn run_summary_turn(llm: &SummaryTurnAcp) -> (RunFacts, Vec<Vec<Message>>) {
+    let dir = ::tempfile::tempdir().unwrap();
+    let session = SeededSessionPort::default();
+    let mut facts = RunFacts::default();
+    let outcome = run_with_tools(
+        llm,
+        &session,
+        &SmallReadMcpFactory,
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect("the compaction made progress");
+    assert!(
+        matches!(outcome, RunOutcome::Completed { .. }),
+        "{outcome:?}"
+    );
+    let saved = session.saved.lock().unwrap().clone();
+    (facts, saved)
+}
+
+/// A compaction over ACP asks the live session for the summary, so the provider reads
+/// the conversation from its cache; nothing is asked outside it. The summary is what
+/// the fresh session is told, and the request says no tool can be called.
+#[tokio::test]
+async fn an_acp_compaction_asks_the_live_session_for_the_summary() {
+    let llm = SummaryTurnAcp::new(SummaryTurn::Answers);
+    let (facts, _) = run_summary_turn(&llm).await;
+
+    assert_eq!(facts.compactions, 1);
+    assert_eq!(
+        *llm.outside.lock().unwrap(),
+        0,
+        "nothing asked outside the session"
+    );
+    let prompts = llm.prompts.lock().unwrap();
+    assert_eq!(
+        prompts.len(),
+        3,
+        "the turn, the summary turn, the fresh session"
+    );
+    assert!(
+        prompts[1].contains("Do not call any tool"),
+        "the summary request: {}",
+        prompts[1]
+    );
+    assert!(
+        prompts[2].contains("IN-SESSION-SUMMARY"),
+        "the fresh session is told the summary: {}",
+        prompts[2]
+    );
+}
+
+/// A tool called during the summary turn is refused: it does not run, it is not
+/// recorded, and the model is told why, so it can still answer with the summary.
+#[tokio::test]
+async fn a_tool_called_during_the_summary_turn_is_refused_and_not_run() {
+    let llm = SummaryTurnAcp::new(SummaryTurn::CallsOnceThenAnswers);
+    let (facts, saved) = run_summary_turn(&llm).await;
+
+    let refusals = llm.refusals.lock().unwrap();
+    assert_eq!(refusals.len(), 1);
+    let (content, is_error) = &refusals[0];
+    assert!(is_error, "the call is answered as an error");
+    assert!(content.contains("tools are unavailable"), "{content}");
+    assert!(
+        !content.contains("FILE-CONTENTS"),
+        "the tool ran: {content}"
+    );
+    assert!(
+        facts.server_calls.is_empty(),
+        "a call ran: {:?}",
+        facts.server_calls
+    );
+    assert!(
+        saved.iter().flatten().all(|m| !m
+            .content
+            .as_ref()
+            .and_then(|c| c.as_str())
+            .is_some_and(|t| t.contains("tools are unavailable"))),
+        "the refused call was recorded in the session"
+    );
+    assert_eq!(*llm.outside.lock().unwrap(), 0);
+    assert_eq!(facts.compactions, 1);
+    assert!(llm.prompts.lock().unwrap()[2].contains("IN-SESSION-SUMMARY"));
+}
+
+/// A model that keeps calling tools in the summary turn is cut off after the second
+/// refusal, and the summary is asked outside the session instead.
+#[tokio::test]
+async fn a_summary_turn_that_keeps_calling_tools_falls_back_to_a_summary_outside_the_session() {
+    let llm = SummaryTurnAcp::new(SummaryTurn::KeepsCalling);
+    let (facts, _) = run_summary_turn(&llm).await;
+
+    assert_eq!(
+        llm.refusals.lock().unwrap().len(),
+        2,
+        "cut off at the second call"
+    );
+    assert!(
+        facts.server_calls.is_empty(),
+        "a call ran: {:?}",
+        facts.server_calls
+    );
+    assert_eq!(*llm.outside.lock().unwrap(), 1, "asked outside once");
+    assert_eq!(facts.compactions, 1);
+    let prompts = llm.prompts.lock().unwrap();
+    assert!(
+        prompts.last().unwrap().contains("OUTSIDE-SUMMARY"),
+        "the fresh session is told the fallback summary: {}",
+        prompts.last().unwrap()
+    );
+}
+
+/// A compaction refused after its summary turn leaves the summary exchange in the
+/// provider's session but not in the stored one, so the session is started again and
+/// sent the stored history -- here with the note that resumes the cut-off turn.
+#[tokio::test]
+async fn a_compaction_refused_after_its_summary_turn_restarts_the_session_from_the_stored_history()
+{
+    let llm = SummaryTurnAcp {
+        interrupt_first: true,
+        ..SummaryTurnAcp::new(SummaryTurn::AnswersTooLong)
+    };
+    let (facts, _) = run_summary_turn(&llm).await;
+
+    assert_eq!(facts.compactions, 0, "the compaction was refused");
+    assert_eq!(*llm.outside.lock().unwrap(), 0, "the summary turn answered");
+    assert_eq!(
+        *llm.starts.lock().unwrap(),
+        2,
+        "the session was started again"
+    );
+    let prompts = llm.prompts.lock().unwrap();
+    assert_eq!(
+        prompts.len(),
+        3,
+        "the turn, the summary turn, the resumed turn"
+    );
+    let resumed = &prompts[2];
+    assert!(
+        resumed.contains("PARTIAL-WORK"),
+        "the stored history is replayed: {resumed}"
+    );
+    assert!(resumed.contains("cut off before it finished"), "{resumed}");
+    assert!(
+        !resumed.contains("about to be compacted"),
+        "the summary request is not replayed: {resumed}"
+    );
 }
