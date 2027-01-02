@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-02T15:07:23.693Z",
-  "fullReadAt": "2027-01-02T15:07:23.693Z",
+  "generatedAt": "2027-01-02T16:09:14.972Z",
+  "fullReadAt": "2027-01-02T16:09:14.972Z",
   "truncated": [],
   "issues": [
     {
@@ -3888,32 +3888,6 @@
         }
       ],
       "lastHumanComment": null,
-      "issues": []
-    },
-    {
-      "number": 279,
-      "title": "Take Atomaton v0.45.9 onto this tree",
-      "url": "https://github.com/yuma-seno/atoma/pull/279",
-      "state": "CLOSED",
-      "turnState": "done",
-      "draft": false,
-      "checks": "FAILURE",
-      "labels": [],
-      "updatedAt": "2026-12-19T16:04:59Z",
-      "author": {
-        "login": "yuma-seno",
-        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
-      },
-      "commenters": [
-        {
-          "login": "github-actions",
-          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
-        }
-      ],
-      "lastHumanComment": {
-        "login": "yuma-seno",
-        "at": "2026-12-19T16:04:58Z"
-      },
       "issues": []
     }
   ]
