@@ -1,8 +1,8 @@
 {
   "schemaVersion": 2,
   "repo": "yuma-seno/atoma",
-  "generatedAt": "2027-01-02T01:09:22.671Z",
-  "fullReadAt": "2027-01-02T01:09:22.671Z",
+  "generatedAt": "2027-01-02T02:11:28.859Z",
+  "fullReadAt": "2027-01-02T02:11:28.859Z",
   "truncated": [],
   "issues": [
     {
@@ -1779,6 +1779,29 @@
     }
   ],
   "unlinkedPrs": [
+    {
+      "number": 401,
+      "title": "ACP：要約ターン後に圧縮が断られて止まった run は再開用セッションを保存しない",
+      "url": "https://github.com/yuma-seno/atoma/pull/401",
+      "state": "MERGED",
+      "turnState": "done",
+      "draft": false,
+      "checks": "SUCCESS",
+      "labels": [],
+      "updatedAt": "2027-01-02T01:56:51Z",
+      "author": {
+        "login": "yuma-seno",
+        "avatarUrl": "https://avatars.githubusercontent.com/u/118330057?u=21aaa84b2d2c2c5de74ac83557d30c7a94fff204&v=4"
+      },
+      "commenters": [
+        {
+          "login": "github-actions",
+          "avatarUrl": "https://avatars.githubusercontent.com/in/15368?v=4"
+        }
+      ],
+      "lastHumanComment": null,
+      "issues": []
+    },
     {
       "number": 400,
       "title": "Take Atomaton v0.46.4 onto this tree",
