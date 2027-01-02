@@ -24013,6 +24013,68 @@
       ]
     },
     {
+      "path": "sessions/pr-404/engineer.json",
+      "agent": "engineer",
+      "messages": 73,
+      "calls": 34,
+      "failed": 0,
+      "refused": 0,
+      "skills": [],
+      "reported": false,
+      "tools": {
+        "get_issue": 1,
+        "get_issue_comments": 1,
+        "read": 9,
+        "fetch": 1,
+        "grep": 3,
+        "list": 1,
+        "bash": 9,
+        "get_pr_diff": 1,
+        "edit": 6,
+        "commit_and_push": 1,
+        "hand_off_after_ci": 1
+      },
+      "acts": {
+        "other": 6,
+        "search": 1,
+        "open": 1,
+        "verify": 1
+      },
+      "runs": [
+        {
+          "started": "2027-01-02T09:15:15Z",
+          "ended": "2027-01-02T09:16:44Z",
+          "seconds": 89,
+          "ended_because": "completed",
+          "messages": 73,
+          "compactions": 0,
+          "iterations": 14,
+          "server_calls": {
+            "files": {
+              "edit": 6,
+              "grep": 3,
+              "list": 1,
+              "read": 9
+            },
+            "github": {
+              "commit_and_push": 1,
+              "get_issue": 1,
+              "get_issue_comments": 1,
+              "get_pr_diff": 1,
+              "hand_off_after_ci": 1
+            },
+            "shell": {
+              "bash": 9
+            },
+            "web": {
+              "fetch": 1
+            }
+          },
+          "loop_recoveries": 0
+        }
+      ]
+    },
+    {
       "path": "sessions/pr-56/atomaton.json",
       "agent": "atomaton",
       "messages": 56,
