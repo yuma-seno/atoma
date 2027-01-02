@@ -587,12 +587,13 @@ function explainRefusal(result, env) {
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 var RUN_TIMEOUT_MS = 10 * 60000;
-function run(cmd, env) {
+function run(cmd, env, stdin) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
     stderr: "pipe",
     timeout: RUN_TIMEOUT_MS,
+    ...stdin === undefined ? {} : { stdin: Buffer.from(stdin) },
     ...env === undefined ? {} : { env }
   });
   const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
@@ -700,18 +701,18 @@ function refuseDispatch(args) {
   const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
   throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
 }
-function runGh(args, env) {
+function runGh(args, env, stdin) {
   refuseDispatch(args);
-  const result = runCounted(args, env);
+  const result = runCounted(args, env, stdin);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
   if (isSearchCall(args))
     sampleRateLimit(env);
   return result;
 }
-function runCounted(args, env) {
-  const plan = env === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
+function runCounted(args, env, stdin) {
+  const plan = env === undefined && stdin === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
   if (plan.kind === "plain")
-    return runPlain(args, env);
+    return runPlain(args, env, stdin);
   countCall(args);
   const settled = settleRead(plan, run([...ghCommand(), ...plan.argv]), readStore());
   if (settled.kind === "done") {
@@ -721,11 +722,11 @@ function runCounted(args, env) {
   }
   return runPlain(args);
 }
-function runPlain(args, env) {
+function runPlain(args, env, stdin) {
   if (args.includes("--paginate"))
     return runPaginated(args, env);
   countCall(args);
-  return run([...ghCommand(), ...args], env);
+  return run([...ghCommand(), ...args], env, stdin);
 }
 function countNotModified() {
   calls.recordNotModified();
@@ -4654,6 +4655,35 @@ function requestOfAsk(comments, ask) {
   const link = DISPATCHES_TAG.readProse(marker.body);
   return link?.kind === "comment" ? link.id : ask;
 }
+function bodyMarkerAgent(comment) {
+  if (comment.human === true || !DISPATCH_TAG.hasProse(comment.body))
+    return;
+  if (DISPATCHES_TAG.readProse(comment.body)?.kind !== "body")
+    return;
+  return DISPATCH_TAG.readProse(comment.body);
+}
+function bodyMarkerBlocks(comments, agent, mine, runFinished) {
+  for (const comment of comments) {
+    if (mine !== undefined && comment.id === mine.id)
+      continue;
+    if (bodyMarkerAgent(comment) !== agent)
+      continue;
+    const claim = TOOK_TAG.readProse(comment.body);
+    if (claim === undefined)
+      continue;
+    if (answeredOn(comments, claim.ask, claim.run))
+      return true;
+    if (mine !== undefined) {
+      const otherAt = comment.updatedAt ?? "";
+      if (otherAt > mine.updatedAt || otherAt === mine.updatedAt && comment.id > mine.id)
+        continue;
+    }
+    if (claim.run > 0 && runFinished(claim.run))
+      continue;
+    return true;
+  }
+  return false;
+}
 function raceOutcome(comments, mine, runFinished) {
   const myClaimAt = comments.find((comment) => comment.id === mine.id)?.updatedAt ?? "";
   for (const comment of comments) {
@@ -4664,7 +4694,8 @@ function raceOutcome(comments, mine, runFinished) {
     if (sameAsk ? comment.id > mine.id : requestOfAsk(comments, claim.ask) !== requestOfAsk(comments, mine.ask))
       continue;
     if (!answeredOn(comments, claim.ask, claim.run)) {
-      if (!sameAsk && (comment.updatedAt ?? "") > myClaimAt)
+      const otherAt = comment.updatedAt ?? "";
+      if (!sameAsk && (otherAt > myClaimAt || otherAt === myClaimAt && comment.id > mine.id))
         continue;
       if (runFinished !== undefined && claim.run > 0 && runFinished(claim.run))
         continue;
@@ -4744,23 +4775,45 @@ async function main() {
   };
   if (!Number.isInteger(number) || number <= 0)
     throw new Error("--number must be a positive number");
+  const agent = (values.agent ?? "").trim();
+  const isEntryIssue = ask <= 0 && process.env.GITHUB_EVENT_NAME === "issues";
+  const runFinishedCache = new Map;
+  const runFinished = (run) => {
+    const cached = runFinishedCache.get(run);
+    if (cached !== undefined)
+      return cached;
+    const finished = runFinishedOn(repo, run);
+    runFinishedCache.set(run, finished);
+    return finished;
+  };
   const freeze = freezeOn(repo, number);
   if (freeze.kind === "frozen") {
     recordStoppedByFreeze(repo, number, freeze.node, values.agent ?? "");
     record(false, 0);
     return;
   }
+  if (isEntryIssue && agent !== "") {
+    const existing = readComments(repo, number);
+    if (bodyMarkerBlocks(existing.comments, agent, undefined, runFinished)) {
+      record(false, 0);
+      return;
+    }
+  }
   let minted = false;
   if (ask <= 0) {
-    ask = await mintMarker(repo, number, (values.agent ?? "").trim(), values.type ?? "");
+    ask = await mintMarker(repo, number, agent, values.type ?? "");
     minted = true;
   }
   if (!Number.isInteger(runId) || runId <= 0)
     throw new Error("--run-id must be a positive number");
+  let visibleComments;
   if (minted) {
     for (let attempt = 0;attempt <= READ_DELAYS_MS.length; attempt += 1) {
-      if (readComments(repo, number).comments.some((comment) => comment.id === ask))
+      const read = readComments(repo, number);
+      if (read.comments.some((comment) => comment.id === ask)) {
+        visibleComments = read;
         break;
+      }
       const delay = READ_DELAYS_MS[attempt];
       if (delay === undefined) {
         throw new Error(`the minted marker on #${number} never became visible, so the race check cannot be trusted`);
@@ -4769,7 +4822,7 @@ async function main() {
     }
   }
   const head = headOf(repo, number, values.type ?? "");
-  const comments = readComments(repo, number);
+  const comments = visibleComments ?? readComments(repo, number);
   const askComment = comments.comments.find((comment) => comment.id === ask);
   if (askComment?.human === true)
     askedByPerson = Date.parse(askComment.createdAt);
@@ -4777,10 +4830,12 @@ async function main() {
     askedByPerson = openedByPersonAt(repo, number);
   const isMarker = askComment !== undefined && !askComment.human && DISPATCH_TAG.hasProse(askComment.body);
   if (askComment !== undefined && isMarker) {
+    const markerAgent = bodyMarkerAgent(askComment);
+    const matchBody = markerAgent !== undefined && (!minted || isEntryIssue);
     const original = askComment.body;
     const existing = TOOK_TAG.readProse(original);
     if (existing !== undefined) {
-      if (answeredOn(comments.comments, ask, existing.run) || !runFinishedOn(repo, existing.run)) {
+      if (answeredOn(comments.comments, ask, existing.run) || !runFinished(existing.run)) {
         record(false, ask);
         return;
       }
@@ -4795,7 +4850,15 @@ async function main() {
         throw new Error(`the takeover of the claim on #${number} did not read back as this run's`);
       }
       const thread = readComments(repo, number);
-      const outcome = raceOutcome(thread.comments, { id: ask, ask }, (run) => runFinishedOn(repo, run));
+      if (matchBody) {
+        const myUpdatedAt = thread.comments.find((comment) => comment.id === ask)?.updatedAt ?? "";
+        if (bodyMarkerBlocks(thread.comments, markerAgent, { id: ask, updatedAt: myUpdatedAt }, runFinished)) {
+          mustSucceed(deleteCommentFromView(thread, ask), `delete duplicate body marker on #${number}`);
+          record(false, 0);
+          return;
+        }
+      }
+      const outcome = raceOutcome(thread.comments, { id: ask, ask }, runFinished);
       if (outcome === "held") {
         claimHeld(thread, (seen) => mustSucceed(updateCommentFromView(seen, ask, original), `release the claim on #${number}`));
         return;
@@ -4803,6 +4866,11 @@ async function main() {
       const restored = updateCommentFromView(thread, ask, original);
       mustSucceed(restored, `take back the claim on #${number}`);
       record(false, ask);
+      return;
+    }
+    if (!minted && matchBody && bodyMarkerBlocks(comments.comments, markerAgent, undefined, runFinished)) {
+      mustSucceed(deleteCommentFromView(comments, ask), `delete duplicate body marker on #${number}`);
+      record(false, 0);
       return;
     }
     const edited = updateCommentFromView(comments, ask, claimOnMarkerBody(original, { ask, run: runId, head, askedByPerson }));
@@ -4828,7 +4896,15 @@ async function main() {
       record(false, ask);
       return;
     }
-    const outcome = raceOutcome(thread.comments, { id: ask, ask }, (run) => runFinishedOn(repo, run));
+    if (matchBody) {
+      const myUpdatedAt = thread.comments.find((comment) => comment.id === ask)?.updatedAt ?? "";
+      if (bodyMarkerBlocks(thread.comments, markerAgent, { id: ask, updatedAt: myUpdatedAt }, runFinished)) {
+        mustSucceed(deleteCommentFromView(thread, ask), `delete duplicate body marker on #${number}`);
+        record(false, 0);
+        return;
+      }
+    }
+    const outcome = raceOutcome(thread.comments, { id: ask, ask }, runFinished);
     if (outcome === "held") {
       claimHeld(thread, (seen) => mustSucceed(updateCommentFromView(seen, ask, original), `release the claim on #${number}`));
       return;

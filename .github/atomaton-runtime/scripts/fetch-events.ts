@@ -552,12 +552,13 @@ function explainRefusal(result, env) {
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 var RUN_TIMEOUT_MS = 10 * 60000;
-function run(cmd, env) {
+function run(cmd, env, stdin) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
     stderr: "pipe",
     timeout: RUN_TIMEOUT_MS,
+    ...stdin === undefined ? {} : { stdin: Buffer.from(stdin) },
     ...env === undefined ? {} : { env }
   });
   const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
@@ -665,18 +666,18 @@ function refuseDispatch(args) {
   const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
   throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
 }
-function runGh(args, env) {
+function runGh(args, env, stdin) {
   refuseDispatch(args);
-  const result = runCounted(args, env);
+  const result = runCounted(args, env, stdin);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
   if (isSearchCall(args))
     sampleRateLimit(env);
   return result;
 }
-function runCounted(args, env) {
-  const plan = env === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
+function runCounted(args, env, stdin) {
+  const plan = env === undefined && stdin === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
   if (plan.kind === "plain")
-    return runPlain(args, env);
+    return runPlain(args, env, stdin);
   countCall(args);
   const settled = settleRead(plan, run([...ghCommand(), ...plan.argv]), readStore());
   if (settled.kind === "done") {
@@ -686,11 +687,11 @@ function runCounted(args, env) {
   }
   return runPlain(args);
 }
-function runPlain(args, env) {
+function runPlain(args, env, stdin) {
   if (args.includes("--paginate"))
     return runPaginated(args, env);
   countCall(args);
-  return run([...ghCommand(), ...args], env);
+  return run([...ghCommand(), ...args], env, stdin);
 }
 function countNotModified() {
   calls.recordNotModified();
@@ -2207,6 +2208,12 @@ var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it do
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 function diffFromFiles(stdout) {
   const sections = [];
+  let omittedPatches = 0;
+  let unreadableEntries = 0;
+  let parsedCount = 0;
+  let allParsedHaveCounts = true;
+  let insertions = 0;
+  let deletions = 0;
   for (const line of stdout.split(`
 `)) {
     if (!line.trim())
@@ -2215,15 +2222,35 @@ function diffFromFiles(stdout) {
     try {
       file = JSON.parse(line);
     } catch {
+      unreadableEntries += 1;
       sections.push(UNREADABLE_ENTRY);
       continue;
     }
+    parsedCount += 1;
+    if (typeof file.additions === "number" && Number.isFinite(file.additions) && typeof file.deletions === "number" && Number.isFinite(file.deletions)) {
+      insertions += file.additions;
+      deletions += file.deletions;
+    } else {
+      allParsedHaveCounts = false;
+    }
     const header = `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
-    sections.push(`${header}
-${file.patch ?? NO_PATCH}`);
+    if (file.patch == null) {
+      omittedPatches += 1;
+      sections.push(`${header}
+${NO_PATCH}`);
+    } else {
+      sections.push(`${header}
+${file.patch}`);
+    }
   }
-  return sections.join(`
-`);
+  const omitted = omittedPatches > 0 || unreadableEntries > 0 ? { omittedPatches, unreadableEntries } : undefined;
+  const lineCounts = parsedCount > 0 && allParsedHaveCounts ? { insertions, deletions } : undefined;
+  return {
+    diff: sections.join(`
+`),
+    ...omitted ? { omitted } : {},
+    ...lineCounts ? { lineCounts } : {}
+  };
 }
 function readPullRequestDiff(repo, number) {
   const what = `gh api repos/${repo}/pulls/${number} (diff)`;
@@ -2238,7 +2265,7 @@ function readPullRequestDiff(repo, number) {
   const files = ghRead("api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | @json");
   if (files.code !== 0)
     return { known: false, why: whyNot(filesWhat, files) };
-  return { known: true, diff: diffFromFiles(files.stdout) };
+  return { known: true, ...diffFromFiles(files.stdout) };
 }
 
 // src/domain/work/node-type.ts

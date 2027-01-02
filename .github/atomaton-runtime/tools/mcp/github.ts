@@ -18631,12 +18631,13 @@ function explainRefusal(result, env) {
   console.error(refusalLine(result.text, buckets, (seconds) => new Date(seconds * 1000).toISOString()));
 }
 var RUN_TIMEOUT_MS = 10 * 60000;
-function run(cmd, env) {
+function run(cmd, env, stdin) {
   const proc = Bun.spawnSync({
     cmd,
     stdout: "pipe",
     stderr: "pipe",
     timeout: RUN_TIMEOUT_MS,
+    ...stdin === undefined ? {} : { stdin: Buffer.from(stdin) },
     ...env === undefined ? {} : { env }
   });
   const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
@@ -18735,6 +18736,9 @@ function refuseWriteInRead(args) {
 function gh(...args) {
   return runGh(args);
 }
+function ghWithStdin(stdin, ...args) {
+  return runGh(args, undefined, stdin);
+}
 var REST_DISPATCH = /(?:^|\/)actions\/workflows\/[^/]+\/dispatches(?:[?#]|$)/;
 function refuseDispatch(args) {
   const runs = args.some((arg, index) => arg === "workflow" && args[index + 1] === "run");
@@ -18744,18 +18748,18 @@ function refuseDispatch(args) {
   const shape = runs ? "`gh workflow run`" : `\`gh api ${rest}\``;
   throw new Error(`${shape} would start a workflow run behind dispatchWorkflow's back. Dispatch through ` + "`dispatchWorkflow` (adapters/github/gh.ts). Its callers are the stand-ins in " + "`adapters/actions/dispatch-targets.ts`, `dispatch.ts` for an agent hand-off and " + "`entrypoints/machinery/validate-pull-request.ts` for CI, and they are what refuse a " + "closed target, write the ops-log entry and stand in for the event GitHub did not deliver. " + "An argv built here does none of that.");
 }
-function runGh(args, env) {
+function runGh(args, env, stdin) {
   refuseDispatch(args);
-  const result = runCounted(args, env);
+  const result = runCounted(args, env, stdin);
   explainRefusal({ code: result.code, text: result.stderr || result.stdout }, env);
   if (isSearchCall(args))
     sampleRateLimit(env);
   return result;
 }
-function runCounted(args, env) {
-  const plan = env === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
+function runCounted(args, env, stdin) {
+  const plan = env === undefined && stdin === undefined ? planRead(args, readStore(), ambientIdentity()) : { kind: "plain" };
   if (plan.kind === "plain")
-    return runPlain(args, env);
+    return runPlain(args, env, stdin);
   countCall(args);
   const settled = settleRead(plan, run([...ghCommand(), ...plan.argv]), readStore());
   if (settled.kind === "done") {
@@ -18765,11 +18769,11 @@ function runCounted(args, env) {
   }
   return runPlain(args);
 }
-function runPlain(args, env) {
+function runPlain(args, env, stdin) {
   if (args.includes("--paginate"))
     return runPaginated(args, env);
   countCall(args);
-  return run([...ghCommand(), ...args], env);
+  return run([...ghCommand(), ...args], env, stdin);
 }
 function countNotModified() {
   calls.recordNotModified();
@@ -23253,6 +23257,12 @@ var NO_PATCH = "[diff not shown: GitHub sent no patch for this file, which it do
 var UNREADABLE_ENTRY = "[diff not shown: an entry of the file list could not be read, so at least one " + "file is missing from this diff]";
 function diffFromFiles(stdout) {
   const sections = [];
+  let omittedPatches = 0;
+  let unreadableEntries = 0;
+  let parsedCount = 0;
+  let allParsedHaveCounts = true;
+  let insertions = 0;
+  let deletions = 0;
   for (const line of stdout.split(`
 `)) {
     if (!line.trim())
@@ -23261,15 +23271,35 @@ function diffFromFiles(stdout) {
     try {
       file = JSON.parse(line);
     } catch {
+      unreadableEntries += 1;
       sections.push(UNREADABLE_ENTRY);
       continue;
     }
+    parsedCount += 1;
+    if (typeof file.additions === "number" && Number.isFinite(file.additions) && typeof file.deletions === "number" && Number.isFinite(file.deletions)) {
+      insertions += file.additions;
+      deletions += file.deletions;
+    } else {
+      allParsedHaveCounts = false;
+    }
     const header = `diff --git a/${file.previous_filename ?? file.filename} b/${file.filename}`;
-    sections.push(`${header}
-${file.patch ?? NO_PATCH}`);
+    if (file.patch == null) {
+      omittedPatches += 1;
+      sections.push(`${header}
+${NO_PATCH}`);
+    } else {
+      sections.push(`${header}
+${file.patch}`);
+    }
   }
-  return sections.join(`
-`);
+  const omitted = omittedPatches > 0 || unreadableEntries > 0 ? { omittedPatches, unreadableEntries } : undefined;
+  const lineCounts = parsedCount > 0 && allParsedHaveCounts ? { insertions, deletions } : undefined;
+  return {
+    diff: sections.join(`
+`),
+    ...omitted ? { omitted } : {},
+    ...lineCounts ? { lineCounts } : {}
+  };
 }
 function readPullRequestDiff(repo, number) {
   const what = `gh api repos/${repo}/pulls/${number} (diff)`;
@@ -23284,7 +23314,7 @@ function readPullRequestDiff(repo, number) {
   const files = ghRead("api", `repos/${repo}/pulls/${number}/files?per_page=100`, "--paginate", "--jq", ".[] | @json");
   if (files.code !== 0)
     return { known: false, why: whyNot(filesWhat, files) };
-  return { known: true, diff: diffFromFiles(files.stdout) };
+  return { known: true, ...diffFromFiles(files.stdout) };
 }
 function restandPullRequest(repo, number, fields) {
   return { repo, number: String(number), read: readPullRequest(repo, number, fields), fresh: true };
@@ -23608,11 +23638,23 @@ function autoMergeEligibility(facts) {
 // src/adapters/github/ops/pull-request.ts
 function createPullRequest(repo, pr) {
   const { title, head, base, body } = pr;
-  return gh("pr", "create", "--repo", repo, "--title", title, "--head", head, ...body ? ["--body", body] : [], ...base ? ["--base", base] : []);
+  const argv = [
+    "pr",
+    "create",
+    "--repo",
+    repo,
+    "--title",
+    title,
+    "--head",
+    head,
+    ...body ? ["--body-file", "-"] : [],
+    ...base ? ["--base", base] : []
+  ];
+  return body ? ghWithStdin(body, ...argv) : gh(...argv);
 }
 function editPullRequest(repo, number, content) {
   const { title, body } = content;
-  return gh("pr", "edit", String(number), "--repo", repo, ...title === undefined ? [] : ["--title", title], "--body", body);
+  return ghWithStdin(body, "pr", "edit", String(number), "--repo", repo, ...title === undefined ? [] : ["--title", title], "--body-file", "-");
 }
 function closePullRequest(repo, number, comment) {
   return gh("pr", "close", String(number), "--repo", repo, ...comment === undefined ? [] : ["--comment", comment]);
@@ -24603,7 +24645,9 @@ function closeAskOf(d, closing) {
 function servedBy(d) {
   if (d.claim !== undefined)
     return d.claim.kind === "comment" ? { kind: "comment", id: d.claim.id } : { kind: "body" };
-  return d.fulfils === undefined ? undefined : { kind: "comment", id: d.fulfils };
+  if (d.fulfils !== undefined)
+    return { kind: "comment", id: d.fulfils };
+  return d.fulfilsBody === true ? { kind: "body" } : undefined;
 }
 function postDispatchMarker(seen, d) {
   const log = d.log ?? ((message) => console.error(message));
@@ -24621,10 +24665,11 @@ function postDispatchMarker(seen, d) {
 `));
   const { code, stdout, stderr } = commentFromViewWithId(seen, body);
   if (code !== 0) {
-    log(`${d.context}: could not post the dispatch marker on #${d.number}: ${stderr || stdout}`);
-    return;
+    const cause = (stderr || stdout).trim();
+    log(`${d.context}: could not post the dispatch marker on #${d.number}: ${cause}`);
+    return { ok: false, cause };
   }
-  return stdout.trim();
+  return { ok: true, id: stdout.trim() };
 }
 function othersLive(repo) {
   const live = rememberingRuns(repo, "finished");
@@ -24683,21 +24728,21 @@ function refuseOutstandingRequest(d, markerId, ownMarker, started) {
   if (check === undefined || !check.markerVisible) {
     if (ownMarker) {
       const reposted = postDispatchMarker(check ?? started, d);
-      if (reposted !== undefined) {
+      if (reposted.ok) {
         try {
-          const again = restandDispatchMarker(repoPath, d.number, reposted, undefined, d.fulfils, d.restart?.judgedThrough);
+          const again = restandDispatchMarker(repoPath, d.number, reposted.id, undefined, d.fulfils, d.restart?.judgedThrough);
           if (again.markerVisible) {
             removeMarker(again);
             if (again.carried === undefined || String(again.carried) === markerId)
               return again;
-            deleteCommentFromView(again, reposted);
+            deleteCommentFromView(again, reposted.id);
             log(`${d.context}: the marker #${again.carried} already dispatched ${d.agent} for this request, so it was not started again`);
             return "refused-peer";
           }
         } catch (e) {
           log(`${d.context}: could not read the thread on #${d.number} after reposting the marker: ${e}`);
         }
-        deleteComment(repoPath, reposted);
+        deleteComment(repoPath, reposted.id);
       }
     }
     takeBackMarker();
@@ -25030,12 +25075,23 @@ function dispatchRunner(d) {
     if (typeof verified === "string")
       return verified;
     seen = verified;
-    markerId = postDispatchMarker(seen, d);
-    ask = markerId ?? (d.claim.kind === "comment" ? d.claim.id : undefined);
+    const posted = postDispatchMarker(seen, d);
+    if (!posted.ok) {
+      if (defers(d, posted.cause))
+        return deferDispatch(d, posted.cause);
+      return refuseUnconfirmed(d, `could not post the dispatch marker on #${d.number}: ${posted.cause}`);
+    }
+    markerId = posted.id;
+    ask = markerId;
   } else {
     const provided = d.markerCommentId === undefined ? "" : String(d.markerCommentId).trim();
     const marked = commandedAt === undefined ? d : { ...d, commandedAt };
-    markerId = provided === "" ? postDispatchMarker(started, marked) : provided;
+    if (provided === "") {
+      const posted = postDispatchMarker(started, marked);
+      markerId = posted.ok ? posted.id : undefined;
+    } else {
+      markerId = provided;
+    }
     const checked = refuseOutstandingRequest(marked, markerId, provided === "", started);
     if (typeof checked === "string")
       return checked;
@@ -28729,7 +28785,7 @@ function prDiffSummary(diff) {
   }
   return { files_changed, insertions, deletions };
 }
-function savePrDiff(repo, number, diff) {
+function savePrDiff(repo, number, diff, options) {
   const saved_to = `${PR_DIFF_DIR}/${repo.split("/").join("-")}-pr-${number}.diff`;
   const kept = capText(diff, PR_DIFF_FILE_BUDGET, "head");
   try {
@@ -28738,11 +28794,18 @@ function savePrDiff(repo, number, diff) {
   } catch (error) {
     throw new Error(`the diff could not be saved to ${saved_to}: ${error.message}`);
   }
+  const summary = prDiffSummary(diff);
+  const omittedPatches = options?.omitted?.omittedPatches ?? 0;
+  const unreadableEntries = options?.omitted?.unreadableEntries ?? 0;
   return {
     saved_to,
-    ...prDiffSummary(diff),
-    truncated: kept.dropped > 0,
-    dropped: kept.dropped
+    files_changed: summary.files_changed,
+    insertions: options?.lineCounts?.insertions ?? summary.insertions,
+    deletions: options?.lineCounts?.deletions ?? summary.deletions,
+    truncated: kept.dropped > 0 || omittedPatches > 0 || unreadableEntries > 0,
+    dropped: kept.dropped,
+    ...omittedPatches > 0 ? { omitted_patches: omittedPatches } : {},
+    ...unreadableEntries > 0 ? { unreadable_entries: unreadableEntries } : {}
   };
 }
 
@@ -29110,7 +29173,7 @@ function getPrDiff(a) {
   const read = readPullRequestDiff(REPO, number);
   if (!read.known)
     mcpFail(read.why);
-  return JSON.stringify(savePrDiff(REPO, number, read.diff));
+  return JSON.stringify(savePrDiff(REPO, number, read.diff, { omitted: read.omitted, lineCounts: read.lineCounts }));
 }
 var PR_STATES = {
   open: ["OPEN"],
@@ -30004,7 +30067,7 @@ var { tools: TOOLS, dispatch: rawDispatch } = buildMcpTools([
     handler: getIssueFamily
   }),
   defineMcpTool({ name: "get_pr", description: "Read PR metadata (state, base/head; read-only).", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPr }),
-  defineMcpTool({ name: "get_pr_diff", description: "Save PR unified diff to a file (overwrites previous; read-only). Returns `{saved_to, files_changed, insertions, deletions, truncated, dropped}`.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPrDiff }),
+  defineMcpTool({ name: "get_pr_diff", description: "Save PR unified diff to a file (overwrites previous; read-only). Returns `{saved_to, files_changed, insertions, deletions, truncated, dropped, omitted_patches?, unreadable_entries?}`; `truncated` covers file budget cuts and missing/unreadable file-list entries.", schema: PR_CONTEXT_NUMBER_ARG_SCHEMA, handler: getPrDiff }),
   defineMcpTool({ name: "list_prs", description: "List PR summaries (read-only): `{state, limit, returned, total, pull_requests}`.", schema: LIST_PRS_SCHEMA, handler: listPrs }),
   defineMcpTool({ name: "search_remote_code", description: "Search committed repo code via GitHub (read-only; excludes uncommitted).", schema: SEARCH_CODE_SCHEMA, handler: searchCode }),
   defineMcpTool({ name: "get_branch", description: "Read remote branch metadata (read-only): `{branch, exists, sha?, protected?}`.", schema: GET_BRANCH_SCHEMA, handler: getBranch }),
