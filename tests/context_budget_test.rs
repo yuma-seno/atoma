@@ -171,6 +171,10 @@ impl LlmPort for BudgetedLlm {
 #[derive(Clone, Default)]
 struct SeededSessionPort {
     saved: Arc<Mutex<Vec<Vec<Message>>>>,
+    /// The provider session the loaded session carries, as a resumed run's does.
+    resume_from: Option<ProviderSession>,
+    /// The provider session of each save.
+    saved_provider: Arc<Mutex<Vec<Option<ProviderSession>>>>,
 }
 
 impl SessionPort for SeededSessionPort {
@@ -193,11 +197,16 @@ impl SessionPort for SeededSessionPort {
         }
         Ok(atoma::domain::session::Session {
             messages,
+            provider_session: self.resume_from.clone(),
             ..Default::default()
         })
     }
     fn save(&self, session: &atoma::domain::session::Session, _path: &Path) -> Result<()> {
         self.saved.lock().unwrap().push(session.messages.clone());
+        self.saved_provider
+            .lock()
+            .unwrap()
+            .push(session.provider_session.clone());
         Ok(())
     }
 }
@@ -1677,6 +1686,10 @@ struct SummaryTurnAcp {
     starts: Arc<Mutex<usize>>,
     /// Whether the first turn is cut off after passing the trigger.
     interrupt_first: bool,
+    /// The context usage the first turn reports.
+    first_usage: u64,
+    /// Whether a session hands back state to resume from when it is shut down.
+    resumable: bool,
 }
 
 impl SummaryTurnAcp {
@@ -1688,6 +1701,8 @@ impl SummaryTurnAcp {
             outside: Arc::default(),
             starts: Arc::default(),
             interrupt_first: false,
+            first_usage: 33_000,
+            resumable: false,
         }
     }
 }
@@ -1754,7 +1769,7 @@ impl AcpSessionHandle for SummaryTurnSession {
             return Ok(answer("IN-SESSION-SUMMARY"));
         }
         if first {
-            observer.on_context_usage(33_000);
+            observer.on_context_usage(self.agent.first_usage);
             if self.agent.interrupt_first {
                 let _ = observer.on_text_delta("PARTIAL-WORK");
                 return Ok(AcpTurnOutcome::Interrupted {
@@ -1767,7 +1782,10 @@ impl AcpSessionHandle for SummaryTurnSession {
     }
 
     async fn shutdown(self: Box<Self>, _covered: usize) -> Option<ProviderSession> {
-        None
+        self.agent.resumable.then(|| ProviderSession {
+            provider: "summary-turn".to_string(),
+            state: serde_json::json!("the session that ran the summary turn"),
+        })
     }
 }
 
@@ -1985,5 +2003,54 @@ async fn a_compaction_refused_after_its_summary_turn_restarts_the_session_from_t
     assert!(
         !resumed.contains("about to be compacted"),
         "the summary request is not replayed: {resumed}"
+    );
+}
+
+/// A compaction refused at the window after its summary turn ends the run with the
+/// summary exchange in the provider's session but not in the stored one. Neither that
+/// session nor the one the run resumed from is saved to resume from: the next run
+/// sends the stored history again.
+#[tokio::test]
+async fn a_run_stopped_after_a_summary_turn_saves_no_provider_session_to_resume_from() {
+    let llm = SummaryTurnAcp {
+        first_usage: 45_000,
+        resumable: true,
+        ..SummaryTurnAcp::new(SummaryTurn::AnswersTooLong)
+    };
+    let session = SeededSessionPort {
+        resume_from: Some(ProviderSession {
+            provider: "summary-turn".to_string(),
+            state: serde_json::json!("the session the run resumed from"),
+        }),
+        ..SeededSessionPort::default()
+    };
+    let dir = ::tempfile::tempdir().unwrap();
+    let mut facts = RunFacts::default();
+    let error = run_with_tools(
+        &llm,
+        &session,
+        &SmallReadMcpFactory,
+        40_000,
+        &dir,
+        &mut facts,
+    )
+    .await
+    .expect_err("a compaction refused at the window stops the run");
+
+    assert!(is_soft_stop(&error), "{error:#}");
+    assert_eq!(*llm.outside.lock().unwrap(), 0, "the summary turn answered");
+    let prompts = llm.prompts.lock().unwrap();
+    assert_eq!(prompts.len(), 2, "the turn, the summary turn");
+    assert!(
+        prompts[1].contains("about to be compacted"),
+        "{}",
+        prompts[1]
+    );
+    let saved = session.saved_provider.lock().unwrap();
+    assert!(!saved.is_empty(), "the session was saved");
+    assert_eq!(
+        saved.last().unwrap(),
+        &None,
+        "a provider session was saved to resume from"
     );
 }
