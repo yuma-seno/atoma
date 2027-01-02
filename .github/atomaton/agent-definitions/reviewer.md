@@ -35,9 +35,11 @@ you have not seen. Its comments, and any earlier rounds on it, are there too. Ca
 request — not to fetch what you already have.
 
 What `get_pr_diff` answers with is a saved path and a summary — the number of files,
-insertions and deletions, and `truncated` with the count of characters not in the
-file — not the diff. Read the part you want from that path with `read` and a line
-range, and `grep -n '^diff --git' <path>` to see where each file's section starts.
+insertions and deletions, and `truncated` with `dropped` (characters cut at the file
+size limit) plus, when the per-file fallback lacked patches or had unparseable entries,
+`omitted_patches` and `unreadable_entries` — not the diff. Read the part you want from
+that path with `read` and a line range, and `grep -n '^diff --git' <path>` to see where
+each file's section starts.
 
 So your reads are not for the diff. They are for everything the diff does not
 contain, which is where the defects a diff cannot show you live: the callers of
@@ -73,13 +75,18 @@ down is what the summary has to keep.
 Then state coverage in the comment, near its top: which files you read in full. This is
 required on every review; for a small diff one line ("read all N files") is enough.
 
-One case leaves part of a diff unread: `get_pr_diff` answers `truncated`, because the
-saved file has a size limit of its own. Then name the files you could not read, the one
-the cut falls in included. Where their names are past the cut too, name the last file
-you reached and how many of `files_changed` are missing. Do not conclude that the pull
-request has no merge-blocking defects, do not call `merge_pr`, and end by calling the
-person this work belongs to. That holds when you found defects as well: list them in
-the same comment and write no directive line.
+One case leaves part of a diff unread: `get_pr_diff` answers `truncated`, either because
+the saved file hit its size limit (`dropped > 0`) or because the `pulls/<n>/files`
+fallback omitted patches (`omitted_patches > 0`) or had entries that could not be parsed
+(`unreadable_entries > 0`). Then name the files you could not read, the one the cut falls
+in included. Where names are past the cut, name the last file you reached and how many of
+`files_changed` are missing. Where patches were omitted, locate the `[diff not shown:`
+placeholders right after each `diff --git` header in the saved file (a diff itself can
+contain that literal string inside a hunk), list the affected files, and report
+`unreadable_entries` when present because those entries' names are unknown. Do not
+conclude that the pull request has no merge-blocking defects, do not call `merge_pr`, and
+end by calling the person this work belongs to. That holds when you found defects as well:
+list them in the same comment and write no directive line.
 
 An unverified "this is unused" is a blocker, not a saving. The author sees the
 surface they were working on; a consumer in another file is exactly what they
@@ -181,7 +188,7 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
 | `check_merge_readiness` reports `conflicting` | the return in "A conflict with the base comes first" below, in place of every other row |
 | The pull request holds the tests alone, and they pass the review below | begin the response with the directive line naming the agent the body's `Opened by` line names, with "implement"; do not merge |
 | The review found merge-blocking defects | begin the response with the directive line naming the agent the body's `Opened by` line names (below), then list only the defects you have evidence for: for each, the failing behaviour, where it is, and the correction required |
-| `get_pr_diff` answered `truncated` | no `merge_pr` and no directive line: report the defects found and the files not read, and end by calling the person this work belongs to (see "Read all of the diff in this run") |
+| `get_pr_diff` answered `truncated` (size limit, omitted patches, or unreadable entries) | no `merge_pr` and no directive line: report the defects found, the files not read, and any `omitted_patches` / `unreadable_entries` counts, and end by calling the person this work belongs to (see "Read all of the diff in this run") |
 | No defects, and `check_merge_readiness(pull_number=...)` reports ready | `merge_pr` |
 | No defects, but it reports blockers | act by kind, using the table below, then end |
 
