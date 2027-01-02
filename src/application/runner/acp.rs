@@ -149,9 +149,10 @@ struct PolicyHostState {
     /// `Some` while a summary turn runs (see [`InSessionSummary`]): the tool calls it
     /// attempted, every one refused.
     summarizing: Option<u32>,
-    /// The provider session was restarted and has not been sent a turn since, so it
-    /// holds none of the history: its state is not saved at the end of the run, and a
-    /// resumed run sends the history again rather than trusting a session that lacks it.
+    /// The provider session does not match the stored one: it was restarted and has not
+    /// been sent a turn since, or a summary turn ran in it before the run stopped. Its
+    /// state is not saved at the end of the run, and a resumed run sends the history
+    /// again rather than trusting a session that lacks it or holds more.
     unprimed_session: bool,
 }
 
@@ -890,6 +891,11 @@ pub async fn run_acp_loop(
                 session.provider_session = Some(ps);
             }
         }
+        if unprimed {
+            // Neither this session nor the one the run was resumed from matches the stored
+            // history: a resumed run sends the history again.
+            session.provider_session = None;
+        }
     }
 
     result
@@ -1192,7 +1198,14 @@ async fn drive_acp_turns(
                         replay_history = true;
                     }
                 }
-                Err(stop) => return Err(stop.into()),
+                Err(stop) => {
+                    if summary_turn_ran {
+                        // The provider's session holds the summary exchange: it is not the
+                        // one to resume.
+                        host.mark_unprimed();
+                    }
+                    return Err(stop.into());
+                }
             }
         }
 
@@ -1460,7 +1473,12 @@ async fn drive_acp_turns(
                         // A finished turn falls through to the answer below, which reads its
                         // text once.
                     }
-                    Err(stop) => return Err(stop.into()),
+                    Err(stop) => {
+                        if summary_turn_ran {
+                            host.mark_unprimed();
+                        }
+                        return Err(stop.into());
+                    }
                 }
             }
             None => {}
