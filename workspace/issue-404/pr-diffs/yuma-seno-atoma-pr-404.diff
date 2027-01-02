@@ -1,5 +1,5 @@
 diff --git a/.github/atomaton-release.json b/.github/atomaton-release.json
-index d68226c4..b8b90e89 100644
+index d68226c45..b8b90e89a 100644
 --- a/.github/atomaton-release.json
 +++ b/.github/atomaton-release.json
 @@ -1,5 +1,5 @@
@@ -10,7 +10,7 @@ index d68226c4..b8b90e89 100644
    "files": [
      ".github/atomaton-release.json",
 diff --git a/.github/atomaton-runtime/config-declaration.json b/.github/atomaton-runtime/config-declaration.json
-index 1d19bc86..d45ba135 100644
+index 1d19bc869..d45ba1350 100644
 --- a/.github/atomaton-runtime/config-declaration.json
 +++ b/.github/atomaton-runtime/config-declaration.json
 @@ -1,5 +1,5 @@
@@ -21,7 +21,7 @@ index 1d19bc86..d45ba135 100644
      "children": {
        "base_branch": null,
 diff --git a/.github/atomaton-runtime/local-scripts/update.ts b/.github/atomaton-runtime/local-scripts/update.ts
-index 2d7f2238..0ccd254e 100644
+index 2d7f2238b..0ccd254ef 100644
 --- a/.github/atomaton-runtime/local-scripts/update.ts
 +++ b/.github/atomaton-runtime/local-scripts/update.ts
 @@ -571,12 +571,13 @@ function explainRefusal(result, env) {
@@ -114,7 +114,7 @@ index 2d7f2238..0ccd254e 100644
  function closePullRequest(repo, number, comment) {
    return gh("pr", "close", String(number), "--repo", repo, ...comment === undefined ? [] : ["--comment", comment]);
 diff --git a/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts b/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts
-index 972c2cd2..02c91f33 100755
+index 972c2cd23..02c91f334 100755
 --- a/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts
 +++ b/.github/atomaton-runtime/scripts/aggregate-sub-issues.ts
 @@ -724,12 +724,13 @@ function explainRefusal(result, env) {
@@ -250,7 +250,7 @@ index 972c2cd2..02c91f33 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/auto-merge.ts b/.github/atomaton-runtime/scripts/auto-merge.ts
-index b9ab7833..88f21195 100644
+index b9ab78331..88f211950 100644
 --- a/.github/atomaton-runtime/scripts/auto-merge.ts
 +++ b/.github/atomaton-runtime/scripts/auto-merge.ts
 @@ -571,12 +571,13 @@ function explainRefusal(result, env) {
@@ -307,7 +307,7 @@ index b9ab7833..88f21195 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/check-sub-issue-closure.ts b/.github/atomaton-runtime/scripts/check-sub-issue-closure.ts
-index 792f2332..e6ebe612 100755
+index 792f2332c..e6ebe6120 100755
 --- a/.github/atomaton-runtime/scripts/check-sub-issue-closure.ts
 +++ b/.github/atomaton-runtime/scripts/check-sub-issue-closure.ts
 @@ -548,12 +548,13 @@ function explainRefusal(result, env) {
@@ -364,7 +364,7 @@ index 792f2332..e6ebe612 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/checkout-issue-branch.ts b/.github/atomaton-runtime/scripts/checkout-issue-branch.ts
-index 200f5e04..38536cea 100755
+index 200f5e04d..38536ceae 100755
 --- a/.github/atomaton-runtime/scripts/checkout-issue-branch.ts
 +++ b/.github/atomaton-runtime/scripts/checkout-issue-branch.ts
 @@ -142,12 +142,13 @@ function pause(ms) {
@@ -383,7 +383,7 @@ index 200f5e04..38536cea 100755
    });
    const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
 diff --git a/.github/atomaton-runtime/scripts/checkout-pr-branch.ts b/.github/atomaton-runtime/scripts/checkout-pr-branch.ts
-index d83fd55b..9773f780 100755
+index d83fd55b1..9773f7803 100755
 --- a/.github/atomaton-runtime/scripts/checkout-pr-branch.ts
 +++ b/.github/atomaton-runtime/scripts/checkout-pr-branch.ts
 @@ -142,12 +142,13 @@ function pause(ms) {
@@ -402,7 +402,7 @@ index d83fd55b..9773f780 100755
    });
    const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
 diff --git a/.github/atomaton-runtime/scripts/claim-turn.ts b/.github/atomaton-runtime/scripts/claim-turn.ts
-index 3b89f90f..aeea1f60 100755
+index 3b89f90f0..aeea1f604 100755
 --- a/.github/atomaton-runtime/scripts/claim-turn.ts
 +++ b/.github/atomaton-runtime/scripts/claim-turn.ts
 @@ -587,12 +587,13 @@ function explainRefusal(result, env) {
@@ -622,7 +622,7 @@ index 3b89f90f..aeea1f60 100755
        claimHeld(thread, (seen) => mustSucceed(updateCommentFromView(seen, ask, original), `release the claim on #${number}`));
        return;
 diff --git a/.github/atomaton-runtime/scripts/close-with-remove-branch.ts b/.github/atomaton-runtime/scripts/close-with-remove-branch.ts
-index 9c442293..e799a7a3 100644
+index 9c4422930..e799a7a30 100644
 --- a/.github/atomaton-runtime/scripts/close-with-remove-branch.ts
 +++ b/.github/atomaton-runtime/scripts/close-with-remove-branch.ts
 @@ -548,12 +548,13 @@ function explainRefusal(result, env) {
@@ -679,7 +679,7 @@ index 9c442293..e799a7a3 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/collect-metrics.ts b/.github/atomaton-runtime/scripts/collect-metrics.ts
-index a09bb126..9e4e049a 100644
+index a09bb1268..9e4e049a4 100644
 --- a/.github/atomaton-runtime/scripts/collect-metrics.ts
 +++ b/.github/atomaton-runtime/scripts/collect-metrics.ts
 @@ -425,12 +425,13 @@ function explainRefusal(result, env) {
@@ -736,7 +736,7 @@ index a09bb126..9e4e049a 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/decide-reask.ts b/.github/atomaton-runtime/scripts/decide-reask.ts
-index 618f0acd..a1999003 100755
+index 618f0acdc..a19990030 100755
 --- a/.github/atomaton-runtime/scripts/decide-reask.ts
 +++ b/.github/atomaton-runtime/scripts/decide-reask.ts
 @@ -1074,12 +1074,13 @@ function explainRefusal(result, env) {
@@ -793,7 +793,7 @@ index 618f0acd..a1999003 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/decide-turn-ending.ts b/.github/atomaton-runtime/scripts/decide-turn-ending.ts
-index d7346fd7..8f49eb89 100755
+index d7346fd73..8f49eb89c 100755
 --- a/.github/atomaton-runtime/scripts/decide-turn-ending.ts
 +++ b/.github/atomaton-runtime/scripts/decide-turn-ending.ts
 @@ -1344,12 +1344,13 @@ function explainRefusal(result, env) {
@@ -850,7 +850,7 @@ index d7346fd7..8f49eb89 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/dispatch-agent.ts b/.github/atomaton-runtime/scripts/dispatch-agent.ts
-index 3e5eb00d..d879e898 100755
+index 3e5eb00d6..d879e8982 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-agent.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-agent.ts
 @@ -705,12 +705,13 @@ function explainRefusal(result, env) {
@@ -986,7 +986,7 @@ index 3e5eb00d..d879e898 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/dispatch-ci.ts b/.github/atomaton-runtime/scripts/dispatch-ci.ts
-index 52f2eb1e..9977293a 100755
+index 52f2eb1ea..9977293a7 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-ci.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-ci.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -1043,7 +1043,7 @@ index 52f2eb1e..9977293a 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts b/.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts
-index 0aa7b89f..3474b7ce 100755
+index 0aa7b89fc..3474b7cec 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-deploy-entry.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -1100,7 +1100,7 @@ index 0aa7b89f..3474b7ce 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts b/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts
-index c17ecc57..25fc6e42 100755
+index c17ecc57c..25fc6e424 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-if-siblings-done.ts
 @@ -724,12 +724,13 @@ function explainRefusal(result, env) {
@@ -1236,7 +1236,7 @@ index c17ecc57..25fc6e42 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/dispatch-new-tags.ts b/.github/atomaton-runtime/scripts/dispatch-new-tags.ts
-index d9a00b06..117307d8 100755
+index d9a00b062..117307d8e 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-new-tags.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-new-tags.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -1293,7 +1293,7 @@ index d9a00b06..117307d8 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/dispatch-post-merge.ts b/.github/atomaton-runtime/scripts/dispatch-post-merge.ts
-index bf080c72..a4c94d82 100755
+index bf080c72d..a4c94d820 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-post-merge.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-post-merge.ts
 @@ -690,12 +690,13 @@ function explainRefusal(result, env) {
@@ -1429,7 +1429,7 @@ index bf080c72..a4c94d82 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts b/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts
-index 1c5f67f7..ec4e5468 100755
+index 1c5f67f75..ec4e54680 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-pr-validation.ts
 @@ -575,12 +575,13 @@ function explainRefusal(result, env) {
@@ -1486,7 +1486,7 @@ index 1c5f67f7..ec4e5468 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/dispatch-update.ts b/.github/atomaton-runtime/scripts/dispatch-update.ts
-index 9c8eaf04..110d2609 100755
+index 9c8eaf044..110d26096 100755
 --- a/.github/atomaton-runtime/scripts/dispatch-update.ts
 +++ b/.github/atomaton-runtime/scripts/dispatch-update.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -1543,7 +1543,7 @@ index 9c8eaf04..110d2609 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/expire-checks-wait.ts b/.github/atomaton-runtime/scripts/expire-checks-wait.ts
-index 894eec06..c70a5624 100755
+index 894eec069..c70a5624f 100755
 --- a/.github/atomaton-runtime/scripts/expire-checks-wait.ts
 +++ b/.github/atomaton-runtime/scripts/expire-checks-wait.ts
 @@ -635,12 +635,13 @@ function explainRefusal(result, env) {
@@ -1600,7 +1600,7 @@ index 894eec06..c70a5624 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/fetch-events.ts b/.github/atomaton-runtime/scripts/fetch-events.ts
-index a81fe413..8f74056a 100755
+index a81fe413e..8f74056a5 100755
 --- a/.github/atomaton-runtime/scripts/fetch-events.ts
 +++ b/.github/atomaton-runtime/scripts/fetch-events.ts
 @@ -552,12 +552,13 @@ function explainRefusal(result, env) {
@@ -1719,7 +1719,7 @@ index a81fe413..8f74056a 100755
  
  // src/domain/work/node-type.ts
 diff --git a/.github/atomaton-runtime/scripts/freeze-guard.ts b/.github/atomaton-runtime/scripts/freeze-guard.ts
-index fe79f7d4..53593087 100644
+index fe79f7d49..53593087d 100644
 --- a/.github/atomaton-runtime/scripts/freeze-guard.ts
 +++ b/.github/atomaton-runtime/scripts/freeze-guard.ts
 @@ -546,12 +546,13 @@ function explainRefusal(result, env) {
@@ -1776,7 +1776,7 @@ index fe79f7d4..53593087 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/freeze-tree.ts b/.github/atomaton-runtime/scripts/freeze-tree.ts
-index 17e71e11..46d02586 100644
+index 17e71e113..46d025864 100644
 --- a/.github/atomaton-runtime/scripts/freeze-tree.ts
 +++ b/.github/atomaton-runtime/scripts/freeze-tree.ts
 @@ -722,12 +722,13 @@ function explainRefusal(result, env) {
@@ -1833,7 +1833,7 @@ index 17e71e11..46d02586 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/guard-command-on-closed.ts b/.github/atomaton-runtime/scripts/guard-command-on-closed.ts
-index cf2e237d..431ea90f 100755
+index cf2e237d4..431ea90fb 100755
 --- a/.github/atomaton-runtime/scripts/guard-command-on-closed.ts
 +++ b/.github/atomaton-runtime/scripts/guard-command-on-closed.ts
 @@ -577,12 +577,13 @@ function explainRefusal(result, env) {
@@ -1890,7 +1890,7 @@ index cf2e237d..431ea90f 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/guard-comment-during-run.ts b/.github/atomaton-runtime/scripts/guard-comment-during-run.ts
-index 08c6ec62..009dabd6 100755
+index 08c6ec62e..009dabd6e 100755
 --- a/.github/atomaton-runtime/scripts/guard-comment-during-run.ts
 +++ b/.github/atomaton-runtime/scripts/guard-comment-during-run.ts
 @@ -550,12 +550,13 @@ function explainRefusal(result, env) {
@@ -1947,7 +1947,7 @@ index 08c6ec62..009dabd6 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/launch-gate-waiting.ts b/.github/atomaton-runtime/scripts/launch-gate-waiting.ts
-index 77ab094f..c39243cf 100644
+index 77ab094fc..c39243cfe 100644
 --- a/.github/atomaton-runtime/scripts/launch-gate-waiting.ts
 +++ b/.github/atomaton-runtime/scripts/launch-gate-waiting.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -2004,7 +2004,7 @@ index 77ab094f..c39243cf 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/launch-gate.ts b/.github/atomaton-runtime/scripts/launch-gate.ts
-index 722e166a..1bd09f4c 100644
+index 722e166a5..1bd09f4c6 100644
 --- a/.github/atomaton-runtime/scripts/launch-gate.ts
 +++ b/.github/atomaton-runtime/scripts/launch-gate.ts
 @@ -693,12 +693,13 @@ function explainRefusal(result, env) {
@@ -2140,7 +2140,7 @@ index 722e166a..1bd09f4c 100644
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/log-rate-limit.ts b/.github/atomaton-runtime/scripts/log-rate-limit.ts
-index 195ad0a6..5d1fe8b5 100644
+index 195ad0a61..5d1fe8b57 100644
 --- a/.github/atomaton-runtime/scripts/log-rate-limit.ts
 +++ b/.github/atomaton-runtime/scripts/log-rate-limit.ts
 @@ -438,12 +438,13 @@ function explainRefusal(result, env) {
@@ -2197,7 +2197,7 @@ index 195ad0a6..5d1fe8b5 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/manage-dispatch-loop.ts b/.github/atomaton-runtime/scripts/manage-dispatch-loop.ts
-index a6150ccb..037bb5d9 100755
+index a6150ccb4..037bb5d94 100755
 --- a/.github/atomaton-runtime/scripts/manage-dispatch-loop.ts
 +++ b/.github/atomaton-runtime/scripts/manage-dispatch-loop.ts
 @@ -761,12 +761,13 @@ function explainRefusal(result, env) {
@@ -2254,7 +2254,7 @@ index a6150ccb..037bb5d9 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/manage-turn-labels.ts b/.github/atomaton-runtime/scripts/manage-turn-labels.ts
-index 001904c2..5ed95650 100755
+index 001904c28..5ed956509 100755
 --- a/.github/atomaton-runtime/scripts/manage-turn-labels.ts
 +++ b/.github/atomaton-runtime/scripts/manage-turn-labels.ts
 @@ -571,12 +571,13 @@ function explainRefusal(result, env) {
@@ -2311,7 +2311,7 @@ index 001904c2..5ed95650 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/merge-queue.ts b/.github/atomaton-runtime/scripts/merge-queue.ts
-index 52df1c83..fabdd136 100644
+index 52df1c834..fabdd136f 100644
 --- a/.github/atomaton-runtime/scripts/merge-queue.ts
 +++ b/.github/atomaton-runtime/scripts/merge-queue.ts
 @@ -809,12 +809,13 @@ function explainRefusal(result, env) {
@@ -2447,7 +2447,7 @@ index 52df1c83..fabdd136 100644
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/notify-limit-reached.ts b/.github/atomaton-runtime/scripts/notify-limit-reached.ts
-index b60be91c..a55f9106 100755
+index b60be91c7..a55f9106a 100755
 --- a/.github/atomaton-runtime/scripts/notify-limit-reached.ts
 +++ b/.github/atomaton-runtime/scripts/notify-limit-reached.ts
 @@ -559,12 +559,13 @@ function explainRefusal(result, env) {
@@ -2504,7 +2504,7 @@ index b60be91c..a55f9106 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/notify-new-release.ts b/.github/atomaton-runtime/scripts/notify-new-release.ts
-index 283492a6..047bacb7 100755
+index 283492a6f..047bacb74 100755
 --- a/.github/atomaton-runtime/scripts/notify-new-release.ts
 +++ b/.github/atomaton-runtime/scripts/notify-new-release.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -2561,7 +2561,7 @@ index 283492a6..047bacb7 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/notify-pr-rejected.ts b/.github/atomaton-runtime/scripts/notify-pr-rejected.ts
-index 96df10c3..1f192b04 100755
+index 96df10c38..1f192b049 100755
 --- a/.github/atomaton-runtime/scripts/notify-pr-rejected.ts
 +++ b/.github/atomaton-runtime/scripts/notify-pr-rejected.ts
 @@ -568,12 +568,13 @@ function explainRefusal(result, env) {
@@ -2618,7 +2618,7 @@ index 96df10c3..1f192b04 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/parse-comment-command.ts b/.github/atomaton-runtime/scripts/parse-comment-command.ts
-index cd07d143..0f40375b 100755
+index cd07d1435..0f40375b7 100755
 --- a/.github/atomaton-runtime/scripts/parse-comment-command.ts
 +++ b/.github/atomaton-runtime/scripts/parse-comment-command.ts
 @@ -719,12 +719,13 @@ function explainRefusal(result, env) {
@@ -2675,7 +2675,7 @@ index cd07d143..0f40375b 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/patrol-runner-health.ts b/.github/atomaton-runtime/scripts/patrol-runner-health.ts
-index 1984ecef..69e75e74 100644
+index 1984ecef7..69e75e742 100644
 --- a/.github/atomaton-runtime/scripts/patrol-runner-health.ts
 +++ b/.github/atomaton-runtime/scripts/patrol-runner-health.ts
 @@ -539,12 +539,13 @@ function explainRefusal(result, env) {
@@ -2732,7 +2732,7 @@ index 1984ecef..69e75e74 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/patrol-turns.ts b/.github/atomaton-runtime/scripts/patrol-turns.ts
-index 8fea5adb..c82201e3 100755
+index 8fea5adb3..c82201e3d 100755
 --- a/.github/atomaton-runtime/scripts/patrol-turns.ts
 +++ b/.github/atomaton-runtime/scripts/patrol-turns.ts
 @@ -741,12 +741,13 @@ function explainRefusal(result, env) {
@@ -2878,7 +2878,7 @@ index 8fea5adb..c82201e3 100755
    log13(`#${node.number}: ${agent} from the issue body \u2014 ${outcome}`);
    return outcome === "dispatched" ? "redispatched" : "skipped";
 diff --git a/.github/atomaton-runtime/scripts/plan-deploy.ts b/.github/atomaton-runtime/scripts/plan-deploy.ts
-index f777ee03..0dd39487 100755
+index f777ee034..0dd39487a 100755
 --- a/.github/atomaton-runtime/scripts/plan-deploy.ts
 +++ b/.github/atomaton-runtime/scripts/plan-deploy.ts
 @@ -940,12 +940,13 @@ function explainRefusal(result, env) {
@@ -2935,7 +2935,7 @@ index f777ee03..0dd39487 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/post-loop-limit-notice.ts b/.github/atomaton-runtime/scripts/post-loop-limit-notice.ts
-index 409c1eab..251c2ea5 100755
+index 409c1eab3..251c2ea50 100755
 --- a/.github/atomaton-runtime/scripts/post-loop-limit-notice.ts
 +++ b/.github/atomaton-runtime/scripts/post-loop-limit-notice.ts
 @@ -743,12 +743,13 @@ function explainRefusal(result, env) {
@@ -2992,7 +2992,7 @@ index 409c1eab..251c2ea5 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/post-notice-comment.ts b/.github/atomaton-runtime/scripts/post-notice-comment.ts
-index 6d3adf7d..3f9039c6 100644
+index 6d3adf7d2..3f9039c6a 100644
 --- a/.github/atomaton-runtime/scripts/post-notice-comment.ts
 +++ b/.github/atomaton-runtime/scripts/post-notice-comment.ts
 @@ -527,12 +527,13 @@ function explainRefusal(result, env) {
@@ -3049,7 +3049,7 @@ index 6d3adf7d..3f9039c6 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/post-result-comment.ts b/.github/atomaton-runtime/scripts/post-result-comment.ts
-index 58d58b6d..d5b248ed 100755
+index 58d58b6d7..d5b248ed1 100755
 --- a/.github/atomaton-runtime/scripts/post-result-comment.ts
 +++ b/.github/atomaton-runtime/scripts/post-result-comment.ts
 @@ -776,12 +776,13 @@ function explainRefusal(result, env) {
@@ -3106,7 +3106,7 @@ index 58d58b6d..d5b248ed 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/prune-atomaton-data.ts b/.github/atomaton-runtime/scripts/prune-atomaton-data.ts
-index d5fda76a..26311c9b 100755
+index d5fda76a6..26311c9b0 100755
 --- a/.github/atomaton-runtime/scripts/prune-atomaton-data.ts
 +++ b/.github/atomaton-runtime/scripts/prune-atomaton-data.ts
 @@ -544,12 +544,13 @@ function explainRefusal(result, env) {
@@ -3163,7 +3163,7 @@ index d5fda76a..26311c9b 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/prune-rescue-branches.ts b/.github/atomaton-runtime/scripts/prune-rescue-branches.ts
-index 77703836..b2496d35 100644
+index 77703836f..b2496d35a 100644
 --- a/.github/atomaton-runtime/scripts/prune-rescue-branches.ts
 +++ b/.github/atomaton-runtime/scripts/prune-rescue-branches.ts
 @@ -553,12 +553,13 @@ function explainRefusal(result, env) {
@@ -3220,7 +3220,7 @@ index 77703836..b2496d35 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/read-callees.ts b/.github/atomaton-runtime/scripts/read-callees.ts
-index 58877355..f40071df 100755
+index 58877355e..f40071df6 100755
 --- a/.github/atomaton-runtime/scripts/read-callees.ts
 +++ b/.github/atomaton-runtime/scripts/read-callees.ts
 @@ -542,12 +542,13 @@ function explainRefusal(result, env) {
@@ -3277,7 +3277,7 @@ index 58877355..f40071df 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/reconcile-github-session.ts b/.github/atomaton-runtime/scripts/reconcile-github-session.ts
-index 06f3fe86..c41d4e1d 100755
+index 06f3fe863..c41d4e1dd 100755
 --- a/.github/atomaton-runtime/scripts/reconcile-github-session.ts
 +++ b/.github/atomaton-runtime/scripts/reconcile-github-session.ts
 @@ -273,12 +273,13 @@ function explainRefusal(result, env) {
@@ -3296,7 +3296,7 @@ index 06f3fe86..c41d4e1d 100755
    });
    const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
 diff --git a/.github/atomaton-runtime/scripts/reconcile-run-ending.ts b/.github/atomaton-runtime/scripts/reconcile-run-ending.ts
-index 7a38f981..10e541e4 100755
+index 7a38f9819..10e541e44 100755
 --- a/.github/atomaton-runtime/scripts/reconcile-run-ending.ts
 +++ b/.github/atomaton-runtime/scripts/reconcile-run-ending.ts
 @@ -575,12 +575,13 @@ function explainRefusal(result, env) {
@@ -3353,7 +3353,7 @@ index 7a38f981..10e541e4 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/release-verify-entry.ts b/.github/atomaton-runtime/scripts/release-verify-entry.ts
-index d45a2529..74c660de 100755
+index d45a25294..74c660de6 100755
 --- a/.github/atomaton-runtime/scripts/release-verify-entry.ts
 +++ b/.github/atomaton-runtime/scripts/release-verify-entry.ts
 @@ -461,12 +461,13 @@ function explainRefusal(result, env) {
@@ -3410,7 +3410,7 @@ index d45a2529..74c660de 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/reopen-if-branch-remains.ts b/.github/atomaton-runtime/scripts/reopen-if-branch-remains.ts
-index d32889d0..f9d8ba45 100644
+index d32889d0f..f9d8ba45a 100644
 --- a/.github/atomaton-runtime/scripts/reopen-if-branch-remains.ts
 +++ b/.github/atomaton-runtime/scripts/reopen-if-branch-remains.ts
 @@ -538,12 +538,13 @@ function explainRefusal(result, env) {
@@ -3467,7 +3467,7 @@ index d32889d0..f9d8ba45 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/report-cancelled-run.ts b/.github/atomaton-runtime/scripts/report-cancelled-run.ts
-index 147493dc..76a8c5bc 100755
+index 147493dce..76a8c5bce 100755
 --- a/.github/atomaton-runtime/scripts/report-cancelled-run.ts
 +++ b/.github/atomaton-runtime/scripts/report-cancelled-run.ts
 @@ -774,12 +774,13 @@ function explainRefusal(result, env) {
@@ -3524,7 +3524,7 @@ index 147493dc..76a8c5bc 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/report-config-findings.ts b/.github/atomaton-runtime/scripts/report-config-findings.ts
-index 93bdb8ac..b2229aef 100755
+index 93bdb8aca..b2229aef5 100755
 --- a/.github/atomaton-runtime/scripts/report-config-findings.ts
 +++ b/.github/atomaton-runtime/scripts/report-config-findings.ts
 @@ -694,12 +694,13 @@ function explainRefusal(result, env) {
@@ -3660,7 +3660,7 @@ index 93bdb8ac..b2229aef 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/report-pre-claim-failure.ts b/.github/atomaton-runtime/scripts/report-pre-claim-failure.ts
-index 3a9f317a..9ece72a4 100755
+index 3a9f317af..9ece72a44 100755
 --- a/.github/atomaton-runtime/scripts/report-pre-claim-failure.ts
 +++ b/.github/atomaton-runtime/scripts/report-pre-claim-failure.ts
 @@ -550,12 +550,13 @@ function explainRefusal(result, env) {
@@ -3717,7 +3717,7 @@ index 3a9f317a..9ece72a4 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/report-validation-failure.ts b/.github/atomaton-runtime/scripts/report-validation-failure.ts
-index f63a8600..b9fec774 100644
+index f63a86003..b9fec7746 100644
 --- a/.github/atomaton-runtime/scripts/report-validation-failure.ts
 +++ b/.github/atomaton-runtime/scripts/report-validation-failure.ts
 @@ -575,12 +575,13 @@ function explainRefusal(result, env) {
@@ -3774,7 +3774,7 @@ index f63a8600..b9fec774 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/request-stop.ts b/.github/atomaton-runtime/scripts/request-stop.ts
-index fb98eba6..7d55a30e 100755
+index fb98eba6b..7d55a30e5 100755
 --- a/.github/atomaton-runtime/scripts/request-stop.ts
 +++ b/.github/atomaton-runtime/scripts/request-stop.ts
 @@ -693,12 +693,13 @@ function explainRefusal(result, env) {
@@ -3910,7 +3910,7 @@ index fb98eba6..7d55a30e 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/rescue-work-tree.ts b/.github/atomaton-runtime/scripts/rescue-work-tree.ts
-index b7c5ebca..d2ca243f 100644
+index b7c5ebca7..d2ca243f8 100644
 --- a/.github/atomaton-runtime/scripts/rescue-work-tree.ts
 +++ b/.github/atomaton-runtime/scripts/rescue-work-tree.ts
 @@ -196,12 +196,13 @@ function pause(ms) {
@@ -3929,7 +3929,7 @@ index b7c5ebca..d2ca243f 100644
    });
    const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
 diff --git a/.github/atomaton-runtime/scripts/resolve-entry-agent.ts b/.github/atomaton-runtime/scripts/resolve-entry-agent.ts
-index 971a2bef..10144fab 100755
+index 971a2befc..10144fabd 100755
 --- a/.github/atomaton-runtime/scripts/resolve-entry-agent.ts
 +++ b/.github/atomaton-runtime/scripts/resolve-entry-agent.ts
 @@ -722,12 +722,13 @@ function explainRefusal(result, env) {
@@ -3986,7 +3986,7 @@ index 971a2bef..10144fab 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resolve-issue-branch.ts b/.github/atomaton-runtime/scripts/resolve-issue-branch.ts
-index 7a62dccd..30d4a1b6 100755
+index 7a62dccd4..30d4a1b60 100755
 --- a/.github/atomaton-runtime/scripts/resolve-issue-branch.ts
 +++ b/.github/atomaton-runtime/scripts/resolve-issue-branch.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -4043,7 +4043,7 @@ index 7a62dccd..30d4a1b6 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resolve-notify.ts b/.github/atomaton-runtime/scripts/resolve-notify.ts
-index 999a193a..e826d1dd 100755
+index 999a193a6..e826d1ddf 100755
 --- a/.github/atomaton-runtime/scripts/resolve-notify.ts
 +++ b/.github/atomaton-runtime/scripts/resolve-notify.ts
 @@ -571,12 +571,13 @@ function explainRefusal(result, env) {
@@ -4100,7 +4100,7 @@ index 999a193a..e826d1dd 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts b/.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts
-index 02d8d56c..9af6f8d2 100755
+index 02d8d56cd..9af6f8d2f 100755
 --- a/.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts
 +++ b/.github/atomaton-runtime/scripts/resolve-orchestrator-parent.ts
 @@ -551,12 +551,13 @@ function explainRefusal(result, env) {
@@ -4157,7 +4157,7 @@ index 02d8d56c..9af6f8d2 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resolve-pr-branch.ts b/.github/atomaton-runtime/scripts/resolve-pr-branch.ts
-index e76e81d1..e5ac9176 100755
+index e76e81d11..e5ac91769 100755
 --- a/.github/atomaton-runtime/scripts/resolve-pr-branch.ts
 +++ b/.github/atomaton-runtime/scripts/resolve-pr-branch.ts
 @@ -471,12 +471,13 @@ function explainRefusal(result, env) {
@@ -4214,7 +4214,7 @@ index e76e81d1..e5ac9176 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resolve-resume-agent.ts b/.github/atomaton-runtime/scripts/resolve-resume-agent.ts
-index 1fb34be7..a07d0f97 100755
+index 1fb34be75..a07d0f97c 100755
 --- a/.github/atomaton-runtime/scripts/resolve-resume-agent.ts
 +++ b/.github/atomaton-runtime/scripts/resolve-resume-agent.ts
 @@ -559,12 +559,13 @@ function explainRefusal(result, env) {
@@ -4271,7 +4271,7 @@ index 1fb34be7..a07d0f97 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/restore-workspace.ts b/.github/atomaton-runtime/scripts/restore-workspace.ts
-index e5bf38a8..5df31388 100755
+index e5bf38a88..5df31388d 100755
 --- a/.github/atomaton-runtime/scripts/restore-workspace.ts
 +++ b/.github/atomaton-runtime/scripts/restore-workspace.ts
 @@ -562,12 +562,13 @@ function explainRefusal(result, env) {
@@ -4328,7 +4328,7 @@ index e5bf38a8..5df31388 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resume-subtree.ts b/.github/atomaton-runtime/scripts/resume-subtree.ts
-index 8813f9ac..63d40021 100755
+index 8813f9acb..63d400211 100755
 --- a/.github/atomaton-runtime/scripts/resume-subtree.ts
 +++ b/.github/atomaton-runtime/scripts/resume-subtree.ts
 @@ -571,12 +571,13 @@ function explainRefusal(result, env) {
@@ -4385,7 +4385,7 @@ index 8813f9ac..63d40021 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/resume-waiting-issue.ts b/.github/atomaton-runtime/scripts/resume-waiting-issue.ts
-index 86e0d4cd..754694b5 100755
+index 86e0d4cda..754694b50 100755
 --- a/.github/atomaton-runtime/scripts/resume-waiting-issue.ts
 +++ b/.github/atomaton-runtime/scripts/resume-waiting-issue.ts
 @@ -693,12 +693,13 @@ function explainRefusal(result, env) {
@@ -4521,7 +4521,7 @@ index 86e0d4cd..754694b5 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/save-agent-session.ts b/.github/atomaton-runtime/scripts/save-agent-session.ts
-index 215ee3c8..573ff6a1 100755
+index 215ee3c82..573ff6a1d 100755
 --- a/.github/atomaton-runtime/scripts/save-agent-session.ts
 +++ b/.github/atomaton-runtime/scripts/save-agent-session.ts
 @@ -543,12 +543,13 @@ function explainRefusal(result, env) {
@@ -4578,7 +4578,7 @@ index 215ee3c8..573ff6a1 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/scan-secrets.ts b/.github/atomaton-runtime/scripts/scan-secrets.ts
-index 2168c3d6..e92a3fae 100755
+index 2168c3d6a..e92a3faec 100755
 --- a/.github/atomaton-runtime/scripts/scan-secrets.ts
 +++ b/.github/atomaton-runtime/scripts/scan-secrets.ts
 @@ -149,12 +149,13 @@ function pause(ms) {
@@ -4597,7 +4597,7 @@ index 2168c3d6..e92a3fae 100755
    });
    const stdout = proc.stdout ? proc.stdout.toString("utf8").trim() : "";
 diff --git a/.github/atomaton-runtime/scripts/signal-validation.ts b/.github/atomaton-runtime/scripts/signal-validation.ts
-index 432b7cd2..f38a0176 100644
+index 432b7cd23..f38a0176c 100644
 --- a/.github/atomaton-runtime/scripts/signal-validation.ts
 +++ b/.github/atomaton-runtime/scripts/signal-validation.ts
 @@ -743,12 +743,13 @@ function explainRefusal(result, env) {
@@ -4654,7 +4654,7 @@ index 432b7cd2..f38a0176 100644
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/stop-on-close.ts b/.github/atomaton-runtime/scripts/stop-on-close.ts
-index 649dadcf..1dd7d7ad 100755
+index 649dadcf7..1dd7d7ad0 100755
 --- a/.github/atomaton-runtime/scripts/stop-on-close.ts
 +++ b/.github/atomaton-runtime/scripts/stop-on-close.ts
 @@ -863,12 +863,13 @@ function explainRefusal(result, env) {
@@ -4711,7 +4711,7 @@ index 649dadcf..1dd7d7ad 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/stop-on-pr-close.ts b/.github/atomaton-runtime/scripts/stop-on-pr-close.ts
-index 5c434f70..d8decf49 100755
+index 5c434f709..d8decf498 100755
 --- a/.github/atomaton-runtime/scripts/stop-on-pr-close.ts
 +++ b/.github/atomaton-runtime/scripts/stop-on-pr-close.ts
 @@ -1049,12 +1049,13 @@ function explainRefusal(result, env) {
@@ -4768,7 +4768,7 @@ index 5c434f70..d8decf49 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/unfreeze-tree.ts b/.github/atomaton-runtime/scripts/unfreeze-tree.ts
-index 95e0471c..3388d704 100644
+index 95e0471c1..3388d7048 100644
 --- a/.github/atomaton-runtime/scripts/unfreeze-tree.ts
 +++ b/.github/atomaton-runtime/scripts/unfreeze-tree.ts
 @@ -706,12 +706,13 @@ function explainRefusal(result, env) {
@@ -4904,7 +4904,7 @@ index 95e0471c..3388d704 100644
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/scripts/update-atomaton.ts b/.github/atomaton-runtime/scripts/update-atomaton.ts
-index 592a9007..6bfa2709 100755
+index 592a9007c..6bfa2709d 100755
 --- a/.github/atomaton-runtime/scripts/update-atomaton.ts
 +++ b/.github/atomaton-runtime/scripts/update-atomaton.ts
 @@ -654,12 +654,13 @@ function explainRefusal(result, env) {
@@ -4997,7 +4997,7 @@ index 592a9007..6bfa2709 100755
  function closePullRequest(repo, number, comment) {
    return gh("pr", "close", String(number), "--repo", repo, ...comment === undefined ? [] : ["--comment", comment]);
 diff --git a/.github/atomaton-runtime/scripts/validate-deliverable.ts b/.github/atomaton-runtime/scripts/validate-deliverable.ts
-index e2dfeb41..c6630bd4 100755
+index e2dfeb418..c6630bd48 100755
 --- a/.github/atomaton-runtime/scripts/validate-deliverable.ts
 +++ b/.github/atomaton-runtime/scripts/validate-deliverable.ts
 @@ -1539,12 +1539,13 @@ function explainRefusal(result, env) {
@@ -5054,7 +5054,7 @@ index e2dfeb41..c6630bd4 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/validate-pull-request.ts b/.github/atomaton-runtime/scripts/validate-pull-request.ts
-index ab38211f..5b6106ab 100755
+index ab38211fc..5b6106ab1 100755
 --- a/.github/atomaton-runtime/scripts/validate-pull-request.ts
 +++ b/.github/atomaton-runtime/scripts/validate-pull-request.ts
 @@ -576,12 +576,13 @@ function explainRefusal(result, env) {
@@ -5111,7 +5111,7 @@ index ab38211f..5b6106ab 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/verify-update-overwrite.ts b/.github/atomaton-runtime/scripts/verify-update-overwrite.ts
-index b44a6c57..264335f5 100755
+index b44a6c57c..264335f5a 100755
 --- a/.github/atomaton-runtime/scripts/verify-update-overwrite.ts
 +++ b/.github/atomaton-runtime/scripts/verify-update-overwrite.ts
 @@ -434,12 +434,13 @@ function explainRefusal(result, env) {
@@ -5168,7 +5168,7 @@ index b44a6c57..264335f5 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/watch-for-stop.ts b/.github/atomaton-runtime/scripts/watch-for-stop.ts
-index 38bc63a1..e26740e5 100755
+index 38bc63a11..e26740e58 100755
 --- a/.github/atomaton-runtime/scripts/watch-for-stop.ts
 +++ b/.github/atomaton-runtime/scripts/watch-for-stop.ts
 @@ -541,12 +541,13 @@ function explainRefusal(result, env) {
@@ -5225,7 +5225,7 @@ index 38bc63a1..e26740e5 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts b/.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts
-index 239943fc..9a9c0c01 100755
+index 239943fcc..9a9c0c015 100755
 --- a/.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts
 +++ b/.github/atomaton-runtime/scripts/write-issue-tree-dashboard.ts
 @@ -553,12 +553,13 @@ function explainRefusal(result, env) {
@@ -5282,7 +5282,7 @@ index 239943fc..9a9c0c01 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/tools/mcp/atomaton.ts b/.github/atomaton-runtime/tools/mcp/atomaton.ts
-index 9ae21cf8..285ca367 100755
+index 9ae21cf85..285ca367e 100755
 --- a/.github/atomaton-runtime/tools/mcp/atomaton.ts
 +++ b/.github/atomaton-runtime/tools/mcp/atomaton.ts
 @@ -7376,12 +7376,13 @@ function explainRefusal(result, env) {
@@ -5418,7 +5418,7 @@ index 9ae21cf8..285ca367 100755
      if (typeof checked === "string")
        return checked;
 diff --git a/.github/atomaton-runtime/tools/mcp/attachments.ts b/.github/atomaton-runtime/tools/mcp/attachments.ts
-index 87f7d590..609b4973 100755
+index 87f7d590b..609b49739 100755
 --- a/.github/atomaton-runtime/tools/mcp/attachments.ts
 +++ b/.github/atomaton-runtime/tools/mcp/attachments.ts
 @@ -18466,12 +18466,13 @@ function explainRefusal(result, env) {
@@ -5475,7 +5475,7 @@ index 87f7d590..609b4973 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/tools/mcp/github-public.ts b/.github/atomaton-runtime/tools/mcp/github-public.ts
-index 6eb172aa..e82110e2 100755
+index 6eb172aac..e82110e2b 100755
 --- a/.github/atomaton-runtime/tools/mcp/github-public.ts
 +++ b/.github/atomaton-runtime/tools/mcp/github-public.ts
 @@ -18441,12 +18441,13 @@ function explainRefusal(result, env) {
@@ -5532,7 +5532,7 @@ index 6eb172aa..e82110e2 100755
  function countNotModified() {
    calls.recordNotModified();
 diff --git a/.github/atomaton-runtime/tools/mcp/github.ts b/.github/atomaton-runtime/tools/mcp/github.ts
-index d99b8c16..d0c69ac2 100755
+index d99b8c16b..d0c69ac25 100755
 --- a/.github/atomaton-runtime/tools/mcp/github.ts
 +++ b/.github/atomaton-runtime/tools/mcp/github.ts
 @@ -18631,12 +18631,13 @@ function explainRefusal(result, env) {
@@ -5815,7 +5815,7 @@ index d99b8c16..d0c69ac2 100755
    defineMcpTool({ name: "search_remote_code", description: "Search committed repo code via GitHub (read-only; excludes uncommitted).", schema: SEARCH_CODE_SCHEMA, handler: searchCode }),
    defineMcpTool({ name: "get_branch", description: "Read remote branch metadata (read-only): `{branch, exists, sha?, protected?}`.", schema: GET_BRANCH_SCHEMA, handler: getBranch }),
 diff --git a/.github/atomaton-runtime/tools/mcp/search.ts b/.github/atomaton-runtime/tools/mcp/search.ts
-index f89965f1..e8ad8c19 100755
+index f89965f16..e8ad8c191 100755
 --- a/.github/atomaton-runtime/tools/mcp/search.ts
 +++ b/.github/atomaton-runtime/tools/mcp/search.ts
 @@ -19749,12 +19749,13 @@ function explainRefusal(result, env) {
@@ -5871,3 +5871,154 @@ index f89965f1..e8ad8c19 100755
  }
  function countNotModified() {
    calls.recordNotModified();
+diff --git a/.github/atomaton/agent-definitions/antigravity-reviewer.md b/.github/atomaton/agent-definitions/antigravity-reviewer.md
+index f53926f49..7b599b370 100644
+--- a/.github/atomaton/agent-definitions/antigravity-reviewer.md
++++ b/.github/atomaton/agent-definitions/antigravity-reviewer.md
+@@ -43,9 +43,11 @@ you have not seen. Its comments, and any earlier rounds on it, are there too. Ca
+ request — not to fetch what you already have.
+ 
+ What `get_pr_diff` answers with is a saved path and a summary — the number of files,
+-insertions and deletions, and `truncated` with the count of characters not in the
+-file — not the diff. Read the part you want from that path with `read` and a line
+-range, and `grep -n '^diff --git' <path>` to see where each file's section starts.
++insertions and deletions, and `truncated` with `dropped` (characters cut at the file
++size limit) plus, when the per-file fallback lacked patches or had unparseable entries,
++`omitted_patches` and `unreadable_entries` — not the diff. Read the part you want from
++that path with `read` and a line range, and `grep -n '^diff --git' <path>` to see where
++each file's section starts.
+ 
+ So your reads are not for the diff. They are for everything the diff does not
+ contain, which is where the defects a diff cannot show you live: the callers of
+diff --git a/.github/atomaton/agent-definitions/reviewer.md b/.github/atomaton/agent-definitions/reviewer.md
+index b80cd46a2..d447d716b 100644
+--- a/.github/atomaton/agent-definitions/reviewer.md
++++ b/.github/atomaton/agent-definitions/reviewer.md
+@@ -35,9 +35,11 @@ you have not seen. Its comments, and any earlier rounds on it, are there too. Ca
+ request — not to fetch what you already have.
+ 
+ What `get_pr_diff` answers with is a saved path and a summary — the number of files,
+-insertions and deletions, and `truncated` with the count of characters not in the
+-file — not the diff. Read the part you want from that path with `read` and a line
+-range, and `grep -n '^diff --git' <path>` to see where each file's section starts.
++insertions and deletions, and `truncated` with `dropped` (characters cut at the file
++size limit) plus, when the per-file fallback lacked patches or had unparseable entries,
++`omitted_patches` and `unreadable_entries` — not the diff. Read the part you want from
++that path with `read` and a line range, and `grep -n '^diff --git' <path>` to see where
++each file's section starts.
+ 
+ So your reads are not for the diff. They are for everything the diff does not
+ contain, which is where the defects a diff cannot show you live: the callers of
+@@ -73,13 +75,18 @@ down is what the summary has to keep.
+ Then state coverage in the comment, near its top: which files you read in full. This is
+ required on every review; for a small diff one line ("read all N files") is enough.
+ 
+-One case leaves part of a diff unread: `get_pr_diff` answers `truncated`, because the
+-saved file has a size limit of its own. Then name the files you could not read, the one
+-the cut falls in included. Where their names are past the cut too, name the last file
+-you reached and how many of `files_changed` are missing. Do not conclude that the pull
+-request has no merge-blocking defects, do not call `merge_pr`, and end by calling the
+-person this work belongs to. That holds when you found defects as well: list them in
+-the same comment and write no directive line.
++One case leaves part of a diff unread: `get_pr_diff` answers `truncated`, either because
++the saved file hit its size limit (`dropped > 0`) or because the `pulls/<n>/files`
++fallback omitted patches (`omitted_patches > 0`) or had entries that could not be parsed
++(`unreadable_entries > 0`). Then name the files you could not read, the one the cut falls
++in included. Where names are past the cut, name the last file you reached and how many of
++`files_changed` are missing. Where patches were omitted, locate the `[diff not shown:`
++placeholders right after each `diff --git` header in the saved file (a diff itself can
++contain that literal string inside a hunk), list the affected files, and report
++`unreadable_entries` when present because those entries' names are unknown. Do not
++conclude that the pull request has no merge-blocking defects, do not call `merge_pr`, and
++end by calling the person this work belongs to. That holds when you found defects as well:
++list them in the same comment and write no directive line.
+ 
+ An unverified "this is unused" is a blocker, not a saving. The author sees the
+ surface they were working on; a consumer in another file is exactly what they
+@@ -181,7 +188,7 @@ The three outcomes every role shares are in `Ending a run` above, and they apply
+ | `check_merge_readiness` reports `conflicting` | the return in "A conflict with the base comes first" below, in place of every other row |
+ | The pull request holds the tests alone, and they pass the review below | begin the response with the directive line naming the agent the body's `Opened by` line names, with "implement"; do not merge |
+ | The review found merge-blocking defects | begin the response with the directive line naming the agent the body's `Opened by` line names (below), then list only the defects you have evidence for: for each, the failing behaviour, where it is, and the correction required |
+-| `get_pr_diff` answered `truncated` | no `merge_pr` and no directive line: report the defects found and the files not read, and end by calling the person this work belongs to (see "Read all of the diff in this run") |
++| `get_pr_diff` answered `truncated` (size limit, omitted patches, or unreadable entries) | no `merge_pr` and no directive line: report the defects found, the files not read, and any `omitted_patches` / `unreadable_entries` counts, and end by calling the person this work belongs to (see "Read all of the diff in this run") |
+ | No defects, and `check_merge_readiness(pull_number=...)` reports ready | `merge_pr` |
+ | No defects, but it reports blockers | act by kind, using the table below, then end |
+ 
+diff --git a/.github/atomaton/skills/design/explainer-video/SKILL.md b/.github/atomaton/skills/design/explainer-video/SKILL.md
+index d716ded3c..225d4ca29 100644
+--- a/.github/atomaton/skills/design/explainer-video/SKILL.md
++++ b/.github/atomaton/skills/design/explainer-video/SKILL.md
+@@ -43,21 +43,35 @@ timeline, a side-by-side, a single number growing — draw that, and keep only w
+ 
+ 1. **The lesson, in one sentence.** "After these seconds the viewer can answer: ___."
+    A segment that does not serve that sentence is time to cut, not to fill.
+-2. **The beat sheet.** An explainer that teaches usually has these beats; scale the
+-   seconds to the length you were asked for.
++2. **The beat sheet.** Open by stating what this video is for — what the viewer
++   will understand or decide — in the first few seconds, then move into the Hook.
++   Scale the seconds to the length you were asked for.
+ 
+    | Beat | 30s | 60s | What it does |
+    | --- | --- | --- | --- |
+-   | Hook | 0–5 | 0–9 | a counter-intuitive fact or question — buys attention |
+-   | Tension | 5–11 | 9–17 | why the obvious answer fails |
+-   | Mechanism | 11–20 | 17–38 | how it actually works: the "why", not the "what" |
+-   | Boundary | 20–25 | 38–48 | where the rule breaks — stops over-generalising |
++   | Goal | 0–3 | 0–5 | what this video is for — what to decide or what becomes clear |
++   | Hook | 3–7 | 5–12 | a counter-intuitive fact or question — buys attention |
++   | Tension | 7–12 | 12–20 | why the obvious answer fails |
++   | Mechanism | 12–21 | 20–39 | how it actually works: the "why", not the "what" |
++   | Boundary | 21–25 | 39–48 | where the rule breaks — stops over-generalising |
+    | Payoff | 25–30 | 48–60 | what to do with it: a rule of thumb, not a slogan |
+ 
+-3. **One claim per segment.** Write the sentence first, then design a picture that
+-   *proves* it. A segment needing two sentences is two segments. Nothing checks
+-   this; it is the difference between a lesson and a slideshow.
+-4. **Every fact.** A number, an ID, a version, a price or a statistic that appears
++   When the video asks the viewer to make a decision, spend the body explaining
++   every option and how they differ — not only the recommended one — so the viewer
++   can choose from watching alone without reading accompanying prose.
++
++3. **One claim per screen, simple motion.** Write the sentence first, then design
++   a picture that *proves* it. A segment needing two sentences or two ideas on
++   screen is two segments. Keep motion strictly explanatory — reveal items in the
++   order they are discussed and move a highlight or pointer to what changes — and
++   leave out decorative animation. Nothing checks this; it is the difference
++   between a lesson and a slideshow.
++4. **Show the real artifact, then point at it.** Do not settle for abstract boxes
++   and generic labels. Reproduce the actual comment body, UI screen, command
++   output, or configuration lines in canvas layout, then draw a red box,
++   highlight, or arrow on the exact part that reacts or changes so the viewer sees
++   what you mean immediately.
++5. **Every fact.** A number, an ID, a version, a price or a statistic that appears
+    on screen comes from a real run, or is labelled as illustrative. `check.mjs`
+    never validates facts, and a plausible invented number is the fastest way to
+    lose the audience that would have trusted the rest.
+@@ -69,16 +83,22 @@ timeline, a side-by-side, a single number growing — draw that, and keep only w
+    | a price, a limit, a latency | the vendor's documented figure, or your own measurement |
+    | anything you did not measure | label it: 「例」 / "illustrative" |
+ 
+-5. **The narration**, written before the drawing. One idea per line, spoken
++6. **The narration**, written before the drawing. One idea per line, spoken
+    register, concrete numbers instead of adjectives, numbers spelled the way they
+    should be read.
+-6. **The picture** — copy `template.html`, edit only the CONTENT section first.
+-7. `check.mjs` until every line is ✓.
+-8. **Look** at the previews.
+-9. `make-video.mjs`, then publish.
++7. **The picture** — copy `template.html`, edit only the CONTENT section first.
++8. `check.mjs` until every line is ✓.
++9. **Look** at the previews.
++10. `make-video.mjs`, then publish.
+ 
+ ## Narration: voice, and how much fits
+ 
++Spoken narration is the default; use `--no-audio` only as a temporary motion
++check. Include the three anchors in the spoken script, not only on screen: the
++opening goal (what this video is for), what the red box or highlight is pointing
++to on the real artifact, and — when asking for a decision — how each option
++differs.
++
+ `--voice` picks an `edge-tts` voice. Measured against the live voice list:
+ 
+ | Language | Default | Alternative |
