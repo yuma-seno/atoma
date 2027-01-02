@@ -387,7 +387,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
             // its usage is distinct from the run's so the totals say whether it
             // was counted (#436).
             let (prompt_tokens, total_tokens) = match n {
-                1 => (50_000, 50_001),
+                1 => (22_000, 22_001),
                 2 => {
                     *self.summary_request.lock().unwrap() = messages.to_vec();
                     (7_000, 7_001)
@@ -454,7 +454,7 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     };
     tool_def.name = "stub".to_string();
 
-    let mut agent = agent_with_limit(Some(40_000));
+    let mut agent = agent_with_limit(Some(27_000));
     agent.mcp_servers = vec!["stub".to_string()];
 
     let out_session = dir.path().join("session.json");
@@ -511,8 +511,8 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     let seen = std::fs::read_to_string(&marker).expect("the hook should have written what it saw");
     let payload: serde_json::Value = serde_json::from_str(&seen).expect("the payload is JSON");
     assert_eq!(payload["agent"], "BudgetAgent");
-    assert_eq!(payload["prompt_tokens"], 50_000);
-    assert_eq!(payload["context_limit"], 40_000);
+    assert_eq!(payload["prompt_tokens"], 22_000);
+    assert_eq!(payload["context_limit"], 27_000);
     assert_eq!(
         payload["session_path"].as_str().unwrap(),
         out_session.display().to_string(),
@@ -566,11 +566,11 @@ async fn a_tools_file_hook_runs_before_the_session_is_replaced() {
     // None because this scripted provider reports none, on the same rule as the
     // per-inference path.
     assert_eq!(
-        facts.usage.prompt_tokens, 58_000,
+        facts.usage.prompt_tokens, 30_000,
         "the summary's prompt is part of the run's usage"
     );
     assert_eq!(facts.usage.completion_tokens, 3);
-    assert_eq!(facts.usage.total_tokens, 58_003);
+    assert_eq!(facts.usage.total_tokens, 30_003);
     // ...but it is not the budget's measurement: that stays the last inference of
     // the conversation, whose replacement prompt no longer holds the old history.
     assert_eq!(
