@@ -179,13 +179,13 @@ var FREEZE_STOP_TAG = makeCompoundTag("freeze-stop", String.raw`(\d+) agent=([A-
 }, ({ freeze, agent }) => `${freeze} agent=${agent}`, () => "atomaton:freeze-stop");
 var FROZEN_COMMAND_TAG = numericTag("frozen-command");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|launched|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}|unread))?`, (match) => {
   const verb = match[1];
   const answers = match[2];
   const run = match[3];
   if (verb === undefined || answers === undefined || run === undefined)
     return;
-  const to = match[4];
+  const to = match[4] === "subtree" ? undefined : match[4];
   const checksSha = match[5];
   return {
     verb,
@@ -308,12 +308,10 @@ function endedTag(ending) {
       return "limit";
     case "handed-off":
       return "handoff";
-    case "parked":
-      return "waiting";
-    case "awaiting-checks":
-      return "waiting";
     case "chain-over":
       return "refused";
+    case "parked":
+    case "awaiting-checks":
     case "failed":
     case "no-report":
     case "finished":
@@ -978,14 +976,18 @@ function commentOnVerified(repo, number, body) {
     readError
   };
 }
+function commentOnVerifiedFromView(view, body) {
+  return commentOnVerified(view.repo, view.number, body);
+}
 
 // src/entrypoints/machinery/lib/posted-comment.ts
 async function postCommentVerified(args) {
-  const repo = args.repo.trim();
+  const repo = (args.view ?? args).repo.trim();
+  const number = (args.view ?? args).number;
   if (repo === "") {
     throw new Error(`could not post ${args.what}: no repository to post to`);
   }
-  const posted = commentOnVerified(repo, args.number, args.body);
+  const posted = args.view ? commentOnVerifiedFromView(args.view, args.body) : commentOnVerified(repo, number, args.body);
   if (posted.ok) {
     if (posted.id === null) {
       throw new Error(`could not post ${args.what}: the post answered ok with no id to read back`);
@@ -996,7 +998,7 @@ async function postCommentVerified(args) {
     throw new Error(`could not post ${args.what}: ${posted.stderr}`);
   }
   if (!posted.readOk) {
-    throw new Error(`${args.what} never read back on #${args.number} (comment ${posted.id}): ${posted.readError}`);
+    throw new Error(`${args.what} never read back on #${number} (comment ${posted.id}): ${posted.readError}`);
   }
   throw new Error(`${args.what} did not read back as written: comment ${posted.id} was accepted ` + `with a different body (${describeMismatch(args.body.trim(), posted.readBack.trim())})`);
 }

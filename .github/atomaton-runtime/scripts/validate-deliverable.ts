@@ -105,6 +105,7 @@ var RUN_CREDENTIALS = [
   "ANTIGRAVITY_OAUTH_TOKEN_FILE",
   "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE",
   "CODEX_API_KEY",
+  "CODEX_AUTH_JSON",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -1103,7 +1104,7 @@ function readConfigText(text, path) {
 }
 
 // src/domain/machinery/atoma-pin.ts
-var ATOMA_DEFAULT_VERSION = "v0.12.18";
+var ATOMA_DEFAULT_VERSION = "v0.12.19";
 
 // src/entrypoints/machinery/lib/release-files.ts
 import { existsSync as existsSync4, mkdtempSync, readFileSync as readFileSync5, rmSync as rmSync2 } from "fs";

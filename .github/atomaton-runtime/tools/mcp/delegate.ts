@@ -17625,13 +17625,13 @@ var FREEZE_STOP_TAG = makeCompoundTag("freeze-stop", String.raw`(\d+) agent=([A-
 }, ({ freeze, agent }) => `${freeze} agent=${agent}`, () => "atomaton:freeze-stop");
 var FROZEN_COMMAND_TAG = numericTag("frozen-command");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|launched|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}|unread))?`, (match) => {
   const verb = match[1];
   const answers = match[2];
   const run = match[3];
   if (verb === undefined || answers === undefined || run === undefined)
     return;
-  const to = match[4];
+  const to = match[4] === "subtree" ? undefined : match[4];
   const checksSha = match[5];
   return {
     verb,
@@ -18072,15 +18072,15 @@ var PROVIDERS = [
   "codex"
 ];
 var ACP_PROVIDERS = ["claude-code", "codex", "antigravity"];
-var CREDENTIAL_OF_PROVIDER = {
-  openai: "OPENAI_API_KEY",
-  openrouter: "OPENROUTER_API_KEY",
-  orcarouter: "ORCAROUTER_API_KEY",
-  anthropic: "ANTHROPIC_API_KEY",
-  "github-copilot": "ATOMA_COPILOT_TOKEN",
-  "claude-code": "CLAUDE_CODE_OAUTH_TOKEN",
-  antigravity: "ANTIGRAVITY_OAUTH_TOKEN_FILE",
-  codex: "CODEX_API_KEY"
+var CREDENTIALS_OF_PROVIDER = {
+  openai: ["OPENAI_API_KEY"],
+  openrouter: ["OPENROUTER_API_KEY"],
+  orcarouter: ["ORCAROUTER_API_KEY"],
+  anthropic: ["ANTHROPIC_API_KEY"],
+  "github-copilot": ["ATOMA_COPILOT_TOKEN"],
+  "claude-code": ["CLAUDE_CODE_OAUTH_TOKEN"],
+  antigravity: ["ANTIGRAVITY_OAUTH_TOKEN_FILE"],
+  codex: ["CODEX_API_KEY", "CODEX_AUTH_JSON"]
 };
 var HAS_RESPONSES_VARIANT = ["openai", "openrouter", "orcarouter"];
 class ModelsConfigError extends Error {
@@ -18165,10 +18165,10 @@ class SelectionError extends Error {
   }
 }
 function selectRow(agent, entry, credentials) {
-  const row = entry.models.find((candidate) => credentials.includes(CREDENTIAL_OF_PROVIDER[candidate.provider]));
+  const row = entry.models.find((candidate) => CREDENTIALS_OF_PROVIDER[candidate.provider].some((cred) => credentials.includes(cred)));
   if (row !== undefined)
     return row;
-  const listed = entry.models.map((r) => `${r.provider} (${CREDENTIAL_OF_PROVIDER[r.provider]})`).join(", ");
+  const listed = entry.models.map((r) => `${r.provider} (${CREDENTIALS_OF_PROVIDER[r.provider].join(" / ")})`).join(", ");
   throw new SelectionError(`no model can be chosen for agent '${agent}': none of its providers has a secret. ` + `models.yaml lists ${listed}. Secrets set: ${credentials.length === 0 ? "(none)" : credentials.join(", ")}. ` + `Add the secret for one of them, or add a provider you have a secret for to the list.`);
 }
 function isFree(row) {
@@ -18416,6 +18416,7 @@ var RUN_CREDENTIALS = [
   "ANTIGRAVITY_OAUTH_TOKEN_FILE",
   "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE",
   "CODEX_API_KEY",
+  "CODEX_AUTH_JSON",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [

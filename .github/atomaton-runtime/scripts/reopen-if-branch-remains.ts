@@ -780,17 +780,22 @@ function splitConcatenatedJson(text) {
 }
 
 // src/adapters/github/ops/comment.ts
-function commentOn(repo, number, body) {
-  return commentOnDetailed(repo, number, body).ok;
-}
 function commentOnDetailed(repo, number, body) {
   const result = gh("issue", "comment", String(number), ...repo ? ["--repo", repo] : [], "--body", body);
   return { ...result, ok: result.code === 0 };
+}
+function commentFromView(view, body) {
+  return commentOnDetailed(view.repo, view.number, body);
 }
 
 // src/adapters/github/ops/issue.ts
 function reopenIssue(repo, number) {
   return gh("api", "--method", "PATCH", `repos/${repo}/issues/${number}`, "-f", "state=open");
+}
+
+// src/adapters/github/node-writes.ts
+function reopenFromView(view) {
+  return reopenIssue(view.repo, view.number);
 }
 
 // src/domain/work/agent-name.ts
@@ -855,13 +860,13 @@ var FREEZE_STOP_TAG = makeCompoundTag("freeze-stop", String.raw`(\d+) agent=([A-
 }, ({ freeze, agent }) => `${freeze} agent=${agent}`, () => "atomaton:freeze-stop");
 var FROZEN_COMMAND_TAG = numericTag("frozen-command");
 var AUTO_MERGE_TAG = stringTag("auto-merge", "[A-Za-z0-9_-]+");
-var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}))?`, (match) => {
+var ENDED_TAG = makeCompoundTag("ended", String.raw`(stopped|limit|done|handoff|launched|waiting|refused) answers=(\d+) run=(\d+)(?: to=(agent|person|subtree))?(?: when=checks@([0-9a-f]{7,64}|unread))?`, (match) => {
   const verb = match[1];
   const answers = match[2];
   const run = match[3];
   if (verb === undefined || answers === undefined || run === undefined)
     return;
-  const to = match[4];
+  const to = match[4] === "subtree" ? undefined : match[4];
   const checksSha = match[5];
   return {
     verb,
@@ -1237,9 +1242,9 @@ function nativeParentOf(repo, issue) {
   const found = parentIssueOf(repo, issue);
   return found.known && found.parent ? found.parent : undefined;
 }
-function resolveNotify(repo, number, knownParent) {
+function resolveNotify(repo, number, knownParent, known) {
   const read = (current) => {
-    const d = fetchIssueLookup(repo, current);
+    const d = current === known?.number ? known : fetchIssueLookup(repo, current);
     const body = d.body ?? "";
     const parent = d.is_pr ? PARENT_ISSUE_TAG.readProse(body) : current === number && knownParent !== undefined ? knownParent || undefined : nativeParentOf(repo, current);
     return { data: d, parent: parent === undefined ? { known: false, why: "no parent" } : { known: true, parent } };
@@ -1311,6 +1316,9 @@ function remainingIssueBranches(repo, issue) {
     return { branches: [], unreadable: listed.why, remains: true };
   const branches = listed.branches.map((branch) => branch.name);
   return { branches, remains: branches.length > 0 };
+}
+function restandRemainingBranches(repo, issue) {
+  return { ...remainingIssueBranches(repo, issue), repo, number: String(issue), fresh: true };
 }
 
 // src/domain/work/close-readiness.ts
@@ -1385,7 +1393,7 @@ function readTargetState(number, repo) {
 }
 
 // src/adapters/github/issue-links.ts
-var PR_FIELDS = "number title state merged mergedAt body";
+var PR_FIELDS = "number title state merged mergedAt closedAt body";
 var openPrPage = (after = "") => `pullRequests(states:OPEN, first:100${after}) { pageInfo { hasNextPage endCursor } nodes { ${PR_FIELDS} } }`;
 var NEXT_OPEN_PRS = `
 query($owner:String!, $name:String!, $cursor:String!) {
@@ -1539,7 +1547,7 @@ function main() {
     console.error("usage: GITHUB_REPOSITORY=owner/repo NUMBER=N reopen-if-branch-remains.ts");
     process.exit(2);
   }
-  const left = remainingIssueBranches(repo, number);
+  const left = restandRemainingBranches(repo, number);
   if (!left.remains) {
     console.error(`#${number} has no branch left on the remote. Nothing to reopen.`);
     writeStepOutput({ reopened: false });
@@ -1550,14 +1558,14 @@ function main() {
     writeStepOutput({ reopened: false });
     return;
   }
-  const reopen = reopenIssue(repo, number);
+  const reopen = reopenFromView(left);
   if (reopen.code !== 0) {
     console.error(`::error::Could not reopen #${number}: ${(reopen.stderr || reopen.stdout).trim()}`);
     process.exit(1);
   }
   const notice = reopenedNotice(resolveNotify(repo, number), number, left.branches, left.unreadable);
-  if (!commentOn(repo, number, `${LLM_CONTEXT_TAG.write("exclude")}
-${notice}`)) {
+  if (!commentFromView(left, `${LLM_CONTEXT_TAG.write("exclude")}
+${notice}`).ok) {
     console.error(`::warning::#${number} was reopened but the comment saying why could not be posted.`);
   }
   console.error(`#${number} reopened: ${left.branches.join(", ") || left.unreadable}`);

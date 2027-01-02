@@ -2,6 +2,10 @@
 // @bun
 
 // src/entrypoints/machinery/scan-secrets.ts
+import { createHash } from "crypto";
+import { existsSync as existsSync2, readFileSync as readFileSync3, realpathSync, rmSync as rmSync2, writeFileSync as writeFileSync2 } from "fs";
+import { tmpdir as tmpdir2 } from "os";
+import { join as join2 } from "path";
 import { parseArgs } from "util";
 
 // src/adapters/github/work-tree-git.ts
@@ -401,6 +405,7 @@ var RUN_CREDENTIALS = [
   "ANTIGRAVITY_OAUTH_TOKEN_FILE",
   "ANTIGRAVITY_OAUTH_TOKEN_SESSION_FILE",
   "CODEX_API_KEY",
+  "CODEX_AUTH_JSON",
   "GH_TOKEN"
 ];
 var AGENT_ENV_NAMES = [
@@ -1395,15 +1400,89 @@ function baseBranch2(env, projectBase) {
     return { known: true, branch: fromWorkflow };
   return project;
 }
+var SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
+var isShallow = (git) => git("rev-parse", "--is-shallow-repository").stdout.trim() !== "false";
+function scratchRepoPath(env, gitCommonDir) {
+  const root = env.TMPDIR || tmpdir2();
+  const key = createHash("sha256").update(gitCommonDir).digest("hex").slice(0, 16);
+  return join2(root, `atomaton-scan-git-${key}`);
+}
+function openScratchRepo(git, env, branch) {
+  const cannotFetch = "the history could not be fetched and the checkout is shallow, so there is no range to scan";
+  const top = git("rev-parse", "--show-toplevel");
+  const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+  const headRead = git("rev-parse", "HEAD");
+  if (top.code !== 0 || common.code !== 0 || headRead.code !== 0)
+    return { known: false, why: cannotFetch };
+  const head = headRead.stdout.trim();
+  if (!SHA.test(head))
+    return { known: false, why: cannotFetch };
+  const workTree = realpathSync(top.stdout.trim());
+  const gitCommonDir = realpathSync(common.stdout.trim());
+  const dir = scratchRepoPath(env, gitCommonDir);
+  const scratchGit = (...args) => git("--git-dir", dir, ...args);
+  const dispose = () => rmSync2(dir, { recursive: true, force: true });
+  if (existsSync2(dir)) {
+    const complete = !isShallow(scratchGit);
+    const sameHead = scratchGit("rev-parse", "HEAD").stdout.trim() === head;
+    if (complete && sameHead) {
+      return {
+        known: true,
+        git: scratchGit,
+        env: { GIT_DIR: dir, GIT_WORK_TREE: workTree },
+        dispose
+      };
+    }
+    dispose();
+  }
+  const origin = git("config", "--get", "remote.origin.url");
+  if (origin.code !== 0 || !origin.stdout.trim())
+    return { known: false, why: cannotFetch };
+  const init = git("init", "--quiet", "--bare", "--template=", dir);
+  if (init.code !== 0)
+    return { known: false, why: cannotFetch };
+  try {
+    writeFileSync2(join2(dir, "objects", "info", "alternates"), `${join2(gitCommonDir, "objects")}
+`);
+    const shallowPath = join2(gitCommonDir, "shallow");
+    if (existsSync2(shallowPath)) {
+      const lines = readFileSync3(shallowPath, "utf8").split(`
+`).filter((line) => SHA.test(line));
+      if (lines.length > 0)
+        writeFileSync2(join2(dir, "shallow"), `${lines.join(`
+`)}
+`);
+    }
+    for (const [name, value] of [
+      ["core.hooksPath", "/dev/null"],
+      ["core.alternateRefsCommand", "true"],
+      ["remote.origin.url", origin.stdout.trim()]
+    ]) {
+      if (scratchGit("config", name, value).code !== 0) {
+        dispose();
+        return { known: false, why: cannotFetch };
+      }
+    }
+    const baseRefspec = `+refs/heads/${branch}:refs/remotes/origin/${branch}`;
+    const fetched = scratchGit("fetch", "--quiet", "--no-tags", "--filter=blob:none", "--unshallow", "origin", baseRefspec, head);
+    if (fetched.code !== 0 || scratchGit("update-ref", "--no-deref", "HEAD", head).code !== 0) {
+      dispose();
+      return { known: false, why: cannotFetch };
+    }
+  } catch {
+    dispose();
+    return { known: false, why: cannotFetch };
+  }
+  return {
+    known: true,
+    git: scratchGit,
+    env: { GIT_DIR: dir, GIT_WORK_TREE: workTree },
+    dispose
+  };
+}
 function branchRange(base, git) {
   if (!base.known)
     return { known: false, why: base.why };
-  const shallow = () => git("rev-parse", "--is-shallow-repository").stdout.trim() !== "false";
-  if (shallow()) {
-    const head = git("rev-parse", "HEAD").stdout.trim();
-    const baseRefspec = `+refs/heads/${base.branch}:refs/remotes/origin/${base.branch}`;
-    git("fetch", "--quiet", "--no-tags", "--filter=blob:none", "--unshallow", "origin", baseRefspec, head);
-  }
   let tip = "FETCH_HEAD";
   if (git("fetch", "--quiet", "origin", base.branch).code !== 0) {
     tip = `refs/remotes/origin/${base.branch}`;
@@ -1411,7 +1490,7 @@ function branchRange(base, git) {
       return { known: false, why: `could not fetch '${base.branch}' from origin, so there is no range to scan` };
     }
   }
-  if (shallow()) {
+  if (isShallow(git)) {
     return { known: false, why: `the history could not be fetched and the checkout is shallow, so there is no range to scan` };
   }
   const mergeBase = git("merge-base", tip, "HEAD");
@@ -1426,51 +1505,76 @@ function curl(...args) {
   const result = Bun.spawnSync({ cmd: ["curl", ...args], stdout: "pipe", stderr: "pipe" });
   return { code: result.exitCode ?? 1, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
-function run2(cmd) {
-  return Bun.spawnSync({ cmd, stdout: "inherit", stderr: "inherit" }).exitCode ?? 1;
+function run2(cmd, env) {
+  const { ATOMATON_FETCH_TOKEN: _, ...baseEnv } = process.env;
+  const childEnv = env ? { ...baseEnv, ...env } : baseEnv;
+  return Bun.spawnSync({ cmd, stdout: "inherit", stderr: "inherit", env: childEnv }).exitCode ?? 1;
 }
 function didNotRun(deps, cause) {
   deps.err(`::error::${cause}; the scan did not run, so nothing was looked at and nothing was found \u2014 ` + "this is not a credential in this branch. Re-run this check to scan the branch.");
   return 1;
 }
 function scanSecrets(deps, { fetchOnly = false } = {}) {
-  const range = branchRange(baseBranch2(deps.env, deps.projectBase), deps.git);
-  if (!range.known)
-    return didNotRun(deps, range.why);
-  deps.out(`Scanning ${range.range}`);
-  const counted = deps.git("rev-list", "--count", range.range);
-  const commits = counted.code === 0 ? Number.parseInt(counted.stdout, 10) : Number.NaN;
-  if (!Number.isInteger(commits))
-    return didNotRun(deps, "could not count the commits this branch adds");
-  if (commits === 0) {
-    deps.out("0 commits: nothing this branch adds");
+  const base = baseBranch2(deps.env, deps.projectBase);
+  if (!base.known)
+    return didNotRun(deps, base.why);
+  let scanGit = deps.git;
+  let gitleaksEnv;
+  let dispose;
+  let keep = false;
+  if (isShallow(deps.git)) {
+    const opened = openScratchRepo(deps.git, deps.env, base.branch);
+    if (!opened.known)
+      return didNotRun(deps, opened.why);
+    scanGit = opened.git;
+    gitleaksEnv = opened.env;
+    dispose = opened.dispose;
+  }
+  try {
+    const range = branchRange(base, scanGit);
+    if (!range.known)
+      return didNotRun(deps, range.why);
+    deps.out(`Scanning ${range.range}`);
+    const counted = scanGit("rev-list", "--count", range.range);
+    const commits = counted.code === 0 ? Number.parseInt(counted.stdout, 10) : Number.NaN;
+    if (!Number.isInteger(commits))
+      return didNotRun(deps, "could not count the commits this branch adds");
+    if (commits === 0) {
+      deps.out("0 commits: nothing this branch adds");
+      keep = fetchOnly;
+      return 0;
+    }
+    if (scanGit("log", "--format=", "-p", "-U0", "--output=/dev/null", range.range).code !== 0) {
+      return didNotRun(deps, "could not read the contents of this branch's commits");
+    }
+    if (fetchOnly) {
+      keep = true;
+      return 0;
+    }
+    const latest = deps.curl("-sSf", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_RELEASE);
+    if (latest.code !== 0) {
+      deps.err(latest.stderr.trim());
+      return didNotRun(deps, `could not resolve the latest gitleaks release (curl exited ${latest.code})`);
+    }
+    const redirect = latest.stdout.trim();
+    const tag = RELEASE_REDIRECT.exec(redirect)?.[1];
+    if (!tag) {
+      return didNotRun(deps, `could not resolve the latest gitleaks release (redirected to '${redirect}', not to a release tag)`);
+    }
+    const url = `https://github.com/gitleaks/gitleaks/releases/download/${tag}/gitleaks_${tag.replace(/^v/, "")}_linux_x64.tar.gz`;
+    if (deps.run(["bash", "-c", `set -o pipefail; curl -sSfL "${url}" | tar -xz -C /tmp gitleaks`]) !== 0) {
+      return didNotRun(deps, `could not download gitleaks ${tag}`);
+    }
+    const found = deps.run(["/tmp/gitleaks", "git", `--log-opts=${range.range}`, "--redact", "--verbose", "--no-banner", "."], gitleaksEnv);
+    if (found !== 0) {
+      deps.err("::error::gitleaks found a credential in this branch's commits. The output above says where.");
+      return found;
+    }
     return 0;
+  } finally {
+    if (!keep)
+      dispose?.();
   }
-  if (deps.git("log", "--format=", "-p", "-U0", "--output=/dev/null", range.range).code !== 0) {
-    return didNotRun(deps, "could not read the contents of this branch's commits");
-  }
-  if (fetchOnly)
-    return 0;
-  const latest = deps.curl("-sSf", "-o", "/dev/null", "-w", "%{redirect_url}", LATEST_RELEASE);
-  if (latest.code !== 0) {
-    deps.err(latest.stderr.trim());
-    return didNotRun(deps, `could not resolve the latest gitleaks release (curl exited ${latest.code})`);
-  }
-  const redirect = latest.stdout.trim();
-  const tag = RELEASE_REDIRECT.exec(redirect)?.[1];
-  if (!tag) {
-    return didNotRun(deps, `could not resolve the latest gitleaks release (redirected to '${redirect}', not to a release tag)`);
-  }
-  const url = `https://github.com/gitleaks/gitleaks/releases/download/${tag}/gitleaks_${tag.replace(/^v/, "")}_linux_x64.tar.gz`;
-  if (deps.run(["bash", "-c", `set -o pipefail; curl -sSfL "${url}" | tar -xz -C /tmp gitleaks`]) !== 0) {
-    return didNotRun(deps, `could not download gitleaks ${tag}`);
-  }
-  const found = deps.run(["/tmp/gitleaks", "git", `--log-opts=${range.range}`, "--redact", "--verbose", "--no-banner", "."]);
-  if (found !== 0) {
-    deps.err("::error::gitleaks found a credential in this branch's commits. The output above says where.");
-    return found;
-  }
-  return 0;
 }
 function gitWithToken(env) {
   const token = env.ATOMATON_FETCH_TOKEN;
